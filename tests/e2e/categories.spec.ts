@@ -426,6 +426,12 @@ test('名字校验：空的、只有空格、重名、10 和 11 个字、输入�
     userAt(info, testInfo.repeatEachIndex, 2),
   )
 
+  let postCount = 0
+  await page.route('**/api/categories', async (route) => {
+    if (route.request().method() === 'POST') postCount += 1
+    await route.continue()
+  })
+
   await page.getByRole('button', { name: '新分类' }).click()
   const dialog = newDialog(page)
   await waitSheetIn(dialog)
@@ -452,6 +458,7 @@ test('名字校验：空的、只有空格、重名、10 和 11 个字、输入�
   await save.click()
   await expect(dialog).toBeVisible()
   await expect(page.locator('.hd-card--list .hd-row')).toHaveCount(8)
+  expect(postCount).toBe(0)
 
   // 输入法组合期间不能吞字，也不能在没打完时报错。
   await input.fill('')
@@ -477,6 +484,7 @@ test('名字校验：空的、只有空格、重名、10 和 11 个字、输入�
   )
   await save.click()
   await expect(dialog).toHaveCount(0)
+  expect(postCount).toBe(1)
   await expect(categoryRow(page, '0123456789')).toBeVisible()
   await expect(
     categoryRow(page, '0123456789').locator('.hd-swatch'),
