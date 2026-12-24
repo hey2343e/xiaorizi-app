@@ -39,6 +39,7 @@ export function MonthCalendar({
   onEdit,
   onDelete,
   onAdd,
+  focusRequest,
   online,
   today,
   monthTurn,
@@ -191,8 +192,15 @@ export function MonthCalendar({
     pager.go(direction)
   }
 
+  const goToRef = useRef(goTo)
+  goToRef.current = goTo
+  useEffect(() => {
+    if (!focusRequest) return
+    goToRef.current(focusRequest.date)
+  }, [focusRequest])
+
   const handleAdd = (): void => {
-    if (!onAdd) return
+    if (!onAdd || !online) return
     pagerRef.current?.settle()
     onAdd(selRef.current)
   }

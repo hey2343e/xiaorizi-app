@@ -15,6 +15,11 @@ export type CalendarView = (typeof CALENDAR_VIEW_OPTIONS)[number]['value']
 
 export const NO_CALENDAR_ITEMS: readonly CalendarItem[] = []
 
+export interface CalendarFocusRequest {
+  date: string
+  key: number
+}
+
 export interface MonthCalendarProps {
   items: readonly CalendarItem[]
   /** 真实数据按月份取展开好的安排；不传时按 items 过滤（展示页用）。 */
@@ -26,6 +31,8 @@ export interface MonthCalendarProps {
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void
   onAdd?: (date: string) => void
+  /** 存好日程后把月历翻到这一天并选中它；key 每次变化触发一次。 */
+  focusRequest?: CalendarFocusRequest | null
   online: boolean
   today: string
   monthTurn: PagerKind

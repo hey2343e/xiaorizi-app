@@ -25,6 +25,7 @@ import {
 } from './calendarApi.ts'
 import { createToggleActions } from './calendarToggle.ts'
 import { createDeleteActions } from './calendarDelete.ts'
+import { createEditActions } from './calendarEdit.ts'
 import {
   isAborted,
   isUnauthorized,
@@ -322,6 +323,14 @@ export function createCalendarStore(
     return currentBatch?.id ?? null
   }
 
+  const replaceCategories = (
+    nextCategories: readonly CategoryDto[],
+  ): void => {
+    categories = [...nextCategories]
+    snapshot = { ...snapshot, categories: [...nextCategories] }
+    setDataChanged()
+  }
+
   const ctx: CalendarStoreContext = {
     deps, events, eventOverrides, completionOverlay, toggles, deleteOps,
     activeRanges,
@@ -331,6 +340,7 @@ export function createCalendarStore(
     emit, setDataChanged, setToast, cleanupDeleteOps, applyEvent,
     applyLocalCompletion, restoreDeleteSnapshot, enqueueEvent, startBatch,
     scheduleConfirmRefresh, refresh,
+    replaceCategories,
     getToast: () => snapshot.toast,
     nextOpId: () => {
       opSeq += 1
@@ -339,6 +349,7 @@ export function createCalendarStore(
   }
   const toggleActions = createToggleActions(ctx, deps)
   const deleteActions = createDeleteActions(ctx, deps)
+  const editActions = createEditActions(ctx, deps)
 
   const dismissToast = (key?: number): void => {
     if (!snapshot.toast) return
@@ -373,6 +384,8 @@ export function createCalendarStore(
     deleteItem: deleteActions.deleteItem,
     undoToast: deleteActions.undoToast,
     dismissToast, putEvent, putServerData,
+    ...editActions,
+    runEventTask: enqueueEvent,
   }
 }
 

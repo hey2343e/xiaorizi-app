@@ -1,10 +1,12 @@
 import type { CalendarDateRange } from './calendarMath.ts'
 import type { CalendarItem } from './types.ts'
+import type { EventInput } from '../../../shared/schemas/index.ts'
 import type {
   CategoryDto,
   DeleteScope,
   EventDto,
   EventListResult,
+  EventMutationResult,
   EventOverrideDto,
   RestoreRequest,
 } from './calendarApi.ts'
@@ -120,6 +122,15 @@ export interface CalendarStoreContext {
   ) => Promise<boolean>
   scheduleConfirmRefresh: () => number | null
   refresh: () => Promise<boolean>
+  replaceCategories: (categories: readonly CategoryDto[]) => void
+}
+
+export interface SavedMutationParams {
+  eventId: string
+  occurrenceDate: string
+  scope: DeleteScope
+  input: EventInput
+  result: EventMutationResult
 }
 
 export interface CalendarStoreType {
@@ -137,6 +148,19 @@ export interface CalendarStoreType {
   dismissToast: (key?: number) => void
   putEvent: (event: EventDto) => void
   putServerData: (data: EventListResult) => void
+  getEvent: (eventId: string) => EventDto | undefined
+  getOverride: (
+    eventId: string,
+    occurrenceDate: string,
+  ) => EventOverrideDto | undefined
+  getEventOverrides: (eventId: string) => EventOverrideDto[]
+  applySavedMutation: (params: SavedMutationParams) => void
+  putCategory: (category: CategoryDto) => void
+  refreshCategories: () => Promise<void>
+  runEventTask: <T>(
+    eventId: string,
+    task: () => Promise<T>,
+  ) => Promise<T>
 }
 
 export function overlayKey(eventId: string, startDate: string): string {

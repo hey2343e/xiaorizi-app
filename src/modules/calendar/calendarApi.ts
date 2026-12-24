@@ -81,6 +81,8 @@ export interface UpdateEventRequest {
   newId?: string
 }
 
+const EVENT_TIMEOUT_MS = 20000
+
 function jsonInit(body: unknown, method: string): RequestInit {
   return {
     method,
@@ -94,11 +96,15 @@ export function listEvents(
   to: string,
 ): Promise<EventListResult> {
   const query = new URLSearchParams({ from, to }).toString()
-  return apiFetch<EventListResult>(`/api/events?${query}`)
+  return apiFetch<EventListResult>(`/api/events?${query}`, undefined, {
+    timeoutMs: EVENT_TIMEOUT_MS,
+  })
 }
 
 export function listCategories(): Promise<{ categories: CategoryDto[] }> {
-  return apiFetch<{ categories: CategoryDto[] }>('/api/categories')
+  return apiFetch<{ categories: CategoryDto[] }>('/api/categories', undefined, {
+    timeoutMs: EVENT_TIMEOUT_MS,
+  })
 }
 
 export function setEventCompletion(
@@ -109,6 +115,7 @@ export function setEventCompletion(
   return apiFetch<EventMutationResult>(
     `/api/events/${encodeURIComponent(eventId)}/completion`,
     jsonInit({ occurrenceDate, completed }, 'PUT'),
+    { timeoutMs: EVENT_TIMEOUT_MS },
   )
 }
 
@@ -124,6 +131,7 @@ export function deleteEvent(
   return apiFetch<DeleteResult>(
     `/api/events/${encodeURIComponent(eventId)}?${params.toString()}`,
     { method: 'DELETE' },
+    { timeoutMs: EVENT_TIMEOUT_MS },
   )
 }
 
@@ -134,6 +142,7 @@ export function restoreEvent(
   return apiFetch<EventMutationResult>(
     `/api/events/${encodeURIComponent(eventId)}/restore`,
     jsonInit(body, 'POST'),
+    { timeoutMs: EVENT_TIMEOUT_MS },
   )
 }
 
@@ -145,6 +154,7 @@ export function createEvent(
   return apiFetch<EventMutationResult>(
     '/api/events',
     jsonInit({ id, ...input }, 'POST'),
+    { timeoutMs: EVENT_TIMEOUT_MS },
   )
 }
 
@@ -155,5 +165,6 @@ export function updateEvent(
   return apiFetch<EventMutationResult>(
     `/api/events/${encodeURIComponent(eventId)}`,
     jsonInit(body, 'PATCH'),
+    { timeoutMs: EVENT_TIMEOUT_MS },
   )
 }

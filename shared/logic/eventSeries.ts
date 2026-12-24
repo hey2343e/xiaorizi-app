@@ -323,7 +323,7 @@ function optionMonthday(
 }
 
 /** 重复的样子有没有变，规则见 docs/04「单次改动和完成记录怎么跟着走」。 */
-function repeatShapeUnchanged(params: {
+export function repeatShapeUnchanged(params: {
   current: RecurrenceOption
   incoming: RecurrenceOption
   currentDate: string

@@ -12,6 +12,8 @@ import { calendarStore } from './calendarStore'
 import type { CalendarItem } from './types'
 import { MonthCalendar } from './MonthView'
 import { ScopeSheet } from './ScopeSheet'
+import { EventSheet } from './EventSheet'
+import type { CalendarFocusRequest } from './calendarView'
 
 /** 按北京时间算的今天；过了半夜或从后台切回来都会更新。 */
 function useShanghaiToday(): string {
@@ -61,6 +63,13 @@ export function CalendarPage() {
     calendarStore.getSnapshot,
   )
   const [deleting, setDeleting] = useState<CalendarItem | null>(null)
+  const [editing, setEditing] = useState<{
+    mode: 'add' | 'edit'
+    date: string
+    item: CalendarItem | null
+  } | null>(null)
+  const [focusRequest, setFocusRequest] = useState<CalendarFocusRequest | null>(null)
+  const focusSeqRef = useRef(0)
   const loadedOnMount = useRef(snapshot.status === 'ready')
 
   useEffect(() => {
@@ -80,6 +89,16 @@ export function CalendarPage() {
       window.removeEventListener('online', onOnline)
     }
   }, [])
+
+  const requestAdd = (date: string): void => {
+    if (!online) return
+    setEditing({ mode: 'add', date, item: null })
+  }
+
+  const requestEdit = (item: CalendarItem): void => {
+    if (!online) return
+    setEditing({ mode: 'edit', date: item.date, item })
+  }
 
   const requestDelete = (item: CalendarItem): void => {
     if (!online) return
@@ -102,12 +121,33 @@ export function CalendarPage() {
         }}
         onRangesChange={(ranges) => calendarStore.setRanges(ranges)}
         onToggle={(item) => calendarStore.toggleItem(item)}
+        onEdit={requestEdit}
         onDelete={requestDelete}
+        onAdd={requestAdd}
+        focusRequest={focusRequest}
         online={online}
         today={today}
         monthTurn={effects.monthTurn}
         strike={effects.strike}
       />
+      {editing ? (
+        <EventSheet
+          key={`${editing.mode}-${editing.item?.eventId ?? 'new'}-${editing.item?.originalDate ?? editing.date}`}
+          mode={editing.mode}
+          date={editing.date}
+          item={editing.item}
+          today={today}
+          online={online}
+          categories={snapshot.categories}
+          onClose={() => setEditing(null)}
+          onSaved={(savedDate) => {
+            if (savedDate !== editing.date) {
+              focusSeqRef.current += 1
+              setFocusRequest({ date: savedDate, key: focusSeqRef.current })
+            }
+          }}
+        />
+      ) : null}
       {deleting ? (
         <ScopeSheet
           open
