@@ -78,10 +78,6 @@ function newDialog(page: Page): Locator {
   return page.getByRole('dialog', { name: '新分类' })
 }
 
-function editDialog(page: Page): Locator {
-  return page.getByRole('dialog', { name: '改分类' })
-}
-
 function sheetByTitle(page: Page, title: string): Locator {
   const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return page.locator('.hd-sheet').filter({
