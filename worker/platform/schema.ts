@@ -3,6 +3,7 @@ import {
   check,
   index,
   integer,
+  real,
   sqliteTable,
   text,
   uniqueIndex,
@@ -258,5 +259,101 @@ export const shares = sqliteTable(
       'shares_owner_not_grantee_check',
       sql`${table.ownerUserId} <> ${table.granteeUserId}`,
     ),
+  ],
+)
+
+export const categories = sqliteTable(
+  'categories',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    color: text('color').notNull(),
+    sort: integer('sort').notNull().default(0),
+    isDefault: integer('is_default', { mode: 'boolean' })
+      .notNull()
+      .default(sql`0`),
+    parentId: text('parent_id'),
+    polarity: integer('polarity').notNull().default(0),
+    deviationFactor: real('deviation_factor').notNull().default(1),
+    createdAt: text('created_at').notNull().default(timestampDefault()),
+    updatedAt: text('updated_at').notNull().default(timestampDefault()),
+    deletedAt: text('deleted_at'),
+  },
+  (table) => [
+    index('categories_user_id_idx').on(table.userId),
+    uniqueIndex('categories_user_default_unique')
+      .on(table.userId)
+      .where(sql`is_default = 1`),
+    check(
+      'categories_is_default_boolean_check',
+      sql`${table.isDefault} in (0, 1)`,
+    ),
+  ],
+)
+
+export const events = sqliteTable(
+  'events',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    note: text('note').notNull().default(''),
+    kind: text('kind').notNull(),
+    categoryId: text('category_id').references(() => categories.id, {
+      onDelete: 'set null',
+    }),
+    date: text('date').notNull(),
+    allDay: integer('all_day', { mode: 'boolean' })
+      .notNull()
+      .default(sql`0`),
+    startTime: text('start_time'),
+    endTime: text('end_time'),
+    tz: text('tz').notNull().default('Asia/Shanghai'),
+    ruleType: text('rule_type').notNull().default('none'),
+    ruleParams: text('rule_params'),
+    remindMinutes: integer('remind_minutes'),
+    quadrant: integer('quadrant'),
+    completedAt: text('completed_at'),
+    visibility: text('visibility').notNull().default('private'),
+    createdAt: text('created_at').notNull().default(timestampDefault()),
+    updatedAt: text('updated_at').notNull().default(timestampDefault()),
+    deletedAt: text('deleted_at'),
+  },
+  (table) => [
+    index('events_user_date_idx').on(table.userId, table.date),
+    index('events_category_id_idx').on(table.categoryId),
+    check(
+      'events_all_day_boolean_check',
+      sql`${table.allDay} in (0, 1)`,
+    ),
+  ],
+)
+
+export const eventOverrides = sqliteTable(
+  'event_overrides',
+  {
+    id: text('id').primaryKey(),
+    eventId: text('event_id')
+      .notNull()
+      .references(() => events.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    occurrenceDate: text('occurrence_date').notNull(),
+    action: text('action').notNull(),
+    patch: text('patch').notNull().default('{}'),
+    completedAt: text('completed_at'),
+  },
+  (table) => [
+    uniqueIndex('event_overrides_event_occurrence_unique').on(
+      table.eventId,
+      table.occurrenceDate,
+    ),
+    index('event_overrides_user_id_idx').on(table.userId),
   ],
 )
