@@ -107,7 +107,7 @@ function EditSheet({ def, val, withSwitch, fixed, close, save }: { def: Def; val
   const [hh, mm] = (v.time ?? '00:00').split(':').map(Number) as [number, number]
   const ok = () => save(v.time && v.on && h.current ? { ...v, time: `${p2(h.current?.flush() ?? hh)}:${p2(m.current?.flush() ?? mm)}` } : v)
   if (write !== null) {
-    const bad = def.id === 'special' && BAD.test(write) ? '微信通知别人也看得到，换个说法吧，比如「特殊日子」' : undefined
+    const bad = BAD.test(write) ? '微信通知别人也看得到，换个说法吧，比如「特殊日子」' : undefined
     const add = (k: string) => { const e = box.current!, at = e.selectionStart, t = write.slice(0, at) + `{${k}}` + write.slice(e.selectionEnd); if (t.length <= MAX) setWrite(t); e.focus() }
     return <BottomSheet open onOpenChange={(x) => !x && close()} title="自己写" footer={<><Button variant="secondary" block onClick={() => setWrite(null)}>取消</Button><Button variant="primary" block onClick={() => { if (!bad) { setV({ ...v, text: write.trim() && write !== def.tpl ? write.trim() : undefined }); setWrite(null) } }}>写好了</Button></>}>
       <div className="flex min-w-0 flex-col gap-4">
