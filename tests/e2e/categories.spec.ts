@@ -1871,3 +1871,48 @@ test('存好以后悄悄重新取数量，别的分类的变化也会显示', as
   await expect(categoryRow(page, '运动')).toContainText('1 个安排')
   await expect(categoryRow(page, '兼职')).toBeVisible()
 })
+
+test('保存卡住 20 秒：当作网络断开，提示没存上，内容还在', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await loginAndGotoCategories(
+    page,
+    userAt(info, testInfo.repeatEachIndex, 28),
+  )
+
+  let releaseRoute!: () => void
+  const routeGate = new Promise<void>((resolve) => {
+    releaseRoute = resolve
+  })
+  await page.route('**/api/categories', async (route) => {
+    if (route.request().method() === 'POST') {
+      await routeGate
+      await route.abort().catch(() => undefined)
+      return
+    }
+    await route.continue()
+  })
+
+  await page.getByRole('button', { name: '新分类' }).click()
+  const dialog = newDialog(page)
+  await waitSheetIn(dialog)
+  const input = dialog.getByLabel('名字', { exact: true })
+  await input.fill('兼职')
+
+  await page.clock.install()
+  const postRequest = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/categories',
+  )
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await postRequest
+  await page.clock.fastForward(20000)
+  await expect(dialog.locator('.hd-alert')).toContainText(
+    '没存上，写的都还在，再点一次「保存」',
+  )
+  await expect(input).toHaveValue('兼职')
+  releaseRoute()
+})

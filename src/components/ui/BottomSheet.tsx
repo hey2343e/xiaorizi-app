@@ -1,6 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { useBackLayer } from '../../lib/backLayers'
 
 const MOVE_THRESHOLD = 8
 
@@ -54,6 +55,9 @@ export function BottomSheet({
 
   onOpenChangeRef.current = onOpenChange
   openRef.current = open
+
+  // 系统返回键等于按「取消」：先让最上面这层请求关闭。
+  useBackLayer(open, () => onOpenChangeRef.current(false))
 
   const setSheetRef = useCallback((node: HTMLDivElement | null) => {
     setSheetEl(node)
