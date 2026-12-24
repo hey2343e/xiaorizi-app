@@ -15,6 +15,7 @@ import {
 import type { PageId } from './app/nav'
 import { PlainLayout, ScrollManager, TabLayout } from './app/layouts'
 import { AuthProvider } from './modules/account/auth'
+import { PrefsProvider } from './modules/prefs/prefs'
 import { useAuth } from './modules/account/auth-context'
 import { AccountSettingsPage } from './modules/account/AccountSettingsPage'
 import { LoginPage } from './modules/account/LoginPage'
@@ -24,6 +25,7 @@ import { useRecoveryCodes } from './modules/account/recovery-codes-context'
 import { RecoveryCodesView } from './modules/account/RecoveryCodesView'
 import { SetupPage } from './modules/account/SetupPage'
 import { MePage } from './modules/me/MePage'
+import { NotifySettingsPage } from './modules/settings/NotifySettingsPage'
 import { SettingsCategoryPage } from './modules/settings/SettingsCategoryPage'
 import { SoonPage } from './modules/settings/SoonPage'
 import { TodayPage } from './modules/today/TodayPage'
@@ -161,6 +163,10 @@ function AppRoutes() {
             ))}
           </Route>
           <Route element={<PlainLayout />}>
+            <Route
+              path={PAGES.notifications.path}
+              element={<NotifySettingsPage />}
+            />
             {settingsSoonPages.map((page) => (
               <Route
                 key={page.id}
@@ -205,9 +211,11 @@ function AppRoutes() {
 function App() {
   return (
     <AuthProvider>
-      <RecoveryCodesProvider>
-        <AppRoutes />
-      </RecoveryCodesProvider>
+      <PrefsProvider>
+        <RecoveryCodesProvider>
+          <AppRoutes />
+        </RecoveryCodesProvider>
+      </PrefsProvider>
     </AuthProvider>
   )
 }

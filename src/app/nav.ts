@@ -149,7 +149,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '消息提醒',
     parent: 'reminders',
     icon: 'bell',
-    soon: true,
   },
   semester: {
     id: 'semester',

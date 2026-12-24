@@ -1,17 +1,24 @@
 import { useState } from 'react'
 import { useLocation } from 'react-router'
-import type { Base, StoredTheme } from '../../../shared/logic/theme'
+import type { Base } from '../../../shared/logic/theme'
 import { isMarker } from '../../../shared/logic/theme'
+import type { PagerKind } from '../../design/assets/monthPager'
+import type { StrikeKind } from '../../design/assets/strike'
 import { getSettingsCategory, PAGES } from '../../app/nav'
 import type { CategoryId } from '../../app/nav'
 import { BackButton } from '../../app/BackButton'
+import { BottomSheet } from '../../components/ui/BottomSheet'
+import { Button } from '../../components/ui/Button'
+import { Checkbox } from '../../components/ui/Checkbox'
+import { Icon } from '../../components/ui/Icon'
 import { List, ListRow } from '../../components/ui/List'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { RadioOptions } from '../../components/ui/RadioOptions'
 import type { RadioOption } from '../../components/ui/RadioOptions'
 import { Switch } from '../../components/ui/Switch'
-import { loadTheme, saveAndApplyTheme } from '../../design/themes'
-import { loadNoteFlat, saveNoteFlat } from './stickyNotePref'
+import { useBrowserOnline } from '../../lib/useBrowserOnline'
+import { usePrefs } from '../prefs/prefs-context'
+import { MonthSample } from './MonthSample'
 
 const BASE_OPTIONS: readonly RadioOption[] = [
   { value: 'light', label: '浅色纸' },
@@ -26,29 +33,118 @@ const MARKER_OPTIONS: readonly RadioOption[] = [
   { value: 'green', label: '绿' },
 ]
 
+const STRIKE_OPTIONS: readonly RadioOption[] = [
+  { value: 'pen', label: '细笔' },
+  { value: 'marker', label: '马克笔' },
+]
+
+const TURN_OPTIONS: readonly RadioOption[] = [
+  { value: 'turn', label: '翻页' },
+  { value: 'slide', label: '平移' },
+]
+
+const SAMPLE_HABITS = [
+  '背单词',
+  '晨跑',
+  '把上周借的三本书还给图书馆，顺便问能不能续借',
+] as const
+
 function parseBase(value: string): Base | null {
   return value === 'light' || value === 'dark' || value === 'system'
     ? value
     : null
 }
 
+function parseStrike(value: string): StrikeKind | null {
+  return value === 'pen' || value === 'marker' ? value : null
+}
+
+function parseTurn(value: string): PagerKind | null {
+  return value === 'turn' || value === 'slide' ? value : null
+}
+
+function HabitSample({
+  title,
+  kind,
+  start = false,
+}: {
+  title: string
+  kind: StrikeKind
+  start?: boolean
+}) {
+  const [done, setDone] = useState(start)
+  return (
+    <ListRow
+      dot
+      type="checkin"
+      title={title}
+      done={done}
+      strikeKind={kind}
+      control={
+        <Checkbox
+          aria-label={title}
+          checked={done}
+          onCheckedChange={(value) => setDone(value === true)}
+        />
+      }
+    />
+  )
+}
+
 /** 设置大类页（外观、提醒、日历和课表、账号和数据、管理）。 */
 export function SettingsCategoryPage({ category }: { category: CategoryId }) {
   const location = useLocation()
   const def = getSettingsCategory(category)
-  const [theme, setTheme] = useState<StoredTheme>(() => loadTheme())
-  const [flat, setFlat] = useState(() => loadNoteFlat())
+  const online = useBrowserOnline()
+  const { theme, effects, setTheme, updateEffects } = usePrefs()
+  const [preview, setPreview] = useState<'strike' | 'turn' | null>(null)
   const from = { from: location.pathname }
 
-  const updateTheme = (patch: Partial<Pick<StoredTheme, 'base' | 'marker'>>): void => {
-    const next: StoredTheme = {
+  const updateTheme = (patch: { base?: Base; marker?: typeof theme.marker }): void => {
+    setTheme({
       v: 1,
       base: patch.base ?? theme.base,
       marker: patch.marker ?? theme.marker,
-    }
-    setTheme(next)
-    saveAndApplyTheme(next)
+    })
   }
+
+  const previewButton = (kind: 'strike' | 'turn', name: string) => (
+    <button
+      type="button"
+      className="hd-row__more"
+      aria-label={`预览${name}`}
+      onClick={() => setPreview(kind)}
+    >
+      <span className="hd-text-sub">预览</span>
+      <Icon name="chevron-right" />
+    </button>
+  )
+
+  const strikeRadio = (
+    <RadioOptions
+      label="打卡横线"
+      value={effects.strike}
+      options={STRIKE_OPTIONS}
+      disabled={!online}
+      onValueChange={(value) => {
+        const strike = parseStrike(value)
+        if (strike) updateEffects({ strike })
+      }}
+    />
+  )
+
+  const turnRadio = (
+    <RadioOptions
+      label="换月效果"
+      value={effects.monthTurn}
+      options={TURN_OPTIONS}
+      disabled={!online}
+      onValueChange={(value) => {
+        const monthTurn = parseTurn(value)
+        if (monthTurn) updateEffects({ monthTurn })
+      }}
+    />
+  )
 
   return (
     <>
@@ -66,6 +162,7 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
                 label="底色"
                 value={theme.base}
                 options={BASE_OPTIONS}
+                disabled={!online}
                 onValueChange={(value) => {
                   const base = parseBase(value)
                   if (base) updateTheme({ base })
@@ -78,10 +175,25 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
                 label="马克笔"
                 value={theme.marker}
                 options={MARKER_OPTIONS}
+                disabled={!online}
                 onValueChange={(value) => {
                   if (isMarker(value)) updateTheme({ marker: value })
                 }}
               />
+            </div>
+            <div className="hd-row hd-row--pick">
+              <span className="hd-text-strong">打卡横线</span>
+              <div className="hd-row__pick">
+                {strikeRadio}
+                {previewButton('strike', '打卡横线')}
+              </div>
+            </div>
+            <div className="hd-row hd-row--pick">
+              <span className="hd-text-strong">换月效果</span>
+              <div className="hd-row__pick">
+                {turnRadio}
+                {previewButton('turn', '换月效果')}
+              </div>
             </div>
           </>
         ) : null}
@@ -114,17 +226,54 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
             control={
               <Switch
                 aria-label="粘住便利贴的角"
-                checked={flat}
-                onCheckedChange={(value) => {
-                  const next = value === true
-                  setFlat(next)
-                  saveNoteFlat(next)
-                }}
+                disabled={!online}
+                checked={effects.noteFlat}
+                onCheckedChange={(value) =>
+                  updateEffects({ noteFlat: value === true })
+                }
               />
             }
           />
         ) : null}
       </List>
+
+      <BottomSheet
+        open={preview !== null}
+        onOpenChange={(open) => {
+          if (!open) setPreview(null)
+        }}
+        title={preview === 'turn' ? '换月效果' : '打卡横线'}
+        footer={
+          <Button variant="primary" block onClick={() => setPreview(null)}>
+            好了
+          </Button>
+        }
+      >
+        <div className="flex min-w-0 flex-col gap-4">
+          {preview === 'turn' ? (
+            <>
+              {turnRadio}
+              <p className="hd-text-sub">点箭头，或左右滑</p>
+              <MonthSample kind={effects.monthTurn} />
+            </>
+          ) : null}
+          {preview === 'strike' ? (
+            <>
+              {strikeRadio}
+              <List title="点一下试试">
+                {SAMPLE_HABITS.map((title, index) => (
+                  <HabitSample
+                    key={title}
+                    title={title}
+                    kind={effects.strike}
+                    start={index === 0}
+                  />
+                ))}
+              </List>
+            </>
+          ) : null}
+        </div>
+      </BottomSheet>
     </>
   )
 }

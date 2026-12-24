@@ -118,7 +118,7 @@
     outline: 2px solid var(--ink);
     outline-offset: 3px;
   }
-  :is(.hd-row, .hd-nav__item, .hd-cell):focus-visible {
+  :is(.hd-row, .hd-row__more, .hd-nav__item, .hd-cell):focus-visible {
     outline: 2px solid var(--ink);
     outline-offset: -3px;
     border-radius: 4px;
@@ -756,6 +756,7 @@
     transform: translateX(-50%);
     animation: hd-toast-in 250ms cubic-bezier(.2, 0, 0, 1);
   }
+  .hd-toast--low { bottom: calc(env(safe-area-inset-bottom) + 24px); } /* 没有底部导航的页面 */
   .hd-toast[data-state="closed"] { animation: hd-fade-out 150ms ease-out forwards; }
   .hd-toast .hd-btn { padding-inline: 12px 20px; color: inherit; font-size: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 4px; }
   .hd-toast .hd-btn:focus-visible { outline-color: var(--on-ink); outline-offset: -6px; border-radius: 999px; }
@@ -1027,6 +1028,11 @@
 
   /* 列表行里放一组选项：名字在上，选项在下 */
   .hd-row--pick { flex-direction: column; align-items: stretch; gap: 8px; padding-block: 10px 12px; }
+  /* 选项右边再放一个「预览 ›」 */
+  .hd-row__pick { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+  .hd-row__more { display: flex; flex: none; align-items: center; gap: 8px; min-height: 44px; margin-block: -4px; padding-left: 12px; background: none; color: var(--ink); cursor: pointer; }
+  .hd-row__more > span { color: var(--ink-2); }
+  .hd-row__more > svg { width: 18px; height: 18px; }
 
   /* ========== 设置便利贴（stickyNote.ts 画卷角、影子和胶带） ========== */
   .hd-stick { position: relative; z-index: 2; }

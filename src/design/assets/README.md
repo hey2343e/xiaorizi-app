@@ -49,7 +49,7 @@
 | 底部导航 | `nav.hd-nav` > `.hd-nav__item`（图标 + `span`），选中写 `aria-current="page"`；3–5 项自动等宽 |
 | 底部弹窗 | Radix `Dialog.Overlay.hd-scrim`；`Dialog.Content.hd-sheet` > `.hd-sheet__grip`、`.hd-sheet__head`（标题用 `.hd-text-title`）、`.hd-sheet__body`、`.hd-sheet__foot` |
 | 警告条 | `.hd-alert` > 图标 + `.hd-alert__text` + 文字按钮；`data-tone="warning\|info\|success"`，不写是错误；info 用 info 图标 |
-| 撤销提示 | `.hd-toast[role=status]` > 文字 + `button.hd-btn`；关闭时写 `data-state="closed"` 会淡出 |
+| 撤销提示 | `.hd-toast[role=status]` > 文字 + `button.hd-btn`；没有底部导航的页面加 `--low`；关闭时写 `data-state="closed"` 会淡出 |
 | 离线提示 | `.hd-offline` |
 | 空状态 | `.hd-empty` > 插画加 `.hd-empty__art` + `.hd-text-body` + 次要按钮 |
 | 骨架屏 | `.hd-skeleton`，高度按内容设置；超过 300ms 才显示 |
@@ -204,6 +204,19 @@ useLayoutEffect(() => {
 - `onFall` 只调用一次，这时便利贴已经掉出屏幕，直接把它从页面里拿掉就行。然后把焦点放到「被你发现了」（`tabIndex={-1}`，`focus({ preventScroll: true })`）。
 - 外面的页面容器要写 `overflow: clip`，不然便利贴掉下来时会多出一条横向滚动。不要写 `hidden`，会影响吸顶。
 - 手机拉卷角时页面不会跟着滚；`.hd-note__grip` 之外照常滚动。
+
+## 打卡横线、换月效果、消息提醒
+
+样子和文字见 02 第 8.3 节，整页可以照 `docs/原型/外观和提醒/settings.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.home` 是预览外壳，不要搬。没有新图标。
+
+- **打卡横线小样**：现有的 `ListRow`（`dot`、`type="checkin"`、`strikeKind`）+ `Checkbox`，勾选只在这一页有效，不存。
+- **预览 ›**：`.hd-row.hd-row--pick` > 名字 + `.hd-row__pick`（选项组 + `button.hd-row__more` > `span.hd-text-sub`「预览」+ `chevron-right` 图标）。`aria-label` 写「预览换月效果」「预览打卡横线」。点开用 `BottomSheet`。
+- **换月小样**：`BottomSheet` 里放 `.hd-book`，三页的写法见上面「月历翻页」。日期不能选，格子用 `div.hd-day` 加 `cursor: default`，不用 `button`，也不要用 `span`（会被当成星期，颜色变淡）。
+- **特殊日子的图标**是图片，不是 `Icon`：`span.hd-flower.hd-flower--pink.hd-flower--row`，对读屏隐藏，放在 `.hd-row__icon` 的位置。`ListRow` 的 `icon` 现在只收图标名，要让它也能收这个；分割线照样从文字左缘开始。
+- **改时间的弹窗**：滚轮和常用时间用 `TimeField` 里的同一套，请把面板抽出来共用，不要弹窗里再开弹窗。原型里的常用时间是简化的，没有「＋ 自定义」。
+- **自己写**：输入框是 `.hd-field` > `label` + `textarea.hd-input` + `.hd-field__note` 或 `.hd-field__error`，插入按钮用 `.hd-chip`。在同一个 `BottomSheet` 里换内容，不要再开一个。
+- 没有底部导航的页面，提示条加 `.hd-toast--low`，离屏幕底边近一点。
+- 确认弹窗的按钮顺序：左边「关掉」`--danger`，右边「先留着」`--primary`。
 
 ## 弹窗里的两个变量
 

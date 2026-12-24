@@ -15,6 +15,7 @@ import {
   validateSetupUsername,
   verifySetupToken,
 } from '../services/auth.ts'
+import { getAuthPrefs } from '../services/prefs.ts'
 
 export async function setupStatus(c: Context): Promise<Response> {
   const db = createDb(c.env)
@@ -74,6 +75,7 @@ export async function setup(c: Context): Promise<Response> {
   )
 
   setSessionCookie(c.res.headers, new URL(c.req.url), result.sessionToken)
+  const prefs = await getAuthPrefs(db, result.user.id)
   return c.json(
     {
       user: {
@@ -82,6 +84,7 @@ export async function setup(c: Context): Promise<Response> {
         role: result.user.role,
       },
       recoveryCodes: result.recoveryCodes,
+      prefs,
     },
     201,
   )

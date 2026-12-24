@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { DEFAULT_NAV } from '../../../shared/schemas/nav'
 import { computeNavigation, PAGES, SETTINGS_CATEGORIES } from '../../app/nav'
@@ -6,15 +5,15 @@ import { Icon } from '../../components/ui/Icon'
 import { ListRow } from '../../components/ui/List'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { useAuth } from '../account/auth-context'
-import { loadNoteFlat } from '../settings/stickyNotePref'
+import { usePrefs } from '../prefs/prefs-context'
 import { StickyNote } from './StickyNote'
 
 /** 我的页（docs/02 第 8.2 节、docs/03 第 3.9 节）。 */
 export function MePage() {
   const { state } = useAuth()
   const location = useLocation()
-  // 每次进入「我的」页都重新读一次，离开再回来便利贴恢复原样。
-  const [flat] = useState(() => loadNoteFlat())
+  const { effects } = usePrefs()
+  const flat = effects.noteFlat
 
   if (state.status !== 'authenticated') return null
   const user = state.user

@@ -1,0 +1,202 @@
+/* 「外观」里的打卡横线、换月效果，和「消息提醒」设置页。用户 2026-12-23 定稿，规范见 docs/02 第 8.3 节。 */
+import { useLayoutEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
+import { MemoryRouter } from 'react-router'
+import { formatDate, monthCalendar } from '../../xiaorizi/shared/logic/dateTime'
+import { AlertBar } from '../../xiaorizi/src/components/ui/AlertBar'
+import { BottomSheet } from '../../xiaorizi/src/components/ui/BottomSheet'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { Checkbox } from '../../xiaorizi/src/components/ui/Checkbox'
+import { ErrorState } from '../../xiaorizi/src/components/ui/ErrorState'
+import { Icon } from '../../xiaorizi/src/components/ui/Icon'
+import type { IconName } from '../../xiaorizi/src/components/ui/Icon'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { OfflineBar } from '../../xiaorizi/src/components/ui/OfflineBar'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { RadioOptions } from '../../xiaorizi/src/components/ui/RadioOptions'
+import { ToggleOptions } from '../../xiaorizi/src/components/ui/ToggleOptions'
+import { Skeleton } from '../../xiaorizi/src/components/ui/Skeleton'
+import { Switch } from '../../xiaorizi/src/components/ui/Switch'
+import { Wheel } from '../../xiaorizi/src/components/ui/Wheel'
+import type { WheelHandle } from '../../xiaorizi/src/components/ui/Wheel'
+import { attachMonthPager } from '../../xiaorizi/src/design/assets/monthPager'
+import type { MonthPager, PagerKind } from '../../xiaorizi/src/design/assets/monthPager'
+import type { StrikeKind } from '../../xiaorizi/src/design/assets/strike'
+import './settings.css'
+
+const q = new URLSearchParams(location.search)
+const INIT = { page: 'notify', row: 'sheet', state: 'ok', due: 'edit', paper: 'light', marker: 'yellow', strike: 'pen', turn: 'turn', flat: '' }
+type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+
+const Back = ({ to }: { to: () => void }) => <IconButton icon="back" variant="sketch" aria-label="返回" onClick={to} />
+const Pick = ({ label, ...r }: { label: string; value: string; set: (v: string) => void; options: [string, string][]; disabled?: boolean }) =>
+  <div className="hd-row hd-row--pick"><span className="hd-text-strong">{label}</span><Radio label={label} {...r} /></div>
+const Radio = ({ label, value, set, options, disabled }: { label: string; value: string; set: (v: string) => void; options: [string, string][]; disabled?: boolean }) =>
+  <RadioOptions label={label} value={value} onValueChange={set} disabled={disabled} options={options.map(([value, label]) => ({ value, label }))} />
+const STRIKE: [string, string][] = [['pen', '细笔'], ['marker', '马克笔']], TURN: [string, string][] = [['turn', '翻页'], ['slide', '平移']]
+
+/* ===== 小样 ===== */
+function Habit({ title, kind, start = false }: { title: string; kind: StrikeKind; start?: boolean }) {
+  const [done, setDone] = useState(start)
+  return <ListRow dot type="checkin" title={title} done={done} strikeKind={kind} control={<Checkbox aria-label={title} checked={done} onCheckedChange={(v) => setDone(v === true)} />} />
+}
+function MonthSample({ kind, weeks }: { kind: PagerKind; weeks: number }) {
+  const [m, setM] = useState(2026 * 12 + 11), box = useRef<HTMLDivElement>(null), pager = useRef<MonthPager | null>(null), k = useRef(kind); k.current = kind
+  useLayoutEffect(() => { const p = attachMonthPager(box.current!, (d) => flushSync(() => setM((x) => x + d)), () => k.current); pager.current = p; return () => p.destroy() }, [])
+  return <div className="hd-book">
+    <IconButton icon="back" aria-label="上个月" onClick={() => pager.current?.go(-1)} />
+    <div className="hd-pages" ref={box}>{([[m - 1, 'prev'], [m, 'now'], [m + 1, 'next']] as const).map(([n, at]) => { const y = Math.floor(n / 12), mo = (n % 12) + 1
+      return <div key={n} className="hd-page" data-at={at} inert={at !== 'now'} aria-hidden={at !== 'now' || undefined}><b className="hd-page__title hd-text-headline">{y}年{mo}月</b>
+        <div className="hd-month">{[...'一二三四五六日'].map((w) => <span key={w} className="hd-text-small">{w}</span>)}
+          {monthCalendar(y, mo).slice(0, weeks * 7).map((c, i) => <div key={i} className="hd-day" style={{ display: 'grid', placeItems: 'center', cursor: 'default' }} data-weekend={i % 7 > 4 ? '' : undefined}>{c ? <b>{c.day}</b> : null}{c?.date === formatDate(2026, 12, 24) ? <Icon name="today-circle" className="hd-cell__circle" /> : null}</div>)}</div></div> })}</div>
+    <IconButton icon="chevron-right" aria-label="下个月" onClick={() => pager.current?.go(1)} />
+  </div>
+}
+
+/* ===== 外观 ===== */
+function Look({ o, set }: { o: Opt; set: SetO }) {
+  const off = o.state === 'off', [see, setSee] = useState(q.get('see') ?? '')
+  const More = ({ k, name }: { k: string; name: string }) => <button type="button" className="hd-row__more" aria-label={`预览${name}`} onClick={() => setSee(k)}><span className="hd-text-sub">预览</span><Icon name="chevron-right" /></button>
+  const strike = <Radio label="打卡横线" value={o.strike} set={set('strike')} options={STRIKE} disabled={off} />, turn = <Radio label="换月效果" value={o.turn} set={set('turn')} options={TURN} disabled={off} />
+  return <main className="main"><PageHeader title="外观" actions={[<Back key="b" to={() => {}} />]} />
+    <List>
+      <Pick label="底色" value={o.paper} set={set('paper')} disabled={off} options={[['light', '浅色纸'], ['dark', '夜间手账'], ['system', '跟随系统']]} />
+      <Pick label="马克笔" value={o.marker} set={set('marker')} disabled={off} options={[['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']]} />
+      <div className="hd-row hd-row--pick"><span className="hd-text-strong">打卡横线</span><div className="hd-row__pick">{strike}<More k="strike" name="打卡横线" /></div></div>
+      <div className="hd-row hd-row--pick"><span className="hd-text-strong">换月效果</span><div className="hd-row__pick">{turn}<More k="turn" name="换月效果" /></div></div>
+      <ListRow setting icon="nav-bar" title="导航栏" end={<span className="hd-text-sub">即将推出</span>} arrow onClick={() => {}} />
+      <ListRow setting icon="note" title="粘住便利贴的角" control={<Switch aria-label="粘住便利贴的角" disabled={off} checked={o.flat === '1'} onCheckedChange={(v) => set('flat')(v ? '1' : '')} />} />
+    </List>
+    {see ? <BottomSheet open onOpenChange={(x) => !x && setSee('')} title={see === 'turn' ? '换月效果' : '打卡横线'} footer={<Button variant="primary" block onClick={() => setSee('')}>好了</Button>}>
+      <div className="flex min-w-0 flex-col gap-4">{see === 'turn' ? <>{turn}<p className="hd-text-sub">点箭头，或左右滑</p><MonthSample kind={o.turn as PagerKind} weeks={6} /></>
+        : <>{strike}<List title="点一下试试">{['背单词', '晨跑', '把上周借的三本书还给图书馆，顺便问能不能续借'].map((t, i) => <Habit key={t} title={t} kind={o.strike as StrikeKind} start={!i} />)}</List></>}</div></BottomSheet> : null}
+  </main>
+}
+
+/* ===== 消息提醒 ===== */
+type Id = 'wish' | 'sum' | 'habit' | 'due' | 'event' | 'special' | 'backup' | 'holiday' | 'alert'
+type Val = { on: boolean; time?: string; days?: number; text?: string; kinds?: string[] }
+type Def = { id: Id; icon: IconName | 'flower'; title: string; sub?: string; days?: number[]; tpl?: string; vars?: (v: Val) => Record<string, string>; wish?: boolean }
+const DEFAULT: Record<Id, Val> = { sum: { on: true, time: '07:30' }, habit: { on: true, time: '21:00' }, due: { on: true, days: 1, time: '20:00' }, event: { on: true }, special: { on: true, days: 2 }, backup: { on: true }, wish: { on: q.get('wish') === '1', kinds: ['old', 'new'] }, holiday: { on: true }, alert: { on: true } }
+const GROUPS: [string, Def[]][] = [
+  ['每天', [
+    { id: 'sum', icon: 'sun', title: '每日汇总', tpl: '今天：{今天的安排}', vars: () => ({ 今天的安排: '2 节课 · 1 个截止 · 3 个习惯待打卡' }) },
+    { id: 'habit', icon: 'checkbox-on', title: '打卡', tpl: '🌙 还有 {几个} 个习惯未打卡：{习惯}', vars: () => ({ 几个: '2', 习惯: '背单词、刷题' }) }]],
+  ['日程', [
+    { id: 'due', icon: 'clock', title: '截止日期', days: [1, 2, 3, 7], tpl: '📌 {几天后}截止：{名字}', vars: (v) => ({ 几天后: v.days === 1 ? '明天' : v.days + ' 天后', 名字: '高数作业' }) },
+    { id: 'event', icon: 'calendar', title: '日程和课程', sub: '提前多久，添加时再选', tpl: '⏰ {多久}后：{名字} {地点}', vars: () => ({ 多久: '15 分钟', 名字: '大学英语', 地点: '@B205' }) }]],
+  ['其他', [
+    { id: 'special', icon: 'flower', title: '特殊日子', days: [1, 2, 3, 5, 7], tpl: '🌸 特殊日子预计 {几天}后到来', vars: (v) => ({ 几天: v.days + ' 天' }) },
+    { id: 'wish', icon: 'star', title: '节日祝福', wish: true },
+    { id: 'backup', icon: 'export', title: '备份数据', sub: '每月 1 日' },
+    { id: 'holiday', icon: 'refresh', title: '更新放假安排', sub: '提醒你把明年的放假加进日历' },
+    { id: 'alert', icon: 'alert', title: '系统警告', sub: '备份失败、推送失败、密码被重置' }]],
+]
+const say2 = (d: Def, v: Val) => (v.text?.trim() || d.tpl!).replace(/\{(.+?)\}/g, (m, k: string) => d.vars!(v)[k] ?? m)
+const BAD = /月经|经期|生理期|姨妈|排卵|易孕/, MAX = 40
+const WISH = ['🎄 圣诞快乐！今天也要吃点热乎的', '🎄 圣诞快乐，愿你被温柔地对待', '🎄 圣诞快乐！记得给自己准备一份小礼物', '🏮 元宵快乐，汤圆要吃甜的那碗', '🧧 春节快乐，新的一年慢慢来，都会好']
+const QUICK = ['08:00', '12:00', '18:00', '23:59'] // 和选时间面板一样，正式版还要带上用户自己存的
+const p2 = (n: number) => String(n).padStart(2, '0')
+const say = (v: Val, long = true) => !v.days ? v.time : `提前 ${v.days} 天${long && v.time ? ' ' + v.time : ''}`
+
+function EditSheet({ def, val, withSwitch, fixed, close, save }: { def: Def; val: Val; withSwitch: boolean; fixed: boolean; close: () => void; save: (v: Val) => void }) {
+  const [v, setV] = useState(val), [write, setWrite] = useState<string | null>(q.get('write') === '1' ? val.text ?? def.tpl ?? '' : null), [n, setN] = useState(0), box = useRef<HTMLTextAreaElement>(null), h = useRef<WheelHandle>(null), m = useRef<WheelHandle>(null)
+  const [hh, mm] = (v.time ?? '00:00').split(':').map(Number) as [number, number]
+  const ok = () => save(v.time && v.on && h.current ? { ...v, time: `${p2(h.current?.flush() ?? hh)}:${p2(m.current?.flush() ?? mm)}` } : v)
+  if (write !== null) {
+    const bad = BAD.test(write) ? '微信通知别人也看得到，换个说法吧，比如「特殊日子」' : undefined
+    const add = (k: string) => { const e = box.current!, at = e.selectionStart, t = write.slice(0, at) + `{${k}}` + write.slice(e.selectionEnd); if (t.length <= MAX) setWrite(t); e.focus() }
+    return <BottomSheet open onOpenChange={(x) => !x && close()} title="自己写" footer={<><Button variant="secondary" block onClick={() => setWrite(null)}>取消</Button><Button variant="primary" block onClick={() => { if (!bad) { setV({ ...v, text: write.trim() && write !== def.tpl ? write.trim() : undefined }); setWrite(null) } }}>写好了</Button></>}>
+      <div className="flex min-w-0 flex-col gap-4">
+        <div className="hd-field"><label className="hd-field__label" htmlFor="own">{def.title}发什么</label>
+          <textarea id="own" ref={box} className="hd-input" maxLength={MAX} value={write} placeholder={def.tpl} aria-invalid={bad ? true : undefined} aria-describedby="own-note" onChange={(e) => setWrite(e.target.value.replace(/\n/g, ''))} />
+          {bad ? <div id="own-note" className="hd-field__error"><Icon name="alert" />{bad}</div> : <div id="own-note" className="hd-field__note">大括号里的会自动换成真的内容</div>}</div>
+        <div className="flex min-w-0 flex-wrap items-center gap-2" role="group" aria-label="插入会变的内容">{Object.keys(def.vars!(v)).map((k) => <button key={k} type="button" className="hd-chip" onClick={() => add(k)}>＋ {k}</button>)}
+          {write !== def.tpl ? <Button variant="text" onClick={() => setWrite(def.tpl!)}>用回原来的</Button> : null}</div>
+        <div className="hd-card"><p className="hd-text-sub">微信里会看到</p><p className="hd-text-body wrap-anywhere">【小日子】{say2(def, { ...v, text: write })}</p></div>
+      </div></BottomSheet>
+  }
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title={def.title} footer={<><Button variant="secondary" block onClick={close}>取消</Button><Button variant="primary" block onClick={ok}>确定</Button></>}>
+    <div className="flex min-w-0 flex-col gap-4">
+      {withSwitch ? <ListRow title={def.wish ? '给我发' : '提醒我'} control={<Switch aria-label={def.wish ? '给我发' : '提醒我'} checked={v.on} onCheckedChange={(on) => setV({ ...v, on })} />} /> : null}
+      {!v.on ? null : <>
+        {def.days ? <div className="flex min-w-0 flex-col gap-2"><p className="hd-text-strong">提前几天</p><Radio label="提前几天" value={String(v.days)} set={(d) => setV({ ...v, days: +d })} options={def.days.map((d) => [String(d), `${d} 天`])} />
+          {v.time && fixed ? <p className="hd-text-sub hd-num">当天 20:00 发</p> : null}</div> : null}
+        {def.wish ? <div className="flex min-w-0 flex-col gap-2"><p className="hd-text-strong">哪些节日</p><ToggleOptions label="哪些节日" value={v.kinds} onValueChange={(kinds) => { if (kinds.length) setV({ ...v, kinds }) }} options={[{ value: 'old', label: '春节、中秋这些' }, { value: 'new', label: '元旦、圣诞这些' }]} /><p className="hd-text-sub">过节那天和每日汇总一起发</p></div> : null}
+        {!v.time || (def.days && fixed) ? null : <div>{def.days ? null : <div className="hd-quick" role="group" aria-label="常用时间">{QUICK.map((t) => <button key={t} type="button" className="hd-chip hd-num" data-state={t === v.time ? 'on' : 'off'} aria-pressed={t === v.time} onClick={() => { const [a, b] = t.split(':').map(Number) as [number, number]; h.current?.rollTo(a); m.current?.rollTo(b); setV({ ...v, time: t }) }}>{t}</button>)}</div>}
+          <div className="hd-wheels" data-sheet-no-drag=""><Wheel ref={h} count={24} value={hh} formatValue={p2} label="小时" onValueChange={(x) => setV((y) => ({ ...y, time: `${p2(x)}:${y.time!.slice(3)}` }))} /><b>:</b><Wheel ref={m} count={60} value={mm} formatValue={p2} label="分钟" onValueChange={(x) => setV((y) => ({ ...y, time: `${y.time!.slice(0, 3)}${p2(x)}` }))} /></div></div>}
+        <div className="hd-card"><div className="flex min-w-0 items-center justify-between gap-2"><p className="hd-text-sub">微信里会看到</p>
+          {def.wish ? <Button variant="text" onClick={() => setN((n + 1) % WISH.length)}>换一句</Button> : <Button variant="text" onClick={() => setWrite(v.text ?? def.tpl!)}>自己写</Button>}</div>
+          <p className="hd-text-body wrap-anywhere">【小日子】{def.wish ? WISH[n] : say2(def, v)}</p></div>
+      </>}
+    </div>
+  </BottomSheet>
+}
+function Confirm({ all, close, ok }: { all: boolean; close: () => void; ok: () => void }) {
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title={all ? '关掉全部提醒？' : '关掉系统警告？'} footer={<><Button variant="danger" block onClick={ok}>关掉</Button><Button variant="primary" block onClick={close}>先留着</Button></>}>
+    <p className="hd-text-body">{all ? '系统警告也会一起关掉。' : ''}备份失败、推送失败、密码被重置时，微信里不会再告诉你。</p>
+    <p className="hd-text-body mt-2">「今天」页顶上的警告还是会出现。</p>
+  </BottomSheet>
+}
+function Notify({ o, set }: { o: Opt; set: SetO }) {
+  const [all, setAll] = useState(q.get('all') !== '0'), [vals, setVals] = useState(DEFAULT), [edit, setEdit] = useState<Def | null>(() => GROUPS.flatMap(([, d]) => d).find((d) => d.id === q.get('edit')) ?? null), [ask, setAsk] = useState<'' | 'all' | 'alert'>((q.get('ask') ?? '') as ''), [toast, setToast] = useState(q.get('toast') === '1')
+  const off = o.state === 'off', sheet = o.row === 'sheet', timer = useRef(0)
+  /* 保存失败：先切过去，再弹回来并提示 */
+  const change = (go: () => void, undo: () => void) => { go(); if (o.state === 'fail') { clearTimeout(timer.current); timer.current = window.setTimeout(() => { undo(); setToast(true) }, 700) } }
+  const put = (id: Id, v: Val) => { const old = vals[id]; change(() => setVals((x) => ({ ...x, [id]: v })), () => setVals((x) => ({ ...x, [id]: old }))) }
+  const flip = (id: Id, on: boolean) => { if (id === 'alert' && !on) setAsk('alert'); else put(id, { ...vals[id], on }) }
+  const master = (on: boolean) => { if (!on) setAsk('all'); else change(() => setAll(true), () => setAll(false)) }
+  const row = (d: Def) => {
+    const v = vals[d.id], has = !!d.tpl || !!d.wish, sw = <Switch aria-label={d.title} disabled={off} checked={v.on} onCheckedChange={(x) => flip(d.id, x)} />
+    const lead = d.icon === 'flower' ? { title: <span className="flex min-w-0 items-center gap-3"><span className="hd-flower hd-flower--pink hd-flower--row flex-none" aria-hidden="true" />{d.title}</span> } : { title: d.title, icon: d.icon }
+    if (has && sheet) return <ListRow key={d.id} setting {...lead} subtitle={d.sub} end={<span className="hd-text-sub hd-num">{!v.on ? '关' : d.id === 'event' || d.wish ? '开' : say(v, o.due === 'edit')}</span>} arrow={!off} onClick={off ? undefined : () => setEdit(d)} />
+    if (has) return <ListRow key={d.id} setting {...lead} end={v.on ? <span className="hd-text-sub hd-num">{say(v, false)}</span> : undefined} arrow={v.on} onClick={v.on && !off ? () => setEdit(d) : undefined} control={sw} />
+    return <ListRow key={d.id} setting {...lead} subtitle={d.sub} control={sw} />
+  }
+  return <main className="main"><PageHeader title="消息提醒" actions={[<Back key="b" to={() => set('page')('remind')} />]} />
+    {o.state === 'load' ? <Skeleton delay={0} rows={5} /> : o.state === 'error' ? <ErrorState message="加载失败，请稍后重试" onRetry={() => set('state')('ok')} /> : <>
+      <AlertBar tone="info">现在还不会真的发，可以先设好</AlertBar>
+      <List><ListRow setting icon="bell" title="全部提醒" subtitle={all ? undefined : '关着，一条都不会发'} control={<Switch aria-label="全部提醒" disabled={off} checked={all} onCheckedChange={master} />} /></List>
+      {all ? GROUPS.map(([t, ds]) => <List key={t} title={t}>{ds.map(row)}</List>) : null}
+    </>}
+    {edit ? <EditSheet def={edit} val={vals[edit.id]} withSwitch={sheet} fixed={o.due === 'fixed'} close={() => setEdit(null)} save={(v) => { put(edit.id, v); setEdit(null) }} /> : null}
+    {ask ? <Confirm all={ask === 'all'} close={() => setAsk('')} ok={() => { if (ask === 'all') change(() => setAll(false), () => setAll(true)); else put('alert', { on: false }); setAsk('') }} /> : null}
+    {toast ? <div className="hd-toast hd-toast--low" role="status">没存上，已经改回来了<button type="button" className="hd-btn" onClick={() => setToast(false)}>知道了</button></div> : null}
+  </main>
+}
+const Remind = ({ set }: { set: SetO }) => <main className="main"><PageHeader title="提醒" actions={[<Back key="b" to={() => {}} />]} />
+  <List><ListRow setting icon="send" title="微信推送" end={<span className="hd-text-sub">即将推出</span>} arrow onClick={() => {}} /><ListRow setting icon="bell" title="消息提醒" arrow onClick={() => set('page')('notify')} /></List></main>
+
+/* ===== 预览外壳 ===== */
+function App() {
+  const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold')), scroll = useRef<HTMLDivElement>(null), phone = useRef<HTMLDivElement>(null)
+  const set: SetO = (k) => (v) => setO((x) => ({ ...x, [k]: v }))
+  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : o.paper; d.marker = o.marker }, [o.paper, o.marker])
+  useLayoutEffect(() => { scroll.current?.scrollTo(0, 0) }, [o.page])
+  useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
+  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, string][] }) =>
+    <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => set(k)(v)}>{t}</button>)}</div></div>
+  const n = o.page === 'notify'
+  return <>
+    <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
+      <div className="top"><strong>小日子 · 0-11 消息提醒加了新东西</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
+      <G k="page" label="页面" items={[['look', '外观'], ['notify', '消息提醒']]} />
+      {n ? <G k="state" label="情况" items={[['ok', '平时'], ['load', '加载中'], ['error', '出错'], ['off', '断网'], ['fail', '没存上']]} /> : null}
+      <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
+      <G k="marker" label="马克笔" items={[['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']]} />
+      <p>内容都是示例。</p>
+    </aside>
+    <div className="phone" ref={phone}>
+      <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
+      {n && o.state === 'off' ? <OfflineBar online={false} /> : null}
+      <div className="scroll" ref={scroll}><div className="hd-paper">
+        {o.page === 'remind' ? <Remind set={set} /> : n ? <Notify key={o.state} o={o} set={set} /> : <Look o={o} set={set} />}
+      </div></div>
+      <div className="home" aria-hidden="true" />
+    </div>
+  </>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><App /></MemoryRouter>)

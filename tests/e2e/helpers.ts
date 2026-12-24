@@ -1,21 +1,144 @@
 /// <reference lib="dom" />
 import { expect, type Page } from '@playwright/test'
+import {
+  DEFAULT_EFFECTS,
+  DEFAULT_NOTIFY,
+  DEFAULT_THEME,
+  type Effects,
+  type Notify,
+  type Theme,
+} from '../../shared/schemas/index.ts'
+
+export interface FakePrefs {
+  state: {
+    theme: Theme | null
+    effects: Effects | null
+    notify: Notify
+    customTimes: string[]
+  }
+  authPrefs: () => { theme: Theme | null; effects: Effects | null }
+  fullPrefs: () => {
+    theme: Theme
+    effects: Effects
+    notify: Notify
+    calendar: { customTimes: string[] }
+  }
+  applyPatch: (body: unknown) => void
+}
+
+export function createFakePrefs(
+  initial: Partial<{
+    theme: Theme | null
+    effects: Effects | null
+    notify: Notify
+    customTimes: string[]
+  }> = {},
+): FakePrefs {
+  const state = {
+    theme: initial.theme ?? null,
+    effects: initial.effects ?? null,
+    notify: initial.notify ? structuredClone(initial.notify) : structuredClone(DEFAULT_NOTIFY),
+    customTimes: initial.customTimes ? [...initial.customTimes] : [],
+  }
+  const fake: FakePrefs = {
+    state,
+    authPrefs: () => ({ theme: state.theme, effects: state.effects }),
+    fullPrefs: () => ({
+      theme: state.theme ?? DEFAULT_THEME,
+      effects: state.effects ?? DEFAULT_EFFECTS,
+      notify: state.notify,
+      calendar: { customTimes: state.customTimes },
+    }),
+    applyPatch: (body: unknown) => {
+      if (typeof body !== 'object' || body === null) return
+      const patch = body as {
+        theme?: Theme
+        effects?: Partial<Effects>
+        notify?: Partial<Notify>
+        calendar?: { customTimes?: string[] }
+      }
+      if (patch.theme) state.theme = patch.theme
+      if (patch.effects) {
+        state.effects = { ...(state.effects ?? DEFAULT_EFFECTS), ...patch.effects }
+      }
+      if (patch.notify) {
+        state.notify = { ...state.notify, ...patch.notify }
+      }
+      if (patch.calendar?.customTimes) {
+        state.customTimes = [...patch.calendar.customTimes].sort()
+      }
+    },
+  }
+  return fake
+}
+
+/** 假的 /api/prefs：能记住 PATCH 的内容，GET 和 me 返回同一份。 */
+export async function mockPrefsApi(page: Page, fake: FakePrefs): Promise<void> {
+  await page.route('**/api/prefs', async (route) => {
+    const request = route.request()
+    if (request.method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(fake.fullPrefs()),
+      })
+      return
+    }
+    if (request.method() === 'PATCH') {
+      let body: unknown
+      try {
+        body = request.postDataJSON()
+      } catch {
+        body = null
+      }
+      if (body === null) {
+        await route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: '{"error":{"code":"INVALID_INPUT","message":"请求内容不完整或格式不对"}}',
+        })
+        return
+      }
+      fake.applyPatch(body)
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(fake.fullPrefs()),
+      })
+      return
+    }
+    await route.fulfill({ status: 405, body: '' })
+  })
+}
 
 /** 拦截 /api/auth/me，模拟「管理员已登录」。展示页测试用它，不给产品代码开后门。 */
-export async function mockAdminSession(page: Page): Promise<void> {
+export async function mockAdminSession(
+  page: Page,
+  options: { oldServer?: boolean } = {},
+): Promise<void> {
+  const fake = createFakePrefs()
+  await mockPrefsApi(page, fake)
   await page.route('**/api/auth/me', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({
-        user: { username: 'admin', nickname: '管理员', role: 'admin' },
-      }),
+      body: JSON.stringify(
+        options.oldServer
+          ? {
+              user: { username: 'admin', nickname: '管理员', role: 'admin' },
+            }
+          : {
+              user: { username: 'admin', nickname: '管理员', role: 'admin' },
+              prefs: fake.authPrefs(),
+            },
+      ),
     })
   })
 }
 
 export async function gotoDesign(page: Page, search = ''): Promise<void> {
-  await mockAdminSession(page)
+  // 展示页测试按旧版本服务器（me 不带 prefs）保持浏览器里的预览主题不变。
+  await mockAdminSession(page, { oldServer: true })
   await page.goto(`/design${search}`)
   await expect(
     page.getByRole('heading', { name: '小日子 · 组件展示页' }),

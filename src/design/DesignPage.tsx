@@ -29,10 +29,10 @@ import { IconSection } from './showcase/IconSection'
 import { ThemeSamples } from './showcase/ThemeSamples'
 import { ThemeSwitcher } from './showcase/ThemeSwitcher'
 import { TypographySection } from './showcase/TypographySection'
+import { usePrefs } from '../modules/prefs/prefs-context'
 import {
   applyPreviewTheme,
   getSystemDark,
-  loadTheme,
   resolvePreviewTheme,
   restoreStoredTheme,
   setFlowerMode,
@@ -41,9 +41,14 @@ import type { PreviewTheme } from './themes'
 
 export function DesignPage() {
   const location = useLocation()
+  const { theme: userTheme } = usePrefs()
+  const userThemeRef = useRef(userTheme)
+  userThemeRef.current = userTheme
+  const manualPreviewRef = useRef(false)
+  const lastUserThemeRef = useRef(userTheme)
   const [systemDark, setSystemDark] = useState<boolean>(getSystemDark)
   const [preview, setPreview] = useState<PreviewTheme>(() =>
-    resolvePreviewTheme(location.search, loadTheme()),
+    resolvePreviewTheme(location.search, userTheme),
   )
   const [sheetOpen, setSheetOpen] = useState(false)
   const [customTimes, setCustomTimes] = useState<string[]>([])
@@ -99,8 +104,16 @@ export function DesignPage() {
   }, [])
 
   useLayoutEffect(() => {
-    setPreview(resolvePreviewTheme(location.search, loadTheme()))
+    manualPreviewRef.current = false
+    setPreview(resolvePreviewTheme(location.search, userThemeRef.current))
   }, [location.search])
+
+  useLayoutEffect(() => {
+    if (lastUserThemeRef.current === userTheme) return
+    lastUserThemeRef.current = userTheme
+    if (manualPreviewRef.current) return
+    setPreview(resolvePreviewTheme(location.search, userTheme))
+  }, [userTheme, location.search])
 
   useLayoutEffect(() => {
     if (typeof window.matchMedia !== 'function') return
@@ -189,12 +202,14 @@ export function DesignPage() {
           marker={preview.marker}
           base={preview.base}
           flowerMode={flowerMode}
-          onMarkerChange={(marker: Marker) =>
+          onMarkerChange={(marker: Marker) => {
+            manualPreviewRef.current = true
             setPreview((prev) => ({ ...prev, marker }))
-          }
-          onBaseChange={(base: Base) =>
+          }}
+          onBaseChange={(base: Base) => {
+            manualPreviewRef.current = true
             setPreview((prev) => ({ ...prev, base }))
-          }
+          }}
           onFlowerModeChange={handleFlowerModeChange}
         />
         <div className="flex flex-col gap-10 px-5 pt-4 pb-[calc(24px+env(safe-area-inset-bottom))]">

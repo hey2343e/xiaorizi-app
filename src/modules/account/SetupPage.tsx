@@ -124,13 +124,13 @@ export function SetupPage() {
     setBusy(true)
     setServerError({ token: '', username: '', password: '', banner: '' })
     try {
-      const { user, recoveryCodes } = await api.setup({
+      const { user, recoveryCodes, prefs } = await api.setup({
         setupToken: values.token,
         username: name,
         password: values.password,
       })
       completedRef.current = true
-      setUser(user)
+      setUser(user, prefs)
       showRecoveryCodes(recoveryCodes, '/')
     } catch (error) {
       if (error instanceof ApiError && error.code === 'SETUP_NOT_CONFIGURED') {

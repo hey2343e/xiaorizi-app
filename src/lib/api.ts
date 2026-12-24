@@ -1,5 +1,7 @@
 // 同源 fetch 接口客户端：统一解析 { error: { code, message } }，
 // 断网（NetworkError）和服务器错误（ApiError）能区分。
+import type { Effects, Notify, Theme } from '../../shared/schemas/index.ts'
+import { normalizeUsername } from '../../shared/schemas/index.ts'
 
 export class ApiError extends Error {
   readonly status: number
@@ -27,6 +29,14 @@ export class NetworkError extends Error {
   }
 }
 
+/** 请求因为离开登录或调用方自己取消而中断，不当作网络断开处理。 */
+export class RequestAbortedError extends Error {
+  constructor() {
+    super('请求已取消')
+    this.name = 'AbortError'
+  }
+}
+
 export interface ApiErrorBody {
   error?: {
     code?: string
@@ -38,6 +48,50 @@ export interface ApiErrorBody {
 type UnauthorizedHandler = () => void
 
 let unauthorizedHandler: UnauthorizedHandler | null = null
+// 每次登录、退出或会话失效都加一；请求发出时记下当时的序号。
+let authEpoch = 0
+// 当前登录的用户名，按服务器规则去首尾空格、转小写；没有登录时为 null。
+let authUsername: string | null = null
+interface PendingRequest {
+  controller: AbortController
+  // 默认离开登录就中断；重新生成恢复码要等服务器换完码把新码拿回来，传 false。
+  abortOnSignOut: boolean
+  // 发出请求时登录的用户名；只有跨退出继续等的请求需要它来判断新登录的是不是同一个人。
+  ownerUsername: string | null
+}
+// 当前还没回来的请求；离开一次登录时中断要中断的，请求结束就从这里去掉。
+const pendingRequests = new Set<PendingRequest>()
+
+/**
+ * 进入一次新的登录状态（登录成功、首次打开确认已登录）。
+ * 传了用户名时，把还没回来的跨退出请求（重新生成恢复码）跟新登录的人比：
+ * 换了人就立刻中断，同一个人继续等（用户名按服务器规则去空格转小写比较）。
+ * 调用顺序：登录接口返回成功 → 先调用这里中断旧用户的请求 →
+ * 再切换偏好状态和登录态显示新界面，保证中断不晚于新界面显示。
+ */
+export function beginAuthSession(username?: string): void {
+  authEpoch += 1
+  if (username === undefined) return
+  const nextUsername = normalizeUsername(username)
+  authUsername = nextUsername
+  for (const pending of pendingRequests) {
+    if (pending.abortOnSignOut) continue
+    if (pending.ownerUsername === nextUsername) continue
+    pending.controller.abort()
+    pendingRequests.delete(pending)
+  }
+}
+
+/** 离开当前登录状态（退出、过期、改密码/恢复后的清理）。 */
+export function endAuthSession(): void {
+  authEpoch += 1
+  authUsername = null
+  for (const pending of pendingRequests) {
+    if (!pending.abortOnSignOut) continue
+    pending.controller.abort()
+    pendingRequests.delete(pending)
+  }
+}
 
 /** 注册会话失效时的处理（清登录态并回登录页）。 */
 export function setUnauthorizedHandler(
@@ -64,21 +118,66 @@ async function parseApiError(res: Response): Promise<ApiError> {
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
+  options: {
+    handleUnauthorized?: boolean
+    abortOnSignOut?: boolean
+  } = {},
 ): Promise<T> {
-  let res: Response
-  try {
-    res = await fetch(path, { credentials: 'same-origin', ...init })
-  } catch {
-    throw new NetworkError()
+  const sessionEpoch = authEpoch
+  const controller = new AbortController()
+  const pending: PendingRequest = {
+    controller,
+    abortOnSignOut: options.abortOnSignOut !== false,
+    ownerUsername: authUsername,
   }
-  if (!res.ok) {
-    const error = await parseApiError(res)
-    if (error.code === 'UNAUTHORIZED') {
-      unauthorizedHandler?.()
+  const externalSignal = init?.signal
+  let externalAbortListener: (() => void) | null = null
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort()
+    } else {
+      externalAbortListener = () => controller.abort()
+      externalSignal.addEventListener('abort', externalAbortListener, {
+        once: true,
+      })
     }
-    throw error
   }
-  return (await res.json()) as T
+  pendingRequests.add(pending)
+  try {
+    let res: Response
+    try {
+      res = await fetch(path, {
+        credentials: 'same-origin',
+        ...init,
+        signal: controller.signal,
+      })
+    } catch {
+      if (controller.signal.aborted) throw new RequestAbortedError()
+      throw new NetworkError()
+    }
+    if (!res.ok) {
+      const error = await parseApiError(res)
+      if (
+        error.code === 'UNAUTHORIZED' &&
+        options.handleUnauthorized !== false &&
+        sessionEpoch === authEpoch
+      ) {
+        unauthorizedHandler?.()
+      }
+      throw error
+    }
+    try {
+      return (await res.json()) as T
+    } catch (error) {
+      if (controller.signal.aborted) throw new RequestAbortedError()
+      throw error
+    }
+  } finally {
+    pendingRequests.delete(pending)
+    if (externalSignal && externalAbortListener) {
+      externalSignal.removeEventListener('abort', externalAbortListener)
+    }
+  }
 }
 
 export interface MeUser {
@@ -87,9 +186,34 @@ export interface MeUser {
   role: 'admin' | 'user'
 }
 
+export interface AuthPrefs {
+  theme: Theme | null
+  effects: Effects | null
+}
+
+export interface ClientPrefs {
+  theme: Theme
+  effects: Effects
+  notify: Notify
+  calendar: { customTimes: string[] }
+}
+
+export interface PrefsPatch {
+  theme?: Theme
+  effects?: Partial<Effects>
+  notify?: Partial<Notify>
+  calendar?: { customTimes: string[] }
+}
+
 export interface SetupResult {
   user: MeUser
   recoveryCodes: string[]
+  prefs?: AuthPrefs
+}
+
+export interface MeResult {
+  user: MeUser
+  prefs?: AuthPrefs
 }
 
 function jsonInit(body: unknown, method: string): RequestInit {
@@ -105,7 +229,7 @@ export const api = {
   setup: (body: { setupToken: string; username: string; password: string }) =>
     apiFetch<SetupResult>('/api/setup', jsonInit(body, 'POST')),
   login: (body: { username: string; password: string }) =>
-    apiFetch<{ user: MeUser }>('/api/auth/login', jsonInit(body, 'POST')),
+    apiFetch<MeResult>('/api/auth/login', jsonInit(body, 'POST')),
   recover: (body: {
     username: string
     recoveryCode: string
@@ -119,7 +243,14 @@ export const api = {
     apiFetch<{ recoveryCodes: string[] }>(
       '/api/auth/recovery-codes',
       jsonInit(body, 'POST'),
+      { abortOnSignOut: false },
     ),
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-  me: () => apiFetch<{ user: MeUser }>('/api/auth/me'),
+  me: () =>
+    apiFetch<MeResult>('/api/auth/me', undefined, {
+      handleUnauthorized: false,
+    }),
+  prefs: () => apiFetch<ClientPrefs>('/api/prefs'),
+  patchPrefs: (body: PrefsPatch) =>
+    apiFetch<ClientPrefs>('/api/prefs', jsonInit(body, 'PATCH')),
 }

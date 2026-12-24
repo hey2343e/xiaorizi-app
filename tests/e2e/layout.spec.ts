@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { expect, test } from '@playwright/test'
-import type { Page } from '@playwright/test'
-import { mockLoginOnly } from './helpers.ts'
+import type { Locator, Page } from '@playwright/test'
+import { createFakePrefs, mockLoginOnly, mockPrefsApi } from './helpers.ts'
 
 interface TestUser {
   username: string
@@ -20,11 +20,13 @@ async function mockSignedIn(
   page: Page,
   user: TestUser = USER,
 ): Promise<void> {
+  const fakePrefs = createFakePrefs()
+  await mockPrefsApi(page, fakePrefs)
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ user }),
+      body: JSON.stringify({ user, prefs: fakePrefs.authPrefs() }),
     }),
   )
   await page.route('**/api/auth/recovery-codes', (route) =>
@@ -71,6 +73,27 @@ async function waitStickyReady(page: Page): Promise<void> {
   const grip = page.getByRole('button', { name: '拨一下便利贴的角' })
   await expect(grip).toBeVisible()
   await expect(grip).toHaveAttribute('style', /translate/)
+}
+
+async function waitSheetIn(dialog: Locator): Promise<void> {
+  await expect(dialog).toBeVisible()
+  await dialog.evaluate(async (element) => {
+    await Promise.all(
+      element
+        .getAnimations()
+        .map((animation) => animation.finished.catch(() => undefined)),
+    )
+  })
+}
+
+async function wheelColumnWidths(dialog: Locator): Promise<number[]> {
+  return dialog.locator('.hd-wheel').evaluateAll((elements) =>
+    elements.map((element) => element.getBoundingClientRect().width),
+  )
+}
+
+function notificationRow(page: Page, title: string): Locator {
+  return page.locator('.hd-row').filter({ hasText: title }).first()
 }
 
 test.describe('布局外框、底部导航、今天页、我的页', () => {
@@ -841,6 +864,77 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     expect(Math.abs(account.gap - me.gap)).toBeLessThanOrEqual(6)
     expect(me.paddingTop).not.toContain('safe-area-inset-top')
     expect(account.paddingTop).not.toContain('safe-area-inset-top')
+  })
+
+  test('消息提醒三个弹窗的滚轮列宽和组件展示页选时间一致，320 宽每列不小于 44', async ({
+    page,
+  }) => {
+    await mockSignedIn(page, ADMIN)
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto('/design')
+      await expect(
+        page.getByRole('heading', { name: '小日子 · 组件展示页' }),
+      ).toBeVisible({ timeout: 15000 })
+      await page
+        .getByRole('button', { name: /^时间输入框：/ })
+        .first()
+        .click()
+      const picker = page.getByRole('dialog', { name: '选时间' })
+      await waitSheetIn(picker)
+      const reference = await wheelColumnWidths(picker)
+      expect(reference).toHaveLength(2)
+      await picker.getByRole('button', { name: '取消', exact: true }).click()
+      await expect(picker).toHaveCount(0)
+
+      await page.goto('/settings/notifications')
+      await expect(
+        page.getByRole('heading', { name: '消息提醒', level: 1 }),
+      ).toBeVisible({ timeout: 15000 })
+      await expect(notificationRow(page, '每日汇总')).toBeVisible()
+      for (const title of ['每日汇总', '打卡', '截止日期']) {
+        await notificationRow(page, title).click()
+        const dialog = page.getByRole('dialog', { name: title })
+        await waitSheetIn(dialog)
+        const columns = await wheelColumnWidths(dialog)
+        expect(columns, `${width} ${title}`).toHaveLength(2)
+        for (let index = 0; index < columns.length; index += 1) {
+          expect(
+            Math.abs(columns[index] - reference[index]),
+            `${width} ${title} 第 ${index + 1} 列`,
+          ).toBeLessThanOrEqual(1)
+          if (width === 320) {
+            expect(columns[index], `${title} 320 宽`).toBeGreaterThanOrEqual(44)
+          }
+        }
+        await dialog.getByRole('button', { name: '取消', exact: true }).click()
+        await expect(dialog).toHaveCount(0)
+      }
+    }
+  })
+
+  test('自己写：「用回原来的」和插入按钮在同一个会换行的容器里', async ({
+    page,
+  }) => {
+    await mockSignedIn(page, ADMIN)
+    await page.goto('/settings/notifications')
+    await expect(
+      page.getByRole('heading', { name: '消息提醒', level: 1 }),
+    ).toBeVisible({ timeout: 15000 })
+    await notificationRow(page, '每日汇总').click()
+    const edit = page.getByRole('dialog', { name: '每日汇总' })
+    await expect(edit).toBeVisible()
+    await edit.getByRole('button', { name: '自己写', exact: true }).click()
+    const write = page.getByRole('dialog', { name: '自己写' })
+    await expect(write).toBeVisible()
+    const group = write.getByRole('group', { name: '插入会变的内容' })
+    await write.locator('textarea').fill('改一下')
+    await expect(
+      group.getByRole('button', { name: '用回原来的' }),
+    ).toBeVisible()
+    expect(await group.evaluate((element) => getComputedStyle(element).flexWrap)).toBe(
+      'wrap',
+    )
   })
 })
 

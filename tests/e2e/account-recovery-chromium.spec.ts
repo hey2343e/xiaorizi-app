@@ -5,9 +5,11 @@ import type { Locator, Page } from '@playwright/test'
 import {
   expectLoggedInAs,
   expectTodayAndMeName,
+  createFakePrefs,
   gotoAccountSettingsViaMe,
   logoutViaMe,
   mockLoginOnly,
+  mockPrefsApi,
 } from './helpers.ts'
 
 interface ChromiumInfo {
@@ -35,12 +37,15 @@ async function mockSignedIn(
   } = {},
 ): Promise<void> {
   let remaining = options.remaining ?? 7
+  const fakePrefs = createFakePrefs()
+  await mockPrefsApi(page, fakePrefs)
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
         user: { username: 'alice', nickname: '爱丽丝', role: 'user' },
+        prefs: fakePrefs.authPrefs(),
       }),
     }),
   )
