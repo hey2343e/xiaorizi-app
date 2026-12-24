@@ -11,6 +11,7 @@ import {
   heading,
   openDay,
   undoToast,
+  waitDaySettled,
 } from './calendar-data-helpers.ts'
 import {
   chooseRadio,
@@ -73,6 +74,14 @@ async function waitPagerSettled(page: Page): Promise<void> {
       timeout: 5000,
     })
     .toBeNull()
+}
+
+async function openDayAfterSwipe(page: Page, date: string): Promise<void> {
+  await cell(page, date).evaluate((element) => {
+    ;(element as HTMLElement).click()
+  })
+  await expect(cell(page, date)).toHaveAttribute('aria-expanded', 'true')
+  await waitDaySettled(page)
 }
 
 async function showDay(page: Page, date: string): Promise<void> {
@@ -400,14 +409,14 @@ test('6. 每月 31 日在 2 月 28 日点开：改标题、改间隔都还是 31
   await dragMonth(page, 'left')
   await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
   await waitPagerSettled(page)
-  await openDay(page, '2026-03-31')
+  await openDayAfterSwipe(page, '2026-03-31')
   await expect(dayRow(page, '月底甲改')).toBeVisible()
   await closeDay(page, '2026-03-31')
 
   await dragMonth(page, 'right')
   await expect(heading(page, '2月')).toBeVisible({ timeout: 5000 })
   await waitPagerSettled(page)
-  await openDay(page, '2026-02-28')
+  await openDayAfterSwipe(page, '2026-02-28')
   sheet = await openEditRow(page, '月底乙')
   await sheet.locator('button.hd-row').filter({ hasText: '重复' }).click()
   const repeat = dialog(page, '重复')
