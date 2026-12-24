@@ -1009,7 +1009,7 @@ test('同一个人重新登录：甲退出后自己再登录，卡住的重新�
   await page.unroute('**/api/auth/recovery-codes')
 })
 
-test('消息提醒页弹窗开着时按浏览器返回离开：到外观页存颜色失败，提示条要出现在屏幕里', async ({
+test('消息提醒页弹窗开着时按浏览器返回先关弹窗，再返回离开；到外观页存颜色失败，提示条要出现在屏幕里', async ({
   page,
   browserName,
 }, testInfo) => {
@@ -1043,11 +1043,13 @@ test('消息提醒页弹窗开着时按浏览器返回离开：到外观页存�
   const dialog = await openNotificationRow(page, '每日汇总')
   await expect(dialog).toBeVisible()
   await page.goBack()
+  await expect(page).toHaveURL(/\/settings\/notifications$/)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.goBack()
   await expect(page).toHaveURL(/\/settings\/reminders$/)
   await expect(
     page.getByRole('heading', { name: '提醒', level: 1 }),
   ).toBeVisible()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
 
   await page.getByRole('button', { name: '返回我的' }).click()
   await expect(page).toHaveURL(/\/me$/)
