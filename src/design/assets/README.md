@@ -245,7 +245,8 @@ day.destroy()           // 换月后 .hd-days 换了一个，要先 destroy 再�
 
 - 这一页的 `main`：纵向 flex、占满高度，间距 14px，上边 12px，底部给导航留 84px（都再加安全区）。
 - 展开时点同一周别的日期，只换选中的日子和卡片内容，不要再调 `open`。`.hd-dayview__list` 用日期做 `key`，入场动画才会重放。
-- 展开时左右滑不会换月，已处理。`--hd-open`、`--hd-at`、`data-open`、`data-shown`、`data-moving`、`data-fresh`、`data-scrolls`、`data-pointer` 都由它写，组件不要碰。
+- 展开时左右滑不会换月，已处理。手指主要往左右走时归左滑操作，卡片不动；主要往下走才收起。安排放得下时，按在哪里都能下拉；放不下时只有把手、标题和那一周能拉。
+- `--hd-open`、`--hd-at`、`data-open`、`data-shown`、`data-moving`、`data-fresh`、`data-scrolls`、`data-pointer` 都由它写，组件不要碰。
 - Esc 和系统返回要自己接：有弹窗开着时先关弹窗，没有才调 `day.close()`。
 - `--hd-row` 用 `ResizeObserver` 量 `.hd-days` 的高度来算；放得下几条色条照原型的 `fits()`。
 - `--hd-dot-x`、`--hd-dot-y` 写在 `.hd-pages` 上：页面左上角减去 `.hd-pages` 左上角，`y` 再减 14。翻页时点阵才对得齐。

@@ -18,7 +18,7 @@ export interface DayOpen {
 
 const STIFFNESS = 135;
 const DAMPING = 22.5;
-const LOCK = 6; // 移动超过它才算拖
+const LOCK = 8; // 移动超过它，才决定是上下拉还是左右滑。和左滑操作用同一个数，两边的判断才一致
 const STAY = 0.62; // 松手时低于它就收回
 const FLICK = 0.45; // px/毫秒，向下甩
 
@@ -28,7 +28,7 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
   let goal: 0 | 1 = 0;
   let raf = 0;
   let quietUntil = 0;
-  let drag: { id: number; y: number; from: number; on: boolean; lastY: number; lastT: number; speed: number } | null = null;
+  let drag: { id: number; x: number; y: number; from: number; on: boolean; lastY: number; lastT: number; speed: number } | null = null;
 
   const still = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   const list = (): HTMLElement | null => root.querySelector<HTMLElement>('.hd-dayview__list');
@@ -89,12 +89,19 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
     if (!target.closest('.hd-dayview, .hd-weekrow[data-pos="on"]')) return;
     const inner = list();
     if (inner?.contains(target) && scrolls(inner)) return;
-    drag = { id: e.pointerId, y: e.clientY, from: position, on: false, lastY: e.clientY, lastT: e.timeStamp, speed: 0 };
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, from: position, on: false, lastY: e.clientY, lastT: e.timeStamp, speed: 0 };
   };
   const move = (e: PointerEvent): void => {
     if (!drag || e.pointerId !== drag.id) return;
     if (!drag.on) {
-      if (Math.abs(e.clientY - drag.y) < LOCK) return;
+      const dx = Math.abs(e.clientX - drag.x);
+      const dy = Math.abs(e.clientY - drag.y);
+      if (Math.max(dx, dy) < LOCK) return;
+      // 主要往左右走：是在左滑某一条安排，这一次都不再管
+      if (dx > dy) {
+        drag = null;
+        return;
+      }
       cancelAnimationFrame(raf);
       drag.on = true;
       drag.y = e.clientY;

@@ -1089,6 +1089,8 @@
   .hd-dayview__head::before { content: ""; display: block; width: 44px; height: 5px; margin: 0 auto 10px; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: var(--ink-2); }
   .hd-dayview__head > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
   .hd-dayview__list { flex: 1; min-height: 0; margin-inline: -4px; padding: 0 4px 16px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; } /* 展开时会临时放不下，电脑上不要闪出滚动条 */
+  /* 放得下就不让浏览器滚，按在安排上也能下拉收起；放不下才归列表自己滚 */
+  .hd-days:not([data-scrolls]) .hd-dayview__list { touch-action: none; }
   .hd-days[data-scrolls] .hd-dayview__list { touch-action: pan-y; }
   .hd-dayview__list > * { animation: hd-rise 320ms calc(var(--hd-wait, 0ms) + var(--hd-n, 0) * 55ms) cubic-bezier(.2, 0, 0, 1) backwards; }
   .hd-days[data-fresh] .hd-dayview__list { --hd-wait: 230ms; }
