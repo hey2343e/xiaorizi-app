@@ -476,7 +476,13 @@ test.describe('花期模式', () => {
     await trackFlowerImages(page)
     await gotoDesign(page)
     await waitForFlowerImages(page)
-    const canvasesBefore = await page.locator('canvas').count()
+    // 年历里的小月历本来就画在 canvas 上，这里只看年历以外的画布
+    const canvasesBefore = await page.evaluate(
+      () =>
+        [...document.querySelectorAll('canvas')].filter(
+          (canvas) => canvas.closest('.hd-year') === null,
+        ).length,
+    )
     await page.locator('#root [data-section="flower"] .hd-flower-btn').click()
     await expect(page.locator('#root main')).toHaveAttribute('data-mode', 'flower')
     await expect(page.locator('[data-flower-transition="old"]')).toHaveCount(1)

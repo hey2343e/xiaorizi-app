@@ -142,10 +142,8 @@ export function CalendarPage() {
           categories={snapshot.categories}
           onClose={() => setEditing(null)}
           onSaved={(savedDate) => {
-            if (savedDate !== editing.date) {
-              focusSeqRef.current += 1
-              setFocusRequest({ date: savedDate, key: focusSeqRef.current })
-            }
+            focusSeqRef.current += 1
+            setFocusRequest({ date: savedDate, key: focusSeqRef.current })
           }}
         />
       ) : null}

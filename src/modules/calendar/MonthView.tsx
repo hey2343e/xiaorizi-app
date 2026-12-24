@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { AlertBar } from '../../components/ui/AlertBar'
 import { Button } from '../../components/ui/Button'
+import { Icon } from '../../components/ui/Icon'
 import { IconButton } from '../../components/ui/IconButton'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { RadioOptions } from '../../components/ui/RadioOptions'
@@ -28,6 +29,8 @@ import { useCalendarDayHistory } from './useCalendarDayHistory'
 import { useCalendarLayout } from './useCalendarLayout'
 import { useDeadlineClock } from './useDeadlineClock'
 import { useTodayRollover } from './useTodayRollover'
+import { useYearZoom } from './useYearZoom'
+import { YearView } from './YearView'
 
 /** 日历页的内容：标题、今天、+、分段切换、月视图、点开一天。不发请求，数据由外面传。 */
 export function MonthCalendar({
@@ -57,6 +60,7 @@ export function MonthCalendar({
   const [height, setHeight] = useState(0)
   const [rem, setRem] = useState(16)
   const pagesRef = useRef<HTMLDivElement>(null)
+  const mainRef = useRef<HTMLDivElement>(null)
   const pagerRef = useRef<MonthPager | null>(null)
   const dayRef = useRef<DayOpen | null>(null)
   const ymRef = useRef(ym)
@@ -66,6 +70,7 @@ export function MonthCalendar({
   const todayRef = useRef(today)
   const kindRef = useRef<PagerKind>(monthTurn)
   const wantRef = useRef<string | undefined>(undefined)
+  const showDateRef = useRef<string | undefined>(undefined)
   const onRangesChangeRef = useRef(onRangesChange)
   ymRef.current = ym
   sideRef.current = side
@@ -110,6 +115,30 @@ export function MonthCalendar({
           : firstDateOfMonth(clamped)),
     )
   }, [])
+  const landRef = useRef(land)
+  landRef.current = land
+
+  const zoom = useYearZoom({
+    rootRef: mainRef,
+    enabled: view === 'month',
+    current: () =>
+      `${Math.floor(ymRef.current / 12)}-${(ymRef.current % 12) + 1}`,
+    show: (nextYear, nextMonth) => {
+      const date = showDateRef.current
+      showDateRef.current = undefined
+      flushSync(() => landRef.current(nextYear * 12 + nextMonth - 1, date))
+    },
+    before: () => {
+      pagerRef.current?.settle()
+      if (openRef.current) dayRef.current?.close()
+    },
+    today,
+  })
+  const { inYear } = zoom
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
+  const inYearRef = useRef(inYear)
+  inYearRef.current = inYear
 
   useLayoutEffect(() => {
     if (view !== 'month') return
@@ -195,6 +224,20 @@ export function MonthCalendar({
   goToRef.current = goTo
   useEffect(() => {
     if (!focusRequest) return
+    if (inYearRef.current) {
+      const date = focusRequest.date
+      const target = clampMonthSerial(dateMonthSerial(date))
+      const { year: targetYear, month: targetMonth } = yearMonthOf(target)
+      showDateRef.current = date
+      zoomRef.current.toMonth(targetYear, targetMonth)
+      return
+    }
+    if (
+      focusRequest.date === selRef.current &&
+      dateMonthSerial(focusRequest.date) === ymRef.current
+    ) {
+      return
+    }
     goToRef.current(focusRequest.date)
   }, [focusRequest])
 
@@ -202,6 +245,10 @@ export function MonthCalendar({
     if (!onAdd || !online) return
     pagerRef.current?.settle()
     onAdd(selRef.current)
+  }
+
+  const handleToday = (): void => {
+    if (!zoom.toToday()) goTo(today)
   }
 
   const pick = useCallback((date: string, week: number): void => {
@@ -253,7 +300,7 @@ export function MonthCalendar({
   }, [nowItems, dayItems])
   const clock = useDeadlineClock(clockItems)
   const actions: ReactNode[] = [
-    <Button key="today" variant="text" onClick={() => goTo(today)}>
+    <Button key="today" variant="text" onClick={handleToday}>
       今天
     </Button>,
   ]
@@ -271,75 +318,110 @@ export function MonthCalendar({
   }
 
   return (
-    <>
+    <div
+      ref={mainRef}
+      className="hd-zoom flex min-h-0 flex-1 flex-col gap-[14px]"
+    >
       <PageHeader
-        title={view === 'month' ? `${month}月` : '日历'}
+        title={
+          view === 'month' ? (
+            <>
+              <span data-when="month">{month}月</span>
+              <span data-when="year">年历</span>
+            </>
+          ) : (
+            '日历'
+          )
+        }
         subtitle={
-          view === 'month' ? <span className="hd-num">{year}年</span> : undefined
+          view === 'month' ? (
+            // 44px 的点击区和副标题原来的 1.35em 行高对齐，下面的内容不会跳
+            <button
+              type="button"
+              className="hd-back hd-num"
+              aria-label={`看 ${year} 年的年历`}
+              onClick={() => zoom.toYear()}
+              style={{
+                verticalAlign: 'top',
+                marginTop: 'calc((1.35em - 44px) / 2)',
+                marginBottom: 'calc((1.35em - 44px) / 2)',
+              }}
+            >
+              <Icon name="back" />
+              {year}年
+            </button>
+          ) : undefined
         }
         actions={actions}
       />
-      <RadioOptions
-        label="看哪种"
-        value={view}
-        onValueChange={changeView}
-        options={CALENDAR_VIEW_OPTIONS}
-      />
-      {status === 'error' || loadFailed ? (
-        <AlertBar tone="warning" dismissLabel="重试" onDismiss={onRetry}>
-          安排没加载出来
-        </AlertBar>
-      ) : null}
-      {view !== 'month' ? (
-        <div className="hd-empty flex-1 justify-center">
-          <span className="hd-flower hd-empty__art" aria-hidden="true" />
-          <p className="hd-text-strong">即将推出</p>
+      <div className="hd-zoom__stage">
+        <div className="hd-zoom__month" inert={inYear}>
+          <RadioOptions
+            label="看哪种"
+            value={view}
+            onValueChange={changeView}
+            options={CALENDAR_VIEW_OPTIONS}
+          />
+          {status === 'error' || loadFailed ? (
+            <AlertBar tone="warning" dismissLabel="重试" onDismiss={onRetry}>
+              安排没加载出来
+            </AlertBar>
+          ) : null}
         </div>
-      ) : (
-        <div className="hd-cal">
-          <div className="hd-pages" ref={pagesRef}>
-            {(
-              [
-                [prevMonth, 'prev'],
-                [ym, 'now'],
-                [nextMonth, 'next'],
-              ] as const
-            ).map(([monthSerial, at]) => (
-              <MonthPage
-                key={monthSerial}
-                month={monthSerial}
-                at={at}
-                height={height}
-                rem={rem}
-                selected={at === 'now' ? selected : ''}
-                open={at === 'now' && open}
-                today={today}
-                items={listFor(monthSerial)}
-                onPick={pick}
-              >
-                {at === 'now' ? (
-                  <DayView
-                    date={selected}
-                    open={open}
-                    items={dayItems}
-                    today={today}
-                    clock={clock}
-                    online={online}
-                    strike={strike}
-                    onToggle={onToggle}
-                    onEdit={onEdit}
-                    onDelete={onDelete}
-                    onAdd={onAdd}
-                  />
-                ) : null}
-              </MonthPage>
-            ))}
-            <span className="sr-only" aria-live="polite">
-              {year}年{month}月
-            </span>
+        {view !== 'month' ? (
+          <div className="hd-empty flex-1 justify-center">
+            <span className="hd-flower hd-empty__art" aria-hidden="true" />
+            <p className="hd-text-strong">即将推出</p>
           </div>
-        </div>
-      )}
-    </>
+        ) : (
+          <>
+            <div className="hd-cal" inert={inYear}>
+              <div className="hd-pages" ref={pagesRef}>
+                {(
+                  [
+                    [prevMonth, 'prev'],
+                    [ym, 'now'],
+                    [nextMonth, 'next'],
+                  ] as const
+                ).map(([monthSerial, at]) => (
+                  <MonthPage
+                    key={monthSerial}
+                    month={monthSerial}
+                    at={at}
+                    height={height}
+                    rem={rem}
+                    selected={at === 'now' ? selected : ''}
+                    open={at === 'now' && open}
+                    today={today}
+                    items={listFor(monthSerial)}
+                    onPick={pick}
+                  >
+                    {at === 'now' ? (
+                      <DayView
+                        date={selected}
+                        open={open}
+                        items={dayItems}
+                        today={today}
+                        clock={clock}
+                        online={online}
+                        strike={strike}
+                        onToggle={onToggle}
+                        onEdit={onEdit}
+                        onDelete={onDelete}
+                        onAdd={onAdd}
+                      />
+                    ) : null}
+                  </MonthPage>
+                ))}
+              </div>
+            </div>
+            <YearView year={year} today={today} inYear={inYear} />
+            <span className="sr-only" aria-live="polite">
+              {inYear ? '年历' : `${year}年${month}月`}
+            </span>
+          </>
+        )}
+      </div>
+    </div>
   )
 }
