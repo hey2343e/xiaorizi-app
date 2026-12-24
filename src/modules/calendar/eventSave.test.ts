@@ -137,6 +137,68 @@ describe('冲突后重取按「应该的样子」判断是不是已经存好', (
     expect(result.kind).toBe('matched')
   })
 
+  it('别处勾了完成不算改过：只看内容和单次改动，不看完成记录和 updatedAt', () => {
+    const before = weeklyEvent('2026-12-01')
+    const override: EventOverrideDto = {
+      id: 'o1',
+      eventId: 'e1',
+      occurrenceDate: '2026-12-15',
+      action: 'modify',
+      patch: {},
+      completedAt: null,
+    }
+    const attempt = makeReplayAttempt({
+      kind: 'update',
+      eventId: 'e1',
+      occurrenceDate: '2026-12-15',
+      scope: 'all',
+      updatedAt: before.updatedAt,
+      input: { ...weeklyInput('2026-12-15'), title: '改标题' },
+      beforeEvent: before,
+      beforeOverrides: [override],
+    })
+    const result = analyzeReplay({
+      attempts: [attempt],
+      verified: verified(
+        [
+          weeklyEvent('2026-12-01', {
+            title: '改标题',
+            completedAt: '2026-12-02T00:00:00.000Z',
+            updatedAt: '2026-12-02T00:00:00.000Z',
+          }),
+        ],
+        [{ ...override, completedAt: '2026-12-02T00:00:00.000Z' }],
+      ),
+      categories: [],
+    })
+    expect(result.kind).toBe('matched')
+  })
+
+  it('没存上但服务器只多了完成记录：还算上次没存进去，不算别的手机改过', () => {
+    const before = weeklyEvent('2026-12-01')
+    const attempt = makeReplayAttempt({
+      kind: 'update',
+      eventId: 'e1',
+      occurrenceDate: '2026-12-01',
+      scope: 'all',
+      updatedAt: before.updatedAt,
+      input: { ...weeklyInput('2026-12-01'), title: '改标题' },
+      beforeEvent: before,
+      beforeOverrides: [],
+    })
+    const result = analyzeReplay({
+      attempts: [attempt],
+      verified: verified([
+        weeklyEvent('2026-12-01', {
+          completedAt: '2026-12-02T00:00:00.000Z',
+          updatedAt: '2026-12-02T00:00:00.000Z',
+        }),
+      ]),
+      categories: [],
+    })
+    expect(result.kind).toBe('notSaved')
+  })
+
   it('删掉的分类当「其他」来比：服务器读成其他也算一样', () => {
     const before = weeklyEvent('2026-12-01', { categoryId: 'deleted' })
     const input = weeklyInput('2026-12-01')
