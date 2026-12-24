@@ -16,12 +16,20 @@
     --hd-on-marker: var(--ink);
     --hd-on-holiday: var(--ink-2);
     --hd-scrim: rgb(31 29 26 / .4);
+    --hd-note-mix: 58%; /* 便利贴里有多少马克笔颜色 */
+    --hd-note-sub: var(--ink-2);
+    --hd-note-gloss: .28;
+    --hd-shade: #1F1D1A;
   }
   [data-paper="dark"] {
     --hd-mark-mix: 40%; /* 夜间是浅色字，笔色要暗下来才看得清 */
     --hd-on-marker: var(--on-ink);
     --hd-on-holiday: var(--ink);
     --hd-scrim: rgb(0 0 0 / .55);
+    --hd-note-mix: 28%;
+    --hd-note-sub: var(--ink); /* 夜间的次要文字压在便利贴上不够清楚，换成墨色 */
+    --hd-note-gloss: .11;
+    --hd-shade: #000;
   }
 
   /* ========== 纸张与文字 ========== */
@@ -861,6 +869,7 @@
   }
   .hd-flower--pink,
   [data-mode="flower"] .hd-flower { background-image: url("./flowers/flower-pink.webp"); }
+  .hd-flower.hd-empty__art { width: 76px; height: 76px; } /* 「即将推出」页 */
   .hd-flower--row { width: 30px; height: 30px; margin-inline: -1px; }
   .hd-flower-btn {
     display: inline-flex;
@@ -1009,18 +1018,114 @@
   .hd-cell__marks i { width: 5px; height: 5px; border-radius: 50%; background: var(--period-text); }
   .hd-cell__marks i[data-ovulation] { background: var(--fertile); }
 
+  /* ========== 功能格子（「我的」页） ========== */
+  .hd-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .hd-tiles > .hd-tile:only-child { grid-column: 1 / -1; } /* 只剩一个时占满一行 */
+  .hd-tile { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 14px; }
+  .hd-tile > svg { flex: none; width: 28px; height: 28px; }
+  .hd-tile > span { min-width: 0; overflow-wrap: anywhere; }
+
+  /* 列表行里放一组选项：名字在上，选项在下 */
+  .hd-row--pick { flex-direction: column; align-items: stretch; gap: 8px; padding-block: 10px 12px; }
+
+  /* ========== 设置便利贴（stickyNote.ts 画卷角、影子和胶带） ========== */
+  .hd-stick { position: relative; z-index: 2; }
+  .hd-note {
+    --hd-note: color-mix(in srgb, var(--marker) var(--hd-note-mix), var(--photo));
+    --hd-note-back: color-mix(in srgb, var(--hd-note) 90%, var(--hd-shade));
+    --hd-note-deep: color-mix(in srgb, var(--hd-note) 74%, var(--hd-shade));
+    --hd-note-lit: color-mix(in srgb, var(--hd-note) 86%, #fff);
+    --ink-2: var(--hd-note-sub);
+    position: relative;
+    min-height: 326px;
+    color: var(--ink);
+    transform-origin: 5% 0;
+  }
+  .hd-note[data-held], .hd-note[data-falling] { will-change: transform; }
+  .hd-note[data-falling] { pointer-events: none; }
+  .hd-note[data-again] { animation: hd-stick 380ms cubic-bezier(.2, .9, .3, 1); }
+  .hd-note__body { position: relative; min-height: inherit; padding: 16px 18px 62px; background: var(--hd-note); }
+  .hd-note__body::before { content: ""; position: absolute; inset: 0 0 auto; height: 30px; background: rgb(31 29 26 / .035); } /* 背面有胶的那一条 */
+  .hd-note__title { position: relative; width: fit-content; margin: 0 0 6px; }
+  .hd-note__title svg { position: absolute; bottom: -5px; left: -2px; width: calc(100% + 8px); height: 6px; overflow: visible; fill: none; stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
+  .hd-note__title path { vector-effect: non-scaling-stroke; }
+  .hd-note .hd-row { min-height: 46px; padding-block: 4px; }
+  .hd-note .hd-row__icon { width: 24px; height: 24px; }
+  .hd-note .hd-row:has(.hd-row__icon) { --hd-row-inset: 0px; } /* 像纪要本的横线，每条都从头画到尾 */
+  .hd-note .hd-row::before { opacity: .38; }
+  .hd-note .hd-row:last-child::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: -3px;
+    left: 0;
+    height: 6px;
+    background: currentColor;
+    color: var(--ink-2);
+    opacity: .38;
+    pointer-events: none;
+    -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat;
+    mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat;
+  }
+  .hd-note > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  .hd-note__shade { fill: none; stroke: rgb(31 29 26 / .032); stroke-linejoin: round; transform: translate(1px, 3px); }
+  .hd-note__cast { fill: none; stroke: rgb(31 29 26 / .03); stroke-linejoin: round; transform: translate(-2px, 2px); }
+  .hd-note__under { transition: opacity 200ms; }
+  .hd-note[data-falling] .hd-note__under { opacity: 0; }
+  .hd-note__edge, .hd-note__flap { stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .hd-note__edge { fill: none; }
+  .hd-note__grip { position: absolute; top: 0; left: 0; width: 72px; height: 72px; padding: 0; border: 0; border-radius: 50%; background: none; touch-action: none; cursor: grab; -webkit-tap-highlight-color: transparent; }
+  .hd-note[data-held] .hd-note__grip { cursor: grabbing; }
+  .hd-note__grip:focus-visible { outline: 2px solid var(--ink); outline-offset: -8px; }
+  .hd-note[data-flat] .hd-note__grip { display: none; }
+  /* 粘住时，角上斜贴一小段纸胶带 */
+  .hd-note__tape {
+    position: absolute;
+    right: -17px;
+    bottom: 9px;
+    width: 74px;
+    height: 23px;
+    background: repeating-linear-gradient(115deg, transparent 0 9px, rgb(255 255 255 / .22) 9px 14px), color-mix(in srgb, color-mix(in srgb, var(--photo) 80%, var(--ink)) 86%, transparent);
+    clip-path: polygon(0 4%, 3% 22%, 0 40%, 3% 58%, 0 78%, 2% 100%, 98% 96%, 100% 76%, 97% 58%, 100% 38%, 97% 20%, 99% 0);
+    opacity: 0;
+    transform: rotate(-45deg) scale(1.35);
+    transition: opacity 120ms, transform 120ms;
+    pointer-events: none;
+  }
+  .hd-note[data-flat] .hd-note__tape { opacity: 1; transform: rotate(-45deg); transition: opacity 160ms 300ms, transform 260ms 300ms cubic-bezier(.3, 1.4, .5, 1); }
+  /* 便利贴背后：平时只在卷角下露出半个太阳，掉下来以后整块露出来 */
+  .hd-behind { position: absolute; inset: 0; }
+  .hd-behind__peek { position: absolute; right: 8px; bottom: 6px; width: 60px; height: 60px; transform: rotate(-12deg); }
+  .hd-stick[data-off] .hd-behind {
+    position: relative;
+    inset: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 240px;
+    border: 2px dashed var(--ink-2);
+    border-radius: 9px 12px 8px 11px;
+    animation: hd-fade-in 250ms ease-out;
+  }
+  .hd-stick[data-off] .hd-empty__art { width: 72px; height: 72px; }
+
   /* ========== 减少动态效果 ========== */
   @media (prefers-reduced-motion: reduce) {
+    .hd-note__under, .hd-note .hd-note__tape,
     .hd-press, .hd-btn, .hd-icon-btn, .hd-chip, .hd-switch, .hd-switch__thumb,
     .hd-check > svg path:last-child, .hd-row .hd-row__title, .hd-row .hd-strike > svg, .hd-row[data-done] .hd-row__title, .hd-row[data-done] .hd-strike > svg, .hd-swipe__content, .hd-sheet, .hd-topbar-mini, .hd-topbar-mini[data-visible] { transition: none; }
     :is(.hd-press, .hd-btn, .hd-icon-btn, .hd-chip):active:not(:disabled, [aria-disabled="true"], [data-loading]) { transform: none; }
     .hd-cover[data-busy] .hd-brand .hd-flower, .hd-form[data-wrong],
+    .hd-note[data-again], .hd-stick[data-off] .hd-behind,
     .hd-dots i, .hd-scrim, .hd-sheet, .hd-toast, .hd-chip--new, .hd-day::before, .hd-day[aria-pressed="true"]::before,
     .hd-scrim[data-state="closed"], .hd-sheet[data-state="closed"], .hd-toast[data-state="closed"] { animation: none; }
   }
 }
 
 @keyframes hd-dot { 0%, 60%, 100% { transform: none; } 30% { transform: translateY(-4px); } }
+@keyframes hd-stick { from { opacity: 0; transform: translateY(-34px) rotate(-5deg) scale(1.05); } 60% { opacity: 1; } }
 @keyframes hd-pop { from { opacity: 0; transform: scale(.5); } }
 @keyframes hd-fade-in { from { opacity: 0; } }
 @keyframes hd-fade-out { to { opacity: 0; } }
