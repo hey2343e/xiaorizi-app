@@ -316,9 +316,13 @@ function buildMarks(
     const cycle = normalized[index]
     if (cycle.endDate !== null) {
       recordedRanges.push({ start: cycle.startDate, end: cycle.endDate })
-    } else if (index === normalized.length - 1) {
-      // 只有最近一次没结束的经期，才从开始标到今天。
-      recordedRanges.push({ start: cycle.startDate, end: today })
+    } else {
+      // 没填结束日期：最近一次从开始标到今天；
+      // 前面忘了填结束的只标开始那一天，避免看起来像记录丢了。
+      recordedRanges.push({
+        start: cycle.startDate,
+        end: index === normalized.length - 1 ? today : cycle.startDate,
+      })
     }
   }
   const stats = buildStats(normalized)

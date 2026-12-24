@@ -570,6 +570,95 @@ describe('日历标记', () => {
       ]),
     ).toEqual(['recorded', 'recorded', 'recorded'])
   })
+
+  it('前面有一次没填结束日期、后来又开始了新的一次：前面那次只标开始那一天', () => {
+    const cycles: PeriodCycle[] = [
+      { startDate: '2026-08-01', endDate: null },
+      { startDate: '2026-08-28', endDate: null },
+      { startDate: '2026-09-25', endDate: '2026-09-29' },
+      { startDate: '2026-10-23', endDate: null },
+    ]
+    const today = '2026-10-28'
+    const dates = [
+      '2026-07-31',
+      '2026-08-01',
+      '2026-08-02',
+      '2026-08-28',
+      '2026-08-29',
+      '2026-09-25',
+      '2026-09-29',
+      '2026-09-30',
+      '2026-10-23',
+      today,
+    ]
+    expect(periodDayKinds(cycles, today, dates)).toEqual([
+      null,
+      'recorded',
+      null,
+      'recorded',
+      null,
+      'recorded',
+      'recorded',
+      null,
+      'recorded',
+      'recorded',
+    ])
+    expect(periodDayKind(cycles, today, '2026-08-01')).toBe('recorded')
+    expect(periodDayKind(cycles, today, '2026-08-02')).toBeNull()
+  })
+
+  it('结束日期晚于今天：月历照记下的日期标，不截断；状态照旧', () => {
+    const cycles = [{ startDate: '2026-12-10', endDate: '2026-12-20' }]
+    const today = '2026-12-15'
+    const dates = [
+      '2026-12-09',
+      '2026-12-10',
+      today,
+      '2026-12-16',
+      '2026-12-20',
+      '2026-12-21',
+      addDays('2026-12-10', 28),
+    ]
+    expect(periodDayKinds(cycles, today, dates)).toEqual([
+      null,
+      'recorded',
+      'recorded',
+      'recorded',
+      'recorded',
+      null,
+      'predicted',
+    ])
+    expect(periodStatus(cycles, today)).toEqual({
+      kind: 'during',
+      day: 6,
+      expectedEnd: '2026-12-20',
+      askEnded: false,
+    })
+  })
+
+  it('性能：400 次记录、一次算 42 格在 50 毫秒内（测试阈值放宽到 500 毫秒）', () => {
+    const cycles: PeriodCycle[] = []
+    let cursor = '2025-01-01'
+    for (let index = 0; index < 400; index += 1) {
+      cycles.push({
+        startDate: cursor,
+        endDate: index === 399 ? null : addDays(cursor, 4),
+      })
+      cursor = addDays(cursor, 28)
+    }
+    const today = addDays(cycles[399].startDate, 1)
+    const dates: string[] = []
+    for (let index = 0; index < 42; index += 1) {
+      dates.push(addDays(today, index - 20))
+    }
+
+    const started = Date.now()
+    const kinds = periodDayKinds(cycles, today, dates)
+    const elapsed = Date.now() - started
+
+    expect(kinds).toHaveLength(42)
+    expect(elapsed).toBeLessThan(500)
+  })
 })
 
 // ---------- 随机对照（固定随机种子） ----------
@@ -770,12 +859,10 @@ function referenceDayKind(
       if (date >= cycle.startDate && date <= cycle.endDate) {
         return 'recorded'
       }
-    } else if (
-      index === normalized.length - 1 &&
-      date >= cycle.startDate &&
-      date <= today
-    ) {
-      return 'recorded'
+    } else if (date >= cycle.startDate) {
+      // 最近一次没结束的标到今天；前面没填结束的只标开始那一天（与任务 1d-01 返工一致）。
+      const end = index === normalized.length - 1 ? today : cycle.startDate
+      if (date <= end) return 'recorded'
     }
   }
   if (prediction?.fertile) {
