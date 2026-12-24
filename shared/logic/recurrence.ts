@@ -55,13 +55,14 @@ export type RecurrenceOption =
   | { type: 'daily' }
   | { type: 'workday' }
   | { type: 'weekly' }
-  | { type: 'monthly' }
-  | { type: 'yearly' }
+  | { type: 'monthly'; monthday?: number }
+  | { type: 'yearly'; monthday?: number }
   | {
       type: 'custom'
       n: number
       unit: CustomUnit
       weekdays?: readonly Weekday[]
+      monthday?: number
       end: RecurrenceEnd
     }
 
@@ -210,6 +211,7 @@ const ALLOWED_RULE_KEYS = new Set([
   'BYDAY',
   'BYMONTH',
   'BYMONTHDAY',
+  'BYSETPOS',
   'WKST',
   'UNTIL',
   'COUNT',
@@ -331,6 +333,7 @@ function parseRuleString(input: string): RuleSpec {
   const bydayRaw = values.get('BYDAY')
   const bymonthRaw = values.get('BYMONTH')
   const bymonthdayRaw = values.get('BYMONTHDAY')
+  const bysetposRaw = values.get('BYSETPOS')
   let weekdays: number[] = []
   let month: number | null = null
   let monthday: number | null = null
@@ -339,13 +342,20 @@ function parseRuleString(input: string): RuleSpec {
     if (
       bydayRaw !== undefined ||
       bymonthRaw !== undefined ||
-      bymonthdayRaw !== undefined
+      bymonthdayRaw !== undefined ||
+      bysetposRaw !== undefined
     ) {
-      throw new RangeError('每天规则不支持 BYDAY、BYMONTH 或 BYMONTHDAY')
+      throw new RangeError(
+        '每天规则不支持 BYDAY、BYMONTH、BYMONTHDAY 或 BYSETPOS',
+      )
     }
   } else if (freqRaw === 'WEEKLY') {
-    if (bymonthRaw !== undefined || bymonthdayRaw !== undefined) {
-      throw new RangeError('按周规则不支持 BYMONTH 或 BYMONTHDAY')
+    if (
+      bymonthRaw !== undefined ||
+      bymonthdayRaw !== undefined ||
+      bysetposRaw !== undefined
+    ) {
+      throw new RangeError('按周规则不支持 BYMONTH、BYMONTHDAY 或 BYSETPOS')
     }
     if (bydayRaw === undefined) {
       throw new RangeError('按周规则缺少 BYDAY')
@@ -370,7 +380,33 @@ function parseRuleString(input: string): RuleSpec {
     if (bymonthdayRaw === undefined) {
       throw new RangeError('每月规则缺少 BYMONTHDAY')
     }
-    monthday = parseMonthdayValue(bymonthdayRaw)
+    if (bysetposRaw !== undefined) {
+      if (bysetposRaw !== '-1') {
+        throw new RangeError(`不支持的 BYSETPOS：${bysetposRaw}（只支持 -1）`)
+      }
+      const clampedDays: Record<string, number> = {
+        '28,29': 29,
+        '28,29,30': 30,
+        '28,29,30,31': 31,
+      }
+      const parsedDay = clampedDays[bymonthdayRaw]
+      if (parsedDay === undefined) {
+        throw new RangeError(
+          `每月规则不支持这种 BYMONTHDAY 写法：${bymonthdayRaw}`,
+        )
+      }
+      monthday = parsedDay
+    } else {
+      if (bymonthdayRaw.includes(',')) {
+        throw new RangeError(`每月规则不支持多个几号：${bymonthdayRaw}`)
+      }
+      monthday = parseMonthdayValue(bymonthdayRaw)
+      if (monthday >= 29) {
+        throw new RangeError(
+          `每月 ${monthday} 日必须写成 BYMONTHDAY=28,...,${monthday};BYSETPOS=-1`,
+        )
+      }
+    }
   } else {
     if (bydayRaw !== undefined) {
       throw new RangeError('每年规则不支持 BYDAY')
@@ -382,7 +418,30 @@ function parseRuleString(input: string): RuleSpec {
       throw new RangeError('每年规则缺少 BYMONTHDAY')
     }
     month = parseMonthValue(bymonthRaw)
-    monthday = parseMonthdayValue(bymonthdayRaw)
+    if (bysetposRaw !== undefined) {
+      if (bysetposRaw !== '-1') {
+        throw new RangeError(`不支持的 BYSETPOS：${bysetposRaw}（只支持 -1）`)
+      }
+      if (month !== 2 || bymonthdayRaw !== '28,29') {
+        throw new RangeError(
+          `每年规则不支持这种 BYMONTHDAY 与 BYSETPOS 的写法：${bymonthdayRaw}`,
+        )
+      }
+      monthday = 29
+    } else {
+      if (bymonthdayRaw.includes(',')) {
+        throw new RangeError(`每年规则不支持多个几号：${bymonthdayRaw}`)
+      }
+      monthday = parseMonthdayValue(bymonthdayRaw)
+      if (month === 2 && monthday === 29) {
+        throw new RangeError(
+          '每年 2 月 29 日必须写成 BYMONTHDAY=28,29;BYSETPOS=-1',
+        )
+      }
+      if (monthday > daysInMonth(2025, month)) {
+        throw new RangeError(`每年 ${month} 月没有 ${monthday} 日`)
+      }
+    }
   }
 
   return {
@@ -397,6 +456,21 @@ function parseRuleString(input: string): RuleSpec {
   }
 }
 
+function usesClampedWriting(spec: RuleSpec): boolean {
+  if (spec.monthday === null) return false
+  if (spec.freq === 'MONTHLY') return spec.monthday >= 29
+  if (spec.freq === 'YEARLY') {
+    return spec.month === 2 && spec.monthday === 29
+  }
+  return false
+}
+
+function clampedMonthdays(monthday: number): number[] {
+  const days: number[] = []
+  for (let day = 28; day <= monthday; day += 1) days.push(day)
+  return days
+}
+
 function serializeSpec(spec: RuleSpec): string {
   const parts: string[] = [`FREQ=${spec.freq}`]
   if (spec.intervalExplicit) parts.push(`INTERVAL=${spec.interval}`)
@@ -407,7 +481,12 @@ function serializeSpec(spec: RuleSpec): string {
   }
   if (spec.freq === 'YEARLY') parts.push(`BYMONTH=${spec.month}`)
   if (spec.freq === 'MONTHLY' || spec.freq === 'YEARLY') {
-    parts.push(`BYMONTHDAY=${spec.monthday}`)
+    if (usesClampedWriting(spec) && spec.monthday !== null) {
+      parts.push(`BYMONTHDAY=${clampedMonthdays(spec.monthday).join(',')}`)
+      parts.push('BYSETPOS=-1')
+    } else {
+      parts.push(`BYMONTHDAY=${spec.monthday}`)
+    }
   }
   if (spec.freq === 'WEEKLY') parts.push('WKST=MO')
   if (spec.count !== null) {
@@ -418,7 +497,11 @@ function serializeSpec(spec: RuleSpec): string {
   return parts.join(';')
 }
 
-function specToOption(spec: RuleSpec): RecurrenceOption {
+function specToOption(
+  spec: RuleSpec,
+  firstDate: string,
+  first: { year: number; month: number; day: number },
+): RecurrenceOption {
   const customMarker =
     spec.intervalExplicit || spec.until !== null || spec.count !== null
   if (!customMarker) {
@@ -428,10 +511,29 @@ function specToOption(spec: RuleSpec): RecurrenceOption {
         spec.weekdays.length === 5 &&
         spec.weekdays.every((weekday, index) => weekday === index)
       if (isWorkday) return { type: 'workday' }
-      if (spec.weekdays.length === 1) return { type: 'weekly' }
-      throw new RangeError('无法识别的按周重复规则')
+      if (
+        spec.weekdays.length === 1 &&
+        spec.weekdays[0] === weekdayIndexMonday(firstDate)
+      ) {
+        return { type: 'weekly' }
+      }
+      return {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: spec.weekdays.map((index) => WEEKDAYS[index]),
+        end: { type: 'never' },
+      }
     }
-    if (spec.freq === 'MONTHLY') return { type: 'monthly' }
+    if (spec.freq === 'MONTHLY') {
+      if (spec.monthday !== null && spec.monthday !== first.day) {
+        return { type: 'monthly', monthday: spec.monthday }
+      }
+      return { type: 'monthly' }
+    }
+    if (spec.monthday !== null && spec.monthday !== first.day) {
+      return { type: 'yearly', monthday: spec.monthday }
+    }
     return { type: 'yearly' }
   }
 
@@ -457,6 +559,13 @@ function specToOption(spec: RuleSpec): RecurrenceOption {
       weekdays: spec.weekdays.map((index) => WEEKDAYS[index]),
       end,
     }
+  }
+  if (
+    (spec.freq === 'MONTHLY' || spec.freq === 'YEARLY') &&
+    spec.monthday !== null &&
+    spec.monthday !== first.day
+  ) {
+    return { type: 'custom', n: spec.interval, unit, monthday: spec.monthday, end }
   }
   return { type: 'custom', n: spec.interval, unit, end }
 }
@@ -486,6 +595,41 @@ function parseRuleInput(rule: RuleInput): ParsedRule {
 }
 
 // ---------- 对外：选项生成规则 / 读回选项 / 选项文字 ----------
+
+function resolveOptionMonthday(
+  firstDate: string,
+  first: { year: number; month: number; day: number },
+  mode: 'month' | 'year',
+  raw: unknown,
+): number {
+  if (raw === undefined) return first.day
+  if (
+    typeof raw !== 'number' ||
+    !Number.isInteger(raw) ||
+    raw < 1 ||
+    raw > 31
+  ) {
+    throw new RangeError('几号必须是 1 到 31 的整数')
+  }
+  if (mode === 'month') {
+    if (first.day !== daysInMonth(first.year, first.month) || raw <= first.day) {
+      throw new RangeError(
+        `指定的几号不合法：只有首次日期（${firstDate}）是当月最后一天且几号比它大时才能指定`,
+      )
+    }
+    return raw
+  }
+  const nonLeapFeb28 =
+    first.month === 2 &&
+    first.day === 28 &&
+    daysInMonth(first.year, 2) === 28
+  if (!nonLeapFeb28 || raw !== 29) {
+    throw new RangeError(
+      `指定的几号不合法：按年重复只有首次日期（${firstDate}）是平年 2 月 28 日且几号为 29 时才能指定`,
+    )
+  }
+  return raw
+}
 
 /**
  * 从选项生成规则。每周、每月、每年的星期几、几号、几月几日取自首次日期。
@@ -522,6 +666,12 @@ export function buildRule(
   }
   const parts = requireParts(firstDate)
   if (type === 'monthly') {
+    const monthday = resolveOptionMonthday(
+      firstDate,
+      parts,
+      'month',
+      (option as { monthday?: unknown }).monthday,
+    )
     return {
       type: 'rrule',
       rrule: serializeSpec({
@@ -530,13 +680,19 @@ export function buildRule(
         intervalExplicit: false,
         weekdays: [],
         month: null,
-        monthday: parts.day,
+        monthday,
         until: null,
         count: null,
       }),
     }
   }
   if (type === 'yearly') {
+    const monthday = resolveOptionMonthday(
+      firstDate,
+      parts,
+      'year',
+      (option as { monthday?: unknown }).monthday,
+    )
     return {
       type: 'rrule',
       rrule: serializeSpec({
@@ -545,7 +701,7 @@ export function buildRule(
         intervalExplicit: false,
         weekdays: [],
         month: parts.month,
-        monthday: parts.day,
+        monthday,
         until: null,
         count: null,
       }),
@@ -646,17 +802,24 @@ function buildCustomRule(
   let freq: FrequencyName
   let month: number | null = null
   let monthday: number | null = null
+  const rawMonthday = (option as { monthday?: unknown }).monthday
   if (unit === 'day') {
+    if (rawMonthday !== undefined) {
+      throw new RangeError('只有按月或按年重复才能指定几号')
+    }
     freq = 'DAILY'
   } else if (unit === 'week') {
+    if (rawMonthday !== undefined) {
+      throw new RangeError('只有按月或按年重复才能指定几号')
+    }
     freq = 'WEEKLY'
   } else if (unit === 'month') {
     freq = 'MONTHLY'
-    monthday = firstParts.day
+    monthday = resolveOptionMonthday(firstDate, firstParts, 'month', rawMonthday)
   } else {
     freq = 'YEARLY'
     month = firstParts.month
-    monthday = firstParts.day
+    monthday = resolveOptionMonthday(firstDate, firstParts, 'year', rawMonthday)
   }
 
   return {
@@ -674,9 +837,43 @@ function buildCustomRule(
   }
 }
 
-/** 把规则字符串读回选项。只认会生成的那几种字段，其他字段直接报错。 */
-export function parseRule(rrule: string): RecurrenceOption {
-  return specToOption(parseRuleString(rrule))
+/**
+ * 把规则字符串读回选项。只认会生成的那几种字段，其他字段直接报错。
+ * 首次日期用来校验规则与首次日期是否对得上，并判断星期/几号是否和首次日期一样。
+ */
+export function parseRule(firstDate: string, rrule: string): RecurrenceOption {
+  const first = requireParts(firstDate)
+  const spec = parseRuleString(rrule)
+  if (spec.freq === 'MONTHLY') {
+    if (spec.monthday === null) {
+      throw new RangeError('每月规则缺少 BYMONTHDAY')
+    }
+    const actualDay = effectiveMonthday(
+      spec.monthday,
+      first.year,
+      first.month,
+    )
+    if (actualDay !== first.day) {
+      throw new RangeError(
+        `规则和首次日期对不上：规则在 ${firstDate} 落在 ${first.month} 月 ${actualDay} 日`,
+      )
+    }
+  } else if (spec.freq === 'YEARLY') {
+    if (spec.month === null || spec.monthday === null) {
+      throw new RangeError('每年规则缺少 BYMONTH 或 BYMONTHDAY')
+    }
+    const actualDay = effectiveMonthday(
+      spec.monthday,
+      first.year,
+      spec.month,
+    )
+    if (first.month !== spec.month || actualDay !== first.day) {
+      throw new RangeError(
+        `规则和首次日期对不上：规则在 ${firstDate} 落在 ${spec.month} 月 ${actualDay} 日`,
+      )
+    }
+  }
+  return specToOption(spec, firstDate, first)
 }
 
 /** 选项文字，和 docs/07 第 2 节一字不差；自定义只显示「自定义」。 */
@@ -692,13 +889,37 @@ export function describeRule(
   if (type === 'weekly') {
     return `每周（${WEEKDAY_TEXT[weekdayIndexMonday(firstDate)]}）`
   }
-  if (type === 'monthly') return `每月（${first.day}日）`
-  if (type === 'yearly') return `每年（${first.month}月${first.day}日）`
+  if (type === 'monthly') {
+    const monthday = resolveOptionMonthday(
+      firstDate,
+      first,
+      'month',
+      (option as { monthday?: unknown }).monthday,
+    )
+    return `每月（${monthday}日）`
+  }
+  if (type === 'yearly') {
+    const monthday = resolveOptionMonthday(
+      firstDate,
+      first,
+      'year',
+      (option as { monthday?: unknown }).monthday,
+    )
+    return `每年（${first.month}月${monthday}日）`
+  }
   if (type === 'custom') return '自定义'
   throw new RangeError(`不支持的重复选项：${String(type)}`)
 }
 
 // ---------- 规则匹配与第一次发生日期 ----------
+
+function effectiveMonthday(
+  monthday: number,
+  year: number,
+  month: number,
+): number {
+  return Math.min(monthday, daysInMonth(year, month))
+}
 
 function matchesBase(
   spec: RuleSpec,
@@ -722,20 +943,22 @@ function matchesBase(
     return spec.weekdays.includes(weekdayIndexMonday(date))
   }
   if (spec.freq === 'MONTHLY') {
+    if (spec.monthday === null) return false
     const monthDiff =
       (parts.year - first.year) * 12 + (parts.month - first.month)
     return (
       monthDiff >= 0 &&
       monthDiff % spec.interval === 0 &&
-      parts.day === spec.monthday
+      parts.day === effectiveMonthday(spec.monthday, parts.year, parts.month)
     )
   }
+  if (spec.month === null || spec.monthday === null) return false
   const yearDiff = parts.year - first.year
   return (
     yearDiff >= 0 &&
     yearDiff % spec.interval === 0 &&
     parts.month === spec.month &&
-    parts.day === spec.monthday
+    parts.day === effectiveMonthday(spec.monthday, parts.year, spec.month)
   )
 }
 
@@ -744,7 +967,6 @@ function occurrenceOrdinal(
   spec: RuleSpec,
   firstDate: string,
   date: string,
-  limit: number,
 ): number {
   const first = requireParts(firstDate)
   const parts = requireParts(date)
@@ -771,9 +993,7 @@ function occurrenceOrdinal(
     for (const weekday of spec.weekdays) {
       if (weekStart + weekday >= firstDay) total += 1
     }
-    if (total > limit) return total
     total += (alignedWeeks - 1) * spec.weekdays.length
-    if (total > limit) return total
     const currentWeekStart = weekStart + week * 7
     for (const weekday of spec.weekdays) {
       const candidateDay = currentWeekStart + weekday
@@ -782,37 +1002,30 @@ function occurrenceOrdinal(
     return total
   }
   if (spec.freq === 'MONTHLY') {
+    if (spec.monthday === null) {
+      throw new RangeError('每月规则缺少 BYMONTHDAY')
+    }
+    const firstCandidate = formatDate(
+      first.year,
+      first.month,
+      effectiveMonthday(spec.monthday, first.year, first.month),
+    )
+    const firstStep = firstCandidate < firstDate ? 1 : 0
     const monthDiff =
       (parts.year - first.year) * 12 + (parts.month - first.month)
-    const alignedMonths = monthDiff / spec.interval
-    const firstMonthIndex = first.year * 12 + (first.month - 1)
-    let total = 0
-    for (let step = 0; step < alignedMonths; step += 1) {
-      const totalMonth = firstMonthIndex + step * spec.interval
-      const year = Math.floor(totalMonth / 12)
-      const month = totalMonth % 12 + 1
-      if (spec.monthday !== null && spec.monthday <= daysInMonth(year, month)) {
-        total += 1
-        if (total > limit) return total
-      }
-    }
-    return total + 1
+    return monthDiff / spec.interval - firstStep + 1
   }
+  if (spec.month === null || spec.monthday === null) {
+    throw new RangeError('每年规则缺少 BYMONTH 或 BYMONTHDAY')
+  }
+  const firstCandidate = formatDate(
+    first.year,
+    spec.month,
+    effectiveMonthday(spec.monthday, first.year, spec.month),
+  )
+  const firstStep = firstCandidate < firstDate ? 1 : 0
   const yearDiff = parts.year - first.year
-  const alignedYears = yearDiff / spec.interval
-  let total = 0
-  for (let step = 0; step < alignedYears; step += 1) {
-    const year = first.year + step * spec.interval
-    if (
-      spec.month !== null &&
-      spec.monthday !== null &&
-      spec.monthday <= daysInMonth(year, spec.month)
-    ) {
-      total += 1
-      if (total > limit) return total
-    }
-  }
-  return total + 1
+  return yearDiff / spec.interval - firstStep + 1
 }
 
 function isActualOccurrence(
@@ -824,7 +1037,7 @@ function isActualOccurrence(
   if (spec.until !== null && date > spec.until) return false
   if (!matchesBase(spec, firstDate, date)) return false
   if (spec.count !== null) {
-    const ordinal = occurrenceOrdinal(spec, firstDate, date, spec.count)
+    const ordinal = occurrenceOrdinal(spec, firstDate, date)
     if (ordinal > spec.count) return false
   }
   return true
@@ -878,10 +1091,9 @@ function firstOccurrenceOnOrAfter(
       const year = Math.floor(totalMonth / 12)
       const month = (totalMonth % 12) + 1
       if (year > 9999) return null
-      if (spec.monthday <= daysInMonth(year, month)) {
-        const candidate = formatDate(year, month, spec.monthday)
-        if (candidate >= firstDate && candidate >= from) return candidate
-      }
+      const day = effectiveMonthday(spec.monthday, year, month)
+      const candidate = formatDate(year, month, day)
+      if (candidate >= firstDate && candidate >= from) return candidate
       monthOffset += spec.interval
     }
     return null
@@ -895,10 +1107,9 @@ function firstOccurrenceOnOrAfter(
   for (let guard = 0; guard < 10_000; guard += 1) {
     const year = first.year + yearOffset
     if (year > 9999) return null
-    if (spec.monthday <= daysInMonth(year, spec.month)) {
-      const candidate = formatDate(year, spec.month, spec.monthday)
-      if (candidate >= firstDate && candidate >= from) return candidate
-    }
+    const day = effectiveMonthday(spec.monthday, year, spec.month)
+    const candidate = formatDate(year, spec.month, day)
+    if (candidate >= firstDate && candidate >= from) return candidate
     yearOffset += spec.interval
   }
   return null
@@ -939,10 +1150,22 @@ function createRRule(spec: RuleSpec, dtstart: string): InstanceType<RRuleCtor> {
     wkst: RRule.MO,
   }
   if (spec.freq === 'WEEKLY') options.byweekday = spec.weekdays
-  if (spec.freq === 'MONTHLY') options.bymonthday = spec.monthday
+  if (spec.freq === 'MONTHLY') {
+    if (usesClampedWriting(spec) && spec.monthday !== null) {
+      options.bymonthday = clampedMonthdays(spec.monthday)
+      options.bysetpos = -1
+    } else {
+      options.bymonthday = spec.monthday
+    }
+  }
   if (spec.freq === 'YEARLY') {
     options.bymonth = spec.month
-    options.bymonthday = spec.monthday
+    if (usesClampedWriting(spec) && spec.monthday !== null) {
+      options.bymonthday = clampedMonthdays(spec.monthday)
+      options.bysetpos = -1
+    } else {
+      options.bymonthday = spec.monthday
+    }
   }
   return new RRule(options)
 }
@@ -956,16 +1179,15 @@ function expandRuleDates(
   if (rangeEnd < firstDate) return []
   if (spec.until !== null && rangeStart > spec.until) return []
 
-  // 每天（含每 N 天）有次数时，直接算出范围内已经过了几次，不用从头数。
-  if (spec.count !== null && spec.freq === 'DAILY') {
+  // 有次数时先跳到查询范围附近，扣掉已经发生过的次数再展开。
+  if (spec.count !== null) {
     const count = spec.count
-    const diff = dateToDayNumber(rangeStart) - dateToDayNumber(firstDate)
-    const skipped = diff <= 0 ? 0 : Math.ceil(diff / spec.interval)
-    if (skipped >= count) return []
-    const startDate = addDays(firstDate, skipped * spec.interval)
-    if (startDate > rangeEnd) return []
+    const startDate = firstOccurrenceOnOrAfter(spec, firstDate, rangeStart)
+    if (startDate === null || startDate > rangeEnd) return []
     if (spec.until !== null && startDate > spec.until) return []
-    const shifted: RuleSpec = { ...spec, count: count - skipped }
+    const ordinal = occurrenceOrdinal(spec, firstDate, startDate)
+    if (ordinal > count) return []
+    const shifted: RuleSpec = { ...spec, count: count - (ordinal - 1) }
     const rule = createRRule(shifted, startDate)
     return rule
       .between(dateToUtcDate(rangeStart), dateToUtcDate(rangeEnd), true)
@@ -973,18 +1195,10 @@ function expandRuleDates(
   }
 
   // 没有次数限制时先跳到查询范围附近再展开，节奏保持不变。
-  if (spec.count === null) {
-    const startDate = firstOccurrenceOnOrAfter(spec, firstDate, rangeStart)
-    if (startDate === null || startDate > rangeEnd) return []
-    if (spec.until !== null && startDate > spec.until) return []
-    const rule = createRRule(spec, startDate)
-    return rule
-      .between(dateToUtcDate(rangeStart), dateToUtcDate(rangeEnd), true)
-      .map(utcDateToDate)
-  }
-
-  // 其余有次数的规则（每周、每月、每年）照常数，次数最多 999。
-  const rule = createRRule(spec, firstDate)
+  const startDate = firstOccurrenceOnOrAfter(spec, firstDate, rangeStart)
+  if (startDate === null || startDate > rangeEnd) return []
+  if (spec.until !== null && startDate > spec.until) return []
+  const rule = createRRule(spec, startDate)
   return rule
     .between(dateToUtcDate(rangeStart), dateToUtcDate(rangeEnd), true)
     .map(utcDateToDate)
@@ -1022,7 +1236,7 @@ function validateOverrides(
       const patchDate: unknown = (rawPatch as { date?: unknown }).date
       if (patchDate !== undefined) {
         if (typeof patchDate !== 'string') {
-          throw new RangeError('修改后的日期必须是不合法的日期字符串')
+          throw new RangeError('修改后的日期必须是 YYYY-MM-DD 日期字符串')
         }
         requireParts(patchDate)
       }
@@ -1129,12 +1343,7 @@ export function splitRecurrence(
   if (!isActualOccurrence(spec, firstDate, splitDate)) {
     throw new RangeError('拆分日期不是该重复规则会发生的那一天')
   }
-  const ordinal = occurrenceOrdinal(
-    spec,
-    firstDate,
-    splitDate,
-    spec.count ?? Number.POSITIVE_INFINITY,
-  )
+  const ordinal = occurrenceOrdinal(spec, firstDate, splitDate)
   if (ordinal === 1) {
     return {
       before: null,
