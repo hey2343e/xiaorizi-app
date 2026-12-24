@@ -11,6 +11,9 @@ import { AccountSettingsPage } from './modules/account/AccountSettingsPage'
 import { HomePage } from './modules/account/HomePage'
 import { LoginPage } from './modules/account/LoginPage'
 import { RecoverPage } from './modules/account/RecoverPage'
+import { RecoveryCodesProvider } from './modules/account/recovery-codes'
+import { useRecoveryCodes } from './modules/account/recovery-codes-context'
+import { RecoveryCodesView } from './modules/account/RecoveryCodesView'
 import { SetupPage } from './modules/account/SetupPage'
 
 const DesignPage = lazy(() =>
@@ -121,6 +124,15 @@ function AccountSettingsGuard() {
 
 function AppRoutes() {
   const { state, retry } = useAuth()
+  const { pendingCodes, continueRecoveryCodes } = useRecoveryCodes()
+  if (pendingCodes) {
+    return (
+      <RecoveryCodesView
+        codes={pendingCodes}
+        onContinue={continueRecoveryCodes}
+      />
+    )
+  }
   if (state.status === 'loading') return <LoadingView />
   if (state.status === 'error') {
     return <ErrorView message={state.message} onRetry={retry} />
@@ -144,7 +156,9 @@ function AppRoutes() {
 function App() {
   return (
     <AuthProvider>
-      <AppRoutes />
+      <RecoveryCodesProvider>
+        <AppRoutes />
+      </RecoveryCodesProvider>
     </AuthProvider>
   )
 }

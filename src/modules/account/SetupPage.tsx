@@ -17,7 +17,7 @@ import { OfflineBar } from '../../components/ui/OfflineBar'
 import { SecretInput } from '../../components/ui/SecretInput'
 import { useAuth } from './auth-context'
 import { Brand } from './Brand'
-import { RecoveryCodesView } from './RecoveryCodesView'
+import { useRecoveryCodes } from './recovery-codes-context'
 
 function usernameFormatError(raw: string): string | null {
   const name = normalizeUsername(raw)
@@ -33,6 +33,7 @@ export function SetupPage() {
   const navigate = useNavigate()
   const online = useBrowserOnline()
   const { state: authState, setUser } = useAuth()
+  const { showRecoveryCodes } = useRecoveryCodes()
   const [values, setValues] = useState({
     token: '',
     username: '',
@@ -41,7 +42,6 @@ export function SetupPage() {
   })
   const [tried, setTried] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [codes, setCodes] = useState<string[] | null>(null)
   const [serverError, setServerError] = useState({
     token: '',
     username: '',
@@ -131,7 +131,7 @@ export function SetupPage() {
       })
       completedRef.current = true
       setUser(user)
-      setCodes(recoveryCodes)
+      showRecoveryCodes(recoveryCodes, '/')
     } catch (error) {
       if (error instanceof ApiError && error.code === 'SETUP_NOT_CONFIGURED') {
         setServerError((prev) => ({ ...prev, banner: error.message }))
@@ -167,10 +167,6 @@ export function SetupPage() {
     } finally {
       setBusy(false)
     }
-  }
-
-  if (codes) {
-    return <RecoveryCodesView codes={codes} />
   }
 
   return (

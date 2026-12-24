@@ -10,6 +10,11 @@ import { OfflineBar } from '../../components/ui/OfflineBar'
 import { SecretInput } from '../../components/ui/SecretInput'
 import { useAuth } from './auth-context'
 import { Brand } from './Brand'
+import {
+  clearPendingLoginNotice,
+  peekPendingLoginNotice,
+} from './login-notice'
+import type { LoginNotice } from './login-notice'
 import { LockedAlert } from './LockedAlert'
 import { useAccountLock } from './useAccountLock'
 
@@ -22,18 +27,29 @@ interface LoginLocationState {
   setupClosed?: boolean
   recoveryRemaining?: number
   passwordChanged?: boolean
+  sessionExpired?: boolean
 }
 
-function noticeFromState(state: LoginLocationState | null): string | null {
+function noticeFromState(
+  state: LoginLocationState | null,
+): LoginNotice | null {
   if (!state) return null
-  if (state.setupClosed) return SETUP_CLOSED_NOTICE
+  if (state.setupClosed) {
+    return { tone: 'warning', text: SETUP_CLOSED_NOTICE }
+  }
   if (state.recoveryRemaining !== undefined) {
     const base = `密码改好了，请用新密码登录。恢复码还剩 ${state.recoveryRemaining} 个`
-    return state.recoveryRemaining <= 2
+    const text = state.recoveryRemaining <= 2
       ? `${base}。快用完了，登录后记得重新生成`
       : base
+    return { tone: 'success', text }
   }
-  if (state.passwordChanged) return '密码改好了，请用新密码登录'
+  if (state.passwordChanged) {
+    return { tone: 'success', text: '密码改好了，请用新密码登录' }
+  }
+  if (state.sessionExpired) {
+    return { tone: 'info', text: '登录已过期，请重新登录' }
+  }
   return null
 }
 
@@ -42,6 +58,7 @@ function hasNoticeState(state: LoginLocationState | null): boolean {
     state &&
       (state.setupClosed ||
         state.passwordChanged ||
+        state.sessionExpired ||
         state.recoveryRemaining !== undefined),
   )
 }
@@ -49,7 +66,7 @@ function hasNoticeState(state: LoginLocationState | null): boolean {
 export function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
-  const { state: authState, setUser, clear } = useAuth()
+  const { state: authState, setUser } = useAuth()
   const online = useBrowserOnline()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -58,26 +75,28 @@ export function LoginPage() {
   const [wrong, setWrong] = useState(false)
   const [shake, setShake] = useState(false)
   const [generalError, setGeneralError] = useState<string | null>(null)
-  const [notice] = useState<string | null>(() =>
-    noticeFromState(location.state as LoginLocationState | null),
+  const [notice] = useState<LoginNotice | null>(() =>
+    noticeFromState(location.state as LoginLocationState | null) ??
+      peekPendingLoginNotice(),
+  )
+  const [hadPendingNotice] = useState(() =>
+    Boolean(peekPendingLoginNotice()),
+  )
+  const [cameFromPasswordChange] = useState(() =>
+    Boolean((location.state as LoginLocationState | null)?.passwordChanged),
   )
   const usernameRef = useRef<HTMLInputElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
   const { locked, lockLeft, lockRef, registerLock } =
     useAccountLock(username)
 
-  // 改密码成功后服务器已经删掉会话：进来先清本地登录态，不把人送回首页。
-  // 其它情况已登录 → 去首页。
+  // 已登录 → 去首页。改密码成功时由账号设置页负责清掉登录态。
   useEffect(() => {
-    const state = location.state as LoginLocationState | null
-    if (state?.passwordChanged) {
-      clear()
-      return
-    }
+    if (cameFromPasswordChange) return
     if (authState.status === 'authenticated') {
       navigate('/', { replace: true })
     }
-  }, [authState.status, clear, location.state, navigate])
+  }, [authState.status, cameFromPasswordChange, navigate])
 
   // 从设置页或重设密码页跳来时显示一次提示，清掉历史状态，
   // 平时直接打开 /login 不显示。
@@ -87,6 +106,10 @@ export function LoginPage() {
       navigate(location.pathname, { replace: true, state: null })
     }
   }, [location.state, location.pathname, navigate])
+
+  useEffect(() => {
+    if (hadPendingNotice) clearPendingLoginNotice()
+  }, [hadPendingNotice])
 
   // 先问 setup/status：needed 就去 /setup。
   useEffect(() => {
@@ -168,7 +191,9 @@ export function LoginPage() {
           onAnimationEnd={() => setShake(false)}
           onSubmit={submit}
         >
-          {notice ? <AlertBar tone="warning">{notice}</AlertBar> : null}
+          {notice ? (
+            <AlertBar tone={notice.tone}>{notice.text}</AlertBar>
+          ) : null}
           <Input
             ref={usernameRef}
             label="用户名"

@@ -42,7 +42,12 @@ export function HomePage() {
           style={{ justifyItems: 'center', textAlign: 'center' }}
         >
           <div>
-            <h2 className="hd-text-title" style={{ margin: 0 }}>
+            <h2
+              tabIndex={-1}
+              data-page-title=""
+              className="hd-text-title"
+              style={{ margin: 0 }}
+            >
               你好，{displayName}
             </h2>
             <p className="hd-text-body" style={{ margin: '8px 0 0' }}>

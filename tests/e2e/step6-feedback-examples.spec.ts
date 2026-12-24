@@ -1,7 +1,11 @@
 /// <reference lib="dom" />
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
-import { gotoDesign, gotoHarness } from './helpers.ts'
+import {
+  expectHomeAfterLeavingDesign,
+  gotoDesign,
+  gotoHarness,
+} from './helpers.ts'
 
 async function installPausedClock(page: Page): Promise<void> {
   await page.clock.install({ time: new Date('2026-10-20T08:00:00+08:00') })
@@ -205,7 +209,8 @@ test.describe('反馈组件', () => {
       window.history.pushState({}, '', '/left-design')
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
-    await expect(page.locator('main')).toHaveCount(0)
+    await expectHomeAfterLeavingDesign(page)
+    await expect(page.locator('canvas')).toHaveCount(0)
     await expect
       .poll(() =>
         page.evaluate(() => {
@@ -545,7 +550,8 @@ test.describe('反馈组件', () => {
       window.history.pushState({}, '', '/left-design')
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
-    await expect(page.locator('main')).toHaveCount(0)
+    await expectHomeAfterLeavingDesign(page)
+    await expect(page.locator('canvas')).toHaveCount(0)
     expect(await read()).toEqual({ online: 0, offline: 0 })
   })
 

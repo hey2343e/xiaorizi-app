@@ -16,6 +16,7 @@ export interface PageHeaderProps {
   subtitle?: ReactNode
   actions?: readonly ReactNode[]
   miniTitle?: ReactNode
+  titleTabIndex?: number
   className?: string
 }
 
@@ -24,6 +25,7 @@ export function PageHeader({
   subtitle,
   actions = [],
   miniTitle,
+  titleTabIndex,
   className,
 }: PageHeaderProps) {
   const topbarRef = useRef<HTMLElement>(null)
@@ -56,7 +58,11 @@ export function PageHeader({
     <div className={['min-w-0', className].filter(Boolean).join(' ')}>
       <header ref={topbarRef} className="hd-topbar">
         <div className="hd-topbar__titles min-w-0">
-          <h1 className="hd-text-display min-w-0 break-words">
+          <h1
+            tabIndex={titleTabIndex}
+            data-page-title=""
+            className="hd-text-display min-w-0 break-words"
+          >
             <span className="hd-marker">{title}</span>
           </h1>
           {subtitle !== undefined ? (
