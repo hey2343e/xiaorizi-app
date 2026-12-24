@@ -22,6 +22,7 @@ import flowersYellow from './assets/flowers/flowers-yellow.webp'
 import { PaletteSection } from './showcase/PaletteSection'
 import { SheetSection } from './showcase/SheetSection'
 import { CalendarSection } from './showcase/CalendarSection'
+import { YearZoomSection } from './showcase/YearZoomSection'
 import { ComponentsSection } from './showcase/ComponentsSection'
 import { FlowerSection } from './showcase/FlowerSection'
 import { ExamplesSection } from './showcase/ExamplesSection'
@@ -237,6 +238,7 @@ export function DesignPage() {
             pagerKind={pagerKind}
             strikeKind={strikeKind}
           />
+          <YearZoomSection />
           <FeedbackSection />
           <SheetSection onOpenSheet={() => setSheetOpen(true)} />
           <FlowerSection
