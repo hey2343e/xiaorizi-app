@@ -17,6 +17,11 @@ interface PrefsUser {
 interface TestInfoFile {
   prefsUsers: PrefsUser[]
   regenUsers: PrefsUser[]
+  switchAUsers: PrefsUser[]
+  switchBUsers: PrefsUser[]
+  expireAUsers: PrefsUser[]
+  expireBUsers: PrefsUser[]
+  reloginUsers: PrefsUser[]
   migrateUsers: PrefsUser[]
   otherUser: PrefsUser
 }
@@ -34,6 +39,10 @@ function userFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
 
 function regenUserFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
   return info.regenUsers[repeatIndex % info.regenUsers.length]
+}
+
+function accountFor(users: PrefsUser[], repeatIndex: number): PrefsUser {
+  return users[repeatIndex % users.length]
 }
 
 function migrateUserFor(
@@ -207,6 +216,24 @@ async function openAppearanceInApp(page: Page): Promise<void> {
     .getByRole('navigation', { name: '主导航' })
     .getByRole('link', { name: '我的' })
     .click()
+  await expect(page).toHaveURL(/\/me$/)
+  await page.getByRole('link', { name: '外观' }).click()
+  await expect(page).toHaveURL(/\/settings\/appearance$/)
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+}
+
+async function openAppearanceFromAccountWithoutReload(
+  page: Page,
+): Promise<void> {
+  const backToAccountData = page.getByRole('button', { name: '返回账号和数据' })
+  await expect(backToAccountData).toBeVisible()
+  await backToAccountData.click()
+  await expect(page).toHaveURL(/\/settings\/account-data$/)
+  const backToMe = page.getByRole('button', { name: '返回我的' })
+  await expect(backToMe).toBeVisible()
+  await backToMe.click()
   await expect(page).toHaveURL(/\/me$/)
   await page.getByRole('link', { name: '外观' }).click()
   await expect(page).toHaveURL(/\/settings\/appearance$/)
@@ -688,6 +715,298 @@ test('重新生成恢复码时关弹窗又退出：仍显示 8 个新码，能�
   await expect(
     page.getByText('密码改好了，请用新密码登录。恢复码还剩 7 个'),
   ).toBeVisible()
+})
+
+test('换人登录（退出）：甲卡住的重新生成回应到乙登录后才到，乙看不到新码、Cookie 还在且能存设置', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const userA = accountFor(info.switchAUsers, testInfo.repeatEachIndex)
+  const userB = accountFor(info.switchBUsers, testInfo.repeatEachIndex)
+  await loginWith(page, userA)
+  await page.goto('/settings/account')
+  await expect(
+    page.getByRole('heading', { name: '账号与安全', level: 1 }),
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: '重新生成' })).toBeVisible()
+
+  let markResponseReady: (() => void) | null = null
+  let releaseResponse!: () => void
+  let markReleased: (() => void) | null = null
+  const responseReady = new Promise<void>((resolve) => {
+    markResponseReady = resolve
+  })
+  const holdResponse = new Promise<void>((resolve) => {
+    releaseResponse = resolve
+  })
+  const released = new Promise<void>((resolve) => {
+    markReleased = resolve
+  })
+  await page.route('**/api/auth/recovery-codes', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue()
+      return
+    }
+    // 真服务器先把甲的新码换出来，把成功回应卡在浏览器这头。
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    markResponseReady?.()
+    await holdResponse
+    try {
+      await route.fulfill({ response })
+    } catch {
+      // 换人登录时浏览器已经中断了这条请求，回应不再送到页面。
+    } finally {
+      markReleased?.()
+    }
+  })
+
+  await page.getByRole('button', { name: '重新生成' }).click()
+  const dialog = page.getByRole('dialog', { name: '重新生成恢复码' })
+  await expect(dialog).toBeVisible()
+  await dialog.getByLabel('当前密码', { exact: true }).fill(userA.password)
+  await dialog.getByRole('button', { name: '重新生成' }).click()
+  await responseReady
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+
+  await mockSetupNotNeeded(page)
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  await loginInPlace(page, userB)
+  const cookieB = (await page.context().cookies()).find(
+    (cookie) => cookie.name === 'xrz_session',
+  )
+  expect(cookieB?.value).toBeTruthy()
+  const cookieBValue = cookieB?.value ?? ''
+
+  releaseResponse()
+  await released
+  await waitUiTurn(page)
+  await expect(
+    page.getByRole('heading', { name: '存好这 8 个恢复码' }),
+  ).toHaveCount(0)
+  const cookiesAfter = await page.context().cookies()
+  expect(
+    cookiesAfter.find((cookie) => cookie.name === 'xrz_session')?.value,
+  ).toBe(cookieBValue)
+
+  await openAppearanceInApp(page)
+  const patchResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/prefs') &&
+      response.request().method() === 'PATCH',
+  )
+  await page
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '绿' })
+    .click()
+  expect((await patchResponse).status()).toBe(200)
+  await expect(page).toHaveURL(/\/settings\/appearance$/)
+  await expect(page.getByText('登录已过期，请重新登录')).toHaveCount(0)
+  await expectServerPrefs(page, {
+    theme: { v: 1, marker: 'green', base: 'system' },
+  })
+  const cookiesSaved = await page.context().cookies()
+  expect(
+    cookiesSaved.find((cookie) => cookie.name === 'xrz_session')?.value,
+  ).toBe(cookieBValue)
+  await page.unroute('**/api/auth/recovery-codes')
+})
+
+test('换人登录（登录过期）：甲卡住的 401 回应（带删 Cookie 那一行）到乙登录后才到，乙看不到新码、Cookie 还在且能存设置', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const userA = accountFor(info.expireAUsers, testInfo.repeatEachIndex)
+  const userB = accountFor(info.expireBUsers, testInfo.repeatEachIndex)
+  await loginWith(page, userA)
+  await page.goto('/settings/account')
+  await expect(
+    page.getByRole('heading', { name: '账号与安全', level: 1 }),
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: '重新生成' })).toBeVisible()
+
+  // 用另一个请求上下文拿着甲的凭证退出，让服务器删掉甲的会话；
+  // 浏览器里的旧凭证还在，重新生成请求才会收到真服务器的 401 和清 Cookie 头。
+  const baseURL = testInfo.project.use.baseURL ?? ''
+  const cookiesA = await page.context().cookies()
+  const sessionA = cookiesA.find((cookie) => cookie.name === 'xrz_session')
+  expect(sessionA).toBeDefined()
+  const apiContext = await request.newContext({ baseURL })
+  const logoutRes = await apiContext.post('/api/auth/logout', {
+    headers: {
+      origin: baseURL,
+      cookie: `xrz_session=${sessionA?.value ?? ''}`,
+    },
+  })
+  expect(logoutRes.ok()).toBe(true)
+  await apiContext.dispose()
+
+  let markResponseReady: (() => void) | null = null
+  let releaseResponse!: () => void
+  let markReleased: (() => void) | null = null
+  const responseReady = new Promise<void>((resolve) => {
+    markResponseReady = resolve
+  })
+  const holdResponse = new Promise<void>((resolve) => {
+    releaseResponse = resolve
+  })
+  const released = new Promise<void>((resolve) => {
+    markReleased = resolve
+  })
+  await page.route('**/api/auth/recovery-codes', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue()
+      return
+    }
+    // 真服务器返回 401 并带着删 Cookie 的那一行，把回应卡在浏览器这头。
+    const response = await route.fetch()
+    expect(response.status()).toBe(401)
+    expect(response.headers()['set-cookie'] ?? '').toContain('Max-Age=0')
+    markResponseReady?.()
+    await holdResponse
+    try {
+      await route.fulfill({ response })
+    } catch {
+      // 换人登录时浏览器已经中断了这条请求，回应不再送到页面。
+    } finally {
+      markReleased?.()
+    }
+  })
+
+  await page.getByRole('button', { name: '重新生成' }).click()
+  const dialog = page.getByRole('dialog', { name: '重新生成恢复码' })
+  await expect(dialog).toBeVisible()
+  await dialog.getByLabel('当前密码', { exact: true }).fill(userA.password)
+  await dialog.getByRole('button', { name: '重新生成' }).click()
+  await responseReady
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+
+  // 登录页挂载前先挡住 setup/status，免得测试服务器被带去 /setup。
+  await mockSetupNotNeeded(page)
+  // 不刷新页面，点一下外观让旧会话收到 401，进入「登录已过期」。
+  await openAppearanceFromAccountWithoutReload(page)
+  await page
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '粉' })
+    .click()
+  await expect(page).toHaveURL(/\/login$/)
+  await expect(page.locator('.hd-alert[data-tone="info"]')).toContainText(
+    '登录已过期，请重新登录',
+  )
+  // 等登录页把一次性提示的 history state 清掉并稳定，再填乙的账号。
+  await waitUiTurn(page)
+
+  await loginInPlace(page, userB)
+  const cookieB = (await page.context().cookies()).find(
+    (cookie) => cookie.name === 'xrz_session',
+  )
+  expect(cookieB?.value).toBeTruthy()
+  const cookieBValue = cookieB?.value ?? ''
+
+  releaseResponse()
+  await released
+  await waitUiTurn(page)
+  await expect(
+    page.getByRole('heading', { name: '存好这 8 个恢复码' }),
+  ).toHaveCount(0)
+  const cookiesAfter = await page.context().cookies()
+  expect(
+    cookiesAfter.find((cookie) => cookie.name === 'xrz_session')?.value,
+  ).toBe(cookieBValue)
+
+  await openAppearanceInApp(page)
+  const patchResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/prefs') &&
+      response.request().method() === 'PATCH',
+  )
+  await page
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '绿' })
+    .click()
+  expect((await patchResponse).status()).toBe(200)
+  await expect(page).toHaveURL(/\/settings\/appearance$/)
+  await expect(page.getByText('登录已过期，请重新登录')).toHaveCount(0)
+  await expectServerPrefs(page, {
+    theme: { v: 1, marker: 'green', base: 'system' },
+  })
+  const cookiesSaved = await page.context().cookies()
+  expect(
+    cookiesSaved.find((cookie) => cookie.name === 'xrz_session')?.value,
+  ).toBe(cookieBValue)
+  await page.unroute('**/api/auth/recovery-codes')
+})
+
+test('同一个人重新登录：甲退出后自己再登录，卡住的重新生成回应到了仍显示 8 个新码', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const user = accountFor(info.reloginUsers, testInfo.repeatEachIndex)
+  await loginWith(page, user)
+  await page.goto('/settings/account')
+  await expect(
+    page.getByRole('heading', { name: '账号与安全', level: 1 }),
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: '重新生成' })).toBeVisible()
+
+  let markResponseReady: (() => void) | null = null
+  let releaseResponse!: () => void
+  let markReleased: (() => void) | null = null
+  const responseReady = new Promise<void>((resolve) => {
+    markResponseReady = resolve
+  })
+  const holdResponse = new Promise<void>((resolve) => {
+    releaseResponse = resolve
+  })
+  const released = new Promise<void>((resolve) => {
+    markReleased = resolve
+  })
+  await page.route('**/api/auth/recovery-codes', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue()
+      return
+    }
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    markResponseReady?.()
+    await holdResponse
+    try {
+      await route.fulfill({ response })
+    } finally {
+      markReleased?.()
+    }
+  })
+
+  await page.getByRole('button', { name: '重新生成' }).click()
+  const dialog = page.getByRole('dialog', { name: '重新生成恢复码' })
+  await expect(dialog).toBeVisible()
+  await dialog.getByLabel('当前密码', { exact: true }).fill(user.password)
+  await dialog.getByRole('button', { name: '重新生成' }).click()
+  await responseReady
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+
+  await mockSetupNotNeeded(page)
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  await loginInPlace(page, user)
+
+  releaseResponse()
+  await released
+  const heading = page.getByRole('heading', { name: '存好这 8 个恢复码' })
+  await expect(heading).toBeVisible()
+  const codes = (await page.locator('.hd-codes li').allTextContents()).map(
+    (code) => code.trim(),
+  )
+  expect(codes).toHaveLength(8)
+  expect(new Set(codes).size).toBe(8)
+  await page.unroute('**/api/auth/recovery-codes')
 })
 
 test('消息提醒页弹窗开着时按浏览器返回离开：到外观页存颜色失败，提示条要出现在屏幕里', async ({

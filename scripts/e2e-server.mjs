@@ -38,6 +38,11 @@ const RECOVERY_USERNAME = 'recoveryuser'
 const RECOVERY_PASSWORD = 'recovery-password-123'
 const PREFS_USERNAMES = ['prefs0', 'prefs1', 'prefs2', 'prefs3', 'prefs4']
 const REGEN_USERNAMES = ['regen0', 'regen1', 'regen2', 'regen3', 'regen4']
+const SWITCH_A_USERNAMES = ['switcha0', 'switcha1', 'switcha2']
+const SWITCH_B_USERNAMES = ['switchb0', 'switchb1', 'switchb2']
+const EXPIRE_A_USERNAMES = ['expirea0', 'expirea1', 'expirea2']
+const EXPIRE_B_USERNAMES = ['expireb0', 'expireb1', 'expireb2']
+const RELOGIN_USERNAMES = ['relogin0', 'relogin1', 'relogin2']
 const MIGRATE_USERNAMES = Array.from(
   { length: 40 },
   (_, index) => `migrate${index}`,
@@ -47,6 +52,11 @@ const PREFS_PASSWORD = 'prefs-password-123'
 const PREFS_USERS = [
   ...PREFS_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...REGEN_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...SWITCH_A_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...SWITCH_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...EXPIRE_A_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...EXPIRE_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...RELOGIN_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...MIGRATE_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   { username: OTHER_USERNAME, nickname: '爱丽丝' },
 ]
@@ -146,6 +156,31 @@ const prefsInfo = {
     password: PREFS_PASSWORD,
   })),
   regenUsers: REGEN_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  switchAUsers: SWITCH_A_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  switchBUsers: SWITCH_B_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  expireAUsers: EXPIRE_A_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  expireBUsers: EXPIRE_B_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  reloginUsers: RELOGIN_USERNAMES.map((username) => ({
     username,
     nickname: '小满',
     password: PREFS_PASSWORD,

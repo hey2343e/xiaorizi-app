@@ -362,6 +362,29 @@ describe('搬一次（浏览器旧值搬到服务器）', () => {
     expect(reopened.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
     expect(h.backend.calls).toHaveLength(2)
   })
+
+  it('搬失败后改外观（打卡横线）成功写标记：新建 store 换人登录不会搬', async () => {
+    const h = createHarness()
+    h.seedTheme(PINK_DARK)
+    h.seedFlat(true)
+    h.store.setAuth('alice', NULL_PREFS)
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.isSynced()).toBe(false)
+
+    h.store.updateEffects({ strike: 'marker' })
+    expect(h.backend.calls).toHaveLength(2)
+    expect(h.backend.calls[1]).toEqual({ effects: { strike: 'marker' } })
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.isSynced()).toBe(true)
+
+    const reopened = h.reopenStore()
+    reopened.setAuth('bob', NULL_PREFS)
+    expect(reopened.getSnapshot().theme).toEqual(DEFAULT_THEME)
+    expect(reopened.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
+    expect(h.backend.calls).toHaveLength(2)
+  })
 })
 
 describe('换人登录', () => {

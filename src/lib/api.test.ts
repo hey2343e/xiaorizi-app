@@ -287,3 +287,106 @@ describe('离开登录时中断请求', () => {
     expect(handler).not.toHaveBeenCalled()
   })
 })
+
+describe('换人登录时中断重新生成恢复码的请求', () => {
+  it('换另一个人登录成功时中断还没回来的重新生成请求', async () => {
+    let capturedSignal: AbortSignal | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((path: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined
+        return abortableResponse(path, init)
+      }),
+    )
+    beginAuthSession('alice')
+
+    const pending = apiFetch<{ recoveryCodes: string[] }>(
+      '/api/auth/recovery-codes',
+      { method: 'POST' },
+      { abortOnSignOut: false },
+    )
+    expect(capturedSignal?.aborted).toBe(false)
+    beginAuthSession('bob')
+    expect(capturedSignal?.aborted).toBe(true)
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('同一个人重新登录不中断，用户名按服务器规则去空格转小写比较', async () => {
+    let capturedSignal: AbortSignal | undefined
+    let resolveResponse!: (value: Response) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_path: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined
+        return new Promise<Response>((resolve, reject) => {
+          resolveResponse = resolve
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          )
+        })
+      }),
+    )
+    beginAuthSession(' Alice ')
+
+    const pending = apiFetch<{ recoveryCodes: string[] }>(
+      '/api/auth/recovery-codes',
+      { method: 'POST' },
+      { abortOnSignOut: false },
+    )
+    expect(capturedSignal?.aborted).toBe(false)
+    endAuthSession()
+    expect(capturedSignal?.aborted).toBe(false)
+    beginAuthSession('aLiCe')
+    expect(capturedSignal?.aborted).toBe(false)
+
+    resolveResponse(
+      new Response(JSON.stringify({ recoveryCodes: ['AAAA-BBBB'] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    await expect(pending).resolves.toEqual({
+      recoveryCodes: ['AAAA-BBBB'],
+    })
+  })
+
+  it('退出后在登录页还没有人登录时继续等，回应到了照常返回', async () => {
+    let capturedSignal: AbortSignal | undefined
+    let resolveResponse!: (value: Response) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_path: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined
+        return new Promise<Response>((resolve, reject) => {
+          resolveResponse = resolve
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          )
+        })
+      }),
+    )
+    beginAuthSession('alice')
+
+    const pending = apiFetch<{ recoveryCodes: string[] }>(
+      '/api/auth/recovery-codes',
+      { method: 'POST' },
+      { abortOnSignOut: false },
+    )
+    endAuthSession()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    resolveResponse(
+      new Response(JSON.stringify({ recoveryCodes: ['CCCC-DDDD'] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    await expect(pending).resolves.toEqual({
+      recoveryCodes: ['CCCC-DDDD'],
+    })
+  })
+})

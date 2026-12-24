@@ -1,6 +1,7 @@
 // 同源 fetch 接口客户端：统一解析 { error: { code, message } }，
 // 断网（NetworkError）和服务器错误（ApiError）能区分。
 import type { Effects, Notify, Theme } from '../../shared/schemas/index.ts'
+import { normalizeUsername } from '../../shared/schemas/index.ts'
 
 export class ApiError extends Error {
   readonly status: number
@@ -49,22 +50,42 @@ type UnauthorizedHandler = () => void
 let unauthorizedHandler: UnauthorizedHandler | null = null
 // 每次登录、退出或会话失效都加一；请求发出时记下当时的序号。
 let authEpoch = 0
+// 当前登录的用户名，按服务器规则去首尾空格、转小写；没有登录时为 null。
+let authUsername: string | null = null
 interface PendingRequest {
   controller: AbortController
   // 默认离开登录就中断；重新生成恢复码要等服务器换完码把新码拿回来，传 false。
   abortOnSignOut: boolean
+  // 发出请求时登录的用户名；只有跨退出继续等的请求需要它来判断新登录的是不是同一个人。
+  ownerUsername: string | null
 }
 // 当前还没回来的请求；离开一次登录时中断要中断的，请求结束就从这里去掉。
 const pendingRequests = new Set<PendingRequest>()
 
-/** 进入一次新的登录状态（登录成功、首次打开确认已登录）。 */
-export function beginAuthSession(): void {
+/**
+ * 进入一次新的登录状态（登录成功、首次打开确认已登录）。
+ * 传了用户名时，把还没回来的跨退出请求（重新生成恢复码）跟新登录的人比：
+ * 换了人就立刻中断，同一个人继续等（用户名按服务器规则去空格转小写比较）。
+ * 调用顺序：登录接口返回成功 → 先调用这里中断旧用户的请求 →
+ * 再切换偏好状态和登录态显示新界面，保证中断不晚于新界面显示。
+ */
+export function beginAuthSession(username?: string): void {
   authEpoch += 1
+  if (username === undefined) return
+  const nextUsername = normalizeUsername(username)
+  authUsername = nextUsername
+  for (const pending of pendingRequests) {
+    if (pending.abortOnSignOut) continue
+    if (pending.ownerUsername === nextUsername) continue
+    pending.controller.abort()
+    pendingRequests.delete(pending)
+  }
 }
 
 /** 离开当前登录状态（退出、过期、改密码/恢复后的清理）。 */
 export function endAuthSession(): void {
   authEpoch += 1
+  authUsername = null
   for (const pending of pendingRequests) {
     if (!pending.abortOnSignOut) continue
     pending.controller.abort()
@@ -107,6 +128,7 @@ export async function apiFetch<T>(
   const pending: PendingRequest = {
     controller,
     abortOnSignOut: options.abortOnSignOut !== false,
+    ownerUsername: authUsername,
   }
   const externalSignal = init?.signal
   let externalAbortListener: (() => void) | null = null

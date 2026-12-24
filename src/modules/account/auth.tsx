@@ -29,7 +29,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const { user, prefs } = await api.me()
       if (seq !== checkSeqRef.current) return
-      beginAuthSession()
+      // 顺序：先按新登录的人结束旧用户的跨退出请求（换人立刻中断），
+      // 再切偏好状态和登录态显示界面，保证中断不晚于新界面显示。
+      beginAuthSession(user.username)
       prefsStore.setAuth(user.username, prefs)
       setState({ status: 'authenticated', user, prefs })
     } catch (error) {
@@ -56,7 +58,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const setUser = useCallback(
     (user: MeUser, prefs?: AuthPrefs | null) => {
-      beginAuthSession()
+      // 顺序：登录接口返回成功 → 先按新登录的人中断旧用户的跨退出请求
+      // （换了人才中断，同一个人继续等）→ 再切偏好状态 → 最后显示新界面，
+      // 保证中断不晚于界面显示，新用户看不到旧用户的新恢复码。
+      beginAuthSession(user.username)
       prefsStore.setAuth(user.username, prefs)
       setState({ status: 'authenticated', user, prefs })
     },
