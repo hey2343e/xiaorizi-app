@@ -360,9 +360,18 @@ export function createCalendarStore(
   }
 
   /** 动作没收到回应时核对服务器数据：不占当前批次的位，不会被换月取数顶掉。 */
-  const verifyRanges = async (): Promise<VerifiedData> => {
+  const verifyRanges = async (
+    extraRanges: readonly CalendarDateRange[] = [],
+  ): Promise<VerifiedData> => {
     const startedSession = session
-    const copiedRanges = activeRanges.map((range) => ({ ...range }))
+    const copiedRanges: CalendarDateRange[] = []
+    const seenRanges = new Set<string>()
+    for (const range of [...activeRanges, ...extraRanges]) {
+      const key = `${range.from}..${range.to}`
+      if (seenRanges.has(key)) continue
+      seenRanges.add(key)
+      copiedRanges.push({ ...range })
+    }
     const localEvents = new Map(events)
     const localOverrides = new Map(eventOverrides)
     if (copiedRanges.length === 0) {

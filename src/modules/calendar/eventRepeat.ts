@@ -265,6 +265,25 @@ export interface RepeatForSaveInput {
   formDate: string
 }
 
+/** 没动日期、还是按月或按年的同一种重复时，把原来那一天的 monthday 带回来（如 2 月 28 日点开的每月 31 日）。 */
+export function restoreRepeatMonthday(
+  originalRepeat: RecurrenceOption,
+  repeat: RecurrenceOption,
+): RecurrenceOption {
+  const day = originalMonthday(originalRepeat)
+  if (day === undefined) return repeat
+  const kind = repeatKindOf(repeat)
+  if (
+    kind !== repeatKindOf(originalRepeat) ||
+    (kind !== 'month' && kind !== 'year')
+  ) {
+    return repeat
+  }
+  return originalMonthday(repeat) === undefined
+    ? withMonthday(repeat, day)
+    : repeat
+}
+
 /** 发给接口的 repeat：没动日期也没动重复就原样发回；改了日期不带旧的 monthday。 */
 export function repeatForSave(input: RepeatForSaveInput): RecurrenceOption {
   const { originalRepeat, formRepeat } = input
@@ -278,18 +297,7 @@ export function repeatForSave(input: RepeatForSaveInput): RecurrenceOption {
     if (kind === 'month' || kind === 'year') result = withoutMonthday(result)
     return result
   }
-  const day = originalMonthday(originalRepeat)
-  if (day !== undefined) {
-    const kind = repeatKindOf(result)
-    if (
-      kind === repeatKindOf(originalRepeat) &&
-      (kind === 'month' || kind === 'year') &&
-      originalMonthday(result) === undefined
-    ) {
-      result = withMonthday(result, day)
-    }
-  }
-  return result
+  return restoreRepeatMonthday(originalRepeat, result)
 }
 
 function specialOldWeekday(params: {

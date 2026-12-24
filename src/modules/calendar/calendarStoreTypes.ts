@@ -131,7 +131,7 @@ export interface CalendarStoreContext {
   ) => Promise<boolean>
   scheduleConfirmRefresh: () => number | null
   refresh: () => Promise<boolean>
-  verifyRanges: () => Promise<VerifiedData>
+  verifyRanges: (extraRanges?: readonly CalendarDateRange[]) => Promise<VerifiedData>
   replaceCategories: (categories: readonly CategoryDto[]) => void
 }
 
@@ -151,7 +151,7 @@ export interface CalendarStoreType {
   setRanges: (ranges: readonly CalendarDateRange[]) => void
   refresh: () => Promise<boolean>
   retry: () => Promise<boolean>
-  verifyRanges: () => Promise<VerifiedData>
+  verifyRanges: (extraRanges?: readonly CalendarDateRange[]) => Promise<VerifiedData>
   getMonthItems: (serial: number) => readonly CalendarItem[]
   toggleItem: (item: CalendarItem) => void
   deleteItem: (item: CalendarItem, scope: DeleteScope) => void

@@ -279,6 +279,40 @@ describe('改了日期后的重复和 monthday', () => {
     expect(formRepeatForSave(initial, back)).toEqual(initial.repeat)
   })
 
+  it('改成自定义每 2 个月后日期改走再改回 28 日：显示和发出去都还是 31 日', () => {
+    const initial = formFrom(monthly31, { displayDate: '2026-02-28' })
+    const custom = applyFormRepeatChoice(
+      initial,
+      { type: 'custom', n: 2, unit: 'month', end: { type: 'never' } },
+      initial,
+    )
+    expect(custom.repeat).toMatchObject({ monthday: 31 })
+    const away = changeFormDate(custom, '2026-03-30', {
+      repeatTouched: true,
+      initialRepeat: initial.repeat,
+      initialDate: initial.date,
+    })
+    expect(away.repeat).toEqual({
+      type: 'custom',
+      n: 2,
+      unit: 'month',
+      end: { type: 'never' },
+    })
+    const back = changeFormDate(away, '2026-02-28', {
+      repeatTouched: true,
+      initialRepeat: initial.repeat,
+      initialDate: initial.date,
+    })
+    expect(back.repeat).toEqual({
+      type: 'custom',
+      n: 2,
+      unit: 'month',
+      monthday: 31,
+      end: { type: 'never' },
+    })
+    expect(formRepeatForSave(initial, back)).toEqual(back.repeat)
+  })
+
   it('没动日期按原来轮到的那天算星期几，动了才按新日期', () => {
     const moved = formFrom(
       event({

@@ -11,6 +11,7 @@ import {
   dragMonth,
   heading,
   openDay,
+  patchOccurrenceTitle,
   undoToast,
   waitDaySettled,
 } from './calendar-data-helpers.ts'
@@ -473,6 +474,17 @@ test('6. 每月 31 日在 2 月 28 日点开：改标题、改间隔都还是 31
   await expect(
     sheet.locator('.hd-row').filter({ hasText: '重复' }),
   ).toContainText('每 2 个月（31日）')
+  await setDateField(page, sheet, '日期', '2026-03-30')
+  await expect(
+    sheet.locator('.hd-row').filter({ hasText: '重复' }),
+  ).toContainText('每 2 个月（30日）')
+  await setDateField(page, sheet, '日期', '2026-02-28')
+  await expect(
+    sheet.locator('.hd-row').filter({ hasText: '重复' }),
+  ).toContainText('每 2 个月（31日）')
+  await expect(
+    sheet.locator('.hd-row').filter({ hasText: '重复' }),
+  ).not.toContainText('每 2 个月（28日）')
   await saveMain(sheet)
   await saveScope(page, '全部')
   await expect(dialog(page, '改日程')).toHaveCount(0)
@@ -707,10 +719,46 @@ test('10. 没存上再点一次、连点两下保存、回应丢了再存：都�
   await saveMain(sheet)
   await expect(sheet).toHaveCount(0)
   await page.unroute('**/api/events')
-  expect(ids).toHaveLength(2)
-  expect(ids[0]).toBe(ids[1])
+  expect(ids).toHaveLength(1)
   all = await listAllEvents(page)
   expect(all.events.filter((item) => item.title === '丢了回应')).toHaveLength(1)
+
+  sheet = await openAdd(page)
+  await fillEventTitle(sheet, '新建被改')
+  await page.route('**/api/events', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue()
+      return
+    }
+    await route.fetch()
+    await route.fulfill({
+      status: 502,
+      contentType: 'application/json',
+      body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+    })
+  })
+  await saveMain(sheet)
+  await expect(sheet.getByText('没存上，写的都还在，再点一次「保存」')).toBeVisible()
+  await page.unroute('**/api/events')
+  const created = (await listAllEvents(page)).events.find(
+    (item) => item.title === '新建被改',
+  )
+  expect(created).toBeDefined()
+  if (!created) throw new Error('新建的日程没存上')
+  await patchEventAllViaApi(page, created.id, { note: '另一台手机的备注' })
+  await saveMain(sheet)
+  await expect(
+    sheet.getByText('这条安排已经变了，刷新一下再改'),
+  ).toBeVisible()
+  await expect(
+    sheet.getByRole('button', { name: '保存', exact: true }),
+  ).toBeDisabled()
+  await expect(sheet.getByLabel('标题', { exact: true })).toHaveValue('新建被改')
+  const afterOther = (await listAllEvents(page)).events.filter(
+    (item) => item.title === '新建被改',
+  )
+  expect(afterOther).toHaveLength(1)
+  expect(afterOther[0]?.note).toBe('另一台手机的备注')
 })
 
 test('11. 自己勾了完成再马上改标题：能存上，不报已经变了', async ({
@@ -827,6 +875,59 @@ test('12. 别的手机先改过：报这条安排已经变了，内容还在、�
       .locator('.hd-bar')
       .filter({ hasText: '周会冲突' }),
   ).toHaveAttribute('data-done', '')
+
+  await createEvent(page, { title: '丢了又被改', date: '2026-12-24' })
+  await gotoCalendar(page)
+  await openDay(page, '2026-12-24')
+  const lostSheet = await openEditRow(page, '丢了又被改')
+  await fillEventTitle(lostSheet, '我改的')
+  let lost = true
+  await page.route('**/api/events/*', async (route) => {
+    if (
+      route.request().method() !== 'PATCH' ||
+      route.request().url().includes('/completion')
+    ) {
+      await route.continue()
+      return
+    }
+    const response = await route.fetch()
+    if (lost) {
+      lost = false
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.fulfill({ response })
+  })
+  await saveMain(lostSheet)
+  await expect(
+    lostSheet.getByText('没存上，写的都还在，再点一次「保存」'),
+  ).toBeVisible()
+  await page.unroute('**/api/events/*')
+  const lostSaved = (await listAllEvents(page)).events.find(
+    (item) => item.title === '我改的',
+  )
+  expect(lostSaved).toBeDefined()
+  if (!lostSaved) throw new Error('回应丢了以后没存上')
+  await patchEventAllViaApi(page, lostSaved.id, { note: '另一台手机后来的备注' })
+  await saveMain(lostSheet)
+  await expect(
+    lostSheet.getByText('这条安排已经变了，刷新一下再改'),
+  ).toBeVisible()
+  await expect(
+    lostSheet.getByRole('button', { name: '保存', exact: true }),
+  ).toBeDisabled()
+  await expect(
+    lostSheet.getByLabel('标题', { exact: true }),
+  ).toHaveValue('我改的')
+  const kept = (await listAllEvents(page)).events.find(
+    (item) => item.id === lostSaved.id,
+  )
+  expect(kept?.title).toBe('我改的')
+  expect(kept?.note).toBe('另一台手机后来的备注')
 })
 
 test('13. 那条已经被删了：提示不能再改，保存不能点', async ({ page }, testInfo) => {
@@ -843,6 +944,45 @@ test('13. 那条已经被删了：提示不能再改，保存不能点', async (
   ).toBeVisible()
   await expect(sheet.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
   await expect(sheet.getByLabel('标题', { exact: true })).toHaveValue('改一改')
+
+  await createEvent(page, { title: '远日期', date: '2026-12-24' })
+  await gotoCalendar(page)
+  await openDay(page, '2026-12-24')
+  const farSheet = await openEditRow(page, '远日期')
+  await setDateField(page, farSheet, '日期', '2027-02-15')
+  let lost = true
+  await page.route('**/api/events/*', async (route) => {
+    if (
+      route.request().method() !== 'PATCH' ||
+      route.request().url().includes('/completion')
+    ) {
+      await route.continue()
+      return
+    }
+    const response = await route.fetch()
+    if (lost) {
+      lost = false
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.fulfill({ response })
+  })
+  await saveMain(farSheet)
+  await expect(
+    farSheet.getByText('没存上，写的都还在，再点一次「保存」'),
+  ).toBeVisible()
+  await page.unroute('**/api/events/*')
+  await saveMain(farSheet)
+  await expect(farSheet).toHaveCount(0, { timeout: 10000 })
+  await expect(heading(page, '2月')).toBeVisible({ timeout: 5000 })
+  const far = (await listAllEvents(page)).events.find(
+    (item) => item.title === '远日期',
+  )
+  expect(far).toMatchObject({ date: '2027-02-15' })
 })
 
 test('14. 没存就关的五种关法都要问，什么都没改直接关', async ({
@@ -1306,9 +1446,8 @@ test('21. 这次和以后回应丢了、内容没改再存：不重复建新段�
   await scope2.getByRole('button', { name: '保存', exact: true }).click()
   await expect(sheet).toHaveCount(0, { timeout: 10000 })
   await page.unroute('**/api/events/*')
-  expect(bodies).toHaveLength(2)
-  expect(bodies[0]?.newId).toBe(bodies[1]?.newId)
-  if (createdNewId) expect(bodies[1]?.newId).toBe(createdNewId)
+  expect(bodies).toHaveLength(1)
+  if (createdNewId) expect(bodies[0]?.newId).toBe(createdNewId)
   const { events } = await listAllEvents(page)
   expect(events).toHaveLength(2)
   const newEvent = events.find((item) => item.id !== originalId)
@@ -1324,9 +1463,87 @@ test('21. 这次和以后回应丢了、内容没改再存：不重复建新段�
   await expect(cell(page, '2026-12-15').locator('.hd-bar')).toContainText('改一半')
   await expect(cell(page, '2026-12-22').locator('.hd-bar')).toContainText('改一半')
   await expect(cell(page, '2026-12-29').locator('.hd-bar')).toContainText('改一半')
+
+  const weeklyId = await createEvent(page, {
+    title: '周会一',
+    date: '2026-12-01',
+    startTime: '18:00',
+    endTime: '19:00',
+    repeat: { type: 'weekly' },
+  })
+  await gotoCalendar(page)
+  await openDay(page, '2026-12-15')
+  const firstSheet = await openEditRow(page, '周会一')
+  await fillEventTitle(firstSheet, '第一版')
+  let splitLost = true
+  await page.route('**/api/events/*', async (route) => {
+    if (
+      route.request().method() !== 'PATCH' ||
+      route.request().url().includes('/completion')
+    ) {
+      await route.continue()
+      return
+    }
+    const response = await route.fetch()
+    if (splitLost) {
+      const json = (await response.json()) as { newEvent?: { id: string } }
+      if (json.newEvent) {
+        splitLost = false
+        await route.fulfill({
+          status: 502,
+          contentType: 'application/json',
+          body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+        })
+        return
+      }
+    }
+    await route.fulfill({ response })
+  })
+  await saveMain(firstSheet)
+  const lostScope = dialog(page, '改哪几次？')
+  await waitSheetIn(lostScope)
+  await chooseRadio(lostScope, '改哪几次', '这次和以后')
+  await lostScope.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(
+    firstSheet.getByText('没存上，写的都还在，再点一次「保存」'),
+  ).toBeVisible()
+  await page.unroute('**/api/events/*')
+  const splitEvents = (await listAllEvents(page)).events
+  const newSegment = splitEvents.find(
+    (item) => item.id !== weeklyId && item.title === '第一版',
+  )
+  expect(newSegment).toBeDefined()
+  if (!newSegment) throw new Error('新的一段没存上')
+  await patchEventAllViaApi(page, newSegment.id, {
+    note: '另一台手机的备注',
+    startTime: '15:00',
+    endTime: '16:00',
+  })
+  await fillEventTitle(firstSheet, '第二版')
+  await saveMain(firstSheet)
+  const againScope = dialog(page, '改哪几次？')
+  await waitSheetIn(againScope)
+  await chooseRadio(againScope, '改哪几次', '这次和以后')
+  await againScope.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(
+    firstSheet.getByText('这条安排已经变了，刷新一下再改'),
+  ).toBeVisible()
+  await expect(
+    firstSheet.getByRole('button', { name: '保存', exact: true }),
+  ).toBeDisabled()
+  await expect(
+    firstSheet.getByLabel('标题', { exact: true }),
+  ).toHaveValue('第二版')
+  const afterLock = (await listAllEvents(page)).events.find(
+    (item) => item.id === newSegment.id,
+  )
+  expect(afterLock?.title).toBe('第一版')
+  expect(afterLock?.note).toBe('另一台手机的备注')
+  expect(afterLock?.startTime).toBe('15:00')
+  expect(afterLock?.endTime).toBe('16:00')
 })
 
-test('22. 这次和以后 alreadySaved 且用户又改了：对新的一段发全部，只多一条', async ({
+test('22. 这次和以后回应丢了、用户又改了：对新的一段发全部，只多一条', async ({
   page,
 }, testInfo) => {
   await prepareEditUser(page, testInfo, 21)
@@ -1390,13 +1607,13 @@ test('22. 这次和以后 alreadySaved 且用户又改了：对新的一段发�
   await scope.getByRole('button', { name: '保存', exact: true }).click()
   await expect(sheet).toHaveCount(0, { timeout: 10000 })
   await page.unroute('**/api/events/*')
-  expect(requests).toHaveLength(3)
-  const third = requests[2]
-  expect(third?.url).toContain(`/api/events/${newEventId}`)
-  expect(third?.body.scope).toBe('all')
-  expect(third?.body.updatedAt).toBe(newEventUpdatedAt)
+  expect(requests).toHaveLength(2)
+  const second = requests[1]
+  expect(second?.url).toContain(`/api/events/${newEventId}`)
+  expect(second?.body.scope).toBe('all')
+  expect(second?.body.updatedAt).toBe(newEventUpdatedAt)
   expect(
-    (third?.body.input as { title?: string } | undefined)?.title,
+    (second?.body.input as { title?: string } | undefined)?.title,
   ).toBe('再改一次')
   const { events } = await listAllEvents(page)
   expect(events).toHaveLength(2)
@@ -1549,6 +1766,65 @@ test('26. E55：每年 12 月 28 日、一次挪到次年 1 月 2 日，点开�
         override.eventId === id && override.occurrenceDate === '2026-12-28',
     )?.patch,
   ).toMatchObject({ date: '2027-01-02' })
+
+  const weeklyId = await createEvent(page, {
+    title: '单次改过',
+    date: '2026-12-01',
+    startTime: '18:00',
+    endTime: '19:00',
+    repeat: { type: 'weekly' },
+  })
+  await patchOccurrenceTitle(page, weeklyId, '2026-12-15', '单次标题')
+  await gotoCalendar(page)
+  await openDay(page, '2026-12-15')
+  const weeklySheet = await openEditRow(page, '单次标题')
+  await weeklySheet.getByLabel('备注', { exact: true }).fill('加个备注')
+  let lost = true
+  await page.route('**/api/events/*', async (route) => {
+    if (
+      route.request().method() !== 'PATCH' ||
+      route.request().url().includes('/completion')
+    ) {
+      await route.continue()
+      return
+    }
+    const response = await route.fetch()
+    if (lost) {
+      lost = false
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.fulfill({ response })
+  })
+  await saveMain(weeklySheet)
+  let weeklyScope = dialog(page, '改哪几次？')
+  await waitSheetIn(weeklyScope)
+  await chooseRadio(weeklyScope, '改哪几次', '全部')
+  await weeklyScope.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(
+    weeklySheet.getByText('没存上，写的都还在，再点一次「保存」'),
+  ).toBeVisible()
+  await page.unroute('**/api/events/*')
+  await saveMain(weeklySheet)
+  weeklyScope = dialog(page, '改哪几次？')
+  await waitSheetIn(weeklyScope)
+  await chooseRadio(weeklyScope, '改哪几次', '全部')
+  await weeklyScope.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(weeklySheet).toHaveCount(0, { timeout: 10000 })
+  await expect(
+    weeklySheet.getByText('这条安排已经变了，刷新一下再改'),
+  ).toHaveCount(0)
+  await expect(dayRow(page, '单次标题')).toBeVisible()
+  const reopened = await openEditRow(page, '单次标题')
+  await expect(reopened.getByLabel('备注', { exact: true })).toHaveValue(
+    '加个备注',
+  )
+  await reopened.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(reopened).toHaveCount(0)
 })
 
 test('27. E31、E32：挪过日子的每周重复改自定义到某天，星期几按原来那天算', async ({
@@ -1831,7 +2107,7 @@ test('29. 全天开关和日程截止互切时提醒对不上的清成不提醒�
   })
 })
 
-test('30. 上次其实存好了换上新的时间接着存；放弃后悄悄重取把服务器上有的显示出来', async ({
+test('30. 上次存好了没发到也能接着存（换日期换标题）；放弃后悄悄重取把服务器上有的显示出来', async ({
   page,
 }, testInfo) => {
   await prepareEditUser(page, testInfo, 29)
@@ -1842,9 +2118,11 @@ test('30. 上次其实存好了换上新的时间接着存；放弃后悄悄重�
   await openDay(page, '2026-12-24')
 
   let sheet = await openEditRow(page, '自己的')
-  await fillEventTitle(sheet, '同改')
+  await fillEventTitle(sheet, '第一改')
+  await setDateField(page, sheet, '日期', '2026-12-25')
   let patchCount = 0
   let lost = true
+  const sentBodies: Array<Record<string, unknown>> = []
   await page.route('**/api/events/*', async (route) => {
     if (
       route.request().method() !== 'PATCH' ||
@@ -1854,9 +2132,8 @@ test('30. 上次其实存好了换上新的时间接着存；放弃后悄悄重�
       return
     }
     patchCount += 1
-    const response = await route.fetch()
-    if (lost) {
-      lost = false
+    sentBodies.push(route.request().postDataJSON() as Record<string, unknown>)
+    if (patchCount === 2) {
       await route.fulfill({
         status: 502,
         contentType: 'application/json',
@@ -1864,33 +2141,6 @@ test('30. 上次其实存好了换上新的时间接着存；放弃后悄悄重�
       })
       return
     }
-    await route.fulfill({ response })
-  })
-  await saveMain(sheet)
-  await expect(
-    sheet.getByText('没存上，写的都还在，再点一次「保存」'),
-  ).toBeVisible()
-  await saveMain(sheet)
-  await expect(sheet).toHaveCount(0, { timeout: 10000 })
-  await page.unroute('**/api/events/*')
-  expect(patchCount).toBe(2)
-  expect(
-    (await listAllEvents(page)).events.find((item) => item.id === id)?.title,
-  ).toBe('同改')
-
-  sheet = await openEditRow(page, '同改')
-  await fillEventTitle(sheet, '第一改')
-  patchCount = 0
-  lost = true
-  await page.route('**/api/events/*', async (route) => {
-    if (
-      route.request().method() !== 'PATCH' ||
-      route.request().url().includes('/completion')
-    ) {
-      await route.continue()
-      return
-    }
-    patchCount += 1
     const response = await route.fetch()
     if (lost) {
       lost = false
@@ -1912,9 +2162,6 @@ test('30. 上次其实存好了换上新的时间接着存；放弃后悄悄重�
   await expect.poll(() => patchCount).toBe(2)
   await expect(
     sheet.getByText('没存上，写的都还在，再点一次「保存」'),
-  ).toHaveCount(0)
-  await expect(
-    sheet.getByText('没存上，写的都还在，再点一次「保存」'),
   ).toBeVisible()
   await expect(
     sheet.getByRole('button', { name: '保存', exact: true }),
@@ -1923,18 +2170,28 @@ test('30. 上次其实存好了换上新的时间接着存；放弃后悄悄重�
     sheet.getByText('这条安排已经变了，刷新一下再改'),
   ).toHaveCount(0)
   await expect(sheet.getByLabel('标题', { exact: true })).toHaveValue('第二改')
+  await fillEventTitle(sheet, '第三改')
   await saveMain(sheet)
   await expect(sheet).toHaveCount(0, { timeout: 10000 })
   await page.unroute('**/api/events/*')
   expect(patchCount).toBe(3)
+  expect(sentBodies[2]?.occurrenceDate).toBe('2026-12-25')
+  expect(sentBodies[2]?.scope).toBe('all')
   expect(
-    (await listAllEvents(page)).events.find((item) => item.id === id)?.title,
-  ).toBe('第二改')
+    (sentBodies[2]?.input as { title?: string } | undefined)?.title,
+  ).toBe('第三改')
+  const savedEvent = (await listAllEvents(page)).events.find(
+    (item) => item.id === id,
+  )
+  expect(savedEvent?.title).toBe('第三改')
+  expect(savedEvent?.date).toBe('2026-12-25')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
 
   await topAddButton(page).click()
   sheet = dialog(page, '添加日程')
   await waitSheetIn(sheet)
   await fillEventTitle(sheet, '放弃新建')
+  await setDateField(page, sheet, '日期', '2026-12-24')
   await page.route('**/api/events', async (route) => {
     if (route.request().method() !== 'POST') {
       await route.continue()
@@ -1964,8 +2221,8 @@ test('30. 上次其实存好了换上新的时间接着存；放弃后悄悄重�
       .filter({ hasText: '放弃新建' }),
   ).toBeVisible({ timeout: 10000 })
 
-  await openDay(page, '2026-12-24')
-  sheet = await openEditRow(page, '第二改')
+  await openDay(page, '2026-12-25')
+  sheet = await openEditRow(page, '第三改')
   await fillEventTitle(sheet, '编辑丢回应')
   await page.route('**/api/events/*', async (route) => {
     if (
@@ -1992,9 +2249,9 @@ test('30. 上次其实存好了换上新的时间接着存；放弃后悄悄重�
   await leave.getByRole('button', { name: '不要了', exact: true }).click()
   await expect(sheet).toHaveCount(0)
   await page.unroute('**/api/events/*')
-  await closeDay(page, '2026-12-24')
+  await closeDay(page, '2026-12-25')
   await expect(
-    cell(page, '2026-12-24')
+    cell(page, '2026-12-25')
       .locator('.hd-bar')
       .filter({ hasText: '编辑丢回应' }),
   ).toBeVisible({ timeout: 10000 })

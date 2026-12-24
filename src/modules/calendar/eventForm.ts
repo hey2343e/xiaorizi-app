@@ -22,6 +22,7 @@ import {
   cloneRepeat,
   repeatForSave,
   repeatSame,
+  restoreRepeatMonthday,
   scopeHintFlags,
 } from './eventRepeat.ts'
 
@@ -360,10 +361,16 @@ export function changeFormDate(
   const baseRepeat = options.repeatTouched
     ? form.repeat
     : options.initialRepeat
-  const repeat =
-    !options.repeatTouched && newDate === options.initialDate
-      ? cloneRepeat(options.initialRepeat)
-      : adjustRepeatForDate(baseRepeat, newDate)
+  if (newDate === options.initialDate) {
+    const repeat = options.repeatTouched
+      ? restoreRepeatMonthday(
+          options.initialRepeat,
+          adjustRepeatForDate(baseRepeat, newDate),
+        )
+      : cloneRepeat(options.initialRepeat)
+    return { ...form, date: newDate, repeat }
+  }
+  const repeat = adjustRepeatForDate(baseRepeat, newDate)
   return { ...form, date: newDate, repeat }
 }
 

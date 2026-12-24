@@ -128,8 +128,8 @@ export function EventSheet({
   const alertRef = useRef<HTMLDivElement>(null)
   const savingRef = useRef(false)
   const updatedAtRef = useRef(initialInfo.updatedAt)
-  const lastFailedAttemptRef = useRef<SaveAttemptInfo | null>(null)
-  const firstAfterAppliedRef = useRef(false)
+  const failedAttemptsRef = useRef<SaveAttemptInfo[]>([])
+  const repeatEditSeqRef = useRef(0)
   const needsVerifyOnCloseRef = useRef(false)
 
   const latestEvent = isEdit && item ? calendarStore.getEvent(item.eventId) : undefined
@@ -188,7 +188,7 @@ export function EventSheet({
     if (result.kind === 'saved') {
       savingRef.current = false
       setSaving(false)
-      lastFailedAttemptRef.current = null
+      failedAttemptsRef.current = []
       needsVerifyOnCloseRef.current = false
       onSaved(result.savedDate)
       onClose()
@@ -197,6 +197,7 @@ export function EventSheet({
     savingRef.current = false
     setSaving(false)
     if (result.kind === 'conflict') {
+      needsVerifyOnCloseRef.current = true
       if (result.locked) {
         setConflictLocked(true)
         setAlert('conflict')
@@ -215,13 +216,17 @@ export function EventSheet({
       return
     }
     if (result.kind === 'network') {
-      lastFailedAttemptRef.current = result.attempt
+      if (result.attempt) {
+        failedAttemptsRef.current = [...failedAttemptsRef.current, result.attempt]
+      }
       needsVerifyOnCloseRef.current = true
       setAlert('save')
       return
     }
     if (result.kind === 'failed') {
-      if (result.attempt) lastFailedAttemptRef.current = result.attempt
+      if (result.attempt) {
+        failedAttemptsRef.current = [...failedAttemptsRef.current, result.attempt]
+      }
       needsVerifyOnCloseRef.current = true
       setAlert('save')
     }
@@ -243,10 +248,9 @@ export function EventSheet({
     setAlert(null)
     const host: EventSaveHost = {
       refresh: () => calendarStore.refresh(),
-      verify: () => calendarStore.verifyRanges(),
+      verify: (extraRanges) => calendarStore.verifyRanges(extraRanges),
       getEvent: (eventId) => calendarStore.getEvent(eventId),
-      getOverride: (eventId, occurrenceDate) =>
-        calendarStore.getOverride(eventId, occurrenceDate),
+      getOverrides: (eventId) => calendarStore.getEventOverrides(eventId),
       getCategories: () => calendarStore.getSnapshot().categories,
       putEvent: (event) => calendarStore.putEvent(event),
       applyMutation: (params) => calendarStore.applySavedMutation(params),
@@ -259,6 +263,8 @@ export function EventSheet({
           form,
           initial,
           createId: newId,
+          attempts: failedAttemptsRef.current,
+          repeatEditSeq: repeatEditSeqRef.current,
         })
       }
       return calendarStore.runEventTask(item.eventId, async () => {
@@ -273,11 +279,10 @@ export function EventSheet({
           scope: scope ?? 'all',
           updatedAt: updatedAtRef.current,
           splitId,
-          previousAttempt: lastFailedAttemptRef.current,
-          firstAfterApplied: firstAfterAppliedRef.current,
-          onFirstAfterApplied: () => {
-            firstAfterAppliedRef.current = true
-          },
+          attempts: failedAttemptsRef.current,
+          initialEventKey: initialInfo.eventKey,
+          initialUpdatedAt: initialInfo.updatedAt,
+          repeatEditSeq: repeatEditSeqRef.current,
         })
       })
     }
@@ -385,6 +390,7 @@ export function EventSheet({
         onSub={setSub}
         onForceClose={forceClose}
         onSaveRepeat={(choice) => {
+          repeatEditSeqRef.current += 1
           const expected = changeFormDate(initial, form.date, {
             repeatTouched: false,
             initialRepeat: initial.repeat,
