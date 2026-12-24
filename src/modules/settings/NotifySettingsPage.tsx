@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Notify } from '../../../shared/schemas/index.ts'
 import { BackButton } from '../../app/BackButton'
@@ -104,6 +104,15 @@ export function NotifySettingsPage() {
   const [reload, setReload] = useState(0)
   const [editing, setEditing] = useState<EditableKey | null>(null)
   const [ask, setAsk] = useState<'all' | 'alert' | null>(null)
+  const [customTimesError, setCustomTimesError] = useState(false)
+  const editingRef = useRef<EditableKey | null>(null)
+
+  useEffect(
+    () => () => {
+      editingRef.current = null
+    },
+    [],
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -144,7 +153,29 @@ export function NotifySettingsPage() {
         updateNotify('wish', value as Notify['wish'])
         break
     }
+    editingRef.current = null
+    setCustomTimesError(false)
     setEditing(null)
+  }
+
+  const openEdit = (key: EditableKey): void => {
+    editingRef.current = key
+    setCustomTimesError(false)
+    setEditing(key)
+  }
+
+  const closeEdit = (): void => {
+    editingRef.current = null
+    setCustomTimesError(false)
+    setEditing(null)
+  }
+
+  const changeCustomTimes = (times: string[]): void => {
+    setCustomTimesError(false)
+    updateCustomTimes(times, {
+      inlineFailure: () => editingRef.current !== null,
+      onInlineFailure: () => setCustomTimesError(true),
+    })
   }
 
   const renderRow = (key: RowKey, data: Notify) => {
@@ -186,7 +217,7 @@ export function NotifySettingsPage() {
           <span className="hd-text-sub hd-num">{rowEndText(key, data)}</span>
         }
         arrow={online}
-        onClick={online ? () => setEditing(key) : undefined}
+        onClick={online ? () => openEdit(key) : undefined}
       />
     )
   }
@@ -246,8 +277,9 @@ export function NotifySettingsPage() {
           notify={notify}
           online={online}
           customTimes={customTimes ?? []}
-          onCustomTimesChange={updateCustomTimes}
-          onClose={() => setEditing(null)}
+          customTimesError={customTimesError}
+          onCustomTimesChange={changeCustomTimes}
+          onClose={closeEdit}
           onSave={saveEdit}
         />
       ) : null}

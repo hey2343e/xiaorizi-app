@@ -4,6 +4,8 @@ import { useNavigate } from 'react-router'
 import {
   api,
   ApiError,
+  beginAuthSession,
+  endAuthSession,
   NetworkError,
   setUnauthorizedHandler,
 } from '../../lib/api'
@@ -27,6 +29,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const { user, prefs } = await api.me()
       if (seq !== checkSeqRef.current) return
+      beginAuthSession()
       prefsStore.setAuth(user.username, prefs)
       setState({ status: 'authenticated', user, prefs })
     } catch (error) {
@@ -53,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const setUser = useCallback(
     (user: MeUser, prefs?: AuthPrefs | null) => {
+      beginAuthSession()
       prefsStore.setAuth(user.username, prefs)
       setState({ status: 'authenticated', user, prefs })
     },
@@ -60,6 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   const clear = useCallback(() => {
+    endAuthSession()
     prefsStore.signOut()
     setState((prev) =>
       prev.status === 'unauthenticated' ? prev : { status: 'unauthenticated' },
@@ -69,6 +74,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       if (stateRef.current.status !== 'authenticated') return
+      endAuthSession()
       prefsStore.signOut()
       setPendingLoginNotice({
         tone: 'info',

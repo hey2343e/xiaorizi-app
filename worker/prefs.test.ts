@@ -541,6 +541,36 @@ describe('提醒文字', () => {
     expect(body.notify.wish).toEqual({ enabled: true, kinds: ['modern'] })
     expect(body.notify.deadline).toEqual(DEFAULT_NOTIFY.deadline)
   })
+
+  it('五条提醒不带 text 时都清掉旧文字', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    for (const [key, value] of keys) {
+      const saved = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { [key]: { ...value, text: `旧文字${key}` } } },
+        ck,
+      )
+      expect(saved.status, key).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(saved)).notify[key],
+      ).toEqual({ ...value, text: `旧文字${key}` })
+
+      const cleared = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { [key]: value } },
+        ck,
+      )
+      expect(cleared.status, key).toBe(200)
+      const item = (await json<typeof DEFAULT_CLIENT_PREFS>(cleared)).notify[
+        key
+      ] as Record<string, unknown>
+      expect(item, key).toEqual(value)
+      expect('text' in item, key).toBe(false)
+    }
+  })
 })
 
 describe('me / login / setup 返回 prefs', () => {

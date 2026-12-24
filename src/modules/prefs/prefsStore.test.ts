@@ -160,14 +160,14 @@ describe('搬一次（浏览器旧值搬到服务器）', () => {
     expect(h.store.getSnapshot().effects.noteFlat).toBe(true)
   })
 
-  it('没有标记、服务器和浏览器都没有值时用默认值，不写标记也不发请求', () => {
+  it('没有标记、服务器和浏览器都没有值时用默认值，写标记也不发请求', () => {
     const h = createHarness()
     h.store.setAuth('alice', NULL_PREFS)
     expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
     expect(h.store.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
     expect(h.appliedThemes.at(-1)).toEqual(DEFAULT_THEME)
     expect(h.backend.calls).toEqual([])
-    expect(h.isSynced()).toBe(false)
+    expect(h.isSynced()).toBe(true)
   })
 
   it('已经有标记、服务器返回 null 时用默认值，不搬浏览器里的颜色', () => {
@@ -229,6 +229,98 @@ describe('搬一次（浏览器旧值搬到服务器）', () => {
     h.store.signOut()
     h.store.setAuth('alice', NULL_PREFS)
     expect(h.backend.calls).toHaveLength(2)
+  })
+
+  it('已登录的人退出时也写标记（升级前已登录的浏览器可能还没有标记）', () => {
+    const h = createHarness()
+    h.store.setAuth('alice', NULL_PREFS)
+    h.setSynced(false)
+    h.store.signOut()
+    expect(h.isSynced()).toBe(true)
+  })
+
+  it('旧版本服务器不写标记，退出时也不写', () => {
+    const h = createHarness()
+    h.seedTheme(PINK_DARK)
+    h.seedFlat(true)
+    h.store.setAuth('alice', undefined)
+    expect(h.isSynced()).toBe(false)
+    h.store.signOut()
+    expect(h.isSynced()).toBe(false)
+  })
+
+  it('搬迁请求还没返回就退出也写标记，乙登录不会搬甲浏览器里的旧值', () => {
+    const h = createHarness()
+    h.seedTheme(PINK_DARK)
+    h.seedFlat(true)
+    h.store.setAuth('alice', NULL_PREFS)
+    expect(h.backend.calls).toHaveLength(1)
+    h.store.signOut()
+    expect(h.isSynced()).toBe(true)
+    h.store.setAuth('bob', NULL_PREFS)
+    expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
+    expect(h.store.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
+    expect(h.backend.calls).toHaveLength(1)
+  })
+})
+
+describe('换人登录', () => {
+  it('甲改设置还没存完就退出，乙登录看到默认值且不替乙发请求', async () => {
+    const h = createHarness()
+    h.store.setAuth('alice', NULL_PREFS)
+    h.store.setTheme(PINK_DARK)
+    expect(h.backend.calls).toEqual([{ theme: PINK_DARK }])
+    expect(h.getThemeCache()).toEqual(PINK_DARK)
+
+    h.store.signOut()
+    h.store.setAuth('bob', NULL_PREFS)
+    expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
+    expect(h.store.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
+    expect(h.appliedThemes.at(-1)).toEqual(DEFAULT_THEME)
+    expect(h.getThemeCache()).toEqual(DEFAULT_THEME)
+    expect(h.getFlatCache()).toBe(false)
+    expect(h.backend.calls).toHaveLength(1)
+
+    // 甲那条请求迟到失败也不能影响乙。
+    h.backend.rejectNext(new ApiError(401, 'UNAUTHORIZED', '请先登录'))
+    await flushAsync()
+    expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
+    expect(h.store.getSnapshot().toast).toBeNull()
+    expect(h.backend.calls).toHaveLength(1)
+  })
+
+  it('甲改颜色时登录过期，乙登录后甲的 401 迟到也不弹提示、不替乙保存', async () => {
+    const h = createHarness()
+    h.store.setAuth('alice', NULL_PREFS)
+    h.store.setTheme(PINK_DARK)
+    const lateRequest = h.backend.pending.shift()
+    expect(lateRequest).toBeDefined()
+
+    // 登录过期走 signOut。
+    h.store.signOut()
+    h.store.setAuth('bob', NULL_PREFS)
+    expect(h.isSynced()).toBe(true)
+    expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
+    expect(h.store.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
+    expect(h.backend.calls).toHaveLength(1)
+
+    lateRequest?.reject(new ApiError(401, 'UNAUTHORIZED', '请先登录'))
+    await flushAsync()
+    expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
+    expect(h.store.getSnapshot().toast).toBeNull()
+    expect(h.backend.calls).toHaveLength(1)
+  })
+
+  it('登录过期时同样写标记，之后换人登录不搬甲的颜色', () => {
+    const h = createHarness()
+    h.store.setAuth('alice', NULL_PREFS)
+    h.store.setTheme(PINK_DARK)
+    h.setSynced(false)
+    h.store.signOut()
+    expect(h.isSynced()).toBe(true)
+    h.store.setAuth('bob', NULL_PREFS)
+    expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
+    expect(h.backend.calls).toEqual([{ theme: PINK_DARK }])
   })
 })
 
@@ -420,6 +512,48 @@ describe('保存队列', () => {
     h.backend.rejectNext()
     await flushAsync()
     expect(h.store.getSnapshot().customTimes).toEqual(['08:25'])
+  })
+
+  it('弹窗开着时常用时间失败走页面内提示，关了弹窗才弹提示条', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    const loaded: PrefsResponse = {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+      notify: DEFAULT_NOTIFY,
+      calendar: { customTimes: [] },
+    }
+    h.store.setLoadedPrefs(loaded)
+    let sheetOpen = true
+    let inlineCount = 0
+    h.store.updateCustomTimes(['09:30'], {
+      inlineFailure: () => sheetOpen,
+      onInlineFailure: () => {
+        inlineCount += 1
+      },
+    })
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(inlineCount).toBe(1)
+    expect(h.store.getSnapshot().toast).toBeNull()
+    expect(h.store.getSnapshot().customTimes).toEqual([])
+
+    sheetOpen = false
+    h.store.updateCustomTimes(['09:30'], {
+      inlineFailure: () => sheetOpen,
+      onInlineFailure: () => {
+        inlineCount += 1
+      },
+    })
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(inlineCount).toBe(1)
+    expect(h.store.getSnapshot().toast).not.toBeNull()
+    expect(h.store.getSnapshot().customTimes).toEqual([])
   })
 
   it('15 秒没有回应就算失败并回退', async () => {

@@ -58,6 +58,12 @@ export interface PrefsSnapshot {
   toast: PrefsToast | null
 }
 
+export interface CustomTimesUpdateOptions {
+  /** 弹窗还开着时返回 true：失败改用弹窗里的提示，不弹提示条。 */
+  inlineFailure?: () => boolean
+  onInlineFailure?: () => void
+}
+
 export interface PrefsStoreDeps {
   readThemeCache: () => Theme
   hasThemeCache: () => boolean
@@ -110,6 +116,8 @@ interface QueueItem {
   generation: number
   silentFailure: boolean
   migration?: boolean
+  inlineFailure?: () => boolean
+  onInlineFailure?: () => void
 }
 
 export interface PrefsStore {
@@ -122,7 +130,10 @@ export interface PrefsStore {
   loadRemote: () => Promise<PrefsResponse>
   setLoadedPrefs: (response: PrefsResponse) => void
   updateNotify: <K extends keyof Notify>(key: K, value: Notify[K]) => void
-  updateCustomTimes: (times: string[]) => void
+  updateCustomTimes: (
+    times: string[],
+    options?: CustomTimesUpdateOptions,
+  ) => void
   dismissToast: (key?: number) => void
 }
 
@@ -148,6 +159,9 @@ export function createPrefsStore(
   let confirmedCustomTimes: string[] | null = null
   let generation = 0
   let authActive = false
+  // 旧版本服务器没有 prefs 字段；迁移失败时退出也不写标记，下次再试。
+  let serverReturnedPrefs = false
+  let migrationFailed = false
   let currentUserKey: string | null = null
   let queue: QueueItem[] = []
   let inFlight: QueueItem | null = null
@@ -323,6 +337,7 @@ export function createPrefsStore(
     (error.status === 401 || error.code === 'UNAUTHORIZED')
 
   const handleFailure = (item: QueueItem, error: unknown): void => {
+    if (item.migration) migrationFailed = true
     if (item.silentFailure || isUnauthorized(error)) {
       return
     }
@@ -331,6 +346,11 @@ export function createPrefsStore(
       return
     }
     revertItem(item)
+    if (item.key === 'calendar.customTimes' && item.inlineFailure?.() === true) {
+      item.onInlineFailure?.()
+      emit()
+      return
+    }
     showToast()
     emit()
   }
@@ -360,7 +380,12 @@ export function createPrefsStore(
   const enqueue = (
     key: string,
     patch: PrefsPatch,
-    options: { silentFailure?: boolean; migration?: boolean } = {},
+    options: {
+      silentFailure?: boolean
+      migration?: boolean
+      inlineFailure?: () => boolean
+      onInlineFailure?: () => void
+    } = {},
   ): void => {
     if (!authActive) return
     const item: QueueItem = {
@@ -369,6 +394,8 @@ export function createPrefsStore(
       generation,
       silentFailure: options.silentFailure === true,
       migration: options.migration === true,
+      inlineFailure: options.inlineFailure,
+      onInlineFailure: options.onInlineFailure,
     }
     const existingIndex = queue.findIndex((queued) => queued.key === key)
     if (existingIndex >= 0) {
@@ -395,6 +422,8 @@ export function createPrefsStore(
 
     // 旧版本服务器没有 prefs 字段：保持浏览器现有的值，不搬、不写标记。
     if (prefs === undefined || prefs === null) {
+      serverReturnedPrefs = false
+      migrationFailed = false
       const theme = deps.readThemeCache()
       const effects: Effects = {
         ...DEFAULT_EFFECTS,
@@ -447,7 +476,8 @@ export function createPrefsStore(
 
     const migrating =
       migratePatch.theme !== undefined || migratePatch.effects !== undefined
-    const hasServerValue = prefs.theme !== null || prefs.effects !== null
+    serverReturnedPrefs = true
+    migrationFailed = false
 
     if (prefs.theme !== null) {
       deps.saveThemeCache(theme)
@@ -480,12 +510,16 @@ export function createPrefsStore(
         silentFailure: true,
         migration: true,
       })
-    } else if (!synced && hasServerValue) {
+    } else {
+      // 服务器返回了 prefs，又没东西要搬：这次登录直接算同步过。
       deps.markSynced()
     }
   }
 
   const signOut = (): void => {
+    if (serverReturnedPrefs && !migrationFailed) deps.markSynced()
+    serverReturnedPrefs = false
+    migrationFailed = false
     generation += 1
     authActive = false
     currentUserKey = null
@@ -525,12 +559,7 @@ export function createPrefsStore(
     }
   }
 
-  const loadRemote = async (): Promise<PrefsResponse> => {
-    const gen = generation
-    const response = await deps.getPrefs()
-    if (gen !== generation) return response
-    return response
-  }
+  const loadRemote = (): Promise<PrefsResponse> => deps.getPrefs()
 
   const setLoadedPrefs = (response: PrefsResponse): void => {
     confirmedNotify = response.notify
@@ -556,11 +585,17 @@ export function createPrefsStore(
     enqueue(`notify.${key}`, notifyPatch(key, value))
   }
 
-  const updateCustomTimes = (times: string[]): void => {
+  const updateCustomTimes = (
+    times: string[],
+    options: CustomTimesUpdateOptions = {},
+  ): void => {
     const next = normalizeCustomTimes(times)
     snapshot = { ...snapshot, customTimes: next }
     emit()
-    enqueue('calendar.customTimes', { calendar: { customTimes: next } })
+    enqueue('calendar.customTimes', { calendar: { customTimes: next } }, {
+      inlineFailure: options.inlineFailure,
+      onInlineFailure: options.onInlineFailure,
+    })
   }
 
   const dismissToast = (key?: number): void => {

@@ -39,6 +39,18 @@ export interface ApiErrorBody {
 type UnauthorizedHandler = () => void
 
 let unauthorizedHandler: UnauthorizedHandler | null = null
+// 每次登录、退出或会话失效都加一；请求发出时记下当时的序号。
+let authEpoch = 0
+
+/** 进入一次新的登录状态（登录成功、首次打开确认已登录）。 */
+export function beginAuthSession(): void {
+  authEpoch += 1
+}
+
+/** 离开当前登录状态（退出、过期、改密码/恢复后的清理）。 */
+export function endAuthSession(): void {
+  authEpoch += 1
+}
 
 /** 注册会话失效时的处理（清登录态并回登录页）。 */
 export function setUnauthorizedHandler(
@@ -67,6 +79,7 @@ export async function apiFetch<T>(
   init?: RequestInit,
   options: { handleUnauthorized?: boolean } = {},
 ): Promise<T> {
+  const sessionEpoch = authEpoch
   let res: Response
   try {
     res = await fetch(path, { credentials: 'same-origin', ...init })
@@ -75,7 +88,11 @@ export async function apiFetch<T>(
   }
   if (!res.ok) {
     const error = await parseApiError(res)
-    if (error.code === 'UNAUTHORIZED' && options.handleUnauthorized !== false) {
+    if (
+      error.code === 'UNAUTHORIZED' &&
+      options.handleUnauthorized !== false &&
+      sessionEpoch === authEpoch
+    ) {
       unauthorizedHandler?.()
     }
     throw error

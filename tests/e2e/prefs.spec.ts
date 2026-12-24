@@ -125,15 +125,72 @@ async function openNotificationRow(page: Page, title: string): Promise<Locator> 
   await notificationRow(page, title).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
+  await waitSheetStable(dialog)
   return dialog
 }
 
+async function waitSheetStable(dialog: Locator): Promise<void> {
+  await expect(dialog).toBeVisible()
+  await dialog.evaluate(async (element) => {
+    await Promise.all(
+      element
+        .getAnimations()
+        .map((animation) => animation.finished.catch(() => undefined)),
+    )
+    await new Promise<void>((resolve) => {
+      let previous: number | null = null
+      const tick = (): void => {
+        const top = element.getBoundingClientRect().top
+        if (previous !== null && Math.abs(top - previous) <= 0.5) {
+          resolve()
+          return
+        }
+        previous = top
+        requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
+  })
+}
+
+async function logoutViaUiWithoutReload(page: Page): Promise<void> {
+  await page.getByRole('button', { name: '返回我的' }).click()
+  await expect(page).toHaveURL(/\/me$/)
+  await page.getByRole('link', { name: '账号和数据' }).click()
+  await expect(page).toHaveURL(/\/settings\/account-data$/)
+  await page.getByRole('link', { name: '账号与安全' }).click()
+  await expect(page).toHaveURL(/\/settings\/account$/)
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+}
+
 async function dragSheetDown(page: Page, dialog: Locator): Promise<void> {
+  await waitSheetStable(dialog)
   const head = dialog.locator('.hd-sheet__head')
   const box = await head.boundingBox()
   if (!box) throw new Error('missing sheet head')
   const x = box.x + box.width / 2
   const y = box.y + box.height / 2
+  const pointInHead = await dialog.evaluate(
+    (sheet, point) => {
+      const headElement = sheet.querySelector('.hd-sheet__head')
+      if (!(headElement instanceof HTMLElement)) return false
+      const rect = headElement.getBoundingClientRect()
+      const inRect =
+        point.x >= rect.left &&
+        point.x <= rect.right &&
+        point.y >= rect.top &&
+        point.y <= rect.bottom
+      const atPoint = document.elementFromPoint(point.x, point.y)
+      return (
+        inRect &&
+        atPoint !== null &&
+        (headElement === atPoint || headElement.contains(atPoint))
+      )
+    },
+    { x, y },
+  )
+  expect(pointInHead).toBe(true)
   await page.mouse.move(x, y)
   await page.mouse.down()
   await page.mouse.move(x, y + 180, { steps: 8 })
@@ -189,6 +246,66 @@ test.beforeEach(() => {
   // 整个文件串行，避免同一重复轮次互相抢同一个测试账号。
 })
 test.describe.configure({ mode: 'serial' })
+
+test('换人登录：甲改过、不刷新直接退出，乙登录看到默认值且不替乙保存', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const userA = userFor(info, testInfo.repeatEachIndex)
+  const userB = info.otherUser
+  await loginWith(page, userA)
+
+  let checkingB = false
+  const patchesForB: string[] = []
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() === 'PATCH' && checkingB) {
+      patchesForB.push(route.request().postData() ?? '')
+    }
+    await route.continue()
+  })
+
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+  await page
+    .getByRole('radiogroup', { name: '底色' })
+    .getByRole('radio', { name: '夜间手账' })
+    .click()
+  await page
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '粉' })
+    .click()
+  await page.getByRole('switch', { name: '粘住便利贴的角' }).click()
+  await expectServerPrefs(page, {
+    theme: { v: 1, marker: 'pink', base: 'dark' },
+    effects: { noteFlat: true },
+  })
+
+  await logoutViaUiWithoutReload(page)
+  checkingB = true
+  await loginWith(page, userB)
+  await expect(
+    page.getByRole('heading', { name: '今天', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
+  expect(patchesForB).toEqual([])
+  await expect.poll(async () => readAuthPrefs(page)).toEqual({
+    theme: null,
+    effects: null,
+  })
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('radiogroup', { name: '底色' }).getByRole('radio', { name: '跟随系统' }),
+  ).toBeChecked()
+  await expect(
+    page.getByRole('radiogroup', { name: '马克笔' }).getByRole('radio', { name: '黄' }),
+  ).toBeChecked()
+  await page.unroute('**/api/prefs')
+})
 
 test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不闪', async ({
   browser,
@@ -863,4 +980,220 @@ test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向�
     document.documentElement.style.fontSize = '125%'
   })
   await expectNoHorizontalOverflow(page)
+})
+
+test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const userA = userFor(info, testInfo.repeatEachIndex)
+  const userB = info.otherUser
+  await loginWith(page, userA)
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+
+  let releasePatch: (() => void) | null = null
+  let seenPatch: (() => void) | null = null
+  const patchSeen = new Promise<void>((resolve) => {
+    seenPatch = resolve
+  })
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.continue()
+      return
+    }
+    seenPatch?.()
+    await new Promise<void>((resolve) => {
+      releasePatch = resolve
+    })
+    await route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
+    })
+  })
+
+  await page
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '粉' })
+    .click()
+  await patchSeen
+  await page.route('**/api/setup/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"needed":false}',
+    }),
+  )
+  await logoutViaUiWithoutReload(page)
+  await page.getByLabel('用户名').fill(userB.username)
+  await page.getByLabel('密码', { exact: true }).fill(userB.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: '今天', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+  expect(releasePatch).not.toBeNull()
+  const lateResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/prefs') &&
+      response.request().method() === 'PATCH',
+  )
+  ;(releasePatch as unknown as () => void)()
+  await lateResponse
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => resolve())
+        })
+      }),
+  )
+
+  await expect(page).toHaveURL('/')
+  await expect(page.getByText('登录已过期，请重新登录')).toHaveCount(0)
+})
+
+test('同一次登录里的请求返回 401 仍然回登录页并提示登录已过期', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await loginWith(page, userFor(info, testInfo.repeatEachIndex))
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.continue()
+      return
+    }
+    await route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
+    })
+  })
+  await page
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '粉' })
+    .click()
+  await expect(page).toHaveURL(/\/login$/)
+  await expect(page.locator('.hd-alert[data-tone="info"]')).toContainText(
+    '登录已过期，请重新登录',
+  )
+})
+
+test('弹窗里存常用时间失败：弹窗开着显示行内提示，关掉弹窗后才弹提示条', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await page.goto('/settings/notifications')
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+
+  let failNext = false
+  let releaseFailure: (() => void) | null = null
+  let seenPatch: (() => void) | null = null
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() !== 'PATCH' || !failNext) {
+      await route.continue()
+      return
+    }
+    failNext = false
+    seenPatch?.()
+    await new Promise<void>((resolve) => {
+      releaseFailure = resolve
+    })
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+    })
+  })
+  const primeFailure = (): { seen: Promise<void>; release: () => void } => {
+    failNext = true
+    releaseFailure = null
+    const seen = new Promise<void>((resolve) => {
+      seenPatch = resolve
+    })
+    return {
+      seen,
+      release: () => {
+        expect(releaseFailure).not.toBeNull()
+        releaseFailure?.()
+      },
+    }
+  }
+
+  const dialog = await openNotificationRow(page, '每日汇总')
+  const firstFailure = primeFailure()
+  await dialog.getByRole('button', { name: '＋ 自定义', exact: true }).click()
+  await dialog
+    .getByRole('button', { name: '存 07:30', exact: true })
+    .click()
+  await firstFailure.seen
+  firstFailure.release()
+  const errorLine = dialog
+    .getByRole('alert')
+    .filter({ hasText: '没存上，已经改回来了' })
+  await expect(errorLine).toBeVisible()
+  await expect(errorLine.locator('svg')).toHaveCount(1)
+  await expect(errorLine).toBeInViewport()
+  expect(
+    await errorLine.evaluate((element) => {
+      const rect = element.getBoundingClientRect()
+      const top = document.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+      )
+      return top === null || !(element === top || element.contains(top))
+    }),
+  ).toBe(false)
+  await expect(page.locator('.hd-toast')).toHaveCount(0)
+  const position = await dialog.evaluate((sheet) => {
+    const quick = sheet.querySelector('.hd-quick')!.getBoundingClientRect()
+    const error = sheet.querySelector('.hd-field__error')!.getBoundingClientRect()
+    const wheels = sheet.querySelector('.hd-wheels')!.getBoundingClientRect()
+    return {
+      belowQuick: error.top >= quick.bottom - 1,
+      aboveWheels: error.bottom <= wheels.top + 1,
+    }
+  })
+  expect(position).toEqual({ belowQuick: true, aboveWheels: true })
+  await expect(
+    dialog.locator('.hd-quick').getByRole('button', { name: '07:30', exact: true }),
+  ).toHaveCount(0)
+
+  await dialog.getByRole('button', { name: '＋ 自定义', exact: true }).click()
+  await expect(errorLine).toBeVisible()
+  await dialog
+    .getByRole('button', { name: '存 07:30', exact: true })
+    .click()
+  await expect(errorLine).toHaveCount(0)
+  await expect(
+    dialog.locator('.hd-quick').getByRole('button', { name: '07:30', exact: true }),
+  ).toBeVisible()
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+
+  // 关掉弹窗后才失败：照旧弹提示条。
+  const reopened = await openNotificationRow(page, '每日汇总')
+  await reopened.getByRole('button', { name: '＋ 自定义', exact: true }).click()
+  const secondFailure = primeFailure()
+  await reopened
+    .getByRole('button', { name: '删除 07:30', exact: true })
+    .click()
+  await secondFailure.seen
+  await reopened.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(reopened).toHaveCount(0)
+  secondFailure.release()
+  await expect(page.locator('.hd-toast')).toContainText('没存上，已经改回来了')
+  await expect(page.locator('.hd-field__error')).toHaveCount(0)
 })

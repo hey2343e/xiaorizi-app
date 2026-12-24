@@ -102,6 +102,7 @@ export interface NotifyEditSheetProps {
   notify: Notify
   online: boolean
   customTimes: readonly string[]
+  customTimesError?: boolean
   onCustomTimesChange: (times: string[]) => void
   onClose: () => void
   onSave: (kind: EditableKey, value: EditableValue) => void
@@ -112,6 +113,7 @@ export function NotifyEditSheet({
   notify,
   online,
   customTimes,
+  customTimesError = false,
   onCustomTimesChange,
   onClose,
   onSave,
@@ -126,7 +128,6 @@ export function NotifyEditSheet({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const panelRef = useRef<TimePanelHandle>(null)
   const pendingCaretRef = useRef<number | null>(null)
-  const composingRef = useRef(false)
   const errorId = useId()
   const noteId = useId()
   const textareaId = useId()
@@ -241,12 +242,6 @@ export function NotifyEditSheet({
               aria-describedby={error ? errorId : noteId}
               onChange={handleWriteChange}
               onKeyDown={handleWriteKeyDown}
-              onCompositionStart={() => {
-                composingRef.current = true
-              }}
-              onCompositionEnd={() => {
-                composingRef.current = false
-              }}
             />
             {error ? (
               <div id={errorId} className="hd-field__error" role="alert">
@@ -275,14 +270,12 @@ export function NotifyEditSheet({
                 ＋ {name}
               </button>
             ))}
-          </div>
-          {write !== defaultText ? (
-            <div>
+            {write !== defaultText ? (
               <Button variant="text" onClick={resetToDefault}>
                 用回原来的
               </Button>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
           <Card>
             <p className="hd-text-sub">微信里会看到</p>
             <p className="hd-text-body wrap-anywhere">
@@ -385,16 +378,21 @@ export function NotifyEditSheet({
               </div>
             ) : null}
             {def.hasTime ? (
-              <TimePanel
-                ref={panelRef}
-                value={draft.time || defaultNotifyTime(def.key)}
-                onValueChange={(time) =>
-                  setDraft((previous) => ({ ...previous, time }))
-                }
-                customTimes={customTimes}
-                onCustomTimesChange={onCustomTimesChange}
-                showQuick={def.quickTimes}
-              />
+              <div>
+                <TimePanel
+                  ref={panelRef}
+                  value={draft.time || defaultNotifyTime(def.key)}
+                  onValueChange={(time) =>
+                    setDraft((previous) => ({ ...previous, time }))
+                  }
+                  customTimes={customTimes}
+                  onCustomTimesChange={onCustomTimesChange}
+                  showQuick={def.quickTimes}
+                  quickError={
+                    customTimesError ? '没存上，已经改回来了' : undefined
+                  }
+                />
+              </div>
             ) : null}
             <Card>
               <div className="flex min-w-0 items-center justify-between gap-2">

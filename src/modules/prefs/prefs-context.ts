@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react'
 import type { Effects, Notify, Theme } from '../../../shared/schemas/index.ts'
 import type { AuthPrefs, ClientPrefs } from '../../lib/api.ts'
+import type { CustomTimesUpdateOptions } from './prefsStore.ts'
 
 export interface PrefsContextValue {
   theme: Theme
@@ -12,7 +13,10 @@ export interface PrefsContextValue {
   loadRemote: () => Promise<ClientPrefs>
   setLoadedPrefs: (response: ClientPrefs) => void
   updateNotify: <K extends keyof Notify>(key: K, value: Notify[K]) => void
-  updateCustomTimes: (times: string[]) => void
+  updateCustomTimes: (
+    times: string[],
+    options?: CustomTimesUpdateOptions,
+  ) => void
 }
 
 export const PrefsContext = createContext<PrefsContextValue | null>(null)

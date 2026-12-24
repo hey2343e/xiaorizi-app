@@ -92,6 +92,40 @@ describe('拦词', () => {
     expect(validateNotifyText('月 经')).toBe(NOTIFY_BANNED_MESSAGE)
   })
 
+  it('方向控制、不可见格式字符、变体选择符拆开也能拦住', () => {
+    const broken = [
+      '\u200e',
+      '\u200f',
+      '\u202a',
+      '\u2061',
+      '\u2066',
+      '\u034f',
+      '\ufe0f',
+      '\u180e',
+      '\u00ad',
+      '\u2060',
+      '\ufeff',
+    ]
+    for (const ch of broken) {
+      expect(findBannedWord(`月${ch}经`), JSON.stringify(ch)).toBe('月经')
+      expect(validateNotifyText(`月${ch}经`), JSON.stringify(ch)).toBe(
+        NOTIFY_BANNED_MESSAGE,
+      )
+    }
+    expect(findBannedWord('生\u034f理\u2066期')).toBe('生理期')
+  })
+
+  it('普通表情（含 FE0F 和 200D）能通过校验，保存时原样保留', () => {
+    const family = '👨‍👩‍👧‍👦'
+    const heart = '❤️'
+    for (const text of ['🌙 还有 2 个', family, heart, '🌟']) {
+      expect(validateNotifyText(text)).toBeNull()
+      expect(resolveNotifyText('summary', text)).toBe(text)
+    }
+    expect(findBannedWord(family)).toBeNull()
+    expect(findBannedWord(heart)).toBeNull()
+  })
+
   it('普通文字不误伤', () => {
     expect(findBannedWord('今天：{今天的安排}')).toBeNull()
     expect(validateNotifyText('今天：{今天的安排}')).toBeNull()

@@ -37,6 +37,8 @@ export interface TimePanelProps {
   onCustomTimesChange: (times: string[]) => void
   /** 常用时间和「＋ 自定义」；截止日期只用滚轮时传 false。 */
   showQuick?: boolean
+  /** 常用时间没存上时，在常用时间和滚轮之间显示的一行错误。 */
+  quickError?: string
   ref?: Ref<TimePanelHandle>
 }
 
@@ -50,6 +52,7 @@ export function TimePanel({
   customTimes,
   onCustomTimesChange,
   showQuick = true,
+  quickError,
   ref,
 }: TimePanelProps) {
   const valueRef = useRef(value)
@@ -258,6 +261,12 @@ export function TimePanel({
             </div>
           ) : null}
         </>
+      ) : null}
+      {quickError ? (
+        <div className="hd-field__error" role="alert">
+          <Icon name="alert" />
+          {quickError}
+        </div>
       ) : null}
       <div className="hd-wheels" data-sheet-no-drag="">
         <Wheel

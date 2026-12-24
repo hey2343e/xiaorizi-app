@@ -61,8 +61,9 @@ export const NOTIFY_BANNED_MESSAGE =
 
 const LINE_BREAK_PATTERN = /[\r\n]/
 const LINE_BREAKS = /[\r\n]+/g
-// 比对拦词前去掉空白和零宽字符；NFKC 会把全角字符、全角空格转成普通形式。
-const INVISIBLE_PATTERN = /[\s\u00ad\u200b-\u200d\u2060\ufeff]/g
+// 比对拦词前去掉所有空白、默认可忽略字符和格式字符（含零宽、方向控制等）；
+// NFKC 会把全角字符、全角空格转成普通形式。保存的文字不做这个处理。
+const INVISIBLE_PATTERN = /[\s\p{Default_Ignorable_Code_Point}\p{Cf}]/gu
 
 export function hasLineBreak(raw: string): boolean {
   return LINE_BREAK_PATTERN.test(raw)
