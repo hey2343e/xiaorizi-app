@@ -1,6 +1,6 @@
 #!/bin/bash
 # 用仓库里的定稿原型做一个单页预览。在仓库根目录运行：
-#   bash docs/原型/预览工具/做预览.sh.txt <mood|cal|login|date|home> [临时文件夹，默认 ../pv]
+#   bash docs/原型/预览工具/做预览.sh.txt <mood|cal|login|date|home|settings> [临时文件夹，默认 ../pv]
 # 第一次运行会把源码复制到临时文件夹；之后改临时文件夹里的源码，再运行一次就重新打包，不会覆盖你的修改。
 set -e
 repo=$(pwd); name=$1; dir=${2:-$repo/../pv}; src=$repo/docs/原型; t=$src/预览工具
@@ -10,6 +10,7 @@ case $name in
   login) from=$src/登录页/login; title=登录页;;
   date) from=$src/选日期和时间/选日期; title=选日期和打卡横线;;
   home) from=$src/今天和我的/home; title=今天页和我的页;;
+  settings) from=$src/外观和提醒/settings; title=外观选项和消息提醒;;
   *) echo "用法见文件开头"; exit 1;;
 esac
 mkdir -p "$dir"; cd "$dir"; [ -e node_modules ] || ln -s "$repo/node_modules" node_modules

@@ -692,6 +692,9 @@
   /* 掀起来的纸边 */
   .hd-page::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 14px; border: solid var(--ink); border-width: 0 2px 0 0; border-radius: 0 9px 14px 0 / 0 40% 60% 0; opacity: var(--hd-lift, 0); pointer-events: none; }
 
+  /* 放进卡片里的月历：纸的颜色跟着卡片，翻页时不盖住卡片的边框 */
+  .hd-card .hd-book { --hd-side: 2px; --hd-page: var(--card); }
+
   /* 选时间：两个滚轮，每格 44，露出 5 格，中间一条马克笔 */
   .hd-wheels { position: relative; display: grid; grid-template-columns: 1fr 20px 1fr; align-items: center; max-width: 260px; height: 220px; margin-inline: auto; }
   .hd-wheels::before { content: ""; position: absolute; inset: 88px 0; background: var(--marker); border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; }
@@ -756,6 +759,7 @@
     transform: translateX(-50%);
     animation: hd-toast-in 250ms cubic-bezier(.2, 0, 0, 1);
   }
+  .hd-toast--low { bottom: calc(env(safe-area-inset-bottom) + 24px); } /* 没有底部导航的页面 */
   .hd-toast[data-state="closed"] { animation: hd-fade-out 150ms ease-out forwards; }
   .hd-toast .hd-btn { padding-inline: 12px 20px; color: inherit; font-size: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 4px; }
   .hd-toast .hd-btn:focus-visible { outline-color: var(--on-ink); outline-offset: -6px; border-radius: 999px; }
