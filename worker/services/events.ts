@@ -886,12 +886,13 @@ export async function updateEvent(
       if (targetRuleInfo.rule.type === 'none') {
         occurrenceDate = targetRow.date
       } else {
-        let first: string | null = null
-        try {
-          first = firstOccurrence(targetRow.date, targetRuleInfo.rule)
-        } catch {
-          first = null
-        }
+        const first = (() => {
+          try {
+            return firstOccurrence(targetRow.date, targetRuleInfo.rule)
+          } catch {
+            return null
+          }
+        })()
         if (first === null) throw staleError()
         occurrenceDate = first
       }
@@ -1221,16 +1222,17 @@ export async function deleteEvent(
       ) {
         throw staleError()
       }
-      let ordinal: number | null = null
-      try {
-        ordinal = occurrenceNumber(
-          row.date,
-          ruleInfo.rule,
-          occurrenceDate,
-        )
-      } catch {
-        ordinal = null
-      }
+      const ordinal = (() => {
+        try {
+          return occurrenceNumber(
+            row.date,
+            ruleInfo.rule,
+            occurrenceDate,
+          )
+        } catch {
+          return null
+        }
+      })()
       if (ordinal === null) throw staleError()
       if (ordinal === 1) {
         actualScope = 'all'

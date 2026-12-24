@@ -146,7 +146,6 @@ function expandOneEvent(
   } catch {
     // 坏的规则当作不重复，在首次日期显示；不重复的日程不看单次改动。
     recurring = false
-    occurrences = []
     try {
       occurrences = expandOccurrences(
         event.date,

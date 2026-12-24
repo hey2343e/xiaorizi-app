@@ -9,6 +9,7 @@ import {
 import { resetClock, setClock } from './platform/clock.ts'
 import { newUuidV7 } from './platform/id.ts'
 import {
+  createCountingDb,
   execSql,
   insertUser,
   prepareDatabase,
@@ -19,10 +20,11 @@ const PEPPER = 'p'.repeat(43)
 const BASE = 'https://example.com'
 const NOW = Date.UTC(2026, 11, 15, 4, 0, 0)
 
-function testEnv(): Env {
+function testEnv(overrides: Record<string, unknown> = {}): Env {
   return {
     ...(env as unknown as Record<string, unknown>),
     SESSION_PEPPER: PEPPER,
+    ...overrides,
   } as Env
 }
 
@@ -56,7 +58,12 @@ async function request(
 ): Promise<Response> {
   const allHeaders: Record<string, string> = { ...headers }
   if (token) allHeaders.cookie = cookie(token)
-  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+  if (
+    method !== 'GET' &&
+    method !== 'HEAD' &&
+    method !== 'OPTIONS' &&
+    allHeaders.origin === undefined
+  ) {
     allHeaders.origin = BASE
   }
   const init: RequestInit = { method, headers: allHeaders }
@@ -152,6 +159,16 @@ describe('分类接口权限与形状', () => {
       testEnv(),
     )
     expect(wrongOrigin.status).toBe(403)
+    for (const [method, path, body] of [
+      ['POST', '/api/categories', { name: '新', color: 'red' }],
+      ['PATCH', '/api/categories/x', { name: '新' }],
+      ['DELETE', '/api/categories/x', undefined],
+    ] as const) {
+      const res = await request(method, path, token, body, {
+        origin: 'https://evil.example',
+      })
+      expect(res.status, `${method} ${path}`).toBe(403)
+    }
     expect(
       (
         await request('POST', '/api/categories', token, {
@@ -206,6 +223,25 @@ describe('分类接口权限与形状', () => {
       true,
     ])
     expect(categories.every((item) => item.eventCount === 0)).toBe(true)
+  })
+
+  it('列表的事件数用一条 SQL 查完，不按分类逐个查', async () => {
+    const token = await createSession('u1')
+    await listCategories(token)
+    const counter = { prepare: 0, bind: 0, exec: 0, batch: 0 }
+    const res = await app.request(
+      `${BASE}/api/categories`,
+      {
+        method: 'GET',
+        headers: { cookie: cookie(token) },
+      },
+      testEnv({ DB: createCountingDb(counter) }),
+    )
+    expect(res.status).toBe(200)
+    // 鉴权查会话 1 条 + INSERT … SELECT（预设已存在时插 0 行）1 条
+    // + 列表查询 1 条；不会随分类数量增加。
+    expect(counter.prepare).toBeLessThanOrEqual(3)
+    expect(counter.exec).toBeLessThanOrEqual(2)
   })
 
   it('两个请求同时到只有 8 个预设；删了几个以后不会再补', async () => {

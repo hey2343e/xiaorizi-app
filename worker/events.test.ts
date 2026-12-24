@@ -14,6 +14,7 @@ import {
 import { resetClock, setClock } from './platform/clock.ts'
 import { newUuidV7 } from './platform/id.ts'
 import {
+  createGatedBatchDb,
   execSql,
   insertUser,
   prepareDatabase,
@@ -24,10 +25,11 @@ const PEPPER = 'p'.repeat(43)
 const BASE = 'https://example.com'
 const NOW = Date.UTC(2026, 11, 15, 4, 0, 0)
 
-function testEnv(): Env {
+function testEnv(overrides: Record<string, unknown> = {}): Env {
   return {
     ...(env as unknown as Record<string, unknown>),
     SESSION_PEPPER: PEPPER,
+    ...overrides,
   } as Env
 }
 
@@ -75,6 +77,17 @@ async function request(
     init.body = JSON.stringify(body)
   }
   return app.request(`${BASE}${path}`, init, testEnv())
+}
+
+function deferred(): {
+  promise: Promise<void>
+  resolve: () => void
+} {
+  let resolve = () => {}
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
 }
 
 async function json<T = Record<string, unknown>>(res: Response): Promise<T> {
@@ -1247,6 +1260,51 @@ describe('完成、边界和批量', () => {
     expect(overrides).toEqual([
       { occurrence_date: '2026-12-22', action: 'modify' },
     ])
+  })
+
+  it('读完到写之间被另一个请求改过：比对 updated_at，后到的 409 不盖掉别人的改动', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, { title: '原样' })
+    const reached = deferred()
+    const release = deferred()
+    const gatedDb = createGatedBatchDb(
+      1,
+      () => reached.resolve(),
+      release.promise,
+    )
+    const headers = {
+      'content-type': 'application/json',
+      origin: BASE,
+      cookie: cookie(token),
+    }
+    const firstPromise = app.request(
+      `${BASE}/api/events/${created.id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          scope: 'all',
+          occurrenceDate: '2026-12-15',
+          input: input({ title: '先读到的' }),
+        }),
+      },
+      testEnv({ DB: gatedDb }),
+    )
+    await reached.promise
+    const second = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: input({ title: '后面改的' }),
+    })
+    expect(second.status).toBe(200)
+    release.resolve()
+    const first = await firstPromise
+    expect(first.status).toBe(409)
+    const rows = await queryAll<{ title: string }>(
+      `SELECT title FROM events WHERE id = ?`,
+      [created.id],
+    )
+    expect(rows[0].title).toBe('后面改的')
   })
 
   it('同一个开始日、每天重复；一条坏的规则或改动不影响其他日程', async () => {

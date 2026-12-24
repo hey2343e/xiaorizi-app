@@ -1438,7 +1438,7 @@ export function occurrenceAt(
   const spec = parsed.spec
   if (spec.count !== null && ordinal > spec.count) return null
 
-  let candidate: string | null = null
+  let candidate: string
   if (spec.freq === 'DAILY') {
     candidate = addDays(firstDate, (ordinal - 1) * spec.interval)
   } else if (spec.freq === 'WEEKLY') {
@@ -1498,7 +1498,7 @@ export function occurrenceAt(
       effectiveMonthday(spec.monthday, year, spec.month),
     )
   }
-  if (candidate === null || candidate < firstDate) return null
+  if (candidate < firstDate) return null
   if (spec.until !== null && candidate > spec.until) return null
   return candidate
 }

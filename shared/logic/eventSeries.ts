@@ -424,7 +424,7 @@ function buildRuleAt(firstDate: string, option: RecurrenceOption): RecurrenceRul
       error instanceof RangeError &&
       error.message.includes('结束日期不能早于首次日期')
     ) {
-      throw new RangeError(STALE_MESSAGE)
+      throw new RangeError(STALE_MESSAGE, { cause: error })
     }
     throw error
   }
@@ -1066,9 +1066,7 @@ export function planEventSeriesChange(
       event.rule,
       occurrenceDate,
     )
-    if (!split.before) {
-      scope = 'all'
-    } else {
+    if (split.before) {
       const oldEvent = cloneEvent(event)
       oldEvent.rule = split.before.rule
       oldEvent.date = split.before.firstDate

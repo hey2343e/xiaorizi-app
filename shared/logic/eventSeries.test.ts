@@ -557,3 +557,40 @@ describe('一次都轮不到', () => {
     ).toThrow('这样一次都轮不到，换个星期或者晚一点结束')
   })
 })
+
+describe('这次和以后搬走单次改动', () => {
+  it('12-22 单独改过标题，12-15 起改时间：新的一段日期不变、标题留在、时间用新的', () => {
+    const event = makeEvent()
+    const overrides: SeriesOverride[] = [
+      {
+        occurrenceDate: '2026-12-22',
+        action: 'modify',
+        patch: { title: '单独改的标题' },
+        completedAt: null,
+      },
+    ]
+    const input = makeInput(event, {
+      date: '2026-12-15',
+      repeat: weeklyOption(),
+      startTime: '15:00',
+      endTime: '16:00',
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides,
+      scope: 'after',
+      occurrenceDate: '2026-12-15',
+      input,
+    })
+    expect(plan.overrides).toEqual([])
+    expect(plan.newEvent?.startTime).toBe('15:00')
+    expect(plan.newOverrides).toEqual([
+      {
+        occurrenceDate: '2026-12-22',
+        action: 'modify',
+        patch: { title: '单独改的标题' },
+        completedAt: null,
+      },
+    ])
+  })
+})
