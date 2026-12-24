@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { addDays, formatDate, parseDateParts } from './dateTime.ts'
+import { addDays, addMonths, formatDate, parseDateParts } from './dateTime.ts'
 import {
   expandCalendar,
   type CalendarEventSource,
@@ -36,7 +36,7 @@ import {
   ALL_DAY_REMINDER_MIN,
   TIMED_REMIND_MINUTES,
 } from '../schemas/event.ts'
-import type { EventInput } from '../schemas/event.ts'
+import type { EventInput, EventPatch } from '../schemas/event.ts'
 
 const RANDOM_FROM = '2026-10-01'
 const RANDOM_TO = '2027-05-31'
@@ -1200,4 +1200,814 @@ describe('改重复日程：提醒隔离的固定种子随机场景', () => {
     expect(scopes.all).toBeGreaterThan(0)
     expect(scopes.after).toBeGreaterThan(0)
   }, 5000)
+})
+
+describe('改重复日程：日期和重复一起改的固定种子随机场景', () => {
+  const PAIR_KINDS = [
+    'daily',
+    'workday',
+    'weekly',
+    'monthly',
+    'yearly',
+    'customDay',
+    'customWeek',
+    'customMonth',
+    'customYear',
+  ] as const
+  type PairKind = (typeof PAIR_KINDS)[number]
+  const SOURCE_FROM = '2025-10-01'
+  const SOURCE_TO = '2026-05-31'
+  const MAIN_FROM = '2026-06-01'
+  const MAIN_TO = '2027-07-31'
+  const BASE_FROM = '2025-09-01'
+  const BASE_TO = '2027-09-30'
+  const CLICK_MARK = '点开前单独改过'
+
+  function testDayNumber(date: string): number {
+    const parts = parseDateParts(date)
+    if (!parts) throw new Error('日期不对')
+    return Math.round(Date.UTC(parts.year, parts.month - 1, parts.day) / 86_400_000)
+  }
+
+  function testDiffDays(first: string, second: string): number {
+    return testDayNumber(first) - testDayNumber(second)
+  }
+
+  function testMonthDiff(first: string, second: string): number {
+    const a = parseDateParts(first)
+    const b = parseDateParts(second)
+    if (!a || !b) throw new Error('日期不对')
+    return (a.year - b.year) * 12 + (a.month - b.month)
+  }
+
+  function familyOfOption(option: RecurrenceOption): string {
+    if (option.type === 'daily') return 'day'
+    if (
+      option.type === 'weekly' ||
+      option.type === 'workday' ||
+      (option.type === 'custom' && option.unit === 'week')
+    ) {
+      return 'week'
+    }
+    if (
+      option.type === 'monthly' ||
+      (option.type === 'custom' && option.unit === 'month')
+    ) {
+      return 'month'
+    }
+    if (
+      option.type === 'yearly' ||
+      (option.type === 'custom' && option.unit === 'year')
+    ) {
+      return 'year'
+    }
+    if (option.type === 'custom' && option.unit === 'day') return 'day'
+    return 'none'
+  }
+
+  function intervalOfOption(option: RecurrenceOption): number {
+    return option.type === 'custom' ? option.n : 1
+  }
+
+  function endKeyOfOption(option: RecurrenceOption): string {
+    if (option.type !== 'custom') return 'never'
+    if (option.end.type === 'until') return `until:${option.end.date}`
+    if (option.end.type === 'count') return `count:${option.end.count}`
+    return 'never'
+  }
+
+  function weekdaysOfOption(
+    option: RecurrenceOption,
+    referenceDate: string,
+  ): Weekday[] {
+    if (option.type === 'weekly') return [weekdayOfDate(referenceDate)]
+    if (option.type === 'workday') return ['MO', 'TU', 'WE', 'TH', 'FR']
+    if (option.type === 'custom' && option.unit === 'week') {
+      return [...(option.weekdays ?? [])].sort()
+    }
+    return []
+  }
+
+  interface ShapeCheck {
+    shapeUnchanged: boolean
+    specialOldWeekday: boolean
+    seriesShift: boolean
+    family: string
+    currentWeekdays: Weekday[]
+  }
+
+  function checkShapeIndependent(
+    baseEvent: SeriesEvent,
+    input: EventInput,
+    visibleDate: string,
+  ): ShapeCheck {
+    const current = currentOption(baseEvent)
+    const incoming = input.repeat
+    const dateChanged = visibleDate !== input.date
+    const family = familyOfOption(current)
+    const incomingFamily = familyOfOption(incoming)
+    if (family === 'none' || family !== incomingFamily) {
+      return {
+        shapeUnchanged: false,
+        specialOldWeekday: false,
+        seriesShift: false,
+        family,
+        currentWeekdays: [],
+      }
+    }
+    const settingsSame =
+      intervalOfOption(current) === intervalOfOption(incoming) &&
+      endKeyOfOption(current) === endKeyOfOption(incoming)
+    if (family === 'week') {
+      const cur = weekdaysOfOption(current, baseEvent.date)
+      const inc = weekdaysOfOption(incoming, input.date)
+      let shifted = cur
+      let specialOldWeekday = false
+      if (dateChanged && cur.length === 1) {
+        const oldWeekday = cur[0]
+        const newWeekday = weekdayOfDate(input.date)
+        if (
+          inc.length === 1 &&
+          inc[0] === oldWeekday &&
+          settingsSame
+        ) {
+          // E28：没动别的重复设置时，星期几跟着新日期变。
+          return {
+            shapeUnchanged: true,
+            specialOldWeekday: false,
+            seriesShift: true,
+            family,
+            currentWeekdays: cur,
+          }
+        }
+        if (inc.length === 1 && inc[0] === oldWeekday) {
+          shifted = [oldWeekday]
+          specialOldWeekday = true
+        } else {
+          shifted = [newWeekday]
+        }
+      }
+      const shapeUnchanged = shifted.every((weekday) =>
+        inc.includes(weekday),
+      )
+      const seriesShift =
+        shapeUnchanged &&
+        dateChanged &&
+        !specialOldWeekday &&
+        cur.length === 1
+      return {
+        shapeUnchanged,
+        specialOldWeekday,
+        seriesShift,
+        family,
+        currentWeekdays: cur,
+      }
+    }
+    if (family === 'month' || family === 'year') {
+      const currentDay =
+        current.type === 'monthly' ||
+        current.type === 'yearly' ||
+        (current.type === 'custom' &&
+          (current.unit === 'month' || current.unit === 'year'))
+          ? (current.monthday ?? (parseDateParts(baseEvent.date)?.day ?? 1))
+          : 1
+      const shiftedDay = dateChanged
+        ? (parseDateParts(input.date)?.day ?? 1)
+        : currentDay
+      const incomingDay =
+        incoming.type === 'monthly' ||
+        incoming.type === 'yearly' ||
+        (incoming.type === 'custom' &&
+          (incoming.unit === 'month' || incoming.unit === 'year'))
+          ? incoming.monthday
+          : undefined
+      const daySame =
+        incomingDay === undefined ||
+        incomingDay === shiftedDay ||
+        (dateChanged && incomingDay === currentDay)
+      let monthSame = true
+      if (family === 'year') {
+        const baseMonth = parseDateParts(baseEvent.date)?.month ?? 1
+        const formMonth = parseDateParts(input.date)?.month ?? 1
+        monthSame = (dateChanged ? formMonth : baseMonth) === formMonth
+      }
+      const shapeUnchanged = daySame && monthSame
+      return {
+        shapeUnchanged,
+        specialOldWeekday: false,
+        seriesShift: shapeUnchanged && dateChanged,
+        family,
+        currentWeekdays: [],
+      }
+    }
+    return {
+      shapeUnchanged: true,
+      specialOldWeekday: false,
+      seriesShift: dateChanged,
+      family,
+      currentWeekdays: [],
+    }
+  }
+
+  function oldOccurrenceOrdinal(
+    firstDate: string,
+    rule: RecurrenceRule,
+    date: string,
+  ): number {
+    return expandOccurrences(
+      firstDate,
+      rule,
+      [],
+      firstDate,
+      date,
+    ).filter((item) => item.date <= date).length
+  }
+
+  function nthOccurrenceDate(
+    firstDate: string,
+    rule: RecurrenceRule,
+    ordinal: number,
+  ): string | null {
+    const items = expandOccurrences(
+      firstDate,
+      rule,
+      [],
+      firstDate,
+      addDays(firstDate, 2600),
+    )
+    return items[ordinal - 1]?.date ?? null
+  }
+
+  function movedDayForOverride(params: {
+    baseEvent: SeriesEvent
+    segmentFirst: string
+    clickedDate: string
+    input: EventInput
+    overrideDate: string
+    shape: ShapeCheck
+  }): string {
+    const {
+      baseEvent,
+      segmentFirst,
+      clickedDate,
+      input,
+      overrideDate,
+      shape,
+    } = params
+    if (!shape.seriesShift) return overrideDate
+    const option = currentOption(baseEvent)
+    if (shape.family === 'day') {
+      const delta = testDiffDays(input.date, clickedDate)
+      return addDays(overrideDate, delta)
+    }
+    if (shape.family === 'week') {
+      const actualFirst =
+        firstOccurrence(segmentFirst, baseEvent.rule) ?? segmentFirst
+      const delta = testDiffDays(input.date, clickedDate)
+      const newFirst = addDays(actualFirst, delta)
+      const newWeekday = weekdayOfDate(input.date)
+      let shiftedOption: RecurrenceOption
+      if (option.type === 'weekly') {
+        shiftedOption = { type: 'weekly' }
+      } else if (option.type === 'custom' && option.unit === 'week') {
+        shiftedOption = {
+          type: 'custom',
+          n: option.n,
+          unit: 'week',
+          weekdays: [newWeekday],
+          end: option.end,
+        }
+      } else {
+        shiftedOption = { type: 'weekly' }
+      }
+      const newRule = buildRule(newFirst, shiftedOption)
+      const ordinal = oldOccurrenceOrdinal(
+        segmentFirst,
+        baseEvent.rule,
+        overrideDate,
+      )
+      return (
+        nthOccurrenceDate(newFirst, newRule, ordinal) ?? overrideDate
+      )
+    }
+    const isYearly = shape.family === 'year'
+    const clickedParts = parseDateParts(clickedDate)
+    const baseParts = parseDateParts(segmentFirst)
+    if (!clickedParts || !baseParts) return overrideDate
+    const newFirst = isYearly
+      ? addMonths(
+          input.date,
+          -(clickedParts.year - baseParts.year) * 12,
+        )
+      : addMonths(input.date, -testMonthDiff(clickedDate, segmentFirst))
+    const day = parseDateParts(input.date)?.day ?? 1
+    const firstDay = parseDateParts(newFirst)?.day ?? 1
+    const keepMonthday = day !== firstDay
+    let shiftedOption: RecurrenceOption
+    if (option.type === 'monthly') {
+      shiftedOption = keepMonthday
+        ? { type: 'monthly', monthday: day }
+        : { type: 'monthly' }
+    } else if (option.type === 'yearly') {
+      shiftedOption = keepMonthday
+        ? { type: 'yearly', monthday: day }
+        : { type: 'yearly' }
+    } else if (
+      option.type === 'custom' &&
+      (option.unit === 'month' || option.unit === 'year')
+    ) {
+      shiftedOption = keepMonthday
+        ? {
+            type: 'custom',
+            n: option.n,
+            unit: option.unit,
+            monthday: day,
+            end: option.end,
+          }
+        : {
+            type: 'custom',
+            n: option.n,
+            unit: option.unit,
+            end: option.end,
+          }
+    } else {
+      return overrideDate
+    }
+    const newRule = buildRule(newFirst, shiftedOption)
+    const ordinal = oldOccurrenceOrdinal(
+      segmentFirst,
+      baseEvent.rule,
+      overrideDate,
+    )
+    return nthOccurrenceDate(newFirst, newRule, ordinal) ?? overrideDate
+  }
+
+  function occursOnTarget(
+    targetEvent: SeriesEvent,
+    date: string,
+  ): boolean {
+    if (targetEvent.rule.type === 'none') return targetEvent.date === date
+    try {
+      return (
+        expandOccurrences(
+          targetEvent.date,
+          targetEvent.rule,
+          [],
+          date,
+          date,
+        ).length > 0
+      )
+    } catch {
+      return false
+    }
+  }
+
+  function randomEndForPair(
+    rng: () => number,
+    formDate: string,
+    source: boolean,
+  ): RecurrenceEnd {
+    const roll = rng()
+    if (roll < 0.55) return { type: 'never' }
+    if (roll < 0.8) {
+      return {
+        type: 'count',
+        count: source ? randomInt(rng, 3, 10) : randomInt(rng, 2, 6),
+      }
+    }
+    return {
+      type: 'until',
+      date: addDays(
+        formDate,
+        source ? randomInt(rng, 300, 700) : randomInt(rng, 40, 400),
+      ),
+    }
+  }
+
+  function randomOptionForKind(
+    rng: () => number,
+    kind: PairKind,
+    formDate: string,
+    source: boolean,
+  ): RecurrenceOption {
+    if (kind === 'daily') return { type: 'daily' }
+    if (kind === 'workday') return { type: 'workday' }
+    if (kind === 'weekly') return { type: 'weekly' }
+    if (kind === 'monthly') return { type: 'monthly' }
+    if (kind === 'yearly') return { type: 'yearly' }
+    const end = randomEndForPair(rng, formDate, source)
+    if (kind === 'customDay') {
+      return { type: 'custom', n: randomInt(rng, 1, 3), unit: 'day', end }
+    }
+    if (kind === 'customMonth') {
+      return { type: 'custom', n: randomInt(rng, 1, 3), unit: 'month', end }
+    }
+    if (kind === 'customYear') {
+      return { type: 'custom', n: randomInt(rng, 1, 3), unit: 'year', end }
+    }
+    const count = randomInt(rng, 1, 4)
+    const pool = [...WEEKDAYS]
+    const weekdays: Weekday[] = []
+    for (let index = 0; index < count; index += 1) {
+      weekdays.push(pool.splice(Math.floor(rng() * pool.length), 1)[0])
+    }
+    weekdays.sort(
+      (first, second) => WEEKDAYS.indexOf(first) - WEEKDAYS.indexOf(second),
+    )
+    return {
+      type: 'custom',
+      n: randomInt(rng, 1, 3),
+      unit: 'week',
+      weekdays,
+      end,
+    }
+  }
+
+  it(
+    '每种重复互相改都覆盖，日期和重复一起改时单次改动和完成按规则跟着走',
+    () => {
+      const rng = mulberry32(0x1a03e50)
+      const seenPairs = new Set<string>()
+      const counters = {
+        shapeUnchangedAll: 0,
+        shapeUnchangedAfter: 0,
+        shapeChangedAll: 0,
+        shapeChangedAfter: 0,
+        clickedOnFormDate: 0,
+        preservedCancel: 0,
+        preservedComplete: 0,
+        preservedTitle: 0,
+        preservedMoved: 0,
+        noExtraComplete: 0,
+        afterBeforeUnchanged: 0,
+      }
+      let scenarioIndex = 0
+
+      for (const sourceKind of PAIR_KINDS) {
+        for (const targetKind of PAIR_KINDS) {
+          for (const scope of ['all', 'after'] as const) {
+            let created = false
+            for (let attempt = 0; attempt < 120 && !created; attempt += 1) {
+              const srcDay = randomInt(
+                rng,
+                0,
+                testDiffDays(SOURCE_TO, SOURCE_FROM),
+              )
+              const srcDate = addDays(SOURCE_FROM, srcDay)
+              const srcParts = parseDateParts(srcDate)
+              if (!srcParts) continue
+              const eventDate = formatDate(
+                srcParts.year,
+                srcParts.month,
+                randomInt(rng, 1, 28),
+              )
+              const sourceOption = randomOptionForKind(
+                rng,
+                sourceKind,
+                eventDate,
+                true,
+              )
+              let rule: RecurrenceRule
+              try {
+                rule = buildRule(eventDate, sourceOption)
+              } catch {
+                continue
+              }
+              const baseEvent: SeriesEvent = {
+                kind: 'event',
+                title: '原标题',
+                note: '',
+                categoryId: 'cat-1',
+                date: eventDate,
+                allDay: false,
+                startTime: '14:00',
+                endTime: '15:00',
+                remindMinutes: null,
+                rule,
+                completedAt: null,
+              }
+              let occurrenceList: string[]
+              try {
+                occurrenceList = expandOccurrences(
+                  eventDate,
+                  rule,
+                  [],
+                  BASE_FROM,
+                  BASE_TO,
+                ).map((item) => item.date)
+              } catch {
+                continue
+              }
+              const mainOccurrences = occurrenceList.filter(
+                (date) => date >= MAIN_FROM && date <= MAIN_TO,
+              )
+              if (occurrenceList.length < 2 || mainOccurrences.length === 0) {
+                continue
+              }
+              const candidatesForClick =
+                scope === 'after'
+                  ? mainOccurrences.filter(
+                      (date) => date !== occurrenceList[0],
+                    )
+                  : mainOccurrences
+              if (candidatesForClick.length === 0) continue
+              const clickedDate = pick(rng, candidatesForClick)
+              const otherCandidates = occurrenceList.filter(
+                (date) => date !== clickedDate,
+              )
+              const overrideCount = Math.min(
+                randomInt(rng, 2, 4),
+                otherCandidates.length,
+              )
+              const overrides: SeriesOverride[] = []
+              const used = new Set<string>([clickedDate])
+              for (let index = 0; index < overrideCount; index += 1) {
+                let candidate = pick(rng, otherCandidates)
+                let guard = 0
+                while (used.has(candidate) && guard < 20) {
+                  candidate = pick(rng, otherCandidates)
+                  guard += 1
+                }
+                if (used.has(candidate)) continue
+                used.add(candidate)
+                const type = (scenarioIndex + index) % 4
+                if (type === 0) {
+                  overrides.push({
+                    occurrenceDate: candidate,
+                    action: 'cancel',
+                    patch: {},
+                    completedAt: null,
+                  })
+                } else if (type === 1) {
+                  overrides.push({
+                    occurrenceDate: candidate,
+                    action: 'modify',
+                    patch: {},
+                    completedAt: `${candidate}T01:00:00.000Z`,
+                  })
+                } else if (type === 2) {
+                  overrides.push({
+                    occurrenceDate: candidate,
+                    action: 'modify',
+                    patch: { title: `单次${index}` },
+                    completedAt: null,
+                  })
+                } else {
+                  const delta =
+                    randomInt(rng, 1, 4) * (rng() < 0.5 ? -1 : 1)
+                  overrides.push({
+                    occurrenceDate: candidate,
+                    action: 'modify',
+                    patch: { date: addDays(candidate, delta) },
+                    completedAt: null,
+                  })
+                }
+              }
+              const clickRoll = rng()
+              const clickPatch: EventPatch = { title: CLICK_MARK }
+              let clickCompleted: string | null = null
+              if (clickRoll >= 0.25 && clickRoll < 0.5) {
+                clickCompleted = `${clickedDate}T02:00:00.000Z`
+              } else if (clickRoll >= 0.5 && clickRoll < 0.75) {
+                const delta =
+                  randomInt(rng, 1, 4) * (rng() < 0.5 ? -1 : 1)
+                clickPatch.date = addDays(clickedDate, delta)
+              } else if (clickRoll >= 0.75) {
+                const delta =
+                  randomInt(rng, 1, 4) * (rng() < 0.5 ? -1 : 1)
+                clickPatch.date = addDays(clickedDate, delta)
+                if (rng() < 0.5) {
+                  clickCompleted = `${clickedDate}T02:00:00.000Z`
+                }
+              }
+              overrides.push({
+                occurrenceDate: clickedDate,
+                action: 'modify',
+                patch: clickPatch,
+                completedAt: clickCompleted,
+              })
+
+              const visible = visibleClicked(
+                baseEvent,
+                overrides,
+                clickedDate,
+              )
+              const input = baseInput(baseEvent, visible)
+              const dateDeltas = [-5, -4, -3, -2, -1, 1, 2, 3, 4, 5]
+              input.date = addDays(visible.date, pick(rng, dateDeltas))
+              const targetOption = randomOptionForKind(
+                rng,
+                targetKind,
+                input.date,
+                false,
+              )
+              input.repeat = optionToInput(targetOption)
+
+              let plan: SeriesChangePlan
+              try {
+                plan = planEventSeriesChange({
+                  event: baseEvent,
+                  overrides,
+                  scope,
+                  occurrenceDate: clickedDate,
+                  input,
+                })
+              } catch {
+                continue
+              }
+              if (scope === 'after' && plan.scope !== 'after') continue
+
+              scenarioIndex += 1
+              created = true
+              seenPairs.add(`${sourceKind}->${targetKind}`)
+
+              const shape = checkShapeIndependent(
+                baseEvent,
+                input,
+                visible.date,
+              )
+              if (shape.shapeUnchanged) {
+                if (scope === 'all') counters.shapeUnchangedAll += 1
+                else counters.shapeUnchangedAfter += 1
+              } else {
+                if (scope === 'all') counters.shapeChangedAll += 1
+                else counters.shapeChangedAfter += 1
+              }
+
+              const before = expandBefore(
+                baseEvent,
+                overrides,
+                BASE_FROM,
+                BASE_TO,
+              )
+              if (scope === 'after' && plan.scope === 'after') {
+                const expectedBefore = before
+                  .filter((item) => item.originalDate < clickedDate)
+                  .map(projection)
+                  .sort()
+                const actualBefore = expandCalendar(
+                  [eventSource('e', plan.event)],
+                  plan.overrides.map((item) =>
+                    overrideSource('e', item),
+                  ),
+                  BASE_FROM,
+                  BASE_TO,
+                )
+                  .map(projection)
+                  .sort()
+                expect(
+                  actualBefore,
+                  `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 这次和以后前面不能变`,
+                ).toEqual(expectedBefore)
+                counters.afterBeforeUnchanged += 1
+              }
+
+              const targetEvent = plan.newEvent ?? plan.event
+              const targetOverrides = plan.newEvent
+                ? (plan.newOverrides ?? [])
+                : plan.overrides
+              const targetItems = expandCalendar(
+                [eventSource('t', targetEvent)],
+                targetOverrides.map((item) =>
+                  overrideSource('t', item),
+                ),
+                BASE_FROM,
+                BASE_TO,
+              )
+
+              const clickedBefore = overrides.find(
+                (item) => item.occurrenceDate === clickedDate,
+              )
+              const clickedItem = targetItems.find(
+                (item) => item.title === CLICK_MARK,
+              )
+              if (shape.shapeUnchanged) {
+                expect(
+                  clickedItem,
+                  `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 样子没变时点开的那次要在`,
+                ).toBeTruthy()
+                expect(
+                  clickedItem?.date,
+                  `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 点开的那次一定在表单日期上`,
+                ).toBe(input.date)
+                if (shape.seriesShift) {
+                  expect(
+                    clickedItem?.originalDate,
+                    `场景 ${scenarioIndex} 点开的那次跟着系列挪到表单日期`,
+                  ).toBe(input.date)
+                } else {
+                  expect(
+                    clickedItem?.originalDate,
+                    `场景 ${scenarioIndex} 点开的那次只挪它自己`,
+                  ).toBe(clickedDate)
+                }
+                expect(
+                  targetItems.filter(
+                    (item) =>
+                      item.originalDate === clickedItem?.originalDate,
+                  ).length,
+                  `场景 ${scenarioIndex} 只有点开的那条从那天来`,
+                ).toBe(1)
+                counters.clickedOnFormDate += 1
+              }
+
+              const expectedCompleted = new Set<string>()
+              for (const override of overrides) {
+                if (override.occurrenceDate === clickedDate) continue
+                const movedDay = movedDayForOverride({
+                  baseEvent,
+                  segmentFirst:
+                    scope === 'after' ? clickedDate : baseEvent.date,
+                  clickedDate,
+                  input,
+                  overrideDate: override.occurrenceDate,
+                  shape,
+                })
+                const occurs = occursOnTarget(targetEvent, movedDay)
+                const targetItem = targetItems.find(
+                  (item) => item.originalDate === movedDay,
+                )
+                if (override.action === 'cancel') {
+                  if (occurs) {
+                    expect(
+                      targetItem,
+                      `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 删除要留在 ${movedDay}`,
+                    ).toBeUndefined()
+                    counters.preservedCancel += 1
+                  }
+                  continue
+                }
+                if (!occurs) {
+                  expect(
+                    targetItem,
+                    `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 新重复里不发生的那天要去掉`,
+                  ).toBeUndefined()
+                  continue
+                }
+                expect(
+                  targetItem,
+                  `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 单次改动要在 ${movedDay}`,
+                ).toBeTruthy()
+                if (override.completedAt !== null && override.completedAt !== undefined) {
+                  expect(
+                    targetItem?.completed,
+                    `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 完成要留在 ${movedDay}`,
+                  ).toBe(true)
+                  expectedCompleted.add(movedDay)
+                  counters.preservedComplete += 1
+                }
+                if (override.patch.title !== undefined) {
+                  expect(
+                    targetItem?.title,
+                    `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 单独改过的标题要留在 ${movedDay}`,
+                  ).toBe(override.patch.title)
+                  counters.preservedTitle += 1
+                }
+                if (override.patch.date !== undefined) {
+                  expect(
+                    targetItem?.date,
+                    `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 单独挪过的日子要留在 ${movedDay}`,
+                  ).toBe(override.patch.date)
+                  counters.preservedMoved += 1
+                }
+              }
+              const clickedHasCompletion =
+                clickedBefore?.completedAt !== null &&
+                clickedBefore?.completedAt !== undefined
+              if (clickedHasCompletion && clickedItem) {
+                expectedCompleted.add(clickedItem.originalDate)
+              }
+              const actualCompleted = targetItems
+                .filter((item) => item.completed)
+                .map((item) => item.originalDate)
+                .sort()
+              expect(
+                actualCompleted,
+                `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 不能凭空多出完成`,
+              ).toEqual([...expectedCompleted].sort())
+              counters.noExtraComplete += 1
+            }
+            expect(
+              created,
+              `${sourceKind}->${targetKind} ${scope} 没生成出场景`,
+            ).toBe(true)
+          }
+        }
+      }
+
+      expect(seenPairs.size).toBe(PAIR_KINDS.length * PAIR_KINDS.length)
+      expect(counters.shapeUnchangedAll).toBeGreaterThan(0)
+      expect(counters.shapeUnchangedAfter).toBeGreaterThan(0)
+      expect(counters.shapeChangedAll).toBeGreaterThan(0)
+      expect(counters.shapeChangedAfter).toBeGreaterThan(0)
+      expect(counters.clickedOnFormDate).toBeGreaterThan(0)
+      expect(counters.preservedCancel).toBeGreaterThan(0)
+      expect(counters.preservedComplete).toBeGreaterThan(0)
+      expect(counters.preservedTitle).toBeGreaterThan(0)
+      expect(counters.preservedMoved).toBeGreaterThan(0)
+      expect(counters.noExtraComplete).toBeGreaterThan(0)
+      expect(counters.afterBeforeUnchanged).toBeGreaterThan(0)
+    },
+    20_000,
+  )
 })
