@@ -545,6 +545,55 @@ describe('农历关系（2020–2060 年每天检查）', () => {
       )
     }
   })
+
+  it('2020–2060 年每天双向对照七个传统节日的农历日期（规则表写在测试里）', () => {
+    const rules: Array<{ month: number; day: number; name: string }> = [
+      { month: 1, day: 1, name: '春节' },
+      { month: 1, day: 15, name: '元宵' },
+      { month: 5, day: 5, name: '端午' },
+      { month: 7, day: 7, name: '七夕' },
+      { month: 8, day: 15, name: '中秋' },
+      { month: 9, day: 9, name: '重阳' },
+      { month: 12, day: 8, name: '腊八' },
+    ]
+    const ruleNames = new Set(rules.map((rule) => rule.name))
+    const counts = new Map<string, number>(
+      rules.map((rule) => [rule.name, 0]),
+    )
+    const violations: string[] = []
+
+    for (const day of scan2020to2060()) {
+      const matchedRule = day.lunar.isLeapMonth
+        ? undefined
+        : rules.find(
+            (rule) =>
+              rule.month === day.lunar.month && rule.day === day.lunar.day,
+          )
+      const expectedNames = matchedRule ? [matchedRule.name] : []
+      const actualNames = day.festivals
+        .filter((festival) => ruleNames.has(festival.name))
+        .map((festival) => festival.name)
+
+      for (const name of actualNames) {
+        counts.set(name, (counts.get(name) ?? 0) + 1)
+      }
+
+      if (
+        actualNames.length !== expectedNames.length ||
+        actualNames.some((name, index) => name !== expectedNames[index])
+      ) {
+        violations.push(
+          `${day.date} 农历${day.lunar.monthText}${day.lunar.dayText} 节日是 [${actualNames.join(',')}]，应为 [${expectedNames.join(',')}]`,
+        )
+      }
+      if (violations.length >= 10) break
+    }
+
+    expect(violations).toEqual([])
+    for (const rule of rules) {
+      expect(counts.get(rule.name) ?? 0).toBeGreaterThan(0)
+    }
+  })
 })
 
 describe('公历节日与清单', () => {
