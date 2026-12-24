@@ -238,13 +238,13 @@ export function DesignPage() {
             pagerKind={pagerKind}
             strikeKind={strikeKind}
           />
-          <YearZoomSection />
           <FeedbackSection />
           <SheetSection onOpenSheet={() => setSheetOpen(true)} />
           <FlowerSection
             flowerMode={flowerMode}
             onFlowerModeChange={handleFlowerModeChange}
           />
+          <YearZoomSection />
         </div>
       </div>
       <BottomSheet
