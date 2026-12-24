@@ -446,7 +446,7 @@
   .hd-eraser__rubber { fill: var(--flower-marker); }
   .hd-eraser__sleeve { fill: var(--marker); }
   .hd-crumb { position: absolute; height: 2px; border-radius: 2px; background: var(--ink-2); opacity: 0; }
-  .hd-row[data-done] .hd-strike > svg {
+  :is(.hd-row, .hd-block)[data-done] .hd-strike > svg {
     opacity: 1;
     clip-path: inset(-12px -4px);
     transition: opacity 0s, clip-path var(--hd-for, 300ms) cubic-bezier(.35, 0, .4, 1) calc(140ms + var(--hd-at, 0ms)); /* 等对勾画出来再划 */
@@ -1125,6 +1125,134 @@
   .hd-zoom[data-zooming] .hd-days { transform-origin: 0 0; }
   .hd-zoom[data-zooming] :is(.hd-days, .hd-year) { will-change: transform, opacity; }
 
+  /* ========== 日视图、周视图（docs/02 §9.6、§9.7，放大缩小和滚动由 dayTimeline.ts 控制） ==========
+     外面还是 .hd-cal > .hd-pages > 三页 .hd-page。--hd-hour 一个钟头多高，--hd-rows 一个钟头里几行点 */
+  .hd-time { --hd-hour: 54px; --hd-rows: 3; --hd-gutter: 40px; --hd-edge: 14px; }
+  .hd-time[data-kind="day"] { --hd-gutter: 3.25rem; }
+  /* 日视图的标题「12月24日」：字号放大时缩一点，不折行；下面的小字也只占一行 */
+  .hd-daytitle { font-size: min(1em, 9.4vw); white-space: nowrap; }
+  .hd-daynote { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* 一周的日期：日视图里是单独能左右滑的一条，周视图里跟着整页翻 */
+  .hd-time .hd-weekrow { position: relative; inset: auto; flex: none; height: auto; margin: 0 14px 0 8px; transform: none; opacity: 1; }
+  .hd-time .hd-weekrow .hd-cell { height: 2.75rem; }
+  .hd-time .hd-cell:focus-visible .hd-cell__top { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+  .hd-time > .hd-strip { flex: none; height: calc(4.125rem + 6px + 14px); }
+
+  /* 最上面：全天的，和今天截止的 */
+  .hd-tops { flex: none; display: grid; gap: 4px; padding: 6px var(--hd-edge) 2px 0; }
+  .hd-top { display: grid; grid-template-columns: var(--hd-gutter) minmax(0, 1fr); align-items: center; }
+  .hd-tops__label { padding-right: 8px; color: var(--ink-2); font-size: var(--text-small); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.3; text-align: right; }
+  .hd-tops > .hd-btn, .hd-tops > .hd-text-sub { justify-self: start; margin-left: var(--hd-gutter); }
+  .hd-tops[data-week] { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0; padding-left: var(--hd-gutter); }
+  .hd-tops[data-week] > button { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 44px; padding: 0 1px; background: none; text-align: left; cursor: pointer; }
+  .hd-tops[data-week] > button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; border-radius: 4px; }
+
+  /* 能滚的那一块。自己有一层点阵，跟着钟点一起滚：一个钟头正好几行点 */
+  .hd-frame { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .hd-frame > .hd-divider { position: absolute; z-index: 4; top: -5px; left: 0; color: var(--ink-2); opacity: .45; pointer-events: none; }
+  .hd-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; background: var(--paper); touch-action: pan-y; }
+  .hd-scroll::-webkit-scrollbar { display: none; }
+  .hd-hours { position: relative; height: calc(24 * var(--hd-hour)); margin: 14px 0 28px; }
+  .hd-hours::before {
+    content: "";
+    position: absolute;
+    inset: calc(var(--hd-hour) / var(--hd-rows) / -2) var(--hd-edge) calc(var(--hd-hour) / var(--hd-rows) / -2) var(--hd-gutter);
+    background:
+      radial-gradient(circle, color-mix(in srgb, var(--ink-2) 55%, transparent) .8px, transparent 1.1px) 0 calc((var(--hd-hour) / var(--hd-rows) - var(--hd-hour)) / 2) / 6px var(--hd-hour),
+      radial-gradient(var(--paper-dot) 1px, transparent 1.2px) 0 0 / 18px calc(var(--hd-hour) / var(--hd-rows));
+    pointer-events: none;
+  }
+  .hd-hour { position: absolute; top: calc(var(--hd-h) * var(--hd-hour)); left: 0; width: var(--hd-gutter); padding-right: 8px; color: var(--ink-2); font-size: var(--text-small); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.3; text-align: right; transform: translateY(-50%); }
+  .hd-time[data-kind="week"] :is(.hd-hour, .hd-tops__label) { padding-right: 6px; font-size: var(--text-micro); }
+  .hd-hour[data-near-now] { visibility: hidden; }
+  .hd-cols { position: absolute; inset: 0 var(--hd-edge) 0 var(--hd-gutter); display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+  .hd-col { position: relative; min-width: 0; isolation: isolate; }
+
+  /* 一条安排。--hd-from、--hd-to 从 0 点起第几分钟；--hd-lane 第几列，--hd-lanes 一共几列 */
+  .hd-block {
+    position: absolute;
+    top: calc(var(--hd-from) / 60 * var(--hd-hour) + 1px);
+    left: calc(var(--hd-lane, 0) / var(--hd-lanes, 1) * 100%);
+    display: flex;
+    width: calc(100% / var(--hd-lanes, 1) - 3px);
+    height: calc((var(--hd-to) - var(--hd-from)) / 60 * var(--hd-hour) - 2px);
+    min-height: 1.625rem;
+    overflow: hidden;
+    border-radius: 2px 4px 3px 2px;
+    background: var(--hd-cat-bg);
+    color: var(--hd-cat-text);
+    container-type: size;
+  }
+  .hd-block::before { content: ""; flex: none; width: 4px; background: var(--hd-cat-text); opacity: .55; }
+  .hd-block__main { flex: 1; align-self: stretch; display: flex; flex-flow: column wrap; min-width: 0; padding: 5px 0 4px 8px; column-gap: 12px; overflow: hidden; background: none; color: inherit; font-size: var(--text-label); line-height: 1.4; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+  .hd-block__main > * { width: 100%; } /* 放不下的那一行会被挤到旁边看不见，不会只露半行 */
+  .hd-block__title { position: relative; display: block; font-weight: 700; }
+  .hd-block__sub { margin-top: 1px; font-size: var(--text-small); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.35; }
+  .hd-block__sub svg { display: inline-block; width: 14px; height: 14px; margin-right: 3px; vertical-align: -2px; }
+  .hd-block .hd-strike > svg { fill: currentColor; }
+  .hd-block > .hd-check { height: min(44px, 100%); margin: 0; color: inherit; }
+  .hd-block__main:focus-visible { outline: 2px solid var(--ink); outline-offset: -3px; border-radius: 4px; }
+  .hd-block > .hd-check:focus-visible { outline-color: var(--ink); outline-offset: -4px; }
+  /* 不够高：时间放到标题后面，只留一行 */
+  @container (height < 2.75rem) {
+    .hd-block__main { flex-flow: row nowrap; align-items: center; gap: 8px; padding-block: 0; }
+    .hd-block__main > * { flex: none; width: auto; margin: 0; white-space: nowrap; }
+    .hd-block__main > :first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+    .hd-block__note { display: none; }
+  }
+  @container (width < 13rem) { .hd-block__long { display: none; } } /* 两条并排：不写一共多久 */
+  /* 太窄（好几条挤在一起）：只留标题，勾选框挪到右下角；又窄又矮就先不放，放大了再出来 */
+  @container (width < 5.5rem) {
+    .hd-block__main > .hd-block__sub { display: none; }
+    .hd-block > .hd-check { position: absolute; right: -4px; bottom: -4px; }
+    .hd-block__main:has(+ .hd-check) { margin-bottom: 1.75rem; }
+  }
+  @container (width < 5.5rem) and (height < 4.5rem) {
+    .hd-block > .hd-check { display: none; }
+    .hd-block__main:has(+ .hd-check) { margin-bottom: 0; }
+  }
+  .hd-block[data-part="tail"] { border-top-left-radius: 0; border-top-right-radius: 0; }
+  .hd-block[data-part="head"] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  /* 最上面那几条：同样的色块，只是不按钟点放 */
+  .hd-top > .hd-block { position: relative; top: auto; left: auto; width: 100%; height: 2.25rem; }
+  .hd-top > .hd-block .hd-block__sub { margin-left: auto; }
+
+  /* 截止按钟点放在下面时：下边一道粗线就是那个钟点 */
+  .hd-block[data-kind="deadline"] { top: calc(var(--hd-to) / 60 * var(--hd-hour) - 1.75rem); height: 1.75rem; border-bottom: 2px solid var(--hd-cat-text); }
+  .hd-top > .hd-block[data-kind="deadline"] { top: auto; height: 2.25rem; border-bottom: 0; }
+
+  /* 周视图的色块：和月视图的色条一样大的字，会折行 */
+  .hd-time[data-kind="week"] .hd-block { display: flex; align-items: flex-start; padding: 1px 2px; width: calc(100% / var(--hd-lanes, 1) - 2px); min-height: .9375rem; font-size: var(--text-micro); font-weight: 600; line-height: 1.3; text-align: left; overflow-wrap: anywhere; container-type: normal; cursor: pointer; }
+  .hd-time[data-kind="week"] .hd-block::before { display: none; }
+  .hd-time[data-kind="week"] .hd-block[data-done] { text-decoration: line-through; text-decoration-thickness: 1.5px; }
+  .hd-time[data-kind="week"] .hd-block[data-kind="deadline"] { top: calc(var(--hd-to) / 60 * var(--hd-hour) - 1rem); height: 1rem; white-space: nowrap; }
+  .hd-time[data-kind="week"] .hd-block > svg { flex: none; width: 10px; height: 10px; margin: 1.5px 1px 0 0; stroke-width: 2.6; }
+  .hd-time[data-kind="week"] .hd-block:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+  .hd-time .hd-block[data-more] { justify-content: center; padding-inline: 0; border: 1.5px solid var(--ink-2); background: var(--card); color: var(--ink-2); font-weight: 700; white-space: nowrap; }
+
+  /* 点了空白的地方：先冒出一个框，再点一下才打开添加 */
+  .hd-slot { position: absolute; z-index: 2; top: calc(var(--hd-from) / 60 * var(--hd-hour)); right: 3px; left: 0; height: max(calc(var(--hd-hour) - 2px), 2rem); padding: 0 8px; border: 2px solid var(--ink); border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: var(--card); color: var(--ink); font-size: var(--text-label); font-weight: 700; line-height: 1.3; font-variant-numeric: tabular-nums; cursor: pointer; animation: hd-pop 180ms cubic-bezier(.3, 1.6, .5, 1); }
+  .hd-time[data-kind="week"] .hd-slot { right: 1px; padding: 0; border-radius: 12px 8px 11px 7px / 8px 11px 7px 12px; }
+  .hd-slot > svg { display: inline-block; width: 18px; height: 18px; vertical-align: -4px; }
+
+  /* 现在几点：左边墨色小标签；今天那一列一道横线、一个圆点。
+     横线垫在安排下面，压在字上会像是划掉了 */
+  .hd-now { position: absolute; z-index: 3; top: calc(var(--hd-from) / 60 * var(--hd-hour)); right: 0; left: 0; height: 0; pointer-events: none; }
+  .hd-now > b { position: absolute; left: 4px; min-width: calc(var(--hd-gutter) - 10px); padding: 2px 0; border-radius: 9px 7px 10px 6px / 7px 10px 6px 9px; background: var(--ink); color: var(--on-ink); font-size: var(--text-small); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.3; text-align: center; transform: translateY(-50%); }
+  .hd-time[data-kind="week"] .hd-now > b { left: 3px; font-size: var(--text-micro); }
+  .hd-now__line { position: absolute; z-index: -1; top: calc(var(--hd-from) / 60 * var(--hd-hour)); right: 0; left: 0; height: 8px; margin-top: -4px; background: var(--ink); -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; pointer-events: none; }
+  .hd-now__dot { position: absolute; z-index: 1; top: calc(var(--hd-from) / 60 * var(--hd-hour)); left: -5px; width: 8px; height: 8px; margin-top: -4px; border-radius: 55% 45% 50% 50%; background: var(--ink); pointer-events: none; }
+
+  /* 放大缩小：叠在左边的钟点上，不挡安排 */
+  .hd-zoomer { position: absolute; z-index: 5; bottom: 12px; left: 4px; display: flex; flex-direction: column; gap: 6px; pointer-events: auto; }
+  .hd-zoomer > .hd-icon-btn { background: var(--paper); }
+  /* 屏幕里一条都没有时：上面、下面还有几条 */
+  .hd-beyond { pointer-events: auto; position: absolute; z-index: 5; left: 50%; background: var(--paper); transform: translateX(-50%); white-space: nowrap; }
+  .hd-beyond[data-to="up"] { top: 12px; }
+  .hd-beyond[data-to="down"] { bottom: 14px; }
+  .hd-beyond > svg { display: inline-block; width: 16px; height: 16px; margin-left: 4px; vertical-align: -3px; }
+
   /* 分类选项前面的颜色块 */
   .hd-swatch { display: inline-block; width: 14px; height: 14px; margin-right: 6px; border: 1.5px solid var(--hd-cat-text); border-radius: 4px; background: var(--hd-cat-bg); vertical-align: -2px; }
   .hd-swatch.hd-row__icon { width: 26px; height: 26px; margin: 0 1px; border-width: 2px; border-radius: 9px 7px 10px 6px / 7px 10px 6px 9px; }
@@ -1244,11 +1372,11 @@
   @media (prefers-reduced-motion: reduce) {
     .hd-note__under, .hd-note .hd-note__tape,
     .hd-press, .hd-btn, .hd-icon-btn, .hd-chip, .hd-switch, .hd-switch__thumb,
-    .hd-check > svg path:last-child, .hd-row .hd-row__title, .hd-row .hd-strike > svg, .hd-row[data-done] .hd-row__title, .hd-row[data-done] .hd-strike > svg, .hd-swipe__content, .hd-sheet, .hd-topbar-mini, .hd-topbar-mini[data-visible] { transition: none; }
+    .hd-check > svg path:last-child, .hd-row .hd-row__title, .hd-row .hd-strike > svg, .hd-row[data-done] .hd-row__title, .hd-row[data-done] .hd-strike > svg, .hd-block .hd-strike > svg, .hd-block[data-done] .hd-strike > svg, .hd-swipe__content, .hd-sheet, .hd-topbar-mini, .hd-topbar-mini[data-visible] { transition: none; }
     :is(.hd-press, .hd-btn, .hd-icon-btn, .hd-chip):active:not(:disabled, [aria-disabled="true"], [data-loading]) { transform: none; }
     .hd-cover[data-busy] .hd-brand .hd-flower, .hd-form[data-wrong],
     .hd-note[data-again], .hd-stick[data-off] .hd-behind,
-    .hd-dots i, .hd-scrim, .hd-sheet, .hd-toast, .hd-chip--new, .hd-dayview__list > *, .hd-day::before, .hd-day[aria-pressed="true"]::before,
+    .hd-dots i, .hd-scrim, .hd-sheet, .hd-toast, .hd-chip--new, .hd-slot, .hd-dayview__list > *, .hd-day::before, .hd-day[aria-pressed="true"]::before,
     .hd-scrim[data-state="closed"], .hd-sheet[data-state="closed"], .hd-toast[data-state="closed"] { animation: none; }
   }
 }
