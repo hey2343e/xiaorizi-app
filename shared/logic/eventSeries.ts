@@ -428,6 +428,14 @@ function analyzeRepeatChange(
       if (incomingWeekdays.length === 1) {
         const requested = incomingWeekdays[0]
         if (requested === oldWeekday) {
+          if (newWeekday === oldWeekday) {
+            // 日期挪了整整一周或几周，新日期还是那个星期几：整个跟着挪。
+            return {
+              changed: !settingsSame,
+              shapeUnchanged: true,
+              specialOldWeekday: false,
+            }
+          }
           if (!settingsSame) {
             return {
               changed: true,
@@ -2103,28 +2111,6 @@ export function planEventSeriesChange(
             input.date,
           ),
         )
-        if (!optionHasCount(input.repeat)) {
-          const backFirst = backtrackRepeatChange(
-            input.repeat,
-            input.date,
-            split.after.firstDate,
-          )
-          const backRule = buildRuleAt(
-            backFirst,
-            withExtendedEnd(
-              optionForRepeatChangeAt(
-                input.repeat,
-                backFirst,
-                input.date,
-              ),
-              input.date,
-            ),
-          )
-          if (ruleOccursOn(backFirst, backRule, input.date)) {
-            newFirst = backFirst
-            newRule = backRule
-          }
-        }
       } else if (changed.date) {
         newFirst = input.date
         const afterOption = currentOption({

@@ -1326,21 +1326,27 @@ describe('改重复日程：日期和重复一起改的固定种子随机场景'
       if (dateChanged && cur.length === 1) {
         const oldWeekday = cur[0]
         const newWeekday = weekdayOfDate(input.date)
-        if (
-          inc.length === 1 &&
-          inc[0] === oldWeekday &&
-          settingsSame
-        ) {
-          // E28：没动别的重复设置时，星期几跟着新日期变。
-          return {
-            shapeUnchanged: true,
-            specialOldWeekday: false,
-            seriesShift: true,
-            family,
-            currentWeekdays: cur,
-          }
-        }
         if (inc.length === 1 && inc[0] === oldWeekday) {
+          if (newWeekday === oldWeekday) {
+            // 日期挪了整整一周或几周，新日期还是原来那个星期几：整个跟着挪。
+            return {
+              shapeUnchanged: true,
+              specialOldWeekday: false,
+              seriesShift: true,
+              family,
+              currentWeekdays: cur,
+            }
+          }
+          if (settingsSame) {
+            // E28：没动别的重复设置时，星期几跟着新日期变。
+            return {
+              shapeUnchanged: true,
+              specialOldWeekday: false,
+              seriesShift: true,
+              family,
+              currentWeekdays: cur,
+            }
+          }
           shifted = [oldWeekday]
           specialOldWeekday = true
         } else {
@@ -1640,6 +1646,7 @@ describe('改重复日程：日期和重复一起改的固定种子随机场景'
         preservedMoved: 0,
         noExtraComplete: 0,
         afterBeforeUnchanged: 0,
+        shapeChangedAfterNoEarly: 0,
       }
       let scenarioIndex = 0
 
@@ -1881,6 +1888,26 @@ describe('改重复日程：日期和重复一起改的固定种子随机场景'
               const clickedItem = targetItems.find(
                 (item) => item.title === CLICK_MARK,
               )
+              if (!shape.shapeUnchanged && scope === 'after') {
+                const movedOverrideDates = new Set(
+                  overrides
+                    .filter(
+                      (item) =>
+                        item.occurrenceDate !== clickedDate &&
+                        item.patch.date !== undefined,
+                    )
+                    .map((item) => item.occurrenceDate),
+                )
+                for (const item of targetItems) {
+                  if (item.date >= input.date) continue
+                  if (movedOverrideDates.has(item.originalDate)) continue
+                  expect(
+                    item.date >= input.date,
+                    `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 样子变了的新一段不能早于表单日期`,
+                  ).toBe(true)
+                }
+                counters.shapeChangedAfterNoEarly += 1
+              }
               if (shape.shapeUnchanged) {
                 expect(
                   clickedItem,
@@ -2007,6 +2034,176 @@ describe('改重复日程：日期和重复一起改的固定种子随机场景'
       expect(counters.preservedMoved).toBeGreaterThan(0)
       expect(counters.noExtraComplete).toBeGreaterThan(0)
       expect(counters.afterBeforeUnchanged).toBeGreaterThan(0)
+      expect(counters.shapeChangedAfterNoEarly).toBeGreaterThan(0)
+    },
+    20_000,
+  )
+
+  it(
+    '只选一个星期几、日期挪了整整一周或几周、又改了每几周或结束次数：整个跟着挪，点开那次在新日期且不是单独挪的',
+    () => {
+      const rng = mulberry32(0x1a03e51)
+      let scenarios = 0
+      let forward = 0
+      let backward = 0
+      for (
+        let attempt = 0;
+        attempt < 3000 && scenarios < 160;
+        attempt += 1
+      ) {
+        const firstDate = addDays(
+          '2026-10-01',
+          randomInt(rng, 0, 45),
+        )
+        const oldWeekday = weekdayOfDate(firstDate)
+        const sourceEndRoll = rng()
+        const sourceEnd: RecurrenceEnd =
+          sourceEndRoll < 0.4
+            ? { type: 'never' }
+            : sourceEndRoll < 0.7
+              ? { type: 'count', count: randomInt(rng, 4, 8) }
+              : {
+                  type: 'until',
+                  date: addDays(firstDate, randomInt(rng, 200, 500)),
+                }
+        const sourceOption: RecurrenceOption =
+          rng() < 0.5
+            ? { type: 'weekly' }
+            : {
+                type: 'custom',
+                n: randomInt(rng, 1, 2),
+                unit: 'week',
+                weekdays: [oldWeekday],
+                end: sourceEnd,
+              }
+        const rule = buildRule(firstDate, sourceOption)
+        const eventDate = firstDate
+        const baseEvent: SeriesEvent = {
+          kind: 'event',
+          title: '原标题',
+          note: '',
+          categoryId: 'cat-1',
+          date: eventDate,
+          allDay: false,
+          startTime: '14:00',
+          endTime: '15:00',
+          remindMinutes: null,
+          rule,
+          completedAt: null,
+        }
+        let occurrences: string[]
+        try {
+          occurrences = expandOccurrences(
+            eventDate,
+            rule,
+            [],
+            eventDate,
+            addDays(eventDate, 1200),
+          ).map((item) => item.date)
+        } catch {
+          continue
+        }
+        if (occurrences.length < 2) continue
+        const clickable = occurrences.slice(
+          1,
+          Math.min(occurrences.length, 12),
+        )
+        const clickedDate = pick(rng, clickable)
+        const weeks = randomInt(rng, 1, 3) * (rng() < 0.5 ? 1 : -1)
+        const inputDate = addDays(clickedDate, weeks * 7)
+        let targetOption: RecurrenceOption
+        do {
+          const endRoll = rng()
+          const end: RecurrenceEnd =
+            endRoll < 0.35
+              ? { type: 'never' }
+              : endRoll < 0.7
+                ? { type: 'count', count: randomInt(rng, 2, 6) }
+                : {
+                    type: 'until',
+                    date: addDays(inputDate, randomInt(rng, 120, 500)),
+                  }
+          targetOption = {
+            type: 'custom',
+            n: randomInt(rng, 1, 4),
+            unit: 'week',
+            weekdays: [oldWeekday],
+            end,
+          }
+        } while (
+          intervalOfOption(sourceOption) ===
+            intervalOfOption(targetOption) &&
+          endKeyOfOption(sourceOption) === endKeyOfOption(targetOption)
+        )
+        const overrides: SeriesOverride[] = [
+          {
+            occurrenceDate: clickedDate,
+            action: 'modify',
+            patch: { title: '点开的那次' },
+            completedAt: null,
+          },
+        ]
+        const visible = visibleClicked(baseEvent, overrides, clickedDate)
+        const input = baseInput(baseEvent, visible)
+        input.date = inputDate
+        input.repeat = optionToInput(targetOption)
+        const plan = planEventSeriesChange({
+          event: baseEvent,
+          overrides,
+          scope: 'after',
+          occurrenceDate: clickedDate,
+          input,
+        })
+        scenarios += 1
+        if (weeks > 0) forward += 1
+        else backward += 1
+        expect(plan.scope, `场景 ${scenarios} 这次和以后要拆成两段`).toBe(
+          'after',
+        )
+        const targetEvent = plan.newEvent ?? plan.event
+        const targetOverrides = plan.newEvent
+          ? (plan.newOverrides ?? [])
+          : plan.overrides
+        expect(
+          targetEvent.date,
+          `场景 ${scenarios} 新的一段从新日期开始`,
+        ).toBe(inputDate)
+        const targetItems = expandCalendar(
+          [eventSource('t', targetEvent)],
+          targetOverrides.map((item) => overrideSource('t', item)),
+          BASE_FROM,
+          BASE_TO,
+        )
+        const clickedItem = targetItems.find(
+          (item) => item.title === '点开的那次',
+        )
+        expect(
+          clickedItem,
+          `场景 ${scenarios} 点开的那次不能消失`,
+        ).toBeTruthy()
+        expect(
+          clickedItem?.date,
+          `场景 ${scenarios} 点开的那次就在新日期上`,
+        ).toBe(inputDate)
+        expect(
+          clickedItem?.originalDate,
+          `场景 ${scenarios} 点开的那次是跟着系列挪过去的，不是单独挪的`,
+        ).toBe(inputDate)
+        const seriesDates = expandOccurrences(
+          targetEvent.date,
+          targetEvent.rule,
+          [],
+          BASE_FROM,
+          BASE_TO,
+        ).map((item) => item.date)
+        expect(
+          seriesDates[0],
+          `场景 ${scenarios} 新的一段从新日期起算`,
+        ).toBe(inputDate)
+      }
+      expect(scenarios).toBe(160)
+      expect(forward).toBeGreaterThan(0)
+      expect(backward).toBeGreaterThan(0)
     },
     20_000,
   )
