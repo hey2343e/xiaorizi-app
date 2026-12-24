@@ -1,0 +1,33 @@
+# 点「花期／普通」到画出第一帧花要多久。Pixel 7 尺寸，处理器放慢 4 倍。
+# 用法：python3 fl.py <npm run build 后的 dist/client> [另一份，用来对比改前改后]
+import functools, http.server, json, os, statistics as st, sys, threading
+from playwright.sync_api import sync_playwright
+
+def serve(root):
+    class H(http.server.SimpleHTTPRequestHandler):
+        def log_message(s, *a): pass
+        def do_GET(s):
+            if not os.path.isfile(root + s.path.split('?')[0]): s.path = '/index.html'
+            return super().do_GET()
+    s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(H, directory=root))
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return f'http://127.0.0.1:{s.server_port}'
+
+# /design 只有管理员能看，所以在测试浏览器里假装已登录（只影响这个本地页面）
+USER = {'user': {'id': 'u1', 'username': 'admin', 'displayName': 'admin', 'role': 'admin', 'mustChangePassword': False}}
+CLICK = """()=>new Promise(r=>{const b=[...document.querySelectorAll('[role=radio]')].find(e=>e.textContent.trim()===(document.querySelector('main').dataset.mode?'普通':'花期'));
+const t=performance.now();let n=0;b.click();const f=()=>{if(document.querySelector('[data-flower-transition=flowers]')){const c=new MessageChannel();c.port1.onmessage=()=>r(performance.now()-t);c.port2.postMessage(0)}
+else if(++n<200)requestAnimationFrame(f);else r(-1)};requestAnimationFrame(f)})"""
+
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    for root in sys.argv[1:]:
+        U = serve(os.path.abspath(root))
+        for name, y in (('页首', 0), ('中间', 6000)):
+            g = b.new_page(viewport={'width': 412, 'height': 839}, device_scale_factor=2.625)
+            g.on('pageerror', lambda e: print('页面报错', e))
+            g.route('**/api/auth/me', lambda r: r.fulfill(status=200, content_type='application/json', body=json.dumps({'data': USER, **USER})))
+            g.goto(U + '/design'); g.wait_for_timeout(1500); g.evaluate('y=>scrollTo(0,y)', y); g.wait_for_timeout(400)
+            g.context.new_cdp_session(g).send('Emulation.setCPUThrottlingRate', {'rate': 4}); R = []
+            for _ in range(5): R.append(g.evaluate(CLICK)); g.wait_for_timeout(4300)
+            print(root, name, '第一次', round(R[0]), '之后', round(st.median(R[1:])), '毫秒'); g.close()

@@ -37,3 +37,6 @@ dist-ssr
 .playwright/
 _incoming*/
 _incoming*.zip
+
+# 正式的心情图不公开，放在 Claude「项目」的资料里
+docs/原型/今日记录/moods/*.webp

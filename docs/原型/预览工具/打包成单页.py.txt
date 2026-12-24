@@ -1,0 +1,18 @@
+# 把 vite 打包结果并成一个 HTML（图片、样式、脚本都放进去），再用它发布预览页。
+# 用法：python3 one.py <打包目录> <页面名.html> <输出文件>    例：python3 one.py dm mood.html onem/index.html
+import base64, glob, os, re, sys
+D, page, out = sys.argv[1:4]
+h = open(f'{D}/{page}').read(); js = open(glob.glob(f'{D}/assets/*.js')[0]).read(); css = ''.join(open(f).read() for f in glob.glob(f'{D}/assets/*.css'))
+MIME = {'webp': 'image/webp', 'png': 'image/png', 'svg': 'image/svg+xml'}
+for f in glob.glob(f'{D}/assets/*'):
+    n = os.path.basename(f); ext = n.rsplit('.', 1)[-1]
+    if ext not in MIME: continue
+    u = f'data:{MIME[ext]};base64,' + base64.b64encode(open(f, 'rb').read()).decode()
+    css = re.sub(r'url\([^)]*' + re.escape(n) + r'\)', lambda m: f'url({u})', css)
+    js = re.sub(r'new URL\(`' + re.escape(n) + r'`,import\.meta\.url\)\.href', lambda m: '"' + u + '"', js)
+    assert n not in js + css, f'{n} 没有并进去'
+h = re.sub(r'\s*<script type="module".*?</script>', '', h, flags=re.S)
+h = re.sub(r'\s*<link rel="stylesheet"[^>]*>', '', h).replace('</head>', '<style>' + css + '</style></head>')
+os.makedirs(os.path.dirname(out) or '.', exist_ok=True)
+open(out, 'w').write(h.replace('</body>', '<script type="module">' + js.replace('</script', '<\\/script') + '</script></body>'))
+print(out, os.path.getsize(out) // 1024, 'KB')

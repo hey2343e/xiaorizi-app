@@ -1,0 +1,12 @@
+@import "tailwindcss" source(none);
+@import "../../xiaorizi/src/design/tokens.css";
+@import "../../xiaorizi/src/design/assets/handdrawn.css";
+body{margin:0;background:var(--paper)}
+.wrap{max-width:480px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 24px) 20px 140px}
+.bar{position:sticky;top:0;z-index:12;background:var(--paper);margin:12px -20px 0;padding:calc(env(safe-area-inset-top) + 8px) 20px 4px;display:grid;gap:8px}
+.bar .r{display:flex;align-items:center;gap:8px}.bar .r>b{width:44px;flex:none}
+.sec{margin-top:32px;display:grid;gap:14px}.r{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.st{display:grid;gap:4px;justify-items:start}.st>small{font-size:12px;font-weight:600;color:var(--ink-2)}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:12px}.sw{padding:6px 8px;border-radius:4px;font-size:12px;font-weight:600}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.mini{border-radius:4px;padding:12px;display:grid;gap:10px;justify-items:start}

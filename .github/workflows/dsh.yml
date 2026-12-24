@@ -9,8 +9,9 @@ on:
 
 permissions: {}
 
+# 不同分支可以同时跑（最多同时派 2 个，由规划控制）；同一分支排队
 concurrency:
-  group: dsh
+  group: dsh-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
