@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import {
   registerBackLayer,
   type BackLayerHandle,
@@ -50,13 +50,14 @@ export function useCalendarDayHistory(
     [openRef, removeLayer],
   )
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       layerRef.current?.close()
       layerRef.current = null
       openRef.current = false
     }
   }, [openRef])
+
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {

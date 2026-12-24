@@ -5,6 +5,7 @@ import { usePrefs } from '../prefs/prefs-context.ts'
 import type { CategoryDto, DeleteScope } from './calendarApi.ts'
 import { CategoryPickSheet } from './CategoryPickSheet.tsx'
 import type { EventFormState, EventScopeHints } from './eventForm.ts'
+import { originalMonthday } from './eventRepeat.ts'
 import { RemindSheet } from './RemindSheet.tsx'
 import { RepeatSheet } from './RepeatSheet.tsx'
 import { ScopeSheet } from './ScopeSheet.tsx'
@@ -72,6 +73,12 @@ export function EventSheetSubSheets({
         <RepeatSheet
           open
           date={form.date}
+          validationDate={
+            originalMonthday(form.repeat) !== undefined &&
+            form.date === initial.date
+              ? originalDate
+              : form.date
+          }
           value={form.repeat}
           originalRepeat={initial.repeat}
           initialDate={initial.date}

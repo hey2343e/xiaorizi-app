@@ -45,6 +45,11 @@ const CALENDAR_USERNAMES = Array.from(
   { length: 30 },
   (_, index) => `calendar${index}`,
 )
+// 加日程、改日程弹窗测试用的普通用户：两套服务器都预置，不能是管理员。
+const CALENDAR_EDIT_USERNAMES = Array.from(
+  { length: 90 },
+  (_, index) => `calendaredit${index}`,
+)
 const EXPIRE_B_USERNAMES = ['expireb0', 'expireb1', 'expireb2']
 const RELOGIN_USERNAMES = ['relogin0', 'relogin1', 'relogin2']
 // 分类页测试用的普通用户：两套服务器都预置，不是管理员。
@@ -65,6 +70,7 @@ const PREFS_USERS = [
   ...SWITCH_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...EXPIRE_A_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...CALENDAR_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...CALENDAR_EDIT_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...EXPIRE_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...RELOGIN_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...CATEGORY_USERNAMES.map((username) => ({ username, nickname: '小满' })),
@@ -187,6 +193,11 @@ const prefsInfo = {
     password: PREFS_PASSWORD,
   })),
   calendarUsers: CALENDAR_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  calendarEditUsers: CALENDAR_EDIT_USERNAMES.map((username) => ({
     username,
     nickname: '小满',
     password: PREFS_PASSWORD,

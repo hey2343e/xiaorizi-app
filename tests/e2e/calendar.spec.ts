@@ -145,7 +145,7 @@ async function expectTodayPage(page: Page): Promise<void> {
 }
 
 test.describe('日历页：月视图、放假荧光笔', () => {
-  test('没有「+」和「添加日程」；2026-12 小字和周数照 docs/07', async ({
+  test('有「+」和「添加日程」；2026-12 小字和周数照 docs/07', async ({
     page,
   }) => {
     await installClock(page)
@@ -155,11 +155,10 @@ test.describe('日历页：月视图、放假荧光笔', () => {
     await expect(page.getByText('2026年', { exact: true })).toBeVisible()
 
     await expect(
-      page.getByRole('button', { name: '添加日程', exact: true }),
-    ).toHaveCount(0)
-    await expect(page.getByText('＋ 添加日程')).toHaveCount(0)
-    await expect(page.getByText('添加日程', { exact: true })).toHaveCount(0)
-    await expect(page.locator('.hd-topbar__tools button')).toHaveCount(1)
+      page.getByRole('button', { name: '添加日程', exact: true }).first(),
+    ).toBeVisible()
+    await expect(page.getByText('添加日程', { exact: true })).toHaveCount(1)
+    await expect(page.locator('.hd-topbar__tools button')).toHaveCount(2)
 
     await expect(nowPage(page).locator('.hd-weekno')).toHaveText([
       '49',

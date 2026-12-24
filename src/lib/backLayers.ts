@@ -96,6 +96,18 @@ function handlePopState(): void {
     }
     return
   }
+  if (depth === desired && desired > 0) {
+    // 从别的页面返回时，历史记录正好停在某一层上：也先关掉最上面那一层。
+    const top = layers[layers.length - 1]
+    if (top) {
+      try {
+        top.onBack()
+      } finally {
+        scheduleSync()
+      }
+    }
+    return
+  }
   // 前进到旧记录，或弹窗关掉后多出来的记录：按当前层数修正。
   scheduleSync()
 }

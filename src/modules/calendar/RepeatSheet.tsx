@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import {
   addMonths,
   formatDateLabel,
+  parseDateParts,
   weekdayIndexMonday,
   type CustomDate,
 } from '../../../shared/logic/dateTime.ts'
@@ -44,8 +45,36 @@ interface BadRepeat {
   text: string
 }
 
+function normalizedRuleOption(
+  date: string,
+  option: RecurrenceOption,
+): RecurrenceOption {
+  const day = parseDateParts(date)?.day
+  if (option.type === 'monthly' || option.type === 'yearly') {
+    return option.monthday === day ? { type: option.type } : option
+  }
+  if (
+    option.type === 'custom' &&
+    (option.unit === 'month' || option.unit === 'year') &&
+    option.monthday !== undefined &&
+    option.monthday === day
+  ) {
+    return {
+      type: 'custom',
+      n: option.n,
+      unit: option.unit,
+      ...(option.weekdays !== undefined
+        ? { weekdays: [...option.weekdays] }
+        : {}),
+      end: option.end,
+    }
+  }
+  return option
+}
+
 function checkRepeat(
   date: string,
+  validationDate: string,
   option: RecurrenceOption,
   countText: string,
   endType: EndType,
@@ -64,7 +93,13 @@ function checkRepeat(
     return { where: 'until', text: '最后一天不能比第一天早' }
   }
   try {
-    if (firstOccurrence(date, buildRule(date, option)) === null) {
+    const normalized = normalizedRuleOption(validationDate, option)
+    if (
+      firstOccurrence(
+        validationDate,
+        buildRule(validationDate, normalized),
+      ) === null
+    ) {
       return { where: 'end', text: NEVER_MESSAGE }
     }
   } catch (error) {
@@ -82,9 +117,15 @@ function checkRepeat(
   return null
 }
 
-function firstOccurrenceOrNull(date: string, option: RecurrenceOption): string | null {
+function firstOccurrenceOrNull(
+  validationDate: string,
+  option: RecurrenceOption,
+): string | null {
   try {
-    return firstOccurrence(date, buildRule(date, option))
+    return firstOccurrence(
+      validationDate,
+      buildRule(validationDate, normalizedRuleOption(validationDate, option)),
+    )
   } catch {
     return null
   }
@@ -93,6 +134,7 @@ function firstOccurrenceOrNull(date: string, option: RecurrenceOption): string |
 export interface RepeatSheetProps {
   open: boolean
   date: string
+  validationDate: string
   value: RecurrenceOption
   originalRepeat: RecurrenceOption
   initialDate: string
@@ -107,6 +149,7 @@ export interface RepeatSheetProps {
 export function RepeatSheet({
   open,
   date,
+  validationDate,
   value,
   originalRepeat,
   initialDate,
@@ -169,15 +212,15 @@ export function RepeatSheet({
   }
 
   const current = make()
-  const bad = checkRepeat(date, current, count, end)
+  const bad = checkRepeat(date, validationDate, current, count, end)
   const first =
     !bad && current.type !== 'none'
-      ? firstOccurrenceOrNull(date, current)
+      ? firstOccurrenceOrNull(validationDate, current)
       : null
   const preview = bad
     ? null
     : `${recurrenceText(date, current, { long: true, today })}${
-        first && first !== date
+        first && first !== date && first > date
           ? `。第一次是 ${formatDateLabel(first, today)}`
           : ''
       }`
@@ -194,7 +237,7 @@ export function RepeatSheet({
     } else {
       last = make()
     }
-    if (checkRepeat(date, last, count, end)) {
+    if (checkRepeat(date, validationDate, last, count, end)) {
       setTried(true)
       scrollToFirstFieldError()
       return
