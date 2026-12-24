@@ -1044,6 +1044,9 @@
   .hd-days[data-moving] :is(.hd-weekrow, .hd-dayview) { will-change: transform, opacity; }
   .hd-weekrow > .hd-week { flex: 1; min-width: 0; }
   .hd-weekrow .hd-cell { min-height: 0; height: 100%; }
+  /* 键盘焦点只描日期这一块，不描整格；用手指或鼠标点的不显示 */
+  .hd-weekrow .hd-cell:focus-visible { outline: none; }
+  .hd-days:not([data-pointer]) .hd-cell:focus-visible .hd-cell__top { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
   .hd-weekrow[data-pos="up"] { opacity: calc(1.15 - var(--hd-open, 0) * 1.5); }
   .hd-weekrow[data-pos="down"] { opacity: calc(1.3 - var(--hd-open, 0) * 1.3); transform: translateY(calc(var(--hd-i) * var(--hd-row) - var(--hd-open, 0) * var(--hd-at, 0) * var(--hd-row) + var(--hd-open, 0) * 100dvh)); }
   .hd-days[data-open] .hd-weekrow[data-pos="on"] { touch-action: none; }
@@ -1068,7 +1071,7 @@
   .hd-dayview__head { flex: none; padding: 8px 0; cursor: grab; -webkit-user-select: none; user-select: none; }
   .hd-dayview__head::before { content: ""; display: block; width: 44px; height: 5px; margin: 0 auto 10px; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: var(--ink-2); }
   .hd-dayview__head > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
-  .hd-dayview__list { flex: 1; min-height: 0; margin-inline: -4px; padding: 0 4px 16px; overflow-y: auto; overscroll-behavior: contain; }
+  .hd-dayview__list { flex: 1; min-height: 0; margin-inline: -4px; padding: 0 4px 16px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; } /* 展开时会临时放不下，电脑上不要闪出滚动条 */
   .hd-days[data-scrolls] .hd-dayview__list { touch-action: pan-y; }
   .hd-dayview__list > * { animation: hd-rise 320ms calc(var(--hd-wait, 0ms) + var(--hd-n, 0) * 55ms) cubic-bezier(.2, 0, 0, 1) backwards; }
   .hd-days[data-fresh] .hd-dayview__list { --hd-wait: 230ms; }

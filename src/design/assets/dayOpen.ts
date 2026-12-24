@@ -76,7 +76,12 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
     root.style.setProperty('--hd-at', String(week));
   };
 
+  // 用手指或鼠标点的日期，之后按了别的键（比如 Esc、截图键）也不要冒出焦点框；用 Tab、方向键走动时才显示
+  const key = (e: KeyboardEvent): void => {
+    if (e.key === 'Tab' || e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') delete root.dataset.pointer;
+  };
   const down = (e: PointerEvent): void => {
+    root.dataset.pointer = '';
     if (goal !== 1) return;
     e.stopPropagation(); // 展开时不左右换月
     if (drag || !e.isPrimary || e.button !== 0) return;
@@ -123,8 +128,15 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
     e.stopPropagation();
   };
 
-  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => root.toggleAttribute('data-scrolls', scrolls(list()))) : null;
+  // 屏幕变了、换了一天，都重新量一次列表放不放得下。正在动的时候不量，停稳时 rest 会量
+  const measure = (): void => {
+    if (root.dataset.moving === undefined) root.toggleAttribute('data-scrolls', scrolls(list()));
+  };
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
   resize?.observe(root);
+  const changed = typeof MutationObserver === 'function' ? new MutationObserver(measure) : null;
+  changed?.observe(root, { childList: true, subtree: true });
+  document.addEventListener('keydown', key, true);
   root.addEventListener('pointerdown', down);
   root.addEventListener('pointermove', move);
   root.addEventListener('pointerup', up);
@@ -152,13 +164,15 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
       cancelAnimationFrame(raf);
       drag = null;
       resize?.disconnect();
+      changed?.disconnect();
+      document.removeEventListener('keydown', key, true);
       root.removeEventListener('pointerdown', down);
       root.removeEventListener('pointermove', move);
       root.removeEventListener('pointerup', up);
       root.removeEventListener('pointercancel', up);
       root.removeEventListener('click', click, true);
       for (const name of ['--hd-open', '--hd-at']) root.style.removeProperty(name);
-      for (const name of ['data-open', 'data-shown', 'data-moving', 'data-fresh', 'data-scrolls']) root.removeAttribute(name);
+      for (const name of ['data-open', 'data-shown', 'data-moving', 'data-fresh', 'data-scrolls', 'data-pointer']) root.removeAttribute(name);
     },
   };
 }
