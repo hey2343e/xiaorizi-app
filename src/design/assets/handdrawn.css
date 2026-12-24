@@ -275,6 +275,7 @@
   /* ========== 卡片 ========== */
   .hd-card { padding: 16px; background: var(--card); color: var(--ink); }
   .hd-card--list { padding-block: 4px; }
+  .hd-card--list:has(> .hd-swipe) { padding-block: 10px; } /* 能左滑的行自己有底色，别盖住手绘框弯下来的那一段 */
 
   /* ========== 开关 ========== */
   .hd-switch {
@@ -474,7 +475,7 @@
 
   /* 左滑操作：内容盖在操作按钮上面，左滑露出来。
      位移写进 --hd-swipe（px，负数），拖动时加 data-dragging，松手去掉就会平滑归位 */
-  .hd-swipe { position: relative; width: 100%; overflow: hidden; }
+  .hd-swipe { position: relative; width: 100%; overflow: hidden; overflow: clip; } /* 只写 hidden 时，点勾选框会把整行往左推 11px */
   .hd-swipe__content {
     position: relative;
     z-index: 1;
@@ -1124,6 +1125,18 @@
   .hd-zoom[data-zooming] :is(.hd-cal, .hd-pages, .hd-page) { overflow: visible; pointer-events: none; }
   .hd-zoom[data-zooming] .hd-days { transform-origin: 0 0; }
   .hd-zoom[data-zooming] :is(.hd-days, .hd-year) { will-change: transform, opacity; }
+
+  /* ========== 列表视图（docs/02 §9.8） ==========
+     .hd-cal.hd-agenda > hr.hd-divider + .hd-agenda__scroll。页头和分段切换不动，只有这一块滚，点阵跟着一起滚 */
+  .hd-agenda { position: relative; }
+  .hd-agenda > .hd-divider { position: absolute; z-index: 2; top: -5px; left: 0; color: var(--ink-2); opacity: .45; pointer-events: none; }
+  .hd-agenda__scroll { position: absolute; inset: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding: 14px 20px 0; background: radial-gradient(var(--paper-dot) 1px, transparent 1.2px) 0 0 / 18px 18px local var(--paper); }
+  .hd-agenda__scroll::-webkit-scrollbar { display: none; }
+  .hd-agenda__scroll:focus-visible { outline: 2px solid var(--ink); outline-offset: -3px; }
+  .hd-agenda__day + .hd-agenda__day { margin-top: 18px; }
+  .hd-agenda__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-bottom: 6px; }
+  .hd-agenda__none { padding-block: 13px; color: var(--ink-2); }
+  .hd-agenda__end { min-height: 28px; padding: 18px 0; text-align: center; }
 
   /* 分类选项前面的颜色块 */
   .hd-swatch { display: inline-block; width: 14px; height: 14px; margin-right: 6px; border: 1.5px solid var(--hd-cat-text); border-radius: 4px; background: var(--hd-cat-bg); vertical-align: -2px; }
