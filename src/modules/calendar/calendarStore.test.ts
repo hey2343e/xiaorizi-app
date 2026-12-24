@@ -342,6 +342,36 @@ describe('勾完成', () => {
     })
   })
 
+  it('同一条重复日程勾两次不同的日子也排队发，不并发', async () => {
+    const first = deferred<{ event: EventDto }>()
+    const second = deferred<{ event: EventDto }>()
+    const data = { events: [weekly('s1', '2026-12-01')], overrides: [] }
+    const h = createHarness({
+      listEvents: async () => data,
+      setCompletion: () =>
+        h.calls.completion.length === 1 ? first.promise : second.promise,
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const one = findItem(h.store, 's1', '2026-12-01')
+    const two = findItem(h.store, 's1', '2026-12-08')
+    if (!one || !two) return
+    h.store.toggleItem(one)
+    await flush()
+    h.store.toggleItem(two)
+    await flush()
+    expect(h.calls.completion).toHaveLength(1)
+    first.resolve({ event: weekly('s1', '2026-12-01') })
+    await flush()
+    expect(h.calls.completion).toHaveLength(2)
+    expect(h.calls.completion[1]).toEqual({ eventId: 's1', occurrenceDate: '2026-12-08', completed: true })
+    second.resolve({ event: weekly('s1', '2026-12-01') })
+    await flush()
+    expect(findItem(h.store, 's1', '2026-12-01')?.completed).toBe(true)
+    expect(findItem(h.store, 's1', '2026-12-08')?.completed).toBe(true)
+  })
+
   it('失败弹回并提示「没存上，已经改回来了」', async () => {
     const h = createHarness({
       listEvents: async () => ({

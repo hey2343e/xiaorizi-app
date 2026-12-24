@@ -425,22 +425,33 @@ describe('customDates 偏好', () => {
     const first = await request(
       'PATCH',
       '/api/prefs',
-      { calendar: { customDates: [{ n: 2, unit: 'week' }] } },
+      { calendar: { customTimes: ['08:25'] } },
       ck,
     )
     expect(first.status).toBe(200)
     expect((await json<typeof DEFAULT_CLIENT_PREFS>(first)).calendar).toEqual({
-      customTimes: [],
-      customDates: [{ n: 2, unit: 'week' }],
+      customTimes: ['08:25'],
+      customDates: [],
     })
     const second = await request(
+      'PATCH',
+      '/api/prefs',
+      { calendar: { customDates: [{ n: 2, unit: 'week' }] } },
+      ck,
+    )
+    expect(second.status).toBe(200)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(second)).calendar).toEqual({
+      customTimes: ['08:25'],
+      customDates: [{ n: 2, unit: 'week' }],
+    })
+    const third = await request(
       'PATCH',
       '/api/prefs',
       { calendar: { customTimes: ['09:30'] } },
       ck,
     )
-    expect(second.status).toBe(200)
-    expect((await json<typeof DEFAULT_CLIENT_PREFS>(second)).calendar).toEqual({
+    expect(third.status).toBe(200)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(third)).calendar).toEqual({
       customTimes: ['09:30'],
       customDates: [{ n: 2, unit: 'week' }],
     })
