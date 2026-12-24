@@ -15,6 +15,7 @@ import {
   type Weekday,
 } from '../../../shared/logic/recurrence.ts'
 import { planEventSeriesChange } from '../../../shared/logic/eventSeries.ts'
+import { expandCalendar } from '../../../shared/logic/calendarItems.ts'
 import type { EventInput } from '../../../shared/schemas/index.ts'
 import { ApiError, NetworkError } from '../../lib/api.ts'
 import type {
@@ -1183,6 +1184,92 @@ function repeatSameAtDate(
   return repeatRuleKey(a, date) === repeatRuleKey(b, date)
 }
 
+function checkServerShowsSavedForm(params: {
+  server: FakeServer
+  formInput: EventInput
+  groupIndex: number
+}): void {
+  const { server, formInput, groupIndex } = params
+  const snap = server.allVerified()
+  const dates = new Set<string>([formInput.date])
+  for (const event of snap.events.values()) dates.add(event.date)
+  for (const override of snap.overrides.values()) {
+    dates.add(override.occurrenceDate)
+    const patchDate = (override.patch as Record<string, unknown>).date
+    if (typeof patchDate === 'string') dates.add(patchDate)
+  }
+  const ranges = new Map<string, CalendarDateRange>()
+  for (const date of dates) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
+    const range = monthRangeOf(date)
+    ranges.set(`${range.from}..${range.to}`, range)
+  }
+  const items = [...ranges.values()].flatMap((range) =>
+    expandCalendar(
+      [...snap.events.values()],
+      [...snap.overrides.values()],
+      range.from,
+      range.to,
+    ),
+  )
+  const sameNonDate = (item: {
+    kind: EventInput['kind']
+    title: string
+    note: string
+    allDay: boolean
+    startTime: string | null
+    endTime: string | null
+    remindMinutes: number | null
+    categoryId: string | null
+  }): boolean =>
+    item.kind === formInput.kind &&
+    item.title === formInput.title &&
+    item.note === formInput.note &&
+    item.allDay === formInput.allDay &&
+    item.startTime === formInput.startTime &&
+    item.endTime === formInput.endTime &&
+    item.remindMinutes === formInput.remindMinutes &&
+    normalizeCategoryValue(item.categoryId) ===
+      normalizeCategoryValue(formInput.categoryId)
+  const ruleOccursOn = (event: EventDto, date: string): boolean => {
+    try {
+      return occurrenceNumber(event.date, event.rule, date) !== null
+    } catch {
+      return false
+    }
+  }
+  const serverHasStartDate = [...snap.events.values()].some(
+    (event) => event.date === formInput.date,
+  )
+  const formDateIsOccurrence = [...snap.events.values()].some(
+    (event) =>
+      event.date === formInput.date || ruleOccursOn(event, formInput.date),
+  )
+  const shown = items.some(
+    (item) =>
+      sameNonDate(item) &&
+      (item.date === formInput.date ||
+        serverHasStartDate ||
+        !formDateIsOccurrence),
+  )
+  const baseMatches = [...snap.events.values()].some((event) => {
+    const ruleKey =
+      event.rule.type === 'rrule'
+        ? event.rule.rrule.replace(';INTERVAL=1', '')
+        : 'none'
+    return (
+      sameNonDate(event) &&
+      ruleKey === repeatRuleKey(formInput.repeat, formInput.date) &&
+      (event.date === formInput.date || !ruleOccursOn(event, formInput.date))
+    )
+  })
+  if (!shown && !baseMatches) {
+    throw new Error(
+      `第 ${groupIndex} 组：弹窗说存好了，服务器上却没有表单里的样子`,
+    )
+  }
+}
+
 function checkSavedLooksLikeForm(params: {
   groupIndex: number
   formInput: EventInput
@@ -1607,6 +1694,7 @@ describe('回应丢了以后再存的随机测试', () => {
         }
         if (result.kind === 'saved') {
           savedGroups += 1
+          checkServerShowsSavedForm({ server, formInput, groupIndex })
           if (resultForCheck && sentInputForCheck) {
             try {
               checkSavedLooksLikeForm({
