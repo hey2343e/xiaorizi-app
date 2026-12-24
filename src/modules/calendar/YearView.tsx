@@ -14,6 +14,10 @@ export interface YearViewProps {
   today: string
   /** 现在是不是在年历里；不在时整块 inert */
   inYear: boolean
+  /** 年份和小月历是否已经建好（空闲时或进年历前建） */
+  built: boolean
+  /** 年历现在可见或马上会露出来；藏着时不挂小月历，也不画 */
+  active: boolean
   /** 放假荧光笔颜色，默认绿色（和月历一致） */
   holidayInk?: HolidayInk
 }
@@ -26,6 +30,8 @@ function sameYearViewProps(prev: YearViewProps, next: YearViewProps): boolean {
   if (
     prev.today !== next.today ||
     prev.inYear !== next.inYear ||
+    prev.built !== next.built ||
+    prev.active !== next.active ||
     (prev.holidayInk ?? 'green') !== (next.holidayInk ?? 'green')
   ) {
     return false
@@ -40,6 +46,8 @@ export const YearView = memo(function YearView({
   year,
   today,
   inYear,
+  built,
+  active,
   holidayInk = 'green',
 }: YearViewProps) {
   const rootRef = useRef<HTMLDivElement>(null)
@@ -55,6 +63,7 @@ export const YearView = memo(function YearView({
   const nowMonth = todayParts?.month
 
   useLayoutEffect(() => {
+    if (!built || !active) return
     const root = rootRef.current
     if (!root) return
     const minis = attachMiniMonths(
@@ -74,15 +83,17 @@ export const YearView = memo(function YearView({
       minis.destroy()
       if (minisRef.current === minis) minisRef.current = null
     }
-  }, [range.from, range.to])
+  }, [built, active, range.from, range.to])
 
   // 换了今天、换了放假颜色，都让小月历重画；换底色由 attachMiniMonths 自己处理
   useEffect(() => {
+    if (!built || !active) return
     minisRef.current?.redraw()
-  }, [today, holidayInk])
+  }, [today, holidayInk, built, active])
 
   // 切回前台（包括过了零点后回来）也重画一次
   useEffect(() => {
+    if (!built || !active) return
     const redraw = (): void => {
       minisRef.current?.redraw()
     }
@@ -97,53 +108,55 @@ export const YearView = memo(function YearView({
       window.removeEventListener('focus', redraw)
       window.removeEventListener('pageshow', redraw)
     }
-  }, [])
+  }, [built, active])
 
   return (
     <div className="hd-year" ref={rootRef} inert={!inYear}>
-      {Array.from(
-        { length: range.to - range.from + 1 },
-        (_, index) => range.from + index,
-      ).map((shownYear) => {
-        const currentYear = shownYear === nowYear
-        return (
-          <section key={shownYear} aria-label={`${shownYear}年`}>
-            <div
-              role="heading"
-              aria-level={2}
-              className="hd-year__title hd-text-title"
-            >
-              <span
-                className={currentYear ? 'hd-marker hd-num' : 'hd-num'}
-              >
-                {shownYear}年
-              </span>
-              <span className="hd-text-sub">{zodiacYear(shownYear)}</span>
-            </div>
-            <div className="hd-year__months">
-              {Array.from({ length: 12 }, (_, index) => index + 1).map(
-                (month) => {
-                  const here = currentYear && month === nowMonth
-                  return (
-                    <button
-                      key={month}
-                      type="button"
-                      className="hd-mini"
-                      data-ym={`${shownYear}-${month}`}
-                      aria-label={`${shownYear}年${month}月${here ? '，本月' : ''}`}
-                    >
-                      <b className={here ? 'hd-marker' : undefined}>
-                        {month}月
-                      </b>
-                      <canvas aria-hidden="true" />
-                    </button>
-                  )
-                },
-              )}
-            </div>
-          </section>
-        )
-      })}
+      {built
+        ? Array.from(
+            { length: range.to - range.from + 1 },
+            (_, index) => range.from + index,
+          ).map((shownYear) => {
+            const currentYear = shownYear === nowYear
+            return (
+              <section key={shownYear} aria-label={`${shownYear}年`}>
+                <div
+                  role="heading"
+                  aria-level={2}
+                  className="hd-year__title hd-text-title"
+                >
+                  <span
+                    className={currentYear ? 'hd-marker hd-num' : 'hd-num'}
+                  >
+                    {shownYear}年
+                  </span>
+                  <span className="hd-text-sub">{zodiacYear(shownYear)}</span>
+                </div>
+                <div className="hd-year__months">
+                  {Array.from({ length: 12 }, (_, index) => index + 1).map(
+                    (month) => {
+                      const here = currentYear && month === nowMonth
+                      return (
+                        <button
+                          key={month}
+                          type="button"
+                          className="hd-mini"
+                          data-ym={`${shownYear}-${month}`}
+                          aria-label={`${shownYear}年${month}月${here ? '，本月' : ''}`}
+                        >
+                          <b className={here ? 'hd-marker' : undefined}>
+                            {month}月
+                          </b>
+                          <canvas aria-hidden="true" />
+                        </button>
+                      )
+                    },
+                  )}
+                </div>
+              </section>
+            )
+          })
+        : null}
     </div>
   )
 }, sameYearViewProps)

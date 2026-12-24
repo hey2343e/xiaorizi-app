@@ -59,10 +59,17 @@ export function MonthCalendar({
   const [view, setView] = useState<CalendarView>('month')
   const [height, setHeight] = useState(0)
   const [rem, setRem] = useState(16)
+  const [yearBuilt, setYearBuilt] = useState(false)
+  const [yearAwake, setYearAwake] = useState(false)
   const pagesRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLDivElement>(null)
   const pagerRef = useRef<MonthPager | null>(null)
   const dayRef = useRef<DayOpen | null>(null)
+  const aliveRef = useRef(true)
+  const yearBuiltRef = useRef(false)
+  const yearAwakeRef = useRef(false)
+  const heldRangesRef = useRef(false)
+  const yearWatchRef = useRef<number | null>(null)
   const ymRef = useRef(ym)
   const sideRef = useRef(side)
   const selRef = useRef(selected)
@@ -79,6 +86,8 @@ export function MonthCalendar({
   todayRef.current = today
   kindRef.current = monthTurn
   onRangesChangeRef.current = onRangesChange
+  yearBuiltRef.current = yearBuilt
+  yearAwakeRef.current = yearAwake
 
   const isPaging = useCallback(
     () => pagesRef.current?.dataset.moving !== undefined,
@@ -118,19 +127,97 @@ export function MonthCalendar({
   const landRef = useRef(land)
   landRef.current = land
 
+  const stopYearWatch = useCallback((): void => {
+    if (yearWatchRef.current !== null) {
+      cancelAnimationFrame(yearWatchRef.current)
+      yearWatchRef.current = null
+    }
+  }, [])
+  // 马上要进年历：同步建好年份并挂上小月历，第一帧之前就能画好；停回月历后不再画
+  const wakeYear = useCallback((): void => {
+    const needBuild = !yearBuiltRef.current
+    const needAwake = !yearAwakeRef.current
+    if (needBuild || needAwake) {
+      if (needBuild) yearBuiltRef.current = true
+      if (needAwake) yearAwakeRef.current = true
+      flushSync(() => {
+        if (needBuild) setYearBuilt(true)
+        if (needAwake) setYearAwake(true)
+      })
+    }
+    const root = mainRef.current
+    if (!root) return
+    stopYearWatch()
+    const wait = (): void => {
+      yearWatchRef.current = null
+      if (!root.isConnected) return
+      if (root.hasAttribute('data-zooming')) {
+        yearWatchRef.current = requestAnimationFrame(wait)
+        return
+      }
+      if (root.dataset.view !== 'year' && yearAwakeRef.current) {
+        yearAwakeRef.current = false
+        setYearAwake(false)
+      }
+    }
+    yearWatchRef.current = requestAnimationFrame(wait)
+  }, [stopYearWatch])
+
+  useEffect(() => {
+    if (yearBuiltRef.current) return
+    let idleId: number | undefined
+    let timerId: number | undefined
+    let cancelled = false
+    const build = (): void => {
+      if (cancelled || yearBuiltRef.current) return
+      yearBuiltRef.current = true
+      setYearBuilt(true)
+    }
+    if (typeof window.requestIdleCallback === 'function') {
+      idleId = window.requestIdleCallback(build, { timeout: 2000 })
+    } else {
+      timerId = window.setTimeout(build, 0)
+    }
+    return () => {
+      cancelled = true
+      if (idleId !== undefined) window.cancelIdleCallback(idleId)
+      if (timerId !== undefined) window.clearTimeout(timerId)
+    }
+  }, [])
+
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      stopYearWatch()
+    }
+  }, [stopYearWatch])
+
   const zoom = useYearZoom({
     rootRef: mainRef,
     enabled: view === 'month',
     current: () =>
       `${Math.floor(ymRef.current / 12)}-${(ymRef.current % 12) + 1}`,
-    show: (nextYear, nextMonth) => {
-      const date = showDateRef.current
+    selected: () => selRef.current,
+    show: (nextYear, nextMonth, date, provisional) => {
+      const pending = showDateRef.current
       showDateRef.current = undefined
-      flushSync(() => landRef.current(nextYear * 12 + nextMonth - 1, date))
+      const chosen = pending ?? date
+      heldRangesRef.current = provisional === true
+      flushSync(() => landRef.current(nextYear * 12 + nextMonth - 1, chosen))
+    },
+    releaseHold: () => {
+      if (!heldRangesRef.current) return
+      heldRangesRef.current = false
+      const extra = Object.values(sideRef.current).filter(
+        (value): value is number => typeof value === 'number',
+      )
+      onRangesChangeRef.current(calendarRanges(ymRef.current, extra))
     },
     before: () => {
       pagerRef.current?.settle()
       if (openRef.current) dayRef.current?.close()
+      wakeYear()
     },
     today,
   })
@@ -187,6 +274,7 @@ export function MonthCalendar({
   useCalendarLayout(view, ym, pagesRef, setHeight, setRem)
 
   useEffect(() => {
+    if (heldRangesRef.current) return
     const extra = Object.values(side).filter(
       (value): value is number => typeof value === 'number',
     )
@@ -224,21 +312,24 @@ export function MonthCalendar({
   goToRef.current = goTo
   useEffect(() => {
     if (!focusRequest) return
-    if (inYearRef.current) {
-      const date = focusRequest.date
-      const target = clampMonthSerial(dateMonthSerial(date))
-      const { year: targetYear, month: targetMonth } = yearMonthOf(target)
-      showDateRef.current = date
-      zoomRef.current.toMonth(targetYear, targetMonth)
-      return
-    }
-    if (
-      focusRequest.date === selRef.current &&
-      dateMonthSerial(focusRequest.date) === ymRef.current
-    ) {
-      return
-    }
-    goToRef.current(focusRequest.date)
+    const date = focusRequest.date
+    queueMicrotask(() => {
+      if (!aliveRef.current) return
+      if (inYearRef.current) {
+        const target = clampMonthSerial(dateMonthSerial(date))
+        const { year: targetYear, month: targetMonth } = yearMonthOf(target)
+        showDateRef.current = date
+        zoomRef.current.toMonth(targetYear, targetMonth)
+        return
+      }
+      if (
+        date === selRef.current &&
+        dateMonthSerial(date) === ymRef.current
+      ) {
+        return
+      }
+      goToRef.current(date)
+    })
   }, [focusRequest])
 
   const handleAdd = (): void => {
@@ -415,7 +506,13 @@ export function MonthCalendar({
                 ))}
               </div>
             </div>
-            <YearView year={year} today={today} inYear={inYear} />
+            <YearView
+              year={year}
+              today={today}
+              inYear={inYear}
+              built={yearBuilt}
+              active={yearAwake}
+            />
             <span className="sr-only" aria-live="polite">
               {inYear ? '年历' : `${year}年${month}月`}
             </span>

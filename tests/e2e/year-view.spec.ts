@@ -125,6 +125,86 @@ async function enterYear(page: Page): Promise<void> {
   await waitZoomSettled(page, 'year')
 }
 
+/** 拦住页面空闲时建年历，用来验证一打开就立刻操作也能正常进年历。 */
+async function installHeldIdle(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.requestIdleCallback = ((
+      callback: IdleRequestCallback,
+    ): number => {
+      ;(
+        window as unknown as { __heldIdle?: IdleRequestCallback[] }
+      ).__heldIdle ??= []
+      ;(
+        window as unknown as { __heldIdle: IdleRequestCallback[] }
+      ).__heldIdle.push(callback)
+      return 1
+    }) as typeof window.requestIdleCallback
+    window.cancelIdleCallback = (() => undefined) as typeof window.cancelIdleCallback
+  })
+}
+
+/** 在页面里对某个小月历发两指事件；撑开或合拢在返回的钩子里继续操作。 */
+async function pinchMini(
+  page: Page,
+  ym: string,
+  startHalf: number,
+  endHalf: number,
+): Promise<void> {
+  const mini = page.locator(`.hd-mini[data-ym="${ym}"]`)
+  await mini.scrollIntoViewIfNeeded()
+  await page.waitForTimeout(100)
+  const box = await mini.locator('canvas').boundingBox()
+  if (!box) throw new Error(`找不到 ${ym} 小月历`)
+  const cx = box.x + box.width / 2
+  const cy = box.y + box.height / 2
+  await page.evaluate(
+    ({ cx, cy, startHalf, endHalf }) => {
+      const target = document.elementFromPoint(cx, cy)
+      if (!target) throw new Error('找不到小月历')
+      const fire = (
+        type: string,
+        id: number,
+        x: number,
+        y: number,
+        primary: boolean,
+      ): void => {
+        target.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: id,
+            pointerType: 'touch',
+            isPrimary: primary,
+            clientX: x,
+            clientY: y,
+            button: 0,
+            buttons: type === 'pointerup' ? 0 : 1,
+          }),
+        )
+      }
+      const held = window as unknown as {
+        __pinch?: {
+          spread: () => void
+          release: () => void
+        }
+      }
+      fire('pointerdown', 1, cx - startHalf, cy, true)
+      fire('pointerdown', 2, cx + startHalf, cy, false)
+      held.__pinch = {
+        spread: () => {
+          fire('pointermove', 1, cx - endHalf, cy, true)
+          fire('pointermove', 2, cx + endHalf, cy, false)
+        },
+        release: () => {
+          fire('pointerup', 1, cx - endHalf, cy, true)
+          fire('pointerup', 2, cx + endHalf, cy, false)
+        },
+      }
+    },
+    { cx, cy, startHalf, endHalf },
+  )
+}
+
 async function nextFrames(page: Page): Promise<void> {
   await page.evaluate(
     () =>
@@ -1007,6 +1087,266 @@ test.describe('年视图（日历页）', () => {
     ).toBeVisible()
   })
 
+  test('年历里点「+」存到别的月份：放大途中新月历已经在缩放，控制台没有 flushSync 警告', async ({
+    page,
+  }) => {
+    const warnings: string[] = []
+    page.on('console', (message) => {
+      const text = message.text()
+      if (text.includes('flushSync was called from inside a lifecycle method')) {
+        warnings.push(text)
+      }
+    })
+    await gotoCalendar(page)
+    await enterYear(page)
+    await topAddButton(page).click()
+    const sheet = dialog(page, '添加日程')
+    await waitSheetIn(sheet)
+    await fillEventTitle(sheet, '跨月放大')
+    await setDateField(page, sheet, '日期', '2027-01-15')
+    await sheet.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(sheet).toHaveCount(0)
+    await page.waitForFunction(
+      () => {
+        const root = document.querySelector<HTMLElement>('.hd-zoom')
+        if (!root || !root.hasAttribute('data-zooming')) return false
+        const days = root.querySelector<HTMLElement>(
+          '.hd-page[data-at="now"] .hd-days',
+        )
+        if (!days || !days.style.transform) return false
+        const first = days.querySelector<HTMLElement>('.hd-cell')
+        return first?.getAttribute('data-date')?.startsWith('2027-01-') ?? false
+      },
+      undefined,
+      { timeout: 3000 },
+    )
+    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    expect(warnings).toEqual([])
+  })
+
+  test('月历里点「+」存到别的月份：翻月动画照旧，控制台没有 flushSync 警告', async ({
+    page,
+  }) => {
+    const warnings: string[] = []
+    page.on('console', (message) => {
+      const text = message.text()
+      if (text.includes('flushSync was called from inside a lifecycle method')) {
+        warnings.push(text)
+      }
+    })
+    await gotoCalendar(page)
+    await topAddButton(page).click()
+    const sheet = dialog(page, '添加日程')
+    await waitSheetIn(sheet)
+    await fillEventTitle(sheet, '月历跨月')
+    await setDateField(page, sheet, '日期', '2027-01-15')
+    await sheet.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(sheet).toHaveCount(0)
+    const pages = page.locator('.hd-cal .hd-pages')
+    await page.waitForFunction(
+      () => {
+        const pages = document.querySelector<HTMLElement>(
+          '.hd-cal .hd-pages',
+        )
+        return (
+          pages?.hasAttribute('data-moving') === true &&
+          pages.querySelector('.hd-page[data-at="next"] .hd-cell[data-date="2027-01-01"]') !==
+            null
+        )
+      },
+      undefined,
+      { timeout: 3000 },
+    )
+    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+    await expect(pages).not.toHaveAttribute('data-moving', '')
+    expect(warnings).toEqual([])
+  })
+
+  test('从年历返回还原进年历时选中的那天；点回原月份也选中那天，点别的月份照旧', async ({
+    page,
+  }) => {
+    await gotoCalendarFromHome(page)
+    await nowCell(page, '2026-12-18').click()
+    await expect(nowCell(page, '2026-12-18')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+    await enterYear(page)
+    await page.goBack()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '12月18日的安排',
+    )
+    await expect(nowCell(page, '2026-12-18')).toHaveAttribute(
+      'data-selected',
+      '',
+    )
+
+    await enterYear(page)
+    await page.locator('.hd-mini[data-ym="2026-12"]').click()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '12月18日的安排',
+    )
+
+    await enterYear(page)
+    await page.locator('.hd-mini[data-ym="2026-3"]').click()
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '3月1日的安排',
+    )
+    await nowCell(page, '2026-03-15').click()
+    await expect(nowCell(page, '2026-03-15')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+    await enterYear(page)
+    await page.goBack()
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '3月15日的安排',
+    )
+
+    await enterYear(page)
+    await page.locator('.hd-mini[data-ym="2026-3"]').click()
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '3月15日的安排',
+    )
+
+    await enterYear(page)
+    await page.locator('.hd-mini[data-ym="2026-12"]').click()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '12月24日的安排',
+    )
+  })
+
+  test('年历里两指碰一下没撑开：按着时不取日程，停稳后换回记下的月份和日子', async ({
+    page,
+  }) => {
+    await gotoCalendarFromHome(page)
+    await nowCell(page, '2026-12-18').click()
+    await expect(nowCell(page, '2026-12-18')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+    await enterYear(page)
+    const requests: string[] = []
+    page.on('request', (request) => {
+      if (
+        request.method() === 'GET' &&
+        /\/api\/events\?/.test(request.url())
+      ) {
+        requests.push(request.url())
+      }
+    })
+    await page.waitForLoadState('networkidle')
+    const before = requests.length
+
+    await pinchMini(page, '2026-3', 20, 21)
+    await page.waitForTimeout(200)
+    expect(requests.length).toBe(before)
+    await page.evaluate(() => {
+      ;(
+        window as unknown as { __pinch: { release: () => void } }
+      ).__pinch.release()
+    })
+    await waitZoomSettled(page, 'year')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '12月18日的安排',
+    )
+    await page.waitForTimeout(150)
+    expect(requests.length).toBe(before)
+
+    await topAddButton(page).click()
+    const sheet = dialog(page, '添加日程')
+    await waitSheetIn(sheet)
+    await expect(
+      sheet.getByRole('button', { name: /^日期：12月18日/ }),
+    ).toBeVisible()
+    await sheet.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(sheet).toHaveCount(0)
+
+    await page.goBack()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '12月18日的安排',
+    )
+    await expect(nowCell(page, '2026-12-18')).toHaveAttribute(
+      'data-selected',
+      '',
+    )
+  })
+
+  test('年历里两指撑开进那个月：按着时不取日程，撑开就马上取', async ({
+    page,
+  }) => {
+    await gotoCalendarFromHome(page)
+    await enterYear(page)
+    const requests: string[] = []
+    page.on('request', (request) => {
+      if (
+        request.method() === 'GET' &&
+        /\/api\/events\?/.test(request.url())
+      ) {
+        requests.push(request.url())
+      }
+    })
+    await page.waitForLoadState('networkidle')
+    const before = requests.length
+
+    await pinchMini(page, '2026-3', 20, 40)
+    await page.evaluate(() => {
+      ;(
+        window as unknown as { __pinch: { spread: () => void } }
+      ).__pinch.spread()
+    })
+    await page.waitForTimeout(200)
+    expect(requests.length).toBe(before)
+
+    const marchRequest = page.waitForRequest(
+      (request) =>
+        request.method() === 'GET' &&
+        /\/api\/events\?/.test(request.url()) &&
+        request.url().includes('from=2026-02-01'),
+      { timeout: 1500 },
+    )
+    await page.evaluate(() => {
+      ;(
+        window as unknown as { __pinch: { release: () => void } }
+      ).__pinch.release()
+    })
+    await marchRequest
+    expect(
+      await zoomRoot(page).evaluate((element) =>
+        element.hasAttribute('data-zooming'),
+      ),
+    ).toBe(true)
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '3月1日的安排',
+    )
+  })
+
   test('点开一天时点年份先收起那一天，返回一次回到月历，再返回才离开', async ({
     page,
   }) => {
@@ -1101,11 +1441,11 @@ test.describe('年视图（日历页）', () => {
     page,
   }) => {
     await gotoCalendar(page, { events: [sampleEvent()] })
+    await expect(page.locator('.hd-mini')).toHaveCount(252)
     const total = await page.locator('.hd-mini').count()
     expect(total).toBe(252)
     const drawnFirst = await drawnMiniCount(page)
-    expect(drawnFirst).toBeGreaterThan(0)
-    expect(drawnFirst).toBeLessThan(total)
+    expect(drawnFirst).toBe(0)
     const farSize = await page.evaluate(() => {
       const canvas = document.querySelector<HTMLCanvasElement>(
         '.hd-mini[data-ym="2036-12"] canvas',
@@ -1126,6 +1466,8 @@ test.describe('年视图（日历页）', () => {
     await expect(pages).not.toHaveAttribute('data-moving', '')
     expect(await yearViewDidNotRender(page)).toBe(true)
 
+    // 翻月松手后 350ms 内的点击会被当成滑动的余波忽略，等这段时间过去再点日期
+    await page.clock.fastForward(400)
     await nowCell(page, TODAY).click()
     await expect(nowCell(page, TODAY)).toHaveAttribute(
       'aria-expanded',
@@ -1142,6 +1484,8 @@ test.describe('年视图（日历页）', () => {
     expect(await yearViewDidNotRender(page)).toBe(true)
 
     await enterYear(page)
+    expect(await drawnMiniCount(page)).toBeGreaterThan(0)
+    expect(await drawnMiniCount(page)).toBeLessThan(total)
     await expect
       .poll(() =>
         page.evaluate(() => {
@@ -1152,6 +1496,88 @@ test.describe('年视图（日历页）', () => {
         }),
       )
       .toBe(true)
+  })
+
+  test('还没等到页面空下来就点年份、按 Esc、两指捏、在别的月份点今天，都能进年历并画好小月历', async ({
+    page,
+  }) => {
+    await page.clock.install({
+      time: new Date('2026-12-24T09:00:00+08:00'),
+    })
+    await installHeldIdle(page)
+    await mockCalendarAccount(page)
+    const openCalendar = async (): Promise<void> => {
+      await page.goto('/calendar')
+      await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+      await waitZoomSettled(page, 'month')
+      await expect(page.locator('.hd-mini')).toHaveCount(0)
+    }
+    const expectYearReady = async (): Promise<void> => {
+      await expect(heading(page, '年历')).toBeVisible({ timeout: 5000 })
+      await expect(page.locator('.hd-mini')).toHaveCount(252)
+      await waitZoomSettled(page, 'year')
+      await expect.poll(() => drawnMiniCount(page)).toBeGreaterThan(0)
+    }
+
+    await openCalendar()
+    await yearButton(page).click()
+    await expectYearReady()
+
+    await openCalendar()
+    await page.keyboard.press('Escape')
+    await expectYearReady()
+
+    await openCalendar()
+    const days = page.locator('.hd-page[data-at="now"] .hd-days')
+    const box = await days.boundingBox()
+    if (!box) throw new Error('找不到月历')
+    await page.evaluate(
+      ({ cx, cy }) => {
+        const target = document.elementFromPoint(cx, cy)
+        if (!target) throw new Error('找不到月历')
+        const fire = (
+          type: string,
+          id: number,
+          x: number,
+          y: number,
+          primary: boolean,
+        ): void => {
+          target.dispatchEvent(
+            new PointerEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              pointerId: id,
+              pointerType: 'touch',
+              isPrimary: primary,
+              clientX: x,
+              clientY: y,
+              button: 0,
+              buttons: type === 'pointerup' ? 0 : 1,
+            }),
+          )
+        }
+        fire('pointerdown', 1, cx - 50, cy, true)
+        fire('pointerdown', 2, cx + 50, cy, false)
+        fire('pointermove', 1, cx - 20, cy, true)
+        fire('pointermove', 2, cx + 20, cy, false)
+        fire('pointerup', 1, cx - 20, cy, true)
+        fire('pointerup', 2, cx + 20, cy, false)
+      },
+      { cx: box.x + box.width / 2, cy: box.y + box.height / 2 },
+    )
+    await expectYearReady()
+
+    await openCalendar()
+    const pages = page.locator('.hd-cal .hd-pages')
+    await dragHorizontal(page, pages, 'left')
+    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+    await expect(pages).not.toHaveAttribute('data-moving', '')
+    await expect(page.locator('.hd-mini')).toHaveCount(0)
+    await page.getByRole('button', { name: '今天', exact: true }).click()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-mini')).toHaveCount(252)
+    await expect.poll(() => drawnMiniCount(page)).toBeGreaterThan(0)
   })
 
   test('进出年历、上下滚年历都不多请求日程；进了别的月份才照原来的规则取', async ({
@@ -1256,7 +1682,7 @@ test.describe('年视图（日历页）', () => {
     await expect(heading(page, '年历')).toBeVisible()
     await expect(page.locator('.hd-dayview')).toHaveAttribute(
       'aria-label',
-      '3月1日的安排',
+      '12月24日的安排',
     )
     await page.goBack()
     await expect(heading(page, '12月')).toBeVisible()
@@ -1266,6 +1692,29 @@ test.describe('年视图（日历页）', () => {
       'aria-label',
       '12月24日的安排',
     )
+  })
+
+  test('进年历的动画没停时按返回：等停稳再缩回去，没离开日历页，再按一次才离开', async ({
+    page,
+  }) => {
+    await gotoCalendarFromHome(page)
+    await waitZoomSettled(page, 'month')
+    await yearButton(page).click()
+    await page.waitForTimeout(100)
+    expect(
+      await zoomRoot(page).evaluate((element) =>
+        element.hasAttribute('data-zooming'),
+      ),
+    ).toBe(true)
+    await page.goBack()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page).toHaveURL('/calendar')
+    await page.goBack()
+    await expect(page).toHaveURL('/')
+    await expect(
+      page.getByRole('heading', { name: '今天', level: 1 }),
+    ).toBeVisible({ timeout: 15000 })
   })
 
   test('切到周视图再切回来，点开一天按 Esc 只收起，再按才进年历', async ({

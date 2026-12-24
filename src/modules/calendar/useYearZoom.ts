@@ -55,8 +55,17 @@ export interface UseYearZoomOptions {
   enabled: boolean
   /** 现在月视图是哪个月，写成 2026-12（月份不补零），每次调用读最新值 */
   current: () => string
+  /** 现在选中的是哪一天，YYYY-MM-DD；进年历时记下 */
+  selected: () => string
   /** 换到某个月；返回时新的月份必须已经在 DOM 里（React 用 flushSync） */
-  show: (year: number, month: number) => void
+  show: (
+    year: number,
+    month: number,
+    date?: string,
+    provisional?: boolean,
+  ) => void
+  /** 两指撑开进了那个月：放开按月历的请求（点小月历等正常换月本来就会马上取） */
+  releaseHold: () => void
   /** 开始动之前：停稳翻页、收起点开的一天 */
   before: () => void
   /** 今天，YYYY-MM-DD；「今天」按钮用它算目标月份 */
@@ -90,22 +99,35 @@ export function useYearZoom({
   rootRef,
   enabled,
   current,
+  selected,
   show,
+  releaseHold,
   before,
   today,
 }: UseYearZoomOptions): UseYearZoomResult {
   const zoomRef = useRef<YearZoom | null>(null)
   const layerRef = useRef<BackLayerHandle | null>(null)
   const pendingBackRef = useRef<number | null>(null)
+  const pinchWatchRef = useRef<number | null>(null)
   const viewRef = useRef<'year' | 'month'>('month')
-  const enteredMonthRef = useRef<{ year: number; month: number } | null>(null)
+  const enteredRef = useRef<{
+    year: number
+    month: number
+    date: string
+  } | null>(null)
+  const pendingDateRef = useRef<string | null>(null)
+  const provisionalRef = useRef(false)
   const currentRef = useRef(current)
+  const selectedRef = useRef(selected)
   const showRef = useRef(show)
+  const releaseHoldRef = useRef(releaseHold)
   const beforeRef = useRef(before)
   const todayRef = useRef(today)
   const enabledRef = useRef(enabled)
   currentRef.current = current
+  selectedRef.current = selected
   showRef.current = show
+  releaseHoldRef.current = releaseHold
   beforeRef.current = before
   todayRef.current = today
   enabledRef.current = enabled
@@ -123,15 +145,29 @@ export function useYearZoom({
       pendingBackRef.current = null
     }
   }
+  const cancelPinchWatch = (): void => {
+    if (pinchWatchRef.current !== null) {
+      cancelAnimationFrame(pinchWatchRef.current)
+      pinchWatchRef.current = null
+    }
+  }
 
   // 系统返回：在年历里按返回先回到刚才进入年历时的月份，不离开这一页
   const backToMonth = (): void => {
     const zoom = zoomRef.current
     if (!zoom) return
-    const month = enteredMonthRef.current ?? parseCurrent(currentRef.current())
+    const currentMonth = parseCurrent(currentRef.current())
+    const month =
+      enteredRef.current ??
+      (currentMonth ? { ...currentMonth, date: selectedRef.current() } : null)
     if (!month) {
       zoom.toYear()
       return
+    }
+    const openMonth = (): void => {
+      pendingDateRef.current = month.date
+      zoomRef.current?.toMonth(month.year, month.month)
+      pendingDateRef.current = null
     }
     const root = rootRef.current
     if (root?.hasAttribute('data-zooming')) {
@@ -144,12 +180,12 @@ export function useYearZoom({
           pendingBackRef.current = requestAnimationFrame(wait)
           return
         }
-        zoomRef.current?.toMonth(month.year, month.month)
+        openMonth()
       }
       pendingBackRef.current = requestAnimationFrame(wait)
       return
     }
-    zoom.toMonth(month.year, month.month)
+    openMonth()
   }
   const backToMonthRef = useRef(backToMonth)
   backToMonthRef.current = backToMonth
@@ -158,26 +194,86 @@ export function useYearZoom({
     if (!enabled) {
       viewRef.current = 'month'
       setInYear(false)
+      cancelPinchWatch()
+      provisionalRef.current = false
       return
     }
     const root = rootRef.current
     if (!root) return
+    // 两指按在小月历上时，yearView 会立刻调用 show；先记着两根手指都在按着
+    const touches = new Set<number>()
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.pointerType === 'mouse') return
+      touches.add(event.pointerId)
+    }
+    const onPointerUp = (event: PointerEvent): void => {
+      touches.delete(event.pointerId)
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('pointerup', onPointerUp, true)
+    window.addEventListener('pointercancel', onPointerUp, true)
+    const watchPinch = (): void => {
+      cancelPinchWatch()
+      const wait = (): void => {
+        pinchWatchRef.current = null
+        if (!provisionalRef.current || !root.isConnected) return
+        if (touches.size > 0 || root.hasAttribute('data-zooming')) {
+          pinchWatchRef.current = requestAnimationFrame(wait)
+          return
+        }
+        if (root.dataset.view === 'year' || viewRef.current === 'year') {
+          // 两指没撑开、停回年历：换回进年历时记下的月份和那一天
+          provisionalRef.current = false
+          const entered = enteredRef.current
+          if (entered) {
+            showRef.current(entered.year, entered.month, entered.date, false)
+          }
+        } else {
+          provisionalRef.current = false
+        }
+      }
+      pinchWatchRef.current = requestAnimationFrame(wait)
+    }
     const zoom = attachYearZoom(root, {
       current: () => currentRef.current(),
-      show: (year, month) => showRef.current(year, month),
+      show: (year, month) => {
+        const provisional = viewRef.current === 'year' && touches.size >= 2
+        let date: string | undefined
+        if (pendingDateRef.current !== null) {
+          date = pendingDateRef.current
+          pendingDateRef.current = null
+        } else {
+          const entered = enteredRef.current
+          if (entered && entered.year === year && entered.month === month) {
+            date = entered.date
+          }
+        }
+        if (provisional) {
+          provisionalRef.current = true
+          watchPinch()
+        }
+        showRef.current(year, month, date, provisional)
+      },
       before: () => beforeRef.current(),
       onView: (view) => {
         if (view === 'year') {
-          enteredMonthRef.current = parseCurrent(currentRef.current())
+          const month = parseCurrent(currentRef.current())
+          const date = selectedRef.current()
+          enteredRef.current = month && date ? { ...month, date } : null
           if (!layerRef.current) {
             layerRef.current = registerBackLayer(() => {
               backToMonthRef.current()
             })
           }
         } else {
-          enteredMonthRef.current = null
+          enteredRef.current = null
           cancelPendingBack()
           closeYearLayer()
+          if (provisionalRef.current) {
+            provisionalRef.current = false
+            cancelPinchWatch()
+            releaseHoldRef.current()
+          }
         }
         viewRef.current = view
         setInYear(view === 'year')
@@ -188,12 +284,21 @@ export function useYearZoom({
     viewRef.current = initial
     setInYear(initial === 'year')
     if (initial === 'year' && !layerRef.current) {
+      const month = parseCurrent(currentRef.current())
+      const date = selectedRef.current()
+      enteredRef.current = month && date ? { ...month, date } : null
       layerRef.current = registerBackLayer(() => {
         backToMonthRef.current()
       })
     }
     return () => {
       zoom.destroy()
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('pointerup', onPointerUp, true)
+      window.removeEventListener('pointercancel', onPointerUp, true)
+      cancelPinchWatch()
+      provisionalRef.current = false
+      pendingDateRef.current = null
       if (zoomRef.current === zoom) zoomRef.current = null
       viewRef.current = 'month'
       cancelPendingBack()
@@ -232,6 +337,12 @@ export function useYearZoom({
       currentMonth.year === todayParts.year &&
       currentMonth.month === todayParts.month
     if (viewRef.current === 'year' || !inThisMonth) {
+      pendingDateRef.current = todayRef.current
+      if (viewRef.current === 'year') {
+        zoom.toToday(todayParts.year, todayParts.month)
+        pendingDateRef.current = null
+        return true
+      }
       zoom.toToday(todayParts.year, todayParts.month)
       return true
     }
