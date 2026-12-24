@@ -126,6 +126,49 @@ describe('UNIQUE 约束', () => {
       'shares.owner_user_id, shares.grantee_user_id, shares.module',
     )
   })
+
+  it('categories 每人只能有一个 is_default = 1', async () => {
+    await insertUser('u1', 'alice')
+    await insertUser('u2', 'bob')
+    await execSql(
+      `INSERT INTO categories (id, user_id, name, color, is_default)
+       VALUES ('c1', 'u1', '其他', 'gray', 1)`,
+    )
+    await expectDbError(
+      execSql(
+        `INSERT INTO categories (id, user_id, name, color, is_default)
+         VALUES ('c2', 'u1', '另一个', 'gray', 1)`,
+      ),
+      'categories.user_id',
+    )
+    await expect(
+      execSql(
+        `INSERT INTO categories (id, user_id, name, color, is_default)
+         VALUES ('c3', 'u2', '其他', 'gray', 1)`,
+      ),
+    ).resolves.toBeUndefined()
+  })
+
+  it('event_overrides 同一 (event_id, occurrence_date) 只有一条', async () => {
+    await insertUser('u1', 'alice')
+    await execSql(
+      `INSERT INTO events (id, user_id, title, kind, date)
+       VALUES ('e1', 'u1', '日程', 'event', '2026-12-15')`,
+    )
+    await execSql(
+      `INSERT INTO event_overrides (
+        id, event_id, user_id, occurrence_date, action, patch
+      ) VALUES ('o1', 'e1', 'u1', '2026-12-15', 'modify', '{}')`,
+    )
+    await expectDbError(
+      execSql(
+        `INSERT INTO event_overrides (
+          id, event_id, user_id, occurrence_date, action, patch
+        ) VALUES ('o2', 'e1', 'u1', '2026-12-15', 'cancel', '{}')`,
+      ),
+      'event_overrides.event_id, event_overrides.occurrence_date',
+    )
+  })
 })
 
 describe('CHECK 约束', () => {
@@ -301,6 +344,130 @@ describe('CHECK 约束', () => {
       await expectDbError(execSql(item.sql), item.constraint)
     }
   })
+
+  it('新表的布尔列只能 0/1；取值范围不写进 CHECK', async () => {
+    await insertUser('u1', 'alice')
+    await expectDbError(
+      execSql(
+        `INSERT INTO categories (id, user_id, name, color, is_default)
+         VALUES ('c1', 'u1', '学习', 'blue', 2)`,
+      ),
+      'categories_is_default_boolean_check',
+    )
+    await expectDbError(
+      execSql(
+        `INSERT INTO events (id, user_id, title, kind, date, all_day)
+         VALUES ('e1', 'u1', '日程', 'event', '2026-12-15', 2)`,
+      ),
+      'events_all_day_boolean_check',
+    )
+    await expect(
+      execSql(
+        `INSERT INTO categories (id, user_id, name, color)
+         VALUES ('c1', 'u1', '学习', '任意颜色')`,
+      ),
+    ).resolves.toBeUndefined()
+    await expect(
+      execSql(
+        `INSERT INTO events (id, user_id, title, kind, date)
+         VALUES ('e1', 'u1', '日程', '任意类型', '2026-12-15')`,
+      ),
+    ).resolves.toBeUndefined()
+  })
+
+  it('新表的默认值和列：一个不多一个不少', async () => {
+    await insertUser('u1', 'alice')
+    const columnsOf = async (table: string) =>
+      (
+        await queryAll<{ name: string }>(`PRAGMA table_info(${table})`)
+      ).map((row) => row.name)
+    expect(await columnsOf('categories')).toEqual([
+      'id',
+      'user_id',
+      'name',
+      'color',
+      'sort',
+      'is_default',
+      'parent_id',
+      'polarity',
+      'deviation_factor',
+      'created_at',
+      'updated_at',
+      'deleted_at',
+    ])
+    expect(await columnsOf('events')).toEqual([
+      'id',
+      'user_id',
+      'title',
+      'note',
+      'kind',
+      'category_id',
+      'date',
+      'all_day',
+      'start_time',
+      'end_time',
+      'tz',
+      'rule_type',
+      'rule_params',
+      'remind_minutes',
+      'quadrant',
+      'completed_at',
+      'visibility',
+      'created_at',
+      'updated_at',
+      'deleted_at',
+    ])
+    expect(await columnsOf('event_overrides')).toEqual([
+      'id',
+      'event_id',
+      'user_id',
+      'occurrence_date',
+      'action',
+      'patch',
+      'completed_at',
+    ])
+
+    await execSql(
+      `INSERT INTO categories (id, user_id, name, color)
+       VALUES ('c1', 'u1', '学习', 'blue')`,
+    )
+    const category = await queryAll<Record<string, unknown>>(
+      `SELECT * FROM categories WHERE id = 'c1'`,
+    )
+    expect(category[0]).toMatchObject({
+      sort: 0,
+      is_default: 0,
+      parent_id: null,
+      polarity: 0,
+      deviation_factor: 1,
+      deleted_at: null,
+    })
+    expect(category[0].created_at).toBeTruthy()
+    expect(category[0].updated_at).toBeTruthy()
+
+    await execSql(
+      `INSERT INTO events (id, user_id, title, kind, date)
+       VALUES ('e1', 'u1', '日程', 'event', '2026-12-15')`,
+    )
+    const event = await queryAll<Record<string, unknown>>(
+      `SELECT * FROM events WHERE id = 'e1'`,
+    )
+    expect(event[0]).toMatchObject({
+      note: '',
+      category_id: null,
+      all_day: 0,
+      start_time: null,
+      end_time: null,
+      tz: 'Asia/Shanghai',
+      rule_type: 'none',
+      rule_params: null,
+      remind_minutes: null,
+      quadrant: null,
+      completed_at: null,
+      visibility: 'private',
+      deleted_at: null,
+    })
+  })
 })
 
 describe('外键约束', () => {
@@ -327,10 +494,64 @@ describe('外键约束', () => {
        VALUES ('x', 'missing', 'u2', 'period', 'view')`,
       `INSERT INTO shares (id, owner_user_id, grantee_user_id, module, permission)
        VALUES ('x', 'u1', 'missing', 'period', 'view')`,
+      `INSERT INTO categories (id, user_id, name, color)
+       VALUES ('x', 'missing', '学习', 'blue')`,
+      `INSERT INTO events (id, user_id, title, kind, date)
+       VALUES ('x', 'missing', '日程', 'event', '2026-12-15')`,
+      `INSERT INTO events (id, user_id, title, kind, category_id, date)
+       VALUES ('x', 'u1', '日程', 'event', 'missing', '2026-12-15')`,
     ]
     for (const sqlText of badInserts) {
       await expectDbError(execSql(sqlText), 'FOREIGN KEY constraint failed')
     }
+    await execSql(
+      `INSERT INTO events (id, user_id, title, kind, date)
+       VALUES ('e1', 'u1', '日程', 'event', '2026-12-15')`,
+    )
+    await expectDbError(
+      execSql(
+        `INSERT INTO event_overrides (
+          id, event_id, user_id, occurrence_date, action, patch
+        ) VALUES ('o1', 'missing', 'u1', '2026-12-15', 'modify', '{}')`,
+      ),
+      'FOREIGN KEY constraint failed',
+    )
+    await expectDbError(
+      execSql(
+        `INSERT INTO event_overrides (
+          id, event_id, user_id, occurrence_date, action, patch
+        ) VALUES ('o1', 'e1', 'missing', '2026-12-15', 'modify', '{}')`,
+      ),
+      'FOREIGN KEY constraint failed',
+    )
+  })
+})
+
+describe('新表的外键连带结果', () => {
+  it('删除分类把日程的分类置空；删除日程删掉单次改动', async () => {
+    await insertUser('u1', 'alice')
+    await execSql(
+      `INSERT INTO categories (id, user_id, name, color)
+       VALUES ('c1', 'u1', '学习', 'blue')`,
+    )
+    await execSql(
+      `INSERT INTO events (id, user_id, title, kind, category_id, date)
+       VALUES ('e1', 'u1', '日程', 'event', 'c1', '2026-12-15')`,
+    )
+    await execSql(
+      `INSERT INTO event_overrides (
+        id, event_id, user_id, occurrence_date, action, patch
+      ) VALUES ('o1', 'e1', 'u1', '2026-12-15', 'modify', '{}')`,
+    )
+    await execSql(`DELETE FROM categories WHERE id = 'c1'`)
+    const events = await queryAll<{ category_id: string | null }>(
+      `SELECT category_id FROM events WHERE id = 'e1'`,
+    )
+    expect(events[0].category_id).toBeNull()
+    await execSql(`DELETE FROM events WHERE id = 'e1'`)
+    expect(
+      await queryAll(`SELECT id FROM event_overrides WHERE id = 'o1'`),
+    ).toHaveLength(0)
   })
 })
 
@@ -355,6 +576,9 @@ describe('删除用户后的连带结果', () => {
       'push_channels',
       'push_log',
       'alerts',
+      'categories',
+      'events',
+      'event_overrides',
     ]
     for (const table of tables) {
       const rows = await queryAll<{ count: number }>(

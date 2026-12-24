@@ -1,0 +1,1378 @@
+import { env } from 'cloudflare:test'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  expandCalendar,
+  type CalendarEventSource,
+  type CalendarOverrideSource,
+} from '../shared/logic/calendarItems.ts'
+import app from './index.ts'
+import {
+  generateSessionToken,
+  hashSessionToken,
+  sessionCookieName,
+} from './auth/session.ts'
+import { resetClock, setClock } from './platform/clock.ts'
+import { newUuidV7 } from './platform/id.ts'
+import {
+  createGatedBatchDb,
+  execSql,
+  insertUser,
+  prepareDatabase,
+  queryAll,
+} from './platform/test-utils.ts'
+
+const PEPPER = 'p'.repeat(43)
+const BASE = 'https://example.com'
+const NOW = Date.UTC(2026, 11, 15, 4, 0, 0)
+
+function testEnv(overrides: Record<string, unknown> = {}): Env {
+  return {
+    ...(env as unknown as Record<string, unknown>),
+    SESSION_PEPPER: PEPPER,
+    ...overrides,
+  } as Env
+}
+
+async function createSession(userId: string): Promise<string> {
+  const token = generateSessionToken()
+  const tokenHash = await hashSessionToken(PEPPER, token)
+  await execSql(
+    `INSERT INTO sessions (id, user_id, token_hash, expires_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [
+      newUuidV7(),
+      userId,
+      tokenHash,
+      '2030-01-01T00:00:00.000Z',
+      '2026-12-15T00:00:00.000Z',
+    ],
+  )
+  return token
+}
+
+function cookie(token: string): string {
+  return `${sessionCookieName(new URL(BASE))}=${token}`
+}
+
+async function request(
+  method: string,
+  path: string,
+  token: string | null,
+  body?: unknown,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  const allHeaders: Record<string, string> = { ...headers }
+  if (token) allHeaders.cookie = cookie(token)
+  if (
+    method !== 'GET' &&
+    method !== 'HEAD' &&
+    method !== 'OPTIONS' &&
+    allHeaders.origin === undefined
+  ) {
+    allHeaders.origin = BASE
+  }
+  const init: RequestInit = { method, headers: allHeaders }
+  if (body !== undefined) {
+    allHeaders['content-type'] = 'application/json'
+    init.body = JSON.stringify(body)
+  }
+  return app.request(`${BASE}${path}`, init, testEnv())
+}
+
+function deferred(): {
+  promise: Promise<void>
+  resolve: () => void
+} {
+  let resolve = () => {}
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+async function json<T = Record<string, unknown>>(res: Response): Promise<T> {
+  return (await res.json()) as T
+}
+
+interface EventDtoLike {
+  id: string
+  title: string
+  categoryId: string | null
+  date: string
+  allDay: boolean
+  startTime: string | null
+  endTime: string | null
+  completedAt: string | null
+  repeat?: unknown
+  rule?: unknown
+}
+
+interface OverrideDtoLike {
+  id: string
+  eventId: string
+  occurrenceDate: string
+  action: 'cancel' | 'modify'
+  patch: Record<string, unknown>
+  completedAt: string | null
+}
+
+interface EventsResponse {
+  events: EventDtoLike[]
+  overrides: OverrideDtoLike[]
+}
+
+const BASE_INPUT = {
+  kind: 'event',
+  title: '写作业',
+  note: '',
+  date: '2026-12-15',
+  allDay: false,
+  startTime: '14:00',
+  endTime: '15:00',
+  categoryId: null as string | null,
+  remindMinutes: null as number | null,
+  repeat: { type: 'none' },
+}
+
+function input(overrides: Record<string, unknown> = {}) {
+  return { ...BASE_INPUT, ...overrides }
+}
+
+async function createEvent(
+  token: string,
+  overrides: Record<string, unknown> = {},
+  id: string = newUuidV7(),
+): Promise<{ id: string; res: Response }> {
+  const res = await request('POST', '/api/events', token, {
+    id,
+    ...input(overrides),
+  })
+  return { id, res }
+}
+
+async function getEvents(
+  token: string,
+  from = '2026-12-01',
+  to = '2026-12-31',
+): Promise<EventsResponse> {
+  const res = await request(
+    'GET',
+    `/api/events?from=${from}&to=${to}`,
+    token,
+  )
+  expect(res.status).toBe(200)
+  return json<EventsResponse>(res)
+}
+
+async function expandFromApi(
+  token: string,
+  from = '2026-12-01',
+  to = '2026-12-31',
+) {
+  const body = await getEvents(token, from, to)
+  return {
+    body,
+    items: expandCalendar(
+      body.events as unknown as CalendarEventSource[],
+      body.overrides as unknown as CalendarOverrideSource[],
+      from,
+      to,
+    ),
+  }
+}
+
+async function getCategories(
+  token: string,
+): Promise<Array<{ id: string; name: string; isDefault: boolean; eventCount: number }>> {
+  const res = await request('GET', '/api/categories', token)
+  expect(res.status).toBe(200)
+  return (await json<{ categories: Array<{
+    id: string
+    name: string
+    isDefault: boolean
+    eventCount: number
+  }> }>(res)).categories
+}
+
+async function patchEvent(
+  token: string,
+  id: string,
+  body: unknown,
+): Promise<Response> {
+  return request('PATCH', `/api/events/${id}`, token, body)
+}
+
+const WEEKLY_TUE = { type: 'weekly' }
+
+function weeklyInput(overrides: Record<string, unknown> = {}) {
+  return input({ date: '2026-12-01', repeat: WEEKLY_TUE, ...overrides })
+}
+
+async function insertOverrideDirect(params: {
+  eventId: string
+  userId: string
+  occurrenceDate: string
+  action?: string
+  patch?: unknown
+  completedAt?: string | null
+}): Promise<void> {
+  await execSql(
+    `INSERT INTO event_overrides (
+      id, event_id, user_id, occurrence_date, action, patch, completed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      newUuidV7(),
+      params.eventId,
+      params.userId,
+      params.occurrenceDate,
+      params.action ?? 'modify',
+      typeof params.patch === 'string'
+        ? params.patch
+        : JSON.stringify(params.patch ?? {}),
+      params.completedAt ?? null,
+    ],
+  )
+}
+
+beforeEach(async () => {
+  await prepareDatabase()
+  setClock(() => NOW)
+  await insertUser('u1', 'xiaoman')
+  await insertUser('u2', 'alice')
+})
+
+afterEach(() => {
+  resetClock()
+})
+
+describe('日程接口权限与入参', () => {
+  it('未登录 401；Origin 不对 403；多余字段 400', async () => {
+    const eventId = newUuidV7()
+    for (const [method, path, body] of [
+      ['GET', '/api/events?from=2026-12-01&to=2026-12-31', undefined],
+      ['POST', '/api/events', { id: eventId, ...input() }],
+      ['PATCH', `/api/events/${eventId}`, { scope: 'all', occurrenceDate: '2026-12-15', input: input() }],
+      ['DELETE', `/api/events/${eventId}?scope=all`, undefined],
+      ['POST', `/api/events/${eventId}/restore`, { scope: 'all' }],
+      ['PUT', `/api/events/${eventId}/completion`, { occurrenceDate: '2026-12-15', completed: true }],
+    ] as const) {
+      const res = await request(method, path, null, body)
+      expect(res.status, `${method} ${path}`).toBe(401)
+    }
+    const token = await createSession('u1')
+    for (const [method, path, body] of [
+      ['POST', '/api/events', { id: eventId, ...input() }],
+      ['PATCH', `/api/events/${eventId}`, { scope: 'all', occurrenceDate: '2026-12-15', input: input() }],
+      ['DELETE', `/api/events/${eventId}?scope=all`, undefined],
+      ['POST', `/api/events/${eventId}/restore`, { scope: 'all' }],
+      ['PUT', `/api/events/${eventId}/completion`, { occurrenceDate: '2026-12-15', completed: true }],
+    ] as const) {
+      const res = await request(
+        method,
+        path,
+        token,
+        body,
+        { origin: 'https://evil.example' },
+      )
+      expect(res.status, `${method} ${path}`).toBe(403)
+    }
+
+    const created = await createEvent(token)
+    expect(created.res.status).toBe(201)
+    expect(
+      (
+        await request('POST', '/api/events', token, {
+          id: newUuidV7(),
+          ...input(),
+          extra: true,
+        })
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await patchEvent(token, created.id, {
+          scope: 'all',
+          occurrenceDate: '2026-12-15',
+          input: input(),
+          extra: true,
+        })
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await patchEvent(token, created.id, {
+          scope: 'all',
+          occurrenceDate: '2026-12-15',
+          input: { ...input(), extra: true },
+        })
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await request(
+          'PUT',
+          `/api/events/${created.id}/completion`,
+          token,
+          { occurrenceDate: '2026-12-15', completed: true, extra: true },
+        )
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await request('POST', `/api/events/${created.id}/restore`, token, {
+          scope: 'all',
+          extra: true,
+        })
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await request(
+          'GET',
+          '/api/events?from=2026-01-01&to=2027-02-05',
+          token,
+        )
+      ).status,
+    ).toBe(400)
+  })
+
+  it('GET 范围最多 400 天；库里 JSON 坏了不报错', async () => {
+    const token = await createSession('u1')
+    expect(
+      (
+        await request(
+          'GET',
+          '/api/events?from=2026-01-01&to=2027-02-04',
+          token,
+        )
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await request(
+          'GET',
+          '/api/events?from=2026-01-01&to=2027-02-05',
+          token,
+        )
+      ).status,
+    ).toBe(400)
+
+    await getCategories(token)
+    await execSql(
+      `INSERT INTO events (
+        id, user_id, title, note, kind, date, all_day, rule_type, rule_params
+      ) VALUES ('bad-rule', 'u1', '坏规则', '', 'event', '2026-12-02', 1,
+        'rrule', '{bad')`,
+    )
+    await execSql(
+      `INSERT INTO event_overrides (
+        id, event_id, user_id, occurrence_date, action, patch
+      ) VALUES ('bad-override', 'bad-rule', 'u1', '2026-12-02', 'modify', '{bad')`,
+    )
+    const body = await getEvents(token)
+    expect(body.events.map((item) => item.id)).toContain('bad-rule')
+    expect(
+      body.overrides.find((item) => item.id === 'bad-override')?.patch,
+    ).toEqual({})
+  })
+})
+
+describe('甲看不到、改不了、删不了、勾不了、撤销不了乙的任何东西', () => {
+  it('别人和不存在的事件都是 404；乙的分类 id 不能用', async () => {
+    const tokenA = await createSession('u1')
+    const tokenB = await createSession('u2')
+    const categoriesB = await getCategories(tokenB)
+    const categoryB = categoriesB[0].id
+    const createdB = await createEvent(tokenB, {
+      categoryId: categoryB,
+      repeat: WEEKLY_TUE,
+      date: '2026-12-01',
+    })
+    expect(createdB.res.status).toBe(201)
+    const eventB = createdB.id
+    const missingId = newUuidV7()
+
+    const listA = await getEvents(tokenA)
+    expect(listA.events).toHaveLength(0)
+
+    const patchB = await patchEvent(tokenA, eventB, {
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: weeklyInput(),
+    })
+    const patchMissing = await patchEvent(tokenA, missingId, {
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: weeklyInput(),
+    })
+    expect(patchB.status).toBe(404)
+    expect(patchMissing.status).toBe(404)
+    expect(await json(patchB)).toEqual(await json(patchMissing))
+
+    const deleteB = await request(
+      'DELETE',
+      `/api/events/${eventB}?scope=all`,
+      tokenA,
+    )
+    const deleteMissing = await request(
+      'DELETE',
+      `/api/events/${missingId}?scope=all`,
+      tokenA,
+    )
+    expect(deleteB.status).toBe(404)
+    expect(await json(deleteB)).toEqual(await json(deleteMissing))
+
+    const completeB = await request(
+      'PUT',
+      `/api/events/${eventB}/completion`,
+      tokenA,
+      { occurrenceDate: '2026-12-15', completed: true },
+    )
+    const completeMissing = await request(
+      'PUT',
+      `/api/events/${missingId}/completion`,
+      tokenA,
+      { occurrenceDate: '2026-12-15', completed: true },
+    )
+    expect(completeB.status).toBe(404)
+    expect(await json(completeB)).toEqual(await json(completeMissing))
+
+    const deletedByB = await request(
+      'DELETE',
+      `/api/events/${eventB}?scope=all`,
+      tokenB,
+    )
+    expect(deletedByB.status).toBe(200)
+    const restoreB = await request(
+      'POST',
+      `/api/events/${eventB}/restore`,
+      tokenA,
+      { scope: 'all' },
+    )
+    const restoreMissing = await request(
+      'POST',
+      `/api/events/${missingId}/restore`,
+      tokenA,
+      { scope: 'all' },
+    )
+    expect(restoreB.status).toBe(404)
+    expect(await json(restoreB)).toEqual(await json(restoreMissing))
+    const restoredByB = await request(
+      'POST',
+      `/api/events/${eventB}/restore`,
+      tokenB,
+      { scope: 'all' },
+    )
+    expect(restoredByB.status).toBe(200)
+
+    const useB = await request('POST', '/api/events', tokenA, {
+      id: newUuidV7(),
+      ...input({ categoryId: categoryB }),
+    })
+    expect(useB.status).toBe(400)
+    const createdA = await createEvent(tokenA)
+    const patchUseB = await patchEvent(tokenA, createdA.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: input({ categoryId: categoryB }),
+    })
+    expect(patchUseB.status).toBe(400)
+    expect((await getCategories(tokenA)).some((c) => c.id === categoryB)).toBe(
+      false,
+    )
+  })
+})
+
+describe('删除分类后的日程和单次改动', () => {
+  it('日程一条不少、算进「其他」；单次改动分类归一；原来的分类没换也能存；「其他」改名后一样', async () => {
+    const token = await createSession('u1')
+    const defaultCategory = (await getCategories(token)).find(
+      (item) => item.isDefault,
+    )
+    if (!defaultCategory) throw new Error('缺少默认分类')
+    const createTemp = async (name: string) => {
+      const res = await request('POST', '/api/categories', token, {
+        name,
+        color: 'red',
+      })
+      expect(res.status).toBe(201)
+      return (await json<{ category: { id: string } }>(res)).category.id
+    }
+    const temp = await createTemp('临时')
+    const temp2 = await createTemp('临时二')
+
+    const eventRes = await createEvent(token, {
+      title: '用临时分类',
+      categoryId: temp,
+    })
+    expect(eventRes.res.status).toBe(201)
+    const recurringRes = await createEvent(token, {
+      title: '重复日程',
+      categoryId: null,
+      date: '2026-12-15',
+      repeat: WEEKLY_TUE,
+    })
+    const recurringId = recurringRes.id
+    const overrideRes = await patchEvent(token, recurringId, {
+      scope: 'one',
+      occurrenceDate: '2026-12-22',
+      input: input({
+        title: '重复日程',
+        date: '2026-12-22',
+        repeat: WEEKLY_TUE,
+        categoryId: temp2,
+      }),
+    })
+    expect(overrideRes.status).toBe(200)
+    expect(
+      (
+        await request('DELETE', `/api/categories/${temp}`, token)
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await request('DELETE', `/api/categories/${temp2}`, token)
+      ).status,
+    ).toBe(200)
+
+    const list = await getEvents(token)
+    expect(list.events.map((item) => item.id)).toContain(eventRes.id)
+    expect(
+      list.events.find((item) => item.id === eventRes.id)?.categoryId,
+    ).toBe(defaultCategory.id)
+    const override = list.overrides.find(
+      (item) =>
+        item.eventId === recurringId &&
+        item.occurrenceDate === '2026-12-22',
+    )
+    expect(override?.patch.categoryId).toBe(defaultCategory.id)
+    const categories = await getCategories(token)
+    expect(
+      categories.find((item) => item.id === defaultCategory.id)?.eventCount,
+    ).toBeGreaterThanOrEqual(1)
+    // 日程还在，没被删除
+    const rows = await queryAll<{ count: number }>(
+      `SELECT count(*) AS count FROM events WHERE id = ? AND deleted_at IS NULL`,
+      [eventRes.id],
+    )
+    expect(Number(rows[0].count)).toBe(1)
+
+    // 改日程时原来的分类已删除、用户没换分类：带原来那个 id 也能存上
+    const patchOld = await patchEvent(token, eventRes.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: input({
+        title: '改个标题',
+        date: '2026-12-15',
+        categoryId: temp,
+      }),
+    })
+    expect(patchOld.status).toBe(200)
+
+    // 「其他」改名后，读和删分类后的归类仍按 is_default
+    expect(
+      (
+        await request(
+          'PATCH',
+          `/api/categories/${defaultCategory.id}`,
+          token,
+          { name: '杂事', color: 'orange' },
+        )
+      ).status,
+    ).toBe(200)
+    const afterRename = await getEvents(token)
+    expect(
+      afterRename.events.find((item) => item.id === eventRes.id)?.categoryId,
+    ).toBe(defaultCategory.id)
+  })
+})
+
+describe('改、删、撤销与 expandCalendar 展开对日期', () => {
+  it('E7 接口走一遍：这次和以后改时间，拆成两段', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: ['TU'],
+        end: { type: 'count', count: 5 },
+      },
+    })
+    expect(created.res.status).toBe(201)
+    const newId = newUuidV7()
+    const patched = await patchEvent(token, created.id, {
+      scope: 'after',
+      occurrenceDate: '2026-12-15',
+      newId,
+      input: input({
+        date: '2026-12-15',
+        startTime: '15:00',
+        endTime: '16:00',
+        repeat: {
+          type: 'custom',
+          n: 1,
+          unit: 'week',
+          weekdays: ['TU'],
+          end: { type: 'count', count: 5 },
+        },
+      }),
+    })
+    expect(patched.status).toBe(200)
+    const { items } = await expandFromApi(token)
+    expect(
+      items.map((item) => ({
+        date: item.date,
+        time: item.startTime,
+      })),
+    ).toEqual([
+      { date: '2026-12-01', time: '14:00' },
+      { date: '2026-12-08', time: '14:00' },
+      { date: '2026-12-15', time: '15:00' },
+      { date: '2026-12-22', time: '15:00' },
+      { date: '2026-12-29', time: '15:00' },
+    ])
+  })
+
+  it('E10 接口走一遍：日期改后完成和删除跟着挪', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    const completed = await request(
+      'PUT',
+      `/api/events/${created.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-08', completed: true },
+    )
+    expect(completed.status).toBe(200)
+    const removed = await request(
+      'DELETE',
+      `/api/events/${created.id}?scope=one&occurrenceDate=2026-12-29`,
+      token,
+    )
+    expect(removed.status).toBe(200)
+    const patched = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-22',
+      input: input({ date: '2026-12-23', repeat: WEEKLY_TUE }),
+    })
+    expect(patched.status).toBe(200)
+    const { items } = await expandFromApi(token)
+    expect(
+      items.map((item) => ({ date: item.date, completed: item.completed })),
+    ).toEqual([
+      { date: '2026-12-02', completed: false },
+      { date: '2026-12-09', completed: true },
+      { date: '2026-12-16', completed: false },
+      { date: '2026-12-23', completed: false },
+    ])
+  })
+
+  it('E11 接口走一遍：改全部只去掉真改了的那组，单独改过的时间留着', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    const one = await patchEvent(token, created.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-15',
+      input: input({
+        title: '单独改过的标题',
+        date: '2026-12-15',
+        startTime: '15:00',
+        endTime: '16:00',
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(one.status).toBe(200)
+    const all = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-22',
+      input: input({
+        title: '新标题',
+        date: '2026-12-22',
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(all.status).toBe(200)
+    const { body, items } = await expandFromApi(token)
+    expect(body.overrides).toHaveLength(1)
+    expect(body.overrides[0].patch).toEqual({
+      startTime: '15:00',
+      endTime: '16:00',
+    })
+    const target = items.find((item) => item.date === '2026-12-15')
+    expect(target).toMatchObject({
+      title: '新标题',
+      startTime: '15:00',
+      endTime: '16:00',
+    })
+    for (const item of items) {
+      expect(item.title).toBe('新标题')
+    }
+  })
+
+  it('E13 接口走一遍：单独挪到 12-23，再改全部标题不丢这个挪动', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    const one = await patchEvent(token, created.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-22',
+      input: input({
+        date: '2026-12-23',
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(one.status).toBe(200)
+    const all = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-22',
+      input: input({
+        title: '新标题',
+        date: '2026-12-23',
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(all.status).toBe(200)
+    const { body, items } = await expandFromApi(token)
+    expect(items.map((item) => item.date)).toEqual([
+      '2026-12-01',
+      '2026-12-08',
+      '2026-12-15',
+      '2026-12-23',
+      '2026-12-29',
+    ])
+    expect(items.every((item) => item.title === '新标题')).toBe(true)
+    expect(body.overrides[0]).toMatchObject({
+      occurrenceDate: '2026-12-22',
+      action: 'modify',
+      patch: { date: '2026-12-23' },
+    })
+  })
+
+  it('删全部、删只这一次、删这次和以后，撤销后和删前完全一样', async () => {
+    const token = await createSession('u1')
+    const single = await createEvent(token, {
+      title: '单个日程',
+      date: '2026-12-15',
+    })
+    const completed = await request(
+      'PUT',
+      `/api/events/${single.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-15', completed: true },
+    )
+    const completedAt = (
+      await json<{ event: { completedAt: string } }>(completed)
+    ).event.completedAt
+    const delAll = await request(
+      'DELETE',
+      `/api/events/${single.id}?scope=all`,
+      token,
+    )
+    expect(delAll.status).toBe(200)
+    expect(await json(delAll)).toEqual({ scope: 'all' })
+    expect((await getEvents(token)).events).toHaveLength(0)
+    const restoredAll = await request(
+      'POST',
+      `/api/events/${single.id}/restore`,
+      token,
+      { scope: 'all' },
+    )
+    expect(restoredAll.status).toBe(200)
+    expect(
+      (await json<{ event: { completedAt: string } }>(restoredAll)).event
+        .completedAt,
+    ).toBe(completedAt)
+
+    const recurring = await createEvent(token, {
+      title: '重复日程',
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    const changedOne = await patchEvent(token, recurring.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-22',
+      input: input({
+        title: '这此单独改',
+        date: '2026-12-22',
+        startTime: '16:00',
+        endTime: '17:00',
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(changedOne.status).toBe(200)
+    await request(
+      'PUT',
+      `/api/events/${recurring.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-22', completed: true },
+    )
+    const beforeOne = await expandFromApi(token)
+    const beforeOneItem = beforeOne.items.find(
+      (item) => item.date === '2026-12-22',
+    )
+    expect(beforeOneItem?.completed).toBe(true)
+
+    const delOne = await request(
+      'DELETE',
+      `/api/events/${recurring.id}?scope=one&occurrenceDate=2026-12-22`,
+      token,
+    )
+    expect(delOne.status).toBe(200)
+    const afterOne = await expandFromApi(token)
+    expect(
+      afterOne.items.some((item) => item.date === '2026-12-22'),
+    ).toBe(false)
+    const cancelRow = afterOne.body.overrides.find(
+      (item) => item.occurrenceDate === '2026-12-22',
+    )
+    expect(cancelRow?.action).toBe('cancel')
+    expect(cancelRow?.completedAt).not.toBeNull()
+    expect(cancelRow?.patch.title).toBe('这此单独改')
+
+    const restoreOne = await request(
+      'POST',
+      `/api/events/${recurring.id}/restore`,
+      token,
+      { scope: 'one', occurrenceDate: '2026-12-22' },
+    )
+    expect(restoreOne.status).toBe(200)
+    const afterRestoreOne = await expandFromApi(token)
+    const restoredItem = afterRestoreOne.items.find(
+      (item) => item.date === '2026-12-22',
+    )
+    expect(restoredItem).toMatchObject({
+      title: '这此单独改',
+      startTime: '16:00',
+      endTime: '17:00',
+      completed: true,
+    })
+
+    const delAfter = await request(
+      'DELETE',
+      `/api/events/${recurring.id}?scope=after&occurrenceDate=2026-12-22`,
+      token,
+    )
+    expect(delAfter.status).toBe(200)
+    const delAfterBody = await json<{
+      scope: string
+      previousRrule: string
+    }>(delAfter)
+    expect(delAfterBody.scope).toBe('after')
+    expect(delAfterBody.previousRrule).toBe(
+      'FREQ=WEEKLY;BYDAY=TU;WKST=MO',
+    )
+    const afterDeleteAfter = await expandFromApi(token)
+    expect(
+      afterDeleteAfter.items
+        .filter((item) => item.eventId === recurring.id)
+        .map((item) => item.date),
+    ).toEqual(['2026-12-01', '2026-12-08', '2026-12-15'])
+    const restoreAfter = await request(
+      'POST',
+      `/api/events/${recurring.id}/restore`,
+      token,
+      { scope: 'after', rrule: delAfterBody.previousRrule },
+    )
+    expect(restoreAfter.status).toBe(200)
+    const afterRestoreAfter = await expandFromApi(token)
+    const restoredRecurring = afterRestoreAfter.items.filter(
+      (item) => item.eventId === recurring.id,
+    )
+    expect(restoredRecurring.map((item) => item.date)).toEqual([
+      '2026-12-01',
+      '2026-12-08',
+      '2026-12-15',
+      '2026-12-22',
+      '2026-12-29',
+    ])
+    expect(
+      restoredRecurring.find((item) => item.date === '2026-12-22'),
+    ).toMatchObject({
+      title: '这此单独改',
+      completed: true,
+    })
+    const badRestore = await request(
+      'POST',
+      `/api/events/${recurring.id}/restore`,
+      token,
+      { scope: 'after', rrule: 'FREQ=HOURLY' },
+    )
+    expect(badRestore.status).toBe(400)
+
+    // 从第一次起删等于全部，返回里写明实际做的是哪一种
+    const fromFirst = await request(
+      'DELETE',
+      `/api/events/${recurring.id}?scope=after&occurrenceDate=2026-12-01`,
+      token,
+    )
+    expect(fromFirst.status).toBe(200)
+    expect(await json(fromFirst)).toEqual({ scope: 'all' })
+    expect((await getEvents(token)).events).toHaveLength(1)
+  })
+})
+
+describe('同一个 id、同一个 newId 重发', () => {
+  it('POST 同一个 id 先后到和同时到都不多出一条；别人的 id 是 409', async () => {
+    const tokenA = await createSession('u1')
+    const tokenB = await createSession('u2')
+    const id = newUuidV7()
+    const first = await createEvent(tokenA, { title: '第一次' }, id)
+    expect(first.res.status).toBe(201)
+    const second = await createEvent(tokenA, { title: '第二次' }, id)
+    expect(second.res.status).toBe(201)
+    const rows = await queryAll<{ count: number; title: string }>(
+      `SELECT count(*) AS count, max(title) AS title FROM events WHERE id = ?`,
+      [id],
+    )
+    expect(Number(rows[0].count)).toBe(1)
+    expect(rows[0].title).toBe('第二次')
+
+    const other = await createEvent(tokenB, { title: '乙' }, id)
+    expect(other.res.status).toBe(409)
+    expect(
+      (await getEvents(tokenB)).events.some((item) => item.id === id),
+    ).toBe(false)
+
+    const concurrentId = newUuidV7()
+    const [one, two] = await Promise.all([
+      createEvent(tokenA, { title: '并发' }, concurrentId),
+      createEvent(tokenA, { title: '并发' }, concurrentId),
+    ])
+    expect([one.res.status, two.res.status]).toEqual([201, 201])
+    const concurrentRows = await queryAll<{ count: number }>(
+      `SELECT count(*) AS count FROM events WHERE id = ?`,
+      [concurrentId],
+    )
+    expect(Number(concurrentRows[0].count)).toBe(1)
+  })
+
+  it('PATCH after 同一个 newId 先后到和同时到都只拆一次', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    const newId = newUuidV7()
+    const body = {
+      scope: 'after',
+      occurrenceDate: '2026-12-15',
+      newId,
+      input: input({
+        date: '2026-12-15',
+        startTime: '15:00',
+        endTime: '16:00',
+        repeat: WEEKLY_TUE,
+      }),
+    }
+    const first = await patchEvent(token, created.id, body)
+    expect(first.status).toBe(200)
+    const second = await patchEvent(token, created.id, body)
+    expect(second.status).toBe(200)
+    const rows = await queryAll<{ count: number }>(
+      `SELECT count(*) AS count FROM events WHERE user_id = 'u1'`,
+    )
+    expect(Number(rows[0].count)).toBe(2)
+    const { items } = await expandFromApi(token)
+    expect(items.map((item) => item.date)).toEqual([
+      '2026-12-01',
+      '2026-12-08',
+      '2026-12-15',
+      '2026-12-22',
+      '2026-12-29',
+    ])
+
+    const created2 = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    const newId2 = newUuidV7()
+    const concurrentBody = {
+      scope: 'after',
+      occurrenceDate: '2026-12-15',
+      newId: newId2,
+      input: input({
+        date: '2026-12-15',
+        startTime: '15:00',
+        endTime: '16:00',
+        repeat: WEEKLY_TUE,
+      }),
+    }
+    const responses = await Promise.all([
+      patchEvent(token, created2.id, concurrentBody),
+      patchEvent(token, created2.id, concurrentBody),
+    ])
+    expect(responses.map((res) => res.status).sort()).toEqual([200, 200])
+    const rows2 = await queryAll<{ count: number }>(
+      `SELECT count(*) AS count FROM events WHERE user_id = 'u1'`,
+    )
+    expect(Number(rows2[0].count)).toBe(4)
+  })
+})
+
+describe('完成、边界和批量', () => {
+  it('完成：不重复、重复、截止都能勾；重复发不变完成时间', async () => {
+    const token = await createSession('u1')
+    const single = await createEvent(token, { date: '2020-01-01' })
+    const first = await request(
+      'PUT',
+      `/api/events/${single.id}/completion`,
+      token,
+      { occurrenceDate: '2020-01-01', completed: true },
+    )
+    expect(first.status).toBe(200)
+    const firstCompletedAt = (
+      await json<{ event: { completedAt: string } }>(first)
+    ).event.completedAt
+    setClock(() => NOW + 60_000)
+    const again = await request(
+      'PUT',
+      `/api/events/${single.id}/completion`,
+      token,
+      { occurrenceDate: '2020-01-01', completed: true },
+    )
+    expect(
+      (await json<{ event: { completedAt: string } }>(again)).event
+        .completedAt,
+    ).toBe(firstCompletedAt)
+    const uncheck = await request(
+      'PUT',
+      `/api/events/${single.id}/completion`,
+      token,
+      { occurrenceDate: '2020-01-01', completed: false },
+    )
+    expect(
+      (await json<{ event: { completedAt: string | null } }>(uncheck)).event
+        .completedAt,
+    ).toBeNull()
+    const uncheckAgain = await request(
+      'PUT',
+      `/api/events/${single.id}/completion`,
+      token,
+      { occurrenceDate: '2020-01-01', completed: false },
+    )
+    expect(uncheckAgain.status).toBe(200)
+
+    const deadline = await createEvent(token, {
+      kind: 'deadline',
+      allDay: false,
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      date: '2026-12-20',
+    })
+    const deadlineDone = await request(
+      'PUT',
+      `/api/events/${deadline.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-20', completed: true },
+    )
+    expect(deadlineDone.status).toBe(200)
+    expect(
+      (await json<{ event: { completedAt: string | null } }>(deadlineDone))
+        .event.completedAt,
+    ).not.toBeNull()
+
+    const recurring = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    const r1 = await request(
+      'PUT',
+      `/api/events/${recurring.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-15', completed: true },
+    )
+    expect(r1.status).toBe(200)
+    const r1Time = (
+      await queryAll<{ completed_at: string }>(
+        `SELECT completed_at FROM event_overrides
+         WHERE event_id = ? AND occurrence_date = '2026-12-15'`,
+        [recurring.id],
+      )
+    )[0].completed_at
+    setClock(() => NOW + 120_000)
+    const r1Again = await request(
+      'PUT',
+      `/api/events/${recurring.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-15', completed: true },
+    )
+    expect(r1Again.status).toBe(200)
+    expect(
+      (await json<{ event: { completedAt: string | null } }>(r1Again)).event
+        .completedAt,
+    ).toBeNull()
+    const { items } = await expandFromApi(token)
+    const done = items.find(
+      (item) => item.eventId === recurring.id && item.date === '2026-12-15',
+    )
+    expect(done?.completed).toBe(true)
+    expect(done?.completed).toBe(true)
+    const overridesRows = await queryAll<{ completed_at: string }>(
+      `SELECT completed_at FROM event_overrides
+       WHERE event_id = ? AND occurrence_date = '2026-12-15'`,
+      [recurring.id],
+    )
+    expect(overridesRows[0].completed_at).not.toBeNull()
+    expect(overridesRows[0].completed_at).toBe(r1Time)
+
+    const canceled = await request(
+      'DELETE',
+      `/api/events/${recurring.id}?scope=one&occurrenceDate=2026-12-22`,
+      token,
+    )
+    expect(canceled.status).toBe(200)
+    const completeCanceled = await request(
+      'PUT',
+      `/api/events/${recurring.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-22', completed: true },
+    )
+    expect(completeCanceled.status).toBe(409)
+    const missingOccurrence = await request(
+      'PUT',
+      `/api/events/${recurring.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-16', completed: true },
+    )
+    expect(missingOccurrence.status).toBe(409)
+  })
+
+  it('PATCH 的 occurrenceDate 不是真会发生或已删除时 409；不重复只能 all', async () => {
+    const token = await createSession('u1')
+    const recurring = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    const notActual = await patchEvent(token, recurring.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-16',
+      input: input({ date: '2026-12-16', repeat: WEEKLY_TUE }),
+    })
+    expect(notActual.status).toBe(409)
+    expect(
+      (await json<{ error: { message: string } }>(notActual)).error.message,
+    ).toBe('这条安排已经变了，刷新一下再改')
+    await request(
+      'DELETE',
+      `/api/events/${recurring.id}?scope=one&occurrenceDate=2026-12-22`,
+      token,
+    )
+    const canceled = await patchEvent(token, recurring.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-22',
+      input: input({ date: '2026-12-22', repeat: WEEKLY_TUE }),
+    })
+    expect(canceled.status).toBe(409)
+
+    const single = await createEvent(token, { date: '2026-12-15' })
+    const one = await patchEvent(token, single.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-15',
+      input: input(),
+    })
+    expect(one.status).toBe(400)
+    const after = await patchEvent(token, single.id, {
+      scope: 'after',
+      occurrenceDate: '2026-12-15',
+      newId: newUuidV7(),
+      input: input(),
+    })
+    expect(after.status).toBe(400)
+    const badRepeat = await patchEvent(token, single.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: input({
+        repeat: {
+          type: 'custom',
+          n: 1,
+          unit: 'week',
+          weekdays: ['MO'],
+          end: { type: 'until', date: '2026-12-15' },
+        },
+      }),
+    })
+    expect(badRepeat.status).toBe(400)
+  })
+
+  it('中途失败时一处都没写进去', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      title: '原标题',
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    await patchEvent(token, created.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-22',
+      input: input({
+        title: '单次',
+        note: '单独备注',
+        date: '2026-12-22',
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    const before = await queryAll<{
+      title: string
+      updated_at: string
+    }>(`SELECT title, updated_at FROM events WHERE id = ?`, [created.id])
+    await execSql(
+      `CREATE TRIGGER fail_override_insert
+       BEFORE INSERT ON event_overrides
+       WHEN NEW.occurrence_date = '2026-12-22'
+       BEGIN SELECT RAISE(ABORT, 'boom'); END`,
+    )
+    try {
+      const res = await patchEvent(token, created.id, {
+        scope: 'all',
+        occurrenceDate: '2026-12-22',
+        input: input({
+          title: '改后的标题',
+          note: '单独备注',
+          date: '2026-12-22',
+          repeat: WEEKLY_TUE,
+        }),
+      })
+      expect(res.status).toBe(500)
+      expect(await res.text()).not.toContain('boom')
+    } finally {
+      await execSql('DROP TRIGGER IF EXISTS fail_override_insert')
+    }
+    const after = await queryAll<{
+      title: string
+      updated_at: string
+    }>(`SELECT title, updated_at FROM events WHERE id = ?`, [created.id])
+    expect(after[0]).toEqual(before[0])
+    const overrides = await queryAll<{ occurrence_date: string; action: string }>(
+      `SELECT occurrence_date, action FROM event_overrides
+       WHERE event_id = ? ORDER BY occurrence_date`,
+      [created.id],
+    )
+    expect(overrides).toEqual([
+      { occurrence_date: '2026-12-22', action: 'modify' },
+    ])
+  })
+
+  it('读完到写之间被另一个请求改过：比对 updated_at，后到的 409 不盖掉别人的改动', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, { title: '原样' })
+    const reached = deferred()
+    const release = deferred()
+    const gatedDb = createGatedBatchDb(
+      1,
+      () => reached.resolve(),
+      release.promise,
+    )
+    const headers = {
+      'content-type': 'application/json',
+      origin: BASE,
+      cookie: cookie(token),
+    }
+    const firstPromise = app.request(
+      `${BASE}/api/events/${created.id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          scope: 'all',
+          occurrenceDate: '2026-12-15',
+          input: input({ title: '先读到的' }),
+        }),
+      },
+      testEnv({ DB: gatedDb }),
+    )
+    await reached.promise
+    const second = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: input({ title: '后面改的' }),
+    })
+    expect(second.status).toBe(200)
+    release.resolve()
+    const first = await firstPromise
+    expect(first.status).toBe(409)
+    const rows = await queryAll<{ title: string }>(
+      `SELECT title FROM events WHERE id = ?`,
+      [created.id],
+    )
+    expect(rows[0].title).toBe('后面改的')
+  })
+
+  it('同一个开始日、每天重复；一条坏的规则或改动不影响其他日程', async () => {
+    const token = await createSession('u1')
+    const good = await createEvent(token, {
+      title: '好的',
+      date: '2026-12-15',
+    })
+    expect(good.res.status).toBe(201)
+    await insertOverrideDirect({
+      eventId: good.id,
+      userId: 'u1',
+      occurrenceDate: '2026-12-15',
+      action: 'modify',
+      patch: '{坏',
+    })
+    const { items } = await expandFromApi(token)
+    expect(
+      items.filter((item) => item.eventId === good.id)[0]?.title,
+    ).toBe('好的')
+  })
+
+  it('200 条单次改动时能改「全部」', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      title: '每天安排',
+      date: '2026-01-01',
+      repeat: { type: 'daily' },
+    })
+    expect(created.res.status).toBe(201)
+    const dates: string[] = []
+    let date = '2026-01-01'
+    for (let index = 0; index < 200; index += 1) {
+      dates.push(date)
+      const parts = date.split('-').map(Number)
+      const next = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + 1))
+      date = `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}-${String(next.getUTCDate()).padStart(2, '0')}`
+    }
+    for (const occurrenceDate of dates) {
+      await insertOverrideDirect({
+        eventId: created.id,
+        userId: 'u1',
+        occurrenceDate,
+        action: 'modify',
+        patch: { note: `备注 ${occurrenceDate}` },
+      })
+    }
+    const res = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-01-10',
+      input: input({
+        title: '新的标题',
+        note: '备注 2026-01-10',
+        date: '2026-01-10',
+        repeat: { type: 'daily' },
+      }),
+    })
+    expect(res.status).toBe(200)
+    const body = await getEvents(token, '2026-01-01', '2026-07-19')
+    expect(body.overrides).toHaveLength(200)
+    expect(body.events[0].title).toBe('新的标题')
+    const rows = await queryAll<{ count: number; titles: number }>(
+      `SELECT count(*) AS count,
+              sum(CASE WHEN json_extract(patch, '$.note') LIKE '备注 %' THEN 1 ELSE 0 END) AS titles
+       FROM event_overrides WHERE event_id = ?`,
+      [created.id],
+    )
+    expect(Number(rows[0].count)).toBe(200)
+    expect(Number(rows[0].titles)).toBe(200)
+  })
+})

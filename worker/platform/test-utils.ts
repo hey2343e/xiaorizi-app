@@ -10,6 +10,9 @@ export async function applyMigrations(): Promise<void> {
 /** 在已迁移的数据库里清空业务数据，保证测试互不影响。 */
 export async function clearData(): Promise<void> {
   const tables = [
+    'event_overrides',
+    'events',
+    'categories',
     'shares',
     'invites',
     'alerts',
@@ -97,6 +100,27 @@ export async function seedUserGraph(
     `INSERT INTO alerts (id, user_id, kind, message)
      VALUES (?, ?, 'push_failed', 'failed')`,
     [newUuidV7(), userIdValue],
+  )
+  const categoryId = newUuidV7()
+  await execSql(
+    `INSERT INTO categories (
+      id, user_id, name, color, sort, is_default
+    ) VALUES (?, ?, '其他', 'gray', 0, 1)`,
+    [categoryId, userIdValue],
+  )
+  const eventId = newUuidV7()
+  await execSql(
+    `INSERT INTO events (
+      id, user_id, title, note, kind, category_id, date,
+      all_day, start_time, end_time
+    ) VALUES (?, ?, '种子日程', '', 'event', ?, '2026-12-15', 0, '09:00', '10:00')`,
+    [eventId, userIdValue, categoryId],
+  )
+  await execSql(
+    `INSERT INTO event_overrides (
+      id, event_id, user_id, occurrence_date, action, patch
+    ) VALUES (?, ?, ?, '2026-12-15', 'modify', '{}')`,
+    [newUuidV7(), eventId, userIdValue],
   )
 }
 export interface DbOperationCounter {
