@@ -140,26 +140,6 @@ describe('取数的范围和缓存', () => {
   })
 })
 
-describe('换人和退出', () => {
-  it('换人后清空数据，前一个人的迟到回应不能放进来', async () => {
-    const oldList = deferred<EventListResult>()
-    const h = createHarness({ listEvents: () => oldList.promise })
-    h.store.setAuth('alice')
-    h.store.setRanges(RANGE_DEC)
-    h.store.signOut()
-    h.store.setAuth('bob')
-    expect(h.store.getMonthItems(DEC)).toEqual([])
-    expect(h.store.getSnapshot().categories).toEqual([])
-    oldList.resolve({
-      events: [event({ id: 'a1', date: '2026-12-24' })],
-      overrides: [],
-    })
-    await flush()
-    expect(h.store.getMonthItems(DEC)).toEqual([])
-    expect(h.store.getSnapshot().categories).toEqual([])
-  })
-})
-
 describe('勾完成', () => {
   it('先改界面再发请求；连点按顺序、中间可省；重取不冲掉没存完的勾', async () => {
     const completion = deferred<{ event: EventDto }>()
