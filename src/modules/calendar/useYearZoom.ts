@@ -29,6 +29,7 @@
  *        pagerRef.current?.settle()
  *        if (openRef.current) dayRef.current?.close()
  *      },
+ *      onView: (next) => { … 进年历唤醒年历，回月历停稳后睡下去 … },
  *      today,
  *    })
  *    show 返回时新的月份必须已经在 DOM 里；before 里停稳翻页并收起展开的一天。
@@ -68,6 +69,8 @@ export interface UseYearZoomOptions {
   releaseHold: () => void
   /** 开始动之前：停稳翻页、收起点开的一天 */
   before: () => void
+  /** 开始去年历或回月历：用来切年历的醒/睡 */
+  onView: (view: 'year' | 'month') => void
   /** 今天，YYYY-MM-DD；「今天」按钮用它算目标月份 */
   today: string
 }
@@ -77,8 +80,11 @@ export interface UseYearZoomResult {
   inYear: boolean
   /** 进入年历（「‹ 2026年」和 Esc 用） */
   toYear: () => void
-  /** 从年历放大进某个月（存好日程后 focusRequest 用） */
-  toMonth: (year: number, month: number) => void
+  /**
+   * 从年历放大进某个月（存好日程后 focusRequest 用）。
+   * 返回 false 表示被设计代码忽略，这次没有放大。
+   */
+  toMonth: (year: number, month: number) => boolean
   /**
    * 「今天」：在年历里直接放大进本月；在别的月份先缩回年历再放大进本月。
    * 已经在本月且不在年历里时返回 false，交给调用方按原来的做法处理。
@@ -103,12 +109,15 @@ export function useYearZoom({
   show,
   releaseHold,
   before,
+  onView,
   today,
 }: UseYearZoomOptions): UseYearZoomResult {
   const zoomRef = useRef<YearZoom | null>(null)
   const layerRef = useRef<BackLayerHandle | null>(null)
   const pendingBackRef = useRef<number | null>(null)
   const pinchWatchRef = useRef<number | null>(null)
+  const touchesRef = useRef(new Set<number>())
+  const showCountRef = useRef(0)
   const viewRef = useRef<'year' | 'month'>('month')
   const enteredRef = useRef<{
     year: number
@@ -122,6 +131,7 @@ export function useYearZoom({
   const showRef = useRef(show)
   const releaseHoldRef = useRef(releaseHold)
   const beforeRef = useRef(before)
+  const onViewRef = useRef(onView)
   const todayRef = useRef(today)
   const enabledRef = useRef(enabled)
   currentRef.current = current
@@ -129,6 +139,7 @@ export function useYearZoom({
   showRef.current = show
   releaseHoldRef.current = releaseHold
   beforeRef.current = before
+  onViewRef.current = onView
   todayRef.current = today
   enabledRef.current = enabled
 
@@ -201,9 +212,12 @@ export function useYearZoom({
     const root = rootRef.current
     if (!root) return
     // 两指按在小月历上时，yearView 会立刻调用 show；先记着两根手指都在按着
-    const touches = new Set<number>()
+    const touches = touchesRef.current
+    touches.clear()
     const onPointerDown = (event: PointerEvent): void => {
       if (event.pointerType === 'mouse') return
+      // 和设计代码一样：主手指按下先清空，上一次丢了松手也不会一直留着
+      if (event.isPrimary) touches.clear()
       touches.add(event.pointerId)
     }
     const onPointerUp = (event: PointerEvent): void => {
@@ -237,6 +251,7 @@ export function useYearZoom({
     const zoom = attachYearZoom(root, {
       current: () => currentRef.current(),
       show: (year, month) => {
+        showCountRef.current += 1
         const provisional = viewRef.current === 'year' && touches.size >= 2
         let date: string | undefined
         if (pendingDateRef.current !== null) {
@@ -256,6 +271,8 @@ export function useYearZoom({
       },
       before: () => beforeRef.current(),
       onView: (view) => {
+        // 记下的日子只给这一次用；落到年历或月历，旧的一次就作废了
+        pendingDateRef.current = null
         if (view === 'year') {
           const month = parseCurrent(currentRef.current())
           const date = selectedRef.current()
@@ -277,6 +294,7 @@ export function useYearZoom({
         }
         viewRef.current = view
         setInYear(view === 'year')
+        onViewRef.current(view)
       },
     })
     zoomRef.current = zoom
@@ -299,6 +317,7 @@ export function useYearZoom({
       cancelPinchWatch()
       provisionalRef.current = false
       pendingDateRef.current = null
+      touches.clear()
       if (zoomRef.current === zoom) zoomRef.current = null
       viewRef.current = 'month'
       cancelPendingBack()
@@ -323,8 +342,20 @@ export function useYearZoom({
     zoomRef.current?.toYear()
   }
 
-  const toMonth = (year: number, month: number): void => {
-    zoomRef.current?.toMonth(year, month)
+  const toMonth = (year: number, month: number): boolean => {
+    const zoom = zoomRef.current
+    if (!zoom) {
+      pendingDateRef.current = null
+      return false
+    }
+    const beforeCount = showCountRef.current
+    zoom.toMonth(year, month)
+    // 设计代码在捏合或正在缩回年历时会直接忽略 toMonth，不会调用 show
+    if (showCountRef.current === beforeCount) {
+      pendingDateRef.current = null
+      return false
+    }
+    return true
   }
 
   const toToday = (): boolean => {
@@ -337,13 +368,19 @@ export function useYearZoom({
       currentMonth.year === todayParts.year &&
       currentMonth.month === todayParts.month
     if (viewRef.current === 'year' || !inThisMonth) {
+      const root = rootRef.current
+      const inYear = viewRef.current === 'year'
+      // 月历里正捏着或正在缩放时，设计代码的 toToday 会直接忽略，不会调用 show
+      const ignored =
+        !inYear &&
+        (touchesRef.current.size >= 2 ||
+          root?.hasAttribute('data-zooming') === true)
       pendingDateRef.current = todayRef.current
-      if (viewRef.current === 'year') {
-        zoom.toToday(todayParts.year, todayParts.month)
-        pendingDateRef.current = null
-        return true
-      }
       zoom.toToday(todayParts.year, todayParts.month)
+      // 年历里 show 是同步的；被忽略的这次也要当场清掉，不能留给下一次
+      if (inYear || ignored) {
+        pendingDateRef.current = null
+      }
       return true
     }
     return false

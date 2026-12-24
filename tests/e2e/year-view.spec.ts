@@ -413,6 +413,137 @@ async function yearViewDidNotRender(page: Page): Promise<boolean> {
   })
 }
 
+/** 年历组件现在是不是醒着（active）。 */
+async function yearViewActive(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>('.hd-year')
+    if (!el) return false
+    const key = Object.keys(el).find((name) =>
+      name.startsWith('__reactFiber$'),
+    )
+    if (!key) return false
+    let fiber = (el as unknown as Record<string, FiberLike | undefined>)[key]
+    let active = false
+    while (fiber) {
+      const props = fiber.memoizedProps
+      if (
+        props &&
+        typeof props === 'object' &&
+        'year' in props &&
+        'today' in props &&
+        'inYear' in props &&
+        'active' in props
+      ) {
+        active = (props as { active?: boolean }).active === true
+      }
+      fiber = fiber.return ?? undefined
+    }
+    return active
+  })
+}
+
+async function miniCenter(
+  page: Page,
+  ym: string,
+): Promise<{ x: number; y: number }> {
+  const mini = page.locator(`.hd-mini[data-ym="${ym}"]`)
+  await mini.scrollIntoViewIfNeeded()
+  await page.waitForTimeout(100)
+  const box = await mini.locator('canvas').boundingBox()
+  if (!box) throw new Error(`找不到 ${ym} 小月历`)
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+}
+
+/** 两指按在小月历上，只松开一根手指；另一根的松手事件故意不发。 */
+async function touchMiniTwoDownOneUp(page: Page, ym: string): Promise<void> {
+  const { x, y } = await miniCenter(page, ym)
+  await page.evaluate(
+    ({ x, y }) => {
+      const target = document.elementFromPoint(x, y)
+      if (!target) throw new Error('找不到小月历')
+      const fire = (
+        type: string,
+        id: number,
+        px: number,
+        py: number,
+        primary: boolean,
+      ): void => {
+        target.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: id,
+            pointerType: 'touch',
+            isPrimary: primary,
+            clientX: px,
+            clientY: py,
+            button: 0,
+            buttons: type === 'pointerup' ? 0 : 1,
+          }),
+        )
+      }
+      fire('pointerdown', 1, x - 20, y, true)
+      fire('pointerdown', 2, x + 20, y, false)
+      fire('pointerup', 2, x + 20, y, false)
+    },
+    { x, y },
+  )
+}
+
+/** 单指在小月历上按一下再松开（不触发 click）。 */
+async function touchMiniSinglePress(page: Page, ym: string): Promise<void> {
+  const { x, y } = await miniCenter(page, ym)
+  await page.evaluate(
+    ({ x, y }) => {
+      const target = document.elementFromPoint(x, y)
+      if (!target) throw new Error('找不到小月历')
+      const fire = (type: string): void => {
+        target.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 3,
+            pointerType: 'touch',
+            isPrimary: true,
+            clientX: x,
+            clientY: y,
+            button: 0,
+            buttons: type === 'pointerup' ? 0 : 1,
+          }),
+        )
+      }
+      fire('pointerdown')
+      fire('pointerup')
+    },
+    { x, y },
+  )
+}
+
+async function clickTodayByDom(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll('button')].find(
+      (item) =>
+        item.querySelector('.hd-btn__label')?.textContent?.trim() === '今天',
+    )
+    if (!button) throw new Error('找不到今天')
+    button.click()
+  })
+}
+
+async function expectAddDefaultDate(
+  page: Page,
+  pattern: RegExp,
+): Promise<void> {
+  await topAddButton(page).click()
+  const sheet = dialog(page, '添加日程')
+  await waitSheetIn(sheet)
+  await expect(
+    sheet.getByRole('button', { name: pattern }),
+  ).toBeVisible()
+  await sheet.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+}
+
 function sampleEvent(): FakeCalendarEvent {
   return {
     id: 'event-demo',
@@ -1760,5 +1891,284 @@ test.describe('年视图（日历页）', () => {
     await enterYear(page)
     await expect(live).toHaveText('年历')
     await expect(page.locator('.hd-cal')).toHaveAttribute('inert', '')
+  })
+
+  test('翻到 1 月点今天后马上进年历：点年份或按 Esc 都不会把今天带到别的月份', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    const pages = page.locator('.hd-cal .hd-pages')
+    await dragHorizontal(page, pages, 'left')
+    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+    await expect(pages).not.toHaveAttribute('data-moving', '')
+    await waitZoomSettled(page, 'month')
+
+    // 点今天以后 0.1 秒内点年份（同一段同步操作，动画还没走到 show）
+    await page.evaluate(() => {
+      const today = [...document.querySelectorAll('button')].find(
+        (item) =>
+          item.querySelector('.hd-btn__label')?.textContent?.trim() === '今天',
+      )
+      const year = [...document.querySelectorAll('button')].find((item) =>
+        /^看 \d{4} 年的年历$/.test(item.getAttribute('aria-label') ?? ''),
+      )
+      if (!today || !year) throw new Error('找不到今天或年份按钮')
+      today.click()
+      year.click()
+    })
+    await expect(heading(page, '年历')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'year')
+    await page.locator('.hd-mini[data-ym="2027-3"]').click()
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '3月1日的安排',
+    )
+    await expectAddDefaultDate(page, /^日期：2027年3月1日/)
+
+    // 回到 1 月，再试按 Esc
+    await enterYear(page)
+    await page.locator('.hd-mini[data-ym="2027-1"]').click()
+    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await page.evaluate(() => {
+      const today = [...document.querySelectorAll('button')].find(
+        (item) =>
+          item.querySelector('.hd-btn__label')?.textContent?.trim() === '今天',
+      )
+      if (!today) throw new Error('找不到今天')
+      today.click()
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    await expect(heading(page, '年历')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'year')
+    await page.locator('.hd-mini[data-ym="2027-1"]').click()
+    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '1月1日的安排',
+    )
+    await expectAddDefaultDate(page, /^日期：2027年1月1日/)
+  })
+
+  test('放大进 3 月还没完时点今天被忽略，放完再进年历点 5 月选 5月1日', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    await waitZoomSettled(page, 'month')
+    await enterYear(page)
+
+    await page.locator('.hd-mini[data-ym="2026-3"]').click()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('.hd-zoom')
+          ?.hasAttribute('data-zooming') === true,
+    )
+    await clickTodayByDom(page)
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '3月1日的安排',
+    )
+
+    await enterYear(page)
+    await page.locator('.hd-mini[data-ym="2026-5"]').click()
+    await expect(heading(page, '5月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '5月1日的安排',
+    )
+    await expectAddDefaultDate(page, /^日期：5月1日/)
+  })
+
+  test('进年历途中保存到别的月份：被忽略的放大不留下待用日期', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    await waitZoomSettled(page, 'month')
+    await topAddButton(page).click()
+    const sheet = dialog(page, '添加日程')
+    await waitSheetIn(sheet)
+    await fillEventTitle(sheet, '途中保存')
+    await setDateField(page, sheet, '日期', '2027-01-15')
+
+    // 进年历的缩放还没停时保存：这时放大进 1 月会被设计代码忽略
+    await page.evaluate(() => {
+      const year = [...document.querySelectorAll('button')].find((item) =>
+        /^看 \d{4} 年的年历$/.test(item.getAttribute('aria-label') ?? ''),
+      )
+      const save = [...document.querySelectorAll('button')].find(
+        (item) =>
+          item.querySelector('.hd-btn__label')?.textContent?.trim() === '保存',
+      )
+      if (!year || !save) throw new Error('找不到年份或保存按钮')
+      year.click()
+      save.click()
+    })
+    await expect(sheet).toHaveCount(0)
+    await expect(heading(page, '年历')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'year')
+
+    await page.locator('.hd-mini[data-ym="2026-5"]').click()
+    await expect(heading(page, '5月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '5月1日的安排',
+    )
+    await expectAddDefaultDate(page, /^日期：5月1日/)
+  })
+
+  test('丢了一根手指的松手以后，单指点月份照常，年历换回原来的日子', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    await nowCell(page, '2026-12-18').click()
+    await expect(nowCell(page, '2026-12-18')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+    await enterYear(page)
+
+    await touchMiniTwoDownOneUp(page, '2026-3')
+    await waitZoomSettled(page, 'year')
+    // 新的一次主手指按下会把上一次没收到松手的手指清掉，年历换回原来的日子
+    await touchMiniSinglePress(page, '2026-5')
+    await expect
+      .poll(() => page.locator('.hd-dayview').getAttribute('aria-label'))
+      .toBe('12月18日的安排')
+
+    await page.waitForTimeout(400)
+    await page.locator('.hd-mini[data-ym="2026-5"]').click()
+    await expect(heading(page, '5月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '5月1日的安排',
+    )
+  })
+
+  test('减少动态效果时两指捏进年历，换底色后小月历重画', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await gotoCalendar(page)
+    await waitZoomSettled(page, 'month')
+
+    const days = page.locator('.hd-page[data-at="now"] .hd-days')
+    const box = await days.boundingBox()
+    if (!box) throw new Error('找不到月历')
+    await page.evaluate(
+      ({ cx, cy }) => {
+        const target = document.elementFromPoint(cx, cy)
+        if (!target) throw new Error('找不到月历')
+        const fire = (
+          type: string,
+          id: number,
+          x: number,
+          y: number,
+          primary: boolean,
+        ): void => {
+          target.dispatchEvent(
+            new PointerEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              pointerId: id,
+              pointerType: 'touch',
+              isPrimary: primary,
+              clientX: x,
+              clientY: y,
+              button: 0,
+              buttons: type === 'pointerup' ? 0 : 1,
+            }),
+          )
+        }
+        fire('pointerdown', 1, cx - 60, cy, true)
+        fire('pointerdown', 2, cx + 60, cy, false)
+        fire('pointermove', 1, cx - 25, cy, true)
+        fire('pointermove', 2, cx + 25, cy, false)
+        ;(
+          window as unknown as {
+            __pinchMonth?: { release: () => void }
+          }
+        ).__pinchMonth = {
+          release: () => {
+            fire('pointerup', 1, cx - 25, cy, true)
+            fire('pointerup', 2, cx + 25, cy, false)
+          },
+        }
+      },
+      { cx: box.x + box.width / 2, cy: box.y + box.height / 2 },
+    )
+    // 手指还按着、画面还没进 data-zooming，先让下一帧检查跑过
+    await nextFrames(page)
+    await nextFrames(page)
+    await page.evaluate(() => {
+      ;(
+        window as unknown as { __pinchMonth: { release: () => void } }
+      ).__pinchMonth.release()
+    })
+    await waitZoomSettled(page, 'year')
+
+    const october = page.locator('.hd-mini[data-ym="2026-10"]')
+    await october.scrollIntoViewIfNeeded()
+    await expect
+      .poll(() => holidayPixelCount(page, '2026-10', 1))
+      .toBeGreaterThan(100)
+    const lightChecksum = await canvasChecksum(page, '2026-10')
+
+    await page.evaluate(() => {
+      document.documentElement.setAttribute('data-paper', 'dark')
+    })
+    await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
+    await expect
+      .poll(() => holidayPixelCount(page, '2026-10', 1, '#36501F'))
+      .toBeGreaterThan(100)
+    expect(await canvasChecksum(page, '2026-10')).not.toBe(lightChecksum)
+  })
+
+  test('点小月历回月历停稳后年历睡下去：换底色不重画，再进年历颜色是新的', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    await enterYear(page)
+    const october = page.locator('.hd-mini[data-ym="2026-10"]')
+    await october.scrollIntoViewIfNeeded()
+    await expect
+      .poll(() => holidayPixelCount(page, '2026-10', 1))
+      .toBeGreaterThan(100)
+    const lightChecksum = await canvasChecksum(page, '2026-10')
+
+    await october.click()
+    await expect(heading(page, '10月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect.poll(() => yearViewActive(page)).toBe(false)
+
+    await page.evaluate(() => {
+      document.documentElement.setAttribute('data-paper', 'dark')
+    })
+    await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
+    await nextFrames(page)
+    expect(await canvasChecksum(page, '2026-10')).toBe(lightChecksum)
+
+    await enterYear(page)
+    await expect.poll(() => yearViewActive(page)).toBe(true)
+    const octoberAgain = page.locator('.hd-mini[data-ym="2026-10"]')
+    await octoberAgain.scrollIntoViewIfNeeded()
+    await expect
+      .poll(() => holidayPixelCount(page, '2026-10', 1, '#36501F'))
+      .toBeGreaterThan(100)
+    expect(await canvasChecksum(page, '2026-10')).not.toBe(lightChecksum)
   })
 })

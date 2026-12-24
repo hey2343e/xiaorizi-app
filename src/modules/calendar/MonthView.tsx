@@ -133,18 +133,8 @@ export function MonthCalendar({
       yearWatchRef.current = null
     }
   }, [])
-  // 马上要进年历：同步建好年份并挂上小月历，第一帧之前就能画好；停回月历后不再画
-  const wakeYear = useCallback((): void => {
-    const needBuild = !yearBuiltRef.current
-    const needAwake = !yearAwakeRef.current
-    if (needBuild || needAwake) {
-      if (needBuild) yearBuiltRef.current = true
-      if (needAwake) yearAwakeRef.current = true
-      flushSync(() => {
-        if (needBuild) setYearBuilt(true)
-        if (needAwake) setYearAwake(true)
-      })
-    }
+  // 等缩放停稳后看停在哪儿：停在月历就睡下去，停在年历就醒着
+  const watchYear = useCallback((): void => {
     const root = mainRef.current
     if (!root) return
     stopYearWatch()
@@ -162,6 +152,20 @@ export function MonthCalendar({
     }
     yearWatchRef.current = requestAnimationFrame(wait)
   }, [stopYearWatch])
+  // 马上要进年历：同步建好年份并挂上小月历，第一帧之前就能画好；停回月历后不再画
+  const wakeYear = useCallback((): void => {
+    const needBuild = !yearBuiltRef.current
+    const needAwake = !yearAwakeRef.current
+    if (needBuild || needAwake) {
+      if (needBuild) yearBuiltRef.current = true
+      if (needAwake) yearAwakeRef.current = true
+      flushSync(() => {
+        if (needBuild) setYearBuilt(true)
+        if (needAwake) setYearAwake(true)
+      })
+    }
+    watchYear()
+  }, [watchYear])
 
   useEffect(() => {
     if (yearBuiltRef.current) return
@@ -218,6 +222,16 @@ export function MonthCalendar({
       pagerRef.current?.settle()
       if (openRef.current) dayRef.current?.close()
       wakeYear()
+    },
+    onView: (next) => {
+      if (next === 'year') {
+        // 记下的日子只给这一次用；而且停在年历时一定醒着（减少动态效果时没有 data-zooming）
+        showDateRef.current = undefined
+        wakeYear()
+      } else {
+        // 回到月历停稳后再睡下去，再进年历时照常画
+        watchYear()
+      }
     },
     today,
   })
@@ -319,7 +333,10 @@ export function MonthCalendar({
         const target = clampMonthSerial(dateMonthSerial(date))
         const { year: targetYear, month: targetMonth } = yearMonthOf(target)
         showDateRef.current = date
-        zoomRef.current.toMonth(targetYear, targetMonth)
+        if (!zoomRef.current.toMonth(targetYear, targetMonth)) {
+          // 这次放大被设计代码忽略了：没交出去的日期当场清掉，不能留给下一次
+          showDateRef.current = undefined
+        }
         return
       }
       if (
