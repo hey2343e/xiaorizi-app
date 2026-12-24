@@ -30,6 +30,10 @@ jobs:
       # 先构建，让 check 里的 CDN 检查能扫到打包产物
       - run: npm run build
       - run: npm run check
+      # 机器默认是 UTC，看不出「误用本地时区」的错误，再用洛杉矶时区跑一次
+      - run: npx vitest run shared
+        env:
+          TZ: America/Los_Angeles
       - run: npm run test:worker
       - run: npm run pack:pages
 
