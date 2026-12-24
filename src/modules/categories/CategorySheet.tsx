@@ -58,11 +58,14 @@ function isCategoryLimitError(error: unknown): error is ApiError {
   )
 }
 
-function isUnknownCreateOutcome(error: unknown): boolean {
+function isUnknownOutcome(error: unknown): boolean {
   if (error instanceof RequestAbortedError) return false
   if (error instanceof ApiError) return error.status >= 500
   return true
 }
+
+// 打开弹窗时先取一次列表，最多等这么久；超时就先用页面上已有的列表。
+const BASELINE_TIMEOUT_MS = 2000
 
 function colorFromValue(value: string): CategoryColor | undefined {
   return CATEGORY_COLORS.find((color) => color === value)
@@ -74,6 +77,7 @@ interface DeleteConfirmSheetProps {
   online: boolean
   onCancel: () => void
   onDeleted: (id: string) => void
+  onStale?: () => void
 }
 
 function DeleteConfirmSheet({
@@ -82,17 +86,26 @@ function DeleteConfirmSheet({
   online,
   onCancel,
   onDeleted,
+  onStale,
 }: DeleteConfirmSheetProps) {
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState(0)
   const deletingRef = useRef(false)
   const mountedRef = useRef(true)
+  const unknownDeleteRef = useRef(false)
+  const onStaleRef = useRef(onStale)
   const alertRef = useRef<HTMLDivElement>(null)
+
+  onStaleRef.current = onStale
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      if (unknownDeleteRef.current) {
+        unknownDeleteRef.current = false
+        onStaleRef.current?.()
+      }
     }
   }, [])
 
@@ -112,14 +125,17 @@ function DeleteConfirmSheet({
     try {
       await api.deleteCategory(category.id)
       if (!mountedRef.current) return
+      unknownDeleteRef.current = false
       onDeleted(category.id)
     } catch (error) {
       if (error instanceof RequestAbortedError) return
       if (!mountedRef.current) return
       if (error instanceof ApiError && error.status === 404) {
+        unknownDeleteRef.current = false
         onDeleted(category.id)
         return
       }
+      if (isUnknownOutcome(error)) unknownDeleteRef.current = true
       setDeleteError((count) => count + 1)
     } finally {
       deletingRef.current = false
@@ -127,11 +143,20 @@ function DeleteConfirmSheet({
     }
   }
 
+  const requestCancel = (): void => {
+    if (deletingRef.current) return
+    if (unknownDeleteRef.current) {
+      unknownDeleteRef.current = false
+      onStaleRef.current?.()
+    }
+    onCancel()
+  }
+
   return (
     <BottomSheet
       open
       onOpenChange={(open) => {
-        if (!open && !deletingRef.current) onCancel()
+        if (!open) requestCancel()
       }}
       title={`删掉「${category.name}」？`}
       footer={
@@ -150,7 +175,7 @@ function DeleteConfirmSheet({
             variant="primary"
             block
             disabled={deleting}
-            onClick={onCancel}
+            onClick={requestCancel}
           >
             先留着
           </Button>
@@ -195,6 +220,7 @@ export function CategorySheet({
   const alertRef = useRef<HTMLDivElement>(null)
   const goneRef = useRef(false)
   const unknownCreateRef = useRef(false)
+  const unknownUpdateRef = useRef(false)
   const onCloseRef = useRef(onClose)
   const onStaleRef = useRef(onStale)
 
@@ -220,7 +246,7 @@ export function CategorySheet({
     if (editing || baselinePromiseRef.current) return
     // 打开弹窗时先记下服务器上已有的分类；之后「刚才存进去的」不能认它们。
     baselinePromiseRef.current = api
-      .listCategories()
+      .listCategories({ timeoutMs: BASELINE_TIMEOUT_MS })
       .then(({ categories: list }) => new Set(list.map((item) => item.id)))
       .catch(() => initialIdsRef.current)
   }, [editing])
@@ -229,9 +255,14 @@ export function CategorySheet({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      if (goneRef.current || unknownCreateRef.current) {
+      if (
+        goneRef.current ||
+        unknownCreateRef.current ||
+        unknownUpdateRef.current
+      ) {
         goneRef.current = false
         unknownCreateRef.current = false
+        unknownUpdateRef.current = false
         onStaleRef.current?.()
       }
     }
@@ -291,9 +322,16 @@ export function CategorySheet({
   const defaultName = defaultCategory?.name ?? ''
 
   const notifyStaleIfNeeded = (): void => {
-    if (!goneRef.current && !unknownCreateRef.current) return
+    if (
+      !goneRef.current &&
+      !unknownCreateRef.current &&
+      !unknownUpdateRef.current
+    ) {
+      return
+    }
     goneRef.current = false
     unknownCreateRef.current = false
+    unknownUpdateRef.current = false
     onStaleRef.current?.()
   }
 
@@ -367,6 +405,7 @@ export function CategorySheet({
             input,
           )
           if (!mountedRef.current) return
+          unknownUpdateRef.current = false
           onSaved(saved)
           finishClose()
         } catch (error) {
@@ -383,6 +422,7 @@ export function CategorySheet({
             setNameErrorFocus((count) => count + 1)
             return
           }
+          if (isUnknownOutcome(error)) unknownUpdateRef.current = true
           throw error
         }
         return
@@ -439,7 +479,7 @@ export function CategorySheet({
           setSaveError((count) => count + 1)
           return
         }
-        if (isUnknownCreateOutcome(error)) {
+        if (isUnknownOutcome(error)) {
           unknownCreateRef.current = true
         }
         throw error
@@ -655,6 +695,7 @@ export function CategorySheet({
           category={editing}
           defaultName={defaultName}
           online={online}
+          onStale={onStale}
           onCancel={() => setConfirmDelete(false)}
           onDeleted={(id) => {
             setConfirmDelete(false)
