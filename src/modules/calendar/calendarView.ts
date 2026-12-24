@@ -1,0 +1,30 @@
+import type { PagerKind } from '../../design/assets/monthPager'
+import type { StrikeKind } from '../../design/assets/strike'
+import type { CalendarItem } from './types'
+
+export const CALENDAR_VIEW_OPTIONS = [
+  { value: 'month', label: '月' },
+  { value: 'week', label: '周' },
+  { value: 'day', label: '日' },
+  { value: 'list', label: '列表' },
+  { value: 'class', label: '课表' },
+] as const
+
+export type CalendarView = (typeof CALENDAR_VIEW_OPTIONS)[number]['value']
+
+export const NO_CALENDAR_ITEMS: readonly CalendarItem[] = []
+
+export interface MonthCalendarProps {
+  items: readonly CalendarItem[]
+  status: 'loading' | 'ready' | 'error'
+  onRetry: () => void
+  onRangeChange: (from: string, to: string) => void
+  onToggle: (item: CalendarItem) => void
+  onEdit?: (item: CalendarItem) => void
+  onDelete?: (item: CalendarItem) => void
+  onAdd?: (date: string) => void
+  online: boolean
+  today: string
+  monthTurn: PagerKind
+  strike: StrikeKind
+}

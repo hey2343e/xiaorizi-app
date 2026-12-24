@@ -10,7 +10,6 @@ import { attachDayOpen } from '../../design/assets/dayOpen'
 import type { DayOpen } from '../../design/assets/dayOpen'
 import { attachMonthPager } from '../../design/assets/monthPager'
 import type { MonthPager, PagerKind } from '../../design/assets/monthPager'
-import type { StrikeKind } from '../../design/assets/strike'
 import {
   calendarRange,
   clampMonthSerial,
@@ -20,37 +19,12 @@ import {
   isMonthSerialInRange,
   yearMonthOf,
 } from './calendarMath'
+import { CALENDAR_VIEW_OPTIONS, NO_CALENDAR_ITEMS } from './calendarView'
+import type { CalendarView, MonthCalendarProps } from './calendarView'
 import { DayView } from './DayView'
 import { MonthPage } from './MonthPage'
-import type { CalendarItem } from './types'
 import { useCalendarDayHistory } from './useCalendarDayHistory'
 import { useCalendarLayout } from './useCalendarLayout'
-
-const NO_ITEMS: readonly CalendarItem[] = []
-const VIEW_OPTIONS = [
-  { value: 'month', label: '月' },
-  { value: 'week', label: '周' },
-  { value: 'day', label: '日' },
-  { value: 'list', label: '列表' },
-  { value: 'class', label: '课表' },
-] as const
-
-type CalendarView = (typeof VIEW_OPTIONS)[number]['value']
-
-export interface MonthCalendarProps {
-  items: readonly CalendarItem[]
-  status: 'loading' | 'ready' | 'error'
-  onRetry: () => void
-  onRangeChange: (from: string, to: string) => void
-  onToggle: (item: CalendarItem) => void
-  onEdit?: (item: CalendarItem) => void
-  onDelete?: (item: CalendarItem) => void
-  onAdd?: (date: string) => void
-  online: boolean
-  today: string
-  monthTurn: PagerKind
-  strike: StrikeKind
-}
 
 /** 日历页的内容：标题、今天、+、分段切换、月视图、点开一天。不发请求，数据由外面传。 */
 export function MonthCalendar({
@@ -216,7 +190,7 @@ export function MonthCalendar({
     setView(next as CalendarView)
   }
 
-  const shown = status === 'error' ? NO_ITEMS : items
+  const shown = status === 'error' ? NO_CALENDAR_ITEMS : items
   const itemsByDate = useMemo(() => groupItemsByDate(shown), [shown])
   const { year, month } = yearMonthOf(ym)
   const prevMonth = side.prev ?? ym - 1
@@ -238,7 +212,7 @@ export function MonthCalendar({
       />,
     )
   }
-  const dayItems = itemsByDate.get(selected) ?? NO_ITEMS
+  const dayItems = itemsByDate.get(selected) ?? NO_CALENDAR_ITEMS
 
   return (
     <>
@@ -253,7 +227,7 @@ export function MonthCalendar({
         label="看哪种"
         value={view}
         onValueChange={changeView}
-        options={VIEW_OPTIONS}
+        options={CALENDAR_VIEW_OPTIONS}
       />
       {status === 'error' ? (
         <AlertBar tone="warning" dismissLabel="重试" onDismiss={onRetry}>
