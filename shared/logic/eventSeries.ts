@@ -247,172 +247,266 @@ function compareEnd(a: RecurrenceEnd, b: RecurrenceEnd): boolean {
   return true
 }
 
-function sortedWeekdays(weekdays: readonly Weekday[] | undefined): string {
-  return [...(weekdays ?? [])].sort().join(',')
+type RepeatFamily = 'day' | 'week' | 'month' | 'year'
+
+function repeatFamily(option: RecurrenceOption): RepeatFamily | null {
+  if (option.type === 'none') return null
+  if (option.type === 'daily') return 'day'
+  if (
+    option.type === 'weekly' ||
+    option.type === 'workday' ||
+    (option.type === 'custom' && option.unit === 'week')
+  ) {
+    return 'week'
+  }
+  if (
+    option.type === 'monthly' ||
+    (option.type === 'custom' && option.unit === 'month')
+  ) {
+    return 'month'
+  }
+  if (
+    option.type === 'yearly' ||
+    (option.type === 'custom' && option.unit === 'year')
+  ) {
+    return 'year'
+  }
+  if (option.type === 'custom' && option.unit === 'day') return 'day'
+  return null
 }
 
-function compareMonthday(
-  currentDay: number,
+function repeatInterval(option: RecurrenceOption): number {
+  return option.type === 'custom' ? option.n : 1
+}
+
+function repeatEnd(option: RecurrenceOption): RecurrenceEnd {
+  return option.type === 'custom' ? option.end : { type: 'never' }
+}
+
+function repeatSettingsSame(
+  current: RecurrenceOption,
   incoming: RecurrenceOption,
-  formDay: number,
-  dateChanged: boolean,
 ): boolean {
-  const rawMonthday = (incoming as { monthday?: number }).monthday
-  if (rawMonthday !== undefined) return rawMonthday === currentDay
-  if (dateChanged) return true
-  return formDay === currentDay
+  return (
+    repeatInterval(current) === repeatInterval(incoming) &&
+    compareEnd(repeatEnd(current), repeatEnd(incoming))
+  )
 }
 
-interface ComparableWeekPattern {
-  n: number
-  weekdays: Weekday[]
-  end: RecurrenceEnd
-  /** 预设「每周」不写明星期几，跟着日期走。 */
-  implicitWeekday: boolean
-}
-
-/** 把「每周」「每个工作日」「自定义按周」都看成同一类，方便比较。 */
-function comparableWeekPattern(
+function optionWeekdays(
   option: RecurrenceOption,
   referenceDate: string,
-): ComparableWeekPattern | null {
-  if (option.type === 'weekly') {
-    return {
-      n: 1,
-      weekdays: [weekdayCode(referenceDate)],
-      end: { type: 'never' },
-      implicitWeekday: true,
-    }
-  }
-  if (option.type === 'workday') {
-    return {
-      n: 1,
-      weekdays: ['MO', 'TU', 'WE', 'TH', 'FR'],
-      end: { type: 'never' },
-      implicitWeekday: false,
-    }
-  }
+): Weekday[] {
+  if (option.type === 'weekly') return [weekdayCode(referenceDate)]
+  if (option.type === 'workday') return ['MO', 'TU', 'WE', 'TH', 'FR']
   if (option.type === 'custom' && option.unit === 'week') {
-    const weekdays = [...(option.weekdays ?? [])].sort(
+    return [...(option.weekdays ?? [])].sort(
       (a, b) => WEEKDAYS.indexOf(a) - WEEKDAYS.indexOf(b),
     )
-    return {
-      n: option.n,
-      weekdays,
-      end: option.end,
-      implicitWeekday: false,
-    }
+  }
+  return []
+}
+
+function optionMonthday(
+  option: RecurrenceOption,
+  fallbackDate: string,
+): number | null {
+  if (
+    option.type === 'monthly' ||
+    option.type === 'yearly' ||
+    (option.type === 'custom' &&
+      (option.unit === 'month' || option.unit === 'year'))
+  ) {
+    return option.monthday ?? partsOf(fallbackDate).day
   }
   return null
 }
 
-function weekRepeatChanged(
-  current: ComparableWeekPattern,
-  incoming: ComparableWeekPattern,
-  inputDate: string,
-  dateChanged: boolean,
-): boolean {
-  if (current.n !== incoming.n) return true
-  if (!compareEnd(current.end, incoming.end)) return true
-  if (
-    sortedWeekdays(current.weekdays) ===
-    sortedWeekdays(incoming.weekdays)
-  ) {
-    return false
-  }
-  // 只选一个星期几时，手机改日期会把星期几一起换成新日期的；
-  // 请求里还是原来的星期几也一样，都算没改重复。
-  if (
-    dateChanged &&
-    current.weekdays.length === 1 &&
-    incoming.weekdays.length === 1
-  ) {
-    const oldWeekday = current.weekdays[0]
-    const requestedWeekday = incoming.weekdays[0]
-    const newWeekday = weekdayCode(inputDate)
-    if (
-      incoming.implicitWeekday ||
-      requestedWeekday === oldWeekday ||
-      requestedWeekday === newWeekday
-    ) {
-      return false
+/** 重复的样子有没有变，规则见 docs/04「单次改动和完成记录怎么跟着走」。 */
+function repeatShapeUnchanged(params: {
+  current: RecurrenceOption
+  incoming: RecurrenceOption
+  currentDate: string
+  formDate: string
+  dateChanged: boolean
+  specialOldWeekday: boolean
+}): boolean {
+  const { current, incoming, currentDate, formDate, dateChanged } = params
+  const currentFamily = repeatFamily(current)
+  const incomingFamily = repeatFamily(incoming)
+  if (currentFamily === null || incomingFamily === null) return false
+  if (currentFamily !== incomingFamily) return false
+
+  if (currentFamily === 'week') {
+    const currentWeekdays = optionWeekdays(current, currentDate)
+    const incomingWeekdays = optionWeekdays(incoming, formDate)
+    if (current.type === 'weekly' && incoming.type === 'weekly' && !dateChanged) {
+      return true
     }
+    let shiftedCurrent = currentWeekdays
+    if (dateChanged && currentWeekdays.length === 1) {
+      shiftedCurrent = params.specialOldWeekday
+        ? currentWeekdays
+        : [weekdayCode(formDate)]
+    }
+    // 原来的星期几都还在（可以多选）就算没变。
+    return shiftedCurrent.every((weekday) =>
+      incomingWeekdays.includes(weekday),
+    )
   }
-  if (
-    !dateChanged &&
-    current.implicitWeekday &&
-    incoming.implicitWeekday
-  ) {
-    return false
+
+  if (currentFamily === 'month' || currentFamily === 'year') {
+    const originalCurrentDay = optionMonthday(current, currentDate)
+    if (originalCurrentDay === null) return false
+    const currentDay = dateChanged
+      ? partsOf(formDate).day
+      : originalCurrentDay
+    const incomingDay = optionMonthday(incoming, formDate)
+    if (incomingDay === null) return false
+    const daySame =
+      incomingDay === currentDay ||
+      (dateChanged && incomingDay === originalCurrentDay)
+    if (!daySame) return false
+    if (currentFamily === 'year') {
+      const currentMonth = dateChanged
+        ? partsOf(formDate).month
+        : partsOf(currentDate).month
+      if (currentMonth !== partsOf(formDate).month) return false
+    }
+    return true
   }
+
+  // 按天：种类一样，间隔和结束条件不算样子。
   return true
 }
 
-function repeatChanged(
+interface RepeatAnalysis {
+  changed: boolean
+  shapeUnchanged: boolean
+  /** 只选一个星期几、改了日期、发来的还是原来的星期几，又改了别处时，第一步只挪点开的这一次。 */
+  specialOldWeekday: boolean
+}
+
+function analyzeRepeatChange(
   event: SeriesEvent,
   input: EventInput,
   dateChanged: boolean,
-): boolean {
-  if (event.rule.type === 'none') return input.repeat.type !== 'none'
-  const current = parseRuleWithMonthday(event.date, event.rule.rrule)
+): RepeatAnalysis {
+  const current = currentOption(event)
   const incoming = input.repeat
-  if (incoming.type === 'none') return true
-  const currentWeek = comparableWeekPattern(current, event.date)
-  const incomingWeek = comparableWeekPattern(incoming, input.date)
-  if (currentWeek !== null && incomingWeek !== null) {
-    return weekRepeatChanged(
-      currentWeek,
-      incomingWeek,
-      input.date,
-      dateChanged,
-    )
-  }
-  if (current.type !== incoming.type) return true
-  if (
-    current.type === 'monthly' ||
-    current.type === 'yearly'
-  ) {
-    if (current.type === 'yearly' && incoming.type === 'yearly') {
-      // 年份在 buildRule 里跟着首次日期的月份走，这里先比较 monthday。
+  if (current.type === 'none') {
+    return {
+      changed: incoming.type !== 'none',
+      shapeUnchanged: incoming.type === 'none',
+      specialOldWeekday: false,
     }
-    const currentMonthday =
-      current.monthday ??
-      partsOf(event.date).day
-    return !compareMonthday(
-      currentMonthday,
+  }
+  if (incoming.type === 'none') {
+    return { changed: true, shapeUnchanged: false, specialOldWeekday: false }
+  }
+
+  const settingsSame = repeatSettingsSame(current, incoming)
+  const currentFamily = repeatFamily(current)
+  const incomingFamily = repeatFamily(incoming)
+  if (currentFamily !== incomingFamily) {
+    return { changed: true, shapeUnchanged: false, specialOldWeekday: false }
+  }
+
+  if (currentFamily === 'week') {
+    const currentWeekdays = optionWeekdays(current, event.date)
+    const incomingWeekdays = optionWeekdays(incoming, input.date)
+    if (current.type === 'weekly' && incoming.type === 'weekly' && !dateChanged) {
+      return {
+        changed: settingsSame ? false : true,
+        shapeUnchanged: true,
+        specialOldWeekday: false,
+      }
+    }
+    if (dateChanged && currentWeekdays.length === 1) {
+      const oldWeekday = currentWeekdays[0]
+      const newWeekday = weekdayCode(input.date)
+      if (incomingWeekdays.length === 1) {
+        const requested = incomingWeekdays[0]
+        if (requested === oldWeekday) {
+          if (!settingsSame) {
+            return {
+              changed: true,
+              shapeUnchanged: true,
+              specialOldWeekday: true,
+            }
+          }
+          // 没动别的重复设置时照 E28：星期几跟着新日期变，不算改重复。
+          return {
+            changed: false,
+            shapeUnchanged: true,
+            specialOldWeekday: false,
+          }
+        }
+        if (requested === newWeekday) {
+          if (!settingsSame) {
+            return {
+              changed: true,
+              shapeUnchanged: true,
+              specialOldWeekday: false,
+            }
+          }
+          return {
+            changed: false,
+            shapeUnchanged: true,
+            specialOldWeekday: false,
+          }
+        }
+        return {
+          changed: true,
+          shapeUnchanged: false,
+          specialOldWeekday: false,
+        }
+      }
+      const shapeUnchanged = incomingWeekdays.includes(newWeekday)
+      return {
+        changed: true,
+        shapeUnchanged,
+        specialOldWeekday: false,
+      }
+    }
+
+    const shapeUnchanged = currentWeekdays.every((weekday) =>
+      incomingWeekdays.includes(weekday),
+    )
+    if (!shapeUnchanged) {
+      return { changed: true, shapeUnchanged: false, specialOldWeekday: false }
+    }
+    const sameSet =
+      currentWeekdays.length === incomingWeekdays.length &&
+      currentWeekdays.every((weekday) => incomingWeekdays.includes(weekday))
+    return {
+      changed: !settingsSame || !sameSet,
+      shapeUnchanged: true,
+      specialOldWeekday: false,
+    }
+  }
+
+  if (currentFamily === 'month' || currentFamily === 'year') {
+    const shapeUnchanged = repeatShapeUnchanged({
+      current,
       incoming,
-      partsOf(input.date).day,
+      currentDate: event.date,
+      formDate: input.date,
       dateChanged,
-    )
-  }
-  if (current.type === 'custom') {
-    if (incoming.type !== 'custom') return true
-    if (current.n !== incoming.n || current.unit !== incoming.unit) return true
-    if (!compareEnd(current.end, incoming.end)) return true
-    if (current.unit === 'week') {
-      if (
-        sortedWeekdays(current.weekdays) !==
-        sortedWeekdays(incoming.weekdays)
-      ) {
-        return true
-      }
-    }
-    if (current.unit === 'month' || current.unit === 'year') {
-      const currentMonthday =
-        current.monthday ?? partsOf(event.date).day
-      if (
-        !compareMonthday(
-          currentMonthday,
-          incoming,
-          partsOf(input.date).day,
-          dateChanged,
-        )
-      ) {
-        return true
-      }
+      specialOldWeekday: false,
+    })
+    return {
+      changed: !shapeUnchanged || !settingsSame,
+      shapeUnchanged,
+      specialOldWeekday: false,
     }
   }
-  return false
+
+  return {
+    changed: !settingsSame,
+    shapeUnchanged: true,
+    specialOldWeekday: false,
+  }
 }
 
 function changedGroups(params: {
@@ -439,7 +533,7 @@ function changedGroups(params: {
     date: dateChanged,
     remind,
     time,
-    repeat: repeatChanged(event, input, dateChanged),
+    repeat: analyzeRepeatChange(event, input, dateChanged).changed,
   }
 }
 
@@ -611,39 +705,6 @@ function isMultiWeekdayOption(
 ): boolean {
   const weekdays = selectedWeekdays(option, referenceDate)
   return weekdays !== null && weekdays.length > 1
-}
-
-function formDateWeekdayAllowed(
-  option: RecurrenceOption,
-  formDate: string,
-): boolean {
-  const weekdays = selectedWeekdays(option, formDate)
-  if (weekdays === null) return true
-  return weekdays.includes(weekdayCode(formDate))
-}
-
-function selectedWeekdaySet(
-  option: RecurrenceOption,
-  referenceDate: string,
-): string | null {
-  const weekdays = selectedWeekdays(option, referenceDate)
-  if (weekdays === null) return null
-  return sortedWeekdays(weekdays)
-}
-
-/**
- * 选中的星期几和原来一样：每周与「自定义每 N 周选同一天」算一样，
- * 工作日与「自定义周一到周五」算一样。只比星期几，不比间隔和结束条件。
- */
-function sameSelectedWeekdays(
-  event: SeriesEvent,
-  input: EventInput,
-): boolean {
-  if (event.rule.type !== 'rrule') return false
-  const current = parseRuleWithMonthday(event.date, event.rule.rrule)
-  const currentSet = selectedWeekdaySet(current, event.date)
-  const incomingSet = selectedWeekdaySet(input.repeat, input.date)
-  return currentSet !== null && currentSet === incomingSet
 }
 
 function ruleOccursOn(
@@ -1008,6 +1069,8 @@ function remapAllOverrides(params: {
     input,
   } = params
   const keys = changedPatchKeys(changed)
+  // 别的那几次单独挪过的日子要留着，不能跟着这次改日期一起抹掉。
+  keys.delete('date')
   const clickedKeys = changedPatchKeys(fullChanged)
   const result: SeriesOverride[] = []
   for (const override of overrides) {
@@ -1070,6 +1133,8 @@ function remapAfterOverrides(params: {
     input,
   } = params
   const keys = changedPatchKeys(changed)
+  // 别的那几次单独挪过的日子要留着，不能跟着这次改日期一起抹掉。
+  keys.delete('date')
   const clickedKeys = changedPatchKeys(fullChanged)
   const splitOrdinal = occurrenceNumber(oldFirst, oldRule, splitDate)
   if (splitOrdinal === null) {
@@ -1173,10 +1238,6 @@ function remapRepeatOverrides(params: {
   fullChanged: ChangedGroups
   clickedDate: string
   inputDate: string
-  /** 点开的那次落在哪一天，默认是表单日期。 */
-  clickedLandingDate?: string
-  /** 点开的那次留在原日期，但要把 patch.date 写成这一天。 */
-  clickedPatchDate?: string
   isolateRemind: boolean
   input: EventInput
   splitDate?: string
@@ -1194,9 +1255,10 @@ function remapRepeatOverrides(params: {
     input,
     splitDate,
   } = params
-  const clickedLandingDate = params.clickedLandingDate ?? inputDate
-  const clickedPatchDate = params.clickedPatchDate
+  const clickedLandingDate = inputDate
   const keys = changedPatchKeys(changed)
+  // 别的那几次单独挪过的日子要留着，不能因为这次改了日期就一起抹掉。
+  keys.delete('date')
   const clickedKeys = changedPatchKeys(fullChanged)
   const before: SeriesOverride[] = []
   const candidates: SeriesOverride[] = []
@@ -1226,12 +1288,6 @@ function remapRepeatOverrides(params: {
   delete clickedPatch.date
   if (clickedIsModify && isolateRemind) {
     clickedPatch = applyClickedReminder(clickedPatch, event, input)
-  }
-  if (
-    clickedPatchDate !== undefined &&
-    clickedPatchDate !== clickedDate
-  ) {
-    clickedPatch = { ...clickedPatch, date: clickedPatchDate }
   }
   const clickedHasAny =
     Object.keys(clickedPatch).length > 0 || clickedCompletion !== null
@@ -1290,7 +1346,7 @@ function remapRepeatOverrides(params: {
             existing.action === 'modify'
               ? { ...existing.patch, ...clickedPatch }
               : clickedPatch
-          if (clickedPatchDate === undefined) delete mergedPatch.date
+          delete mergedPatch.date
           if (isolateRemind) {
             mergedPatch = applyClickedReminder(mergedPatch, event, input)
           }
@@ -1613,6 +1669,227 @@ function planOne(params: {
   }
 }
 
+function monthdayOfOption(option: RecurrenceOption): number | undefined {
+  if (
+    option.type === 'monthly' ||
+    option.type === 'yearly' ||
+    (option.type === 'custom' &&
+      (option.unit === 'month' || option.unit === 'year'))
+  ) {
+    return option.monthday
+  }
+  return undefined
+}
+
+/** 第二步按月、按年改重复时，几号跟着原来轮到的那天对，不拿表单日期去对。 */
+function optionWithCurrentMonthday(
+  option: RecurrenceOption,
+  current: RecurrenceOption,
+): RecurrenceOption {
+  const day = monthdayOfOption(current)
+  if (day === undefined) return option
+  if (option.type === 'monthly') return { ...option, monthday: day }
+  if (option.type === 'yearly') return { ...option, monthday: day }
+  if (
+    option.type === 'custom' &&
+    (option.unit === 'month' || option.unit === 'year')
+  ) {
+    return { ...option, monthday: day }
+  }
+  return option
+}
+
+interface NonRepeatStepResult {
+  event: SeriesEvent
+  overrides: SeriesOverride[]
+  /** 点开的那次在按完日期后的重复里轮到的日子。 */
+  clickedSlotDate: string
+}
+
+/** 两步算法的第一步：只改日期和内容（重复保持原样）。 */
+function applyNonRepeatChanges(params: {
+  event: SeriesEvent
+  overrides: readonly SeriesOverride[]
+  occurrenceDate: string
+  input: EventInput
+  changed: ChangedGroups
+  seriesChanged: ChangedGroups
+  isolateRemind: boolean
+  moveOnlyClickedDate: boolean
+}): NonRepeatStepResult {
+  const {
+    event,
+    overrides,
+    occurrenceDate,
+    input,
+    changed,
+    seriesChanged,
+    isolateRemind,
+    moveOnlyClickedDate,
+  } = params
+  const base = cloneEvent(event)
+  if (changed.date && event.rule.type !== 'none') {
+    if (moveOnlyClickedDate) {
+      const nextEvent = applyChangedContent(event, input, seriesChanged)
+      nextEvent.date = event.date
+      nextEvent.rule = event.rule
+      nextEvent.completedAt = null
+      const nextOverrides = applyAllMultiDateOverrides({
+        overrides,
+        event,
+        changed: seriesChanged,
+        fullChanged: changed,
+        clickedDate: occurrenceDate,
+        inputDate: input.date,
+        isolateRemind,
+        input,
+      })
+      return {
+        event: nextEvent,
+        overrides: nextOverrides,
+        clickedSlotDate: occurrenceDate,
+      }
+    }
+    const option = currentOption(event)
+    const clickedOrdinal = occurrenceNumber(
+      event.date,
+      event.rule,
+      occurrenceDate,
+    )
+    const newFirst = shiftDateFirst(
+      option,
+      event.rule,
+      event.date,
+      occurrenceDate,
+      input.date,
+    )
+    const newRule = buildRuleAt(
+      newFirst,
+      withExtendedEnd(shiftOptionDate(option, input.date), input.date),
+    )
+    assertRuleOccurs(newFirst, newRule)
+    const nextEvent = applyChangedContent(event, input, seriesChanged)
+    nextEvent.date = newFirst
+    nextEvent.rule = newRule
+    nextEvent.completedAt = null
+    const nextOverrides = remapAllOverrides({
+      overrides,
+      event,
+      oldFirst: event.date,
+      oldRule: event.rule,
+      newFirst,
+      newRule,
+      changed: seriesChanged,
+      fullChanged: changed,
+      clickedDate: occurrenceDate,
+      isolateRemind,
+      input,
+    })
+    const clickedSlotDate =
+      clickedOrdinal !== null
+        ? (occurrenceAt(newFirst, newRule, clickedOrdinal) ?? occurrenceDate)
+        : occurrenceDate
+    return { event: nextEvent, overrides: nextOverrides, clickedSlotDate }
+  }
+
+  const nextEvent = applyChangedContent(base, input, seriesChanged)
+  nextEvent.date = event.date
+  nextEvent.rule = event.rule
+  nextEvent.completedAt =
+    event.rule.type === 'none' ? event.completedAt : null
+  const nextOverrides = stripAllOverrides({
+    overrides,
+    event,
+    changed: seriesChanged,
+    fullChanged: changed,
+    clickedDate: occurrenceDate,
+    isolateRemind,
+    input,
+  })
+  return {
+    event: nextEvent,
+    overrides: nextOverrides,
+    clickedSlotDate: occurrenceDate,
+  }
+}
+
+/** 样子没变、范围是「全部」：先只改日期，再把结果当作原日程只改重复。 */
+function planShapeUnchangedAll(params: {
+  event: SeriesEvent
+  overrides: readonly SeriesOverride[]
+  occurrenceDate: string
+  input: EventInput
+  changed: ChangedGroups
+  seriesChanged: ChangedGroups
+  isolateRemind: boolean
+  specialOldWeekday: boolean
+}): { event: SeriesEvent; overrides: SeriesOverride[] } {
+  const {
+    event,
+    overrides,
+    occurrenceDate,
+    input,
+    changed,
+    seriesChanged,
+    isolateRemind,
+    specialOldWeekday,
+  } = params
+  const option = currentOption(event)
+  const moveOnlyClickedDate =
+    changed.date &&
+    (isMultiWeekdayOption(option, event.date) || specialOldWeekday)
+  const stepOne = applyNonRepeatChanges({
+    event,
+    overrides,
+    occurrenceDate,
+    input,
+    changed,
+    seriesChanged,
+    isolateRemind,
+    moveOnlyClickedDate,
+  })
+
+  const midEvent = stepOne.event
+  const midOption = currentOption(midEvent)
+  const effective = optionWithCurrentMonthday(input.repeat, midOption)
+  const anchor = stepOne.clickedSlotDate
+  if (
+    effective.type === 'custom' &&
+    effective.end.type === 'until' &&
+    effective.end.date < anchor
+  ) {
+    throw new RangeError(STALE_MESSAGE)
+  }
+
+  let newFirst: string
+  let newRule: RecurrenceRule
+  if (optionHasCount(effective)) {
+    newFirst = anchor
+    newRule = buildRuleAt(newFirst, effective)
+  } else {
+    newFirst = backtrackRepeatChange(effective, anchor, midEvent.date)
+    newRule = buildRuleAt(
+      newFirst,
+      withExtendedEnd(effective, anchor),
+    )
+  }
+  assertRuleOccurs(newFirst, newRule)
+  if (!ruleOccursOn(newFirst, newRule, anchor)) {
+    throw new RangeError(STALE_MESSAGE)
+  }
+
+  const nextEvent = cloneEvent(midEvent)
+  nextEvent.date = newFirst
+  nextEvent.rule = newRule
+  nextEvent.completedAt = null
+  const nextOverrides = sortOverrides(
+    stepOne.overrides
+      .filter((item) => ruleOccursOn(newFirst, newRule, item.occurrenceDate))
+      .map(cloneOverride),
+  )
+  return { event: nextEvent, overrides: nextOverrides }
+}
+
 /**
  * 算出改重复日程后会变成什么：只返回结果，不写数据库。
  * 不合格的重复或一次都不会发生时抛带中文说明的 RangeError。
@@ -1663,27 +1940,6 @@ export function planEventSeriesChange(
       visible,
     })
   }
-
-  // 表单日期不在选中的星期几里、又改了重复：星期几没变时，把点开的那次
-  // 当作表单日期算新的重复，再把它挪到表单日期；换了星期几的照旧。
-  const repeatMovesFromOccurrence =
-    changed.repeat &&
-    input.repeat.type !== 'none' &&
-    !formDateWeekdayAllowed(input.repeat, input.date) &&
-    sameSelectedWeekdays(event, input)
-  if (repeatMovesFromOccurrence) {
-    const untilDate =
-      input.repeat.type === 'custom' &&
-      input.repeat.end.type === 'until'
-        ? input.repeat.end.date
-        : null
-    if (untilDate !== null && untilDate < occurrenceDate) {
-      throw new RangeError(STALE_MESSAGE)
-    }
-  }
-  const effectiveFormDate = repeatMovesFromOccurrence
-    ? occurrenceDate
-    : input.date
 
   // 点开的是第一次：after 等于 all。
   if (scope === 'after') {
@@ -1741,6 +1997,76 @@ export function planEventSeriesChange(
     }
   }
 
+  // 改了重复：先看重复的样子变没变。样子没变走两步，样子变了从表单日期起算。
+  if (
+    changed.repeat &&
+    input.repeat.type !== 'none' &&
+    event.rule.type !== 'none'
+  ) {
+    const analysis = analyzeRepeatChange(event, input, changed.date)
+    if (analysis.shapeUnchanged) {
+      if (scope === 'all') {
+        const result = planShapeUnchangedAll({
+          event,
+          overrides,
+          occurrenceDate,
+          input,
+          changed,
+          seriesChanged,
+          isolateRemind,
+          specialOldWeekday: analysis.specialOldWeekday,
+        })
+        return { scope: 'all', ...result }
+      }
+      const split = splitRecurrence(event.date, event.rule, occurrenceDate)
+      if (!split.before) {
+        const result = planShapeUnchangedAll({
+          event,
+          overrides,
+          occurrenceDate,
+          input,
+          changed,
+          seriesChanged,
+          isolateRemind,
+          specialOldWeekday: analysis.specialOldWeekday,
+        })
+        return { scope: 'all', ...result }
+      }
+      const oldEvent = cloneEvent(event)
+      oldEvent.rule = split.before.rule
+      oldEvent.date = split.before.firstDate
+      const beforeOverrides = sortOverrides(
+        overrides
+          .filter((item) => item.occurrenceDate < occurrenceDate)
+          .map(cloneOverride),
+      )
+      const segmentEvent = cloneEvent(event)
+      segmentEvent.rule = split.after.rule
+      segmentEvent.date = split.after.firstDate
+      segmentEvent.completedAt = null
+      const segmentOverrides = overrides
+        .filter((item) => item.occurrenceDate >= occurrenceDate)
+        .map(cloneOverride)
+      const segmentResult = planShapeUnchangedAll({
+        event: segmentEvent,
+        overrides: segmentOverrides,
+        occurrenceDate,
+        input,
+        changed,
+        seriesChanged,
+        isolateRemind,
+        specialOldWeekday: analysis.specialOldWeekday,
+      })
+      return {
+        scope: 'after',
+        event: oldEvent,
+        overrides: beforeOverrides,
+        newEvent: segmentResult.event,
+        newOverrides: segmentResult.overrides,
+      }
+    }
+  }
+
   if (scope === 'after') {
     const split = splitRecurrence(
       event.date,
@@ -1765,18 +2091,40 @@ export function planEventSeriesChange(
         // 选了好几个星期几的，挪一次不动结束日期。
         newRule = split.after.rule
       } else if (changed.repeat) {
-        newFirst = effectiveFormDate
+        newFirst = input.date
         newRule = buildRuleAt(
           newFirst,
           withExtendedEnd(
             optionForRepeatChangeAt(
               input.repeat,
               newFirst,
-              effectiveFormDate,
+              input.date,
             ),
-            effectiveFormDate,
+            input.date,
           ),
         )
+        if (!optionHasCount(input.repeat)) {
+          const backFirst = backtrackRepeatChange(
+            input.repeat,
+            input.date,
+            split.after.firstDate,
+          )
+          const backRule = buildRuleAt(
+            backFirst,
+            withExtendedEnd(
+              optionForRepeatChangeAt(
+                input.repeat,
+                backFirst,
+                input.date,
+              ),
+              input.date,
+            ),
+          )
+          if (ruleOccursOn(backFirst, backRule, input.date)) {
+            newFirst = backFirst
+            newRule = backRule
+          }
+        }
       } else if (changed.date) {
         newFirst = input.date
         const afterOption = currentOption({
@@ -1824,12 +2172,6 @@ export function planEventSeriesChange(
               fullChanged: changed,
               clickedDate: occurrenceDate,
               inputDate: input.date,
-              clickedLandingDate: repeatMovesFromOccurrence
-                ? occurrenceDate
-                : undefined,
-              clickedPatchDate: repeatMovesFromOccurrence
-                ? input.date
-                : undefined,
               isolateRemind,
               input,
               splitDate: occurrenceDate,
@@ -1894,22 +2236,22 @@ export function planEventSeriesChange(
     let newFirst: string
     let newRule: RecurrenceRule
     if (optionHasCount(input.repeat)) {
-      newFirst = effectiveFormDate
+      newFirst = input.date
       newRule = buildRuleAt(
         newFirst,
         withExtendedEnd(
           optionForRepeatChangeAt(
             input.repeat,
             newFirst,
-            effectiveFormDate,
+            input.date,
           ),
-          effectiveFormDate,
+          input.date,
         ),
       )
     } else {
       newFirst = backtrackRepeatChange(
         input.repeat,
-        effectiveFormDate,
+        input.date,
         event.date,
       )
       newRule = buildRuleAt(
@@ -1918,25 +2260,22 @@ export function planEventSeriesChange(
           optionForRepeatChangeAt(
             input.repeat,
             newFirst,
-            effectiveFormDate,
+            input.date,
           ),
-          effectiveFormDate,
+          input.date,
         ),
       )
-      if (
-        formDateWeekdayAllowed(input.repeat, effectiveFormDate) &&
-        !ruleOccursOn(newFirst, newRule, effectiveFormDate)
-      ) {
-        newFirst = effectiveFormDate
+      if (!ruleOccursOn(newFirst, newRule, input.date)) {
+        newFirst = input.date
         newRule = buildRuleAt(
           newFirst,
           withExtendedEnd(
             optionForRepeatChangeAt(
               input.repeat,
               newFirst,
-              effectiveFormDate,
+              input.date,
             ),
-            effectiveFormDate,
+            input.date,
           ),
         )
       }
@@ -1955,12 +2294,6 @@ export function planEventSeriesChange(
       fullChanged: changed,
       clickedDate: occurrenceDate,
       inputDate: input.date,
-      clickedLandingDate: repeatMovesFromOccurrence
-        ? occurrenceDate
-        : undefined,
-      clickedPatchDate: repeatMovesFromOccurrence
-        ? input.date
-        : undefined,
       isolateRemind,
       input,
     }).after

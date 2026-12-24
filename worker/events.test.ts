@@ -5,6 +5,7 @@ import {
   type CalendarEventSource,
   type CalendarOverrideSource,
 } from '../shared/logic/calendarItems.ts'
+import { addDays } from '../shared/logic/dateTime.ts'
 import app from './index.ts'
 import {
   generateSessionToken,
@@ -2668,4 +2669,332 @@ describe('第 3 次返工：newId 冲突、删除和 E31–E36', () => {
     expect(bodies[0].event.updatedAt).not.toBe(created.updatedAt)
     expect(bodies[1].event.updatedAt).not.toBe(created.updatedAt)
   })
+})
+
+describe('第 4 次返工：E37、E40、E41、E50 接口走一遍再取一次核对', () => {
+  interface ApiCase {
+    create: Record<string, unknown>
+    overrides?: Array<{
+      occurrenceDate: string
+      action?: string
+      patch?: unknown
+      completedAt?: string | null
+    }>
+    occurrenceDate: string
+    formDate: string
+    repeat: Record<string, unknown>
+    range: [string, string]
+    expected: { all: string[]; after: string[] }
+    expectedMoved: Array<{ occurrenceDate: string; date: string }>
+  }
+
+  const CASES: Record<string, ApiCase> = {
+    E37: {
+      create: { date: '2026-12-14', repeat: { type: 'workday' } },
+      overrides: [
+        {
+          occurrenceDate: '2026-12-22',
+          patch: { date: '2026-12-26' },
+        },
+      ],
+      occurrenceDate: '2026-12-18',
+      formDate: '2026-12-19',
+      repeat: {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: ['MO', 'TU', 'WE', 'TH', 'FR'],
+        end: { type: 'until', date: '2026-12-31' },
+      },
+      range: ['2026-12-01', '2026-12-31'],
+      expected: {
+        all: [
+          '2026-12-14',
+          '2026-12-15',
+          '2026-12-16',
+          '2026-12-17',
+          '2026-12-19',
+          '2026-12-21',
+          '2026-12-23',
+          '2026-12-24',
+          '2026-12-25',
+          '2026-12-26',
+          '2026-12-28',
+          '2026-12-29',
+          '2026-12-30',
+          '2026-12-31',
+        ],
+        after: [
+          '2026-12-14',
+          '2026-12-15',
+          '2026-12-16',
+          '2026-12-17',
+          '2026-12-19',
+          '2026-12-21',
+          '2026-12-23',
+          '2026-12-24',
+          '2026-12-25',
+          '2026-12-26',
+          '2026-12-28',
+          '2026-12-29',
+          '2026-12-30',
+          '2026-12-31',
+        ],
+      },
+      expectedMoved: [
+        { occurrenceDate: '2026-12-18', date: '2026-12-19' },
+        { occurrenceDate: '2026-12-22', date: '2026-12-26' },
+      ],
+    },
+    E40: {
+      create: {
+        date: '2026-12-14',
+        repeat: {
+          type: 'custom',
+          n: 1,
+          unit: 'week',
+          weekdays: ['MO', 'TU', 'WE', 'TH', 'FR'],
+          end: { type: 'until', date: '2026-12-18' },
+        },
+      },
+      occurrenceDate: '2026-12-18',
+      formDate: '2026-12-21',
+      repeat: {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: ['MO', 'TU', 'WE', 'TH', 'FR'],
+        end: { type: 'until', date: '2026-12-25' },
+      },
+      range: ['2026-12-01', '2026-12-31'],
+      expected: {
+        all: [
+          '2026-12-14',
+          '2026-12-15',
+          '2026-12-16',
+          '2026-12-17',
+          '2026-12-21',
+          '2026-12-21',
+          '2026-12-22',
+          '2026-12-23',
+          '2026-12-24',
+          '2026-12-25',
+        ],
+        after: [
+          '2026-12-14',
+          '2026-12-15',
+          '2026-12-16',
+          '2026-12-17',
+          '2026-12-21',
+          '2026-12-21',
+          '2026-12-22',
+          '2026-12-23',
+          '2026-12-24',
+          '2026-12-25',
+        ],
+      },
+      expectedMoved: [
+        { occurrenceDate: '2026-12-18', date: '2026-12-21' },
+      ],
+    },
+    E41: {
+      create: {
+        date: '2026-12-01',
+        repeat: {
+          type: 'custom',
+          n: 1,
+          unit: 'week',
+          weekdays: ['TU'],
+          end: { type: 'never' },
+        },
+      },
+      overrides: [
+        {
+          occurrenceDate: '2026-12-22',
+          patch: { date: '2026-12-23' },
+        },
+      ],
+      occurrenceDate: '2026-12-22',
+      formDate: '2026-12-23',
+      repeat: {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: ['TU', 'FR'],
+        end: { type: 'never' },
+      },
+      range: ['2026-12-01', '2027-01-08'],
+      expected: {
+        all: [
+          '2026-12-01',
+          '2026-12-04',
+          '2026-12-08',
+          '2026-12-11',
+          '2026-12-15',
+          '2026-12-18',
+          '2026-12-23',
+          '2026-12-25',
+          '2026-12-29',
+          '2027-01-01',
+          '2027-01-05',
+          '2027-01-08',
+        ],
+        after: [
+          '2026-12-01',
+          '2026-12-08',
+          '2026-12-15',
+          '2026-12-23',
+          '2026-12-25',
+          '2026-12-29',
+          '2027-01-01',
+          '2027-01-05',
+          '2027-01-08',
+        ],
+      },
+      expectedMoved: [
+        { occurrenceDate: '2026-12-22', date: '2026-12-23' },
+      ],
+    },
+    E50: {
+      create: {
+        date: '2026-01-22',
+        repeat: { type: 'monthly' },
+      },
+      overrides: [
+        {
+          occurrenceDate: '2026-12-22',
+          patch: { date: '2026-12-23' },
+        },
+      ],
+      occurrenceDate: '2026-12-22',
+      formDate: '2026-12-23',
+      repeat: {
+        type: 'custom',
+        n: 2,
+        unit: 'month',
+        monthday: 22,
+        end: { type: 'never' },
+      },
+      range: ['2026-01-01', '2027-03-31'],
+      expected: {
+        all: [
+          '2026-02-22',
+          '2026-04-22',
+          '2026-06-22',
+          '2026-08-22',
+          '2026-10-22',
+          '2026-12-23',
+          '2027-02-22',
+        ],
+        after: [
+          '2026-01-22',
+          '2026-02-22',
+          '2026-03-22',
+          '2026-04-22',
+          '2026-05-22',
+          '2026-06-22',
+          '2026-07-22',
+          '2026-08-22',
+          '2026-09-22',
+          '2026-10-22',
+          '2026-11-22',
+          '2026-12-23',
+          '2027-02-22',
+        ],
+      },
+      expectedMoved: [
+        { occurrenceDate: '2026-12-22', date: '2026-12-23' },
+      ],
+    },
+  }
+
+  async function runApiCase(
+    name: string,
+    spec: ApiCase,
+    scope: 'all' | 'after',
+  ): Promise<void> {
+    const token = await createSession('u1')
+    const created = await createEvent(token, spec.create)
+    expect(created.res.status, `${name} 创建`).toBe(201)
+    for (const override of spec.overrides ?? []) {
+      await insertOverrideDirect({
+        eventId: created.id,
+        userId: 'u1',
+        occurrenceDate: override.occurrenceDate,
+        action: override.action,
+        patch: override.patch,
+        completedAt: override.completedAt ?? null,
+      })
+    }
+    const newId = newUuidV7()
+    const body: Record<string, unknown> = {
+      scope,
+      occurrenceDate: spec.occurrenceDate,
+      updatedAt: created.updatedAt,
+      input: input({
+        date: spec.formDate,
+        repeat: spec.repeat,
+      }),
+    }
+    if (scope === 'after') body.newId = newId
+    const res = await request(
+      'PATCH',
+      `/api/events/${created.id}`,
+      token,
+      body,
+    )
+    expect(res.status, `${name} ${scope} 保存`).toBe(200)
+    const saved = await json<{
+      event: EventDtoLike
+      newEvent?: EventDtoLike
+    }>(res)
+    if (scope === 'after') {
+      expect(saved.newEvent, `${name} ${scope} 返回新的一段`).toBeTruthy()
+    }
+
+    // 存完再取一次核对。
+    const allItems: Awaited<
+      ReturnType<typeof expandFromApi>
+    >['items'] = []
+    const allOverrides: OverrideDtoLike[] = []
+    let chunkStart = spec.range[0]
+    while (chunkStart <= spec.range[1]) {
+      let chunkEnd = addDays(chunkStart, 299)
+      if (chunkEnd > spec.range[1]) chunkEnd = spec.range[1]
+      const { body: chunkBody, items: chunkItems } =
+        await expandFromApi(token, chunkStart, chunkEnd)
+      allItems.push(...chunkItems)
+      allOverrides.push(...chunkBody.overrides)
+      chunkStart = addDays(chunkEnd, 1)
+    }
+    const ids =
+      scope === 'after' ? [created.id, newId] : [created.id]
+    const dates = allItems
+      .filter((item) => ids.includes(item.eventId))
+      .map((item) => item.date)
+      .sort()
+    expect(dates, `${name} ${scope} 再取一次日期`).toEqual(
+      spec.expected[scope],
+    )
+    const savedOverrides = allOverrides.filter((override) =>
+      ids.includes(override.eventId),
+    )
+    for (const moved of spec.expectedMoved) {
+      expect(
+        savedOverrides.some(
+          (override) =>
+            override.occurrenceDate === moved.occurrenceDate &&
+            override.patch.date === moved.date,
+        ),
+        `${name} ${scope} 再取一次单次改动 ${moved.occurrenceDate}`,
+      ).toBe(true)
+    }
+  }
+
+  for (const name of ['E37', 'E40', 'E41', 'E50'] as const) {
+    it(`${name} 全部和这次和以后都保存后再取一次核对`, async () => {
+      await runApiCase(name, CASES[name], 'all')
+      await runApiCase(name, CASES[name], 'after')
+    })
+  }
 })
