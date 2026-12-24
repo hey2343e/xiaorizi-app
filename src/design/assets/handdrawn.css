@@ -118,7 +118,7 @@
     outline: 2px solid var(--ink);
     outline-offset: 3px;
   }
-  :is(.hd-row, .hd-nav__item, .hd-cell):focus-visible {
+  :is(.hd-row, .hd-row__more, .hd-nav__item, .hd-cell):focus-visible {
     outline: 2px solid var(--ink);
     outline-offset: -3px;
     border-radius: 4px;
@@ -692,9 +692,6 @@
   /* 掀起来的纸边 */
   .hd-page::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 14px; border: solid var(--ink); border-width: 0 2px 0 0; border-radius: 0 9px 14px 0 / 0 40% 60% 0; opacity: var(--hd-lift, 0); pointer-events: none; }
 
-  /* 放进卡片里的月历：纸的颜色跟着卡片，翻页时不盖住卡片的边框 */
-  .hd-card .hd-book { --hd-side: 2px; --hd-page: var(--card); }
-
   /* 选时间：两个滚轮，每格 44，露出 5 格，中间一条马克笔 */
   .hd-wheels { position: relative; display: grid; grid-template-columns: 1fr 20px 1fr; align-items: center; max-width: 260px; height: 220px; margin-inline: auto; }
   .hd-wheels::before { content: ""; position: absolute; inset: 88px 0; background: var(--marker); border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; }
@@ -1031,6 +1028,11 @@
 
   /* 列表行里放一组选项：名字在上，选项在下 */
   .hd-row--pick { flex-direction: column; align-items: stretch; gap: 8px; padding-block: 10px 12px; }
+  /* 选项右边再放一个「预览 ›」 */
+  .hd-row__pick { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+  .hd-row__more { display: flex; flex: none; align-items: center; gap: 8px; min-height: 44px; margin-block: -4px; padding-left: 12px; background: none; color: var(--ink); cursor: pointer; }
+  .hd-row__more > span { color: var(--ink-2); }
+  .hd-row__more > svg { width: 18px; height: 18px; }
 
   /* ========== 设置便利贴（stickyNote.ts 画卷角、影子和胶带） ========== */
   .hd-stick { position: relative; z-index: 2; }

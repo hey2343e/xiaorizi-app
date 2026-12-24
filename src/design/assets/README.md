@@ -210,9 +210,11 @@ useLayoutEffect(() => {
 样子和文字见 02 第 8.3 节，整页可以照 `docs/原型/外观和提醒/settings.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.home` 是预览外壳，不要搬。没有新图标。
 
 - **打卡横线小样**：现有的 `ListRow`（`dot`、`type="checkin"`、`strikeKind`）+ `Checkbox`，勾选只在这一页有效，不存。
-- **换月小样**：`.hd-card` 里放 `.hd-book`，三页的写法见上面「月历翻页」。放在卡片里时底色和留白自动变，不用写变量。日期不能选，格子用 `div.hd-day` 加 `cursor: default`，不用 `button`，也不要用 `span`（会被当成星期，颜色变淡）。
+- **预览 ›**：`.hd-row.hd-row--pick` > 名字 + `.hd-row__pick`（选项组 + `button.hd-row__more` > `span.hd-text-sub`「预览」+ `chevron-right` 图标）。`aria-label` 写「预览换月效果」「预览打卡横线」。点开用 `BottomSheet`。
+- **换月小样**：`BottomSheet` 里放 `.hd-book`，三页的写法见上面「月历翻页」。日期不能选，格子用 `div.hd-day` 加 `cursor: default`，不用 `button`，也不要用 `span`（会被当成星期，颜色变淡）。
 - **特殊日子的图标**是图片，不是 `Icon`：`span.hd-flower.hd-flower--pink.hd-flower--row`，对读屏隐藏，放在 `.hd-row__icon` 的位置。`ListRow` 的 `icon` 现在只收图标名，要让它也能收这个；分割线照样从文字左缘开始。
 - **改时间的弹窗**：滚轮和常用时间用 `TimeField` 里的同一套，请把面板抽出来共用，不要弹窗里再开弹窗。原型里的常用时间是简化的，没有「＋ 自定义」。
+- **自己写**：输入框是 `.hd-field` > `label` + `textarea.hd-input` + `.hd-field__note` 或 `.hd-field__error`，插入按钮用 `.hd-chip`。在同一个 `BottomSheet` 里换内容，不要再开一个。
 - 没有底部导航的页面，提示条加 `.hd-toast--low`，离屏幕底边近一点。
 - 确认弹窗的按钮顺序：左边「关掉」`--danger`，右边「先留着」`--primary`。
 
