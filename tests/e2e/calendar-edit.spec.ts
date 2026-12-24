@@ -67,6 +67,14 @@ function eventBar(page: Page, date: string, title: string): Locator {
   return cell(page, date).locator('.hd-bar').filter({ hasText: title }).first()
 }
 
+async function waitPagerSettled(page: Page): Promise<void> {
+  await expect
+    .poll(() => page.locator('.hd-cal .hd-pages').getAttribute('data-moving'), {
+      timeout: 5000,
+    })
+    .toBeNull()
+}
+
 async function showDay(page: Page, date: string): Promise<void> {
   const expanded = page.locator('.hd-cell[aria-expanded="true"]')
   if ((await expanded.count()) > 0) {
@@ -391,12 +399,14 @@ test('6. 每月 31 日在 2 月 28 日点开：改标题、改间隔都还是 31
   await closeDay(page, '2026-02-28')
   await dragMonth(page, 'left')
   await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+  await waitPagerSettled(page)
   await openDay(page, '2026-03-31')
   await expect(dayRow(page, '月底甲改')).toBeVisible()
   await closeDay(page, '2026-03-31')
 
   await dragMonth(page, 'right')
   await expect(heading(page, '2月')).toBeVisible({ timeout: 5000 })
+  await waitPagerSettled(page)
   await openDay(page, '2026-02-28')
   sheet = await openEditRow(page, '月底乙')
   await sheet.locator('button.hd-row').filter({ hasText: '重复' }).click()

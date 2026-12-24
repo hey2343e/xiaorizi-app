@@ -42,7 +42,6 @@ function event(overrides: Partial<EventDto> = {}): EventDto {
     ...overrides,
   }
 }
-
 function formFrom(
   dto: EventDto,
   options: { displayDate?: string; occurrenceDate?: string } = {},
@@ -57,7 +56,6 @@ function formFrom(
     now: NOW,
   })
 }
-
 describe('表单默认值', () => {
   it('今天是下一个整点，长 1 小时', () => {
     expect(defaultEventTimes(TODAY, TODAY, NOW)).toEqual({
@@ -81,7 +79,6 @@ describe('表单默认值', () => {
     })
   })
 })
-
 describe('改开始时间，结束跟着移，长度不变', () => {
   it('普通时段', () => {
     expect(shiftEndForStart('09:00', '10:30', '14:00')).toBe('15:30')
@@ -95,7 +92,6 @@ describe('改开始时间，结束跟着移，长度不变', () => {
     expect(shiftEndForStart('23:00', '00:30', '22:00')).toBe('23:30')
   })
 })
-
 describe('有没有改过', () => {
   it('没动就是没改过；改标题算改过', () => {
     const initial = blankEventForm({
@@ -142,7 +138,6 @@ describe('有没有改过', () => {
     expect(isEventFormDirty(initial, deadline)).toBe(true)
   })
 })
-
 describe('改了日期后的重复和 monthday', () => {
   const monthly31 = event({
     date: '2026-01-31',
@@ -292,7 +287,6 @@ describe('改了日期后的重复和 monthday', () => {
     expect(movedMulti.repeat).toMatchObject({ weekdays: ['TU', 'TH'] })
   })
 })
-
 describe('「改哪几次」小字什么时候写日期只挪这一次', () => {
   const multiWeekly = event({
     date: '2026-12-01',
