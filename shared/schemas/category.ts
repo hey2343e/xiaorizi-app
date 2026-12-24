@@ -29,6 +29,15 @@ export function normalizeCategoryName(raw: string): string {
   return raw.trim()
 }
 
+/** 分类接口返回的一个分类。 */
+export interface CategoryDto {
+  id: string
+  name: string
+  color: CategoryColor
+  isDefault: boolean
+  eventCount: number
+}
+
 /** 分类名：去首尾空格后 1 到 10 个字，不能有换行。 */
 export const categoryNameSchema = z
   .string()

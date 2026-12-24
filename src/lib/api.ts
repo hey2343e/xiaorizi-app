@@ -1,6 +1,13 @@
 // 同源 fetch 接口客户端：统一解析 { error: { code, message } }，
 // 断网（NetworkError）和服务器错误（ApiError）能区分。
-import type { Effects, Notify, Theme } from '../../shared/schemas/index.ts'
+import type {
+  CategoryCreateInput,
+  CategoryDto,
+  CategoryPatchInput,
+  Effects,
+  Notify,
+  Theme,
+} from '../../shared/schemas/index.ts'
 import { normalizeUsername } from '../../shared/schemas/index.ts'
 
 export class ApiError extends Error {
@@ -253,4 +260,21 @@ export const api = {
   prefs: () => apiFetch<ClientPrefs>('/api/prefs'),
   patchPrefs: (body: PrefsPatch) =>
     apiFetch<ClientPrefs>('/api/prefs', jsonInit(body, 'PATCH')),
+  listCategories: () =>
+    apiFetch<{ categories: CategoryDto[] }>('/api/categories'),
+  createCategory: (body: CategoryCreateInput) =>
+    apiFetch<{ category: CategoryDto }>(
+      '/api/categories',
+      jsonInit(body, 'POST'),
+    ),
+  updateCategory: (id: string, body: CategoryPatchInput) =>
+    apiFetch<{ category: CategoryDto }>(
+      `/api/categories/${encodeURIComponent(id)}`,
+      jsonInit(body, 'PATCH'),
+    ),
+  deleteCategory: (id: string) =>
+    apiFetch<{ ok: true }>(
+      `/api/categories/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
 }

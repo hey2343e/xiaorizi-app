@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { expect, test } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
+import { CATEGORY_PRESETS } from '../../shared/schemas/index.ts'
 import { createFakePrefs, mockLoginOnly, mockPrefsApi } from './helpers.ts'
 
 interface TestUser {
@@ -43,6 +44,24 @@ async function mockSignedIn(
       body: '{"needed":false}',
     }),
   )
+  await page.route('**/api/categories', (route) => {
+    if (route.request().method() !== 'GET') {
+      return route.fulfill({ status: 405, body: '' })
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        categories: CATEGORY_PRESETS.map((preset, index) => ({
+          id: `cat-${index}`,
+          name: preset.name,
+          color: preset.color,
+          isDefault: preset.isDefault,
+          eventCount: 0,
+        })),
+      }),
+    })
+  })
 }
 
 function nav(page: Page) {
@@ -156,7 +175,8 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     const tiles = page.locator('.hd-tiles > .hd-tile')
     await expect(tiles).toHaveCount(1)
     await expect(tiles.first()).toContainText('分类')
-    await expect(tiles.first()).toContainText('即将推出')
+    await expect(tiles.first()).not.toContainText('即将推出')
+    await expect(tiles.first()).toHaveAttribute('href', '/settings/categories')
   })
 
   test('表 4.1 的每个路径都能直接打开，标题和底部导航正确', async ({
