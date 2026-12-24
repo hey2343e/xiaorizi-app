@@ -43,9 +43,17 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
         message="没存上，已经改回来了"
         actionLabel="知道了"
         duration={5000}
-        onUndo={() => prefsStore.dismissToast()}
-        onDismiss={() => prefsStore.dismissToast()}
-        onConfirm={() => prefsStore.dismissToast()}
+        onUndo={() => undefined}
+        onDismiss={(key) =>
+          prefsStore.dismissToast(
+            typeof key === 'number' ? key : undefined,
+          )
+        }
+        onConfirm={(key) =>
+          prefsStore.dismissToast(
+            typeof key === 'number' ? key : undefined,
+          )
+        }
         className={hasNav ? undefined : 'hd-toast--low'}
       />
     </PrefsContext.Provider>

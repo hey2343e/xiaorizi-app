@@ -814,20 +814,43 @@ test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向�
   await expect(notificationRow(page, '每日汇总')).toContainText('07:30')
   await page.unroute('**/api/prefs')
 
-  await page.setViewportSize({ width: 360, height: 780 })
+  const checkPagesAt = async (width: number): Promise<void> => {
+    await page.setViewportSize({ width, height: 780 })
+    await page.goto('/settings/appearance')
+    await expect(
+      page.getByRole('heading', { name: '外观', level: 1 }),
+    ).toBeVisible()
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '125%'
+    })
+    await expectNoHorizontalOverflow(page)
+    await page.getByRole('button', { name: '预览打卡横线' }).click()
+    const dialog = page.getByRole('dialog', { name: '打卡横线' })
+    await expect(dialog).toBeVisible()
+    const dialogMetrics = await dialog.evaluate((element) => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    }))
+    expect(dialogMetrics.scrollWidth).toBeLessThanOrEqual(
+      dialogMetrics.clientWidth + 1,
+    )
+    await dialog.getByRole('button', { name: '好了', exact: true }).click()
+    await page.goto('/settings/notifications')
+    await expect(notificationRow(page, '每日汇总')).toBeVisible()
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '125%'
+    })
+    await expectNoHorizontalOverflow(page)
+  }
+
+  for (const width of [320, 360, 390]) {
+    await checkPagesAt(width)
+  }
+
+  await page.goto('/settings/appearance')
   await page.evaluate(() => {
     document.documentElement.style.fontSize = '125%'
   })
-  await page.goto('/settings/appearance')
-  await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
-  ).toBeVisible()
-  await expectNoHorizontalOverflow(page)
-  await page.goto('/settings/notifications')
-  await expect(notificationRow(page, '每日汇总')).toBeVisible()
-  await expectNoHorizontalOverflow(page)
-
-  await page.goto('/settings/appearance')
   await page
     .getByRole('radiogroup', { name: '底色' })
     .getByRole('radio', { name: '夜间手账' })
@@ -836,5 +859,8 @@ test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向�
   await expectNoHorizontalOverflow(page)
   await page.goto('/settings/notifications')
   await expect(notificationRow(page, '每日汇总')).toBeVisible()
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '125%'
+  })
   await expectNoHorizontalOverflow(page)
 })

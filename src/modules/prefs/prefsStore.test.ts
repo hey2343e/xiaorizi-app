@@ -350,6 +350,28 @@ describe('保存队列', () => {
     expect(h.store.getSnapshot().notify).toBeNull()
   })
 
+  it('换人登录后，旧请求失败也不能回退新用户的值或弹提示', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    h.store.setTheme(PINK_DARK)
+    const oldPending = h.backend.pending.shift()
+    expect(oldPending).toBeDefined()
+    h.store.signOut()
+    h.store.setAuth('bob', {
+      theme: GREEN_LIGHT,
+      effects: { strike: 'pen', monthTurn: 'turn', noteFlat: false },
+    })
+    oldPending?.reject(new Error('old failure'))
+    await flushAsync()
+    expect(h.store.getSnapshot().theme).toEqual(GREEN_LIGHT)
+    expect(h.store.getSnapshot().toast).toBeNull()
+    expect(h.backend.calls).toHaveLength(1)
+  })
+
   it('401 走现有的登录已过期，不另外弹没存上的提示', async () => {
     const h = createHarness()
     h.setSynced(true)
