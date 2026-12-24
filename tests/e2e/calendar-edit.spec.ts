@@ -1911,6 +1911,12 @@ test('30. 上次其实存好了换上新的时间接着存；放弃后悄悄重�
   await saveMain(sheet)
   await expect.poll(() => patchCount).toBe(2)
   await expect(
+    sheet.getByText('没存上，写的都还在，再点一次「保存」'),
+  ).toHaveCount(0)
+  await expect(
+    sheet.getByText('没存上，写的都还在，再点一次「保存」'),
+  ).toBeVisible()
+  await expect(
     sheet.getByRole('button', { name: '保存', exact: true }),
   ).toBeEnabled()
   await expect(
