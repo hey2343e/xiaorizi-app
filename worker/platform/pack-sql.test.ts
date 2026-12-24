@@ -2,6 +2,7 @@ import { env } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import {
   buildSchemaSql,
+  buildUpgradeSql,
   CREATE_D1_MIGRATIONS_TABLE_SQL,
 } from '../../scripts/merge-migrations.mjs'
 import {
@@ -13,6 +14,9 @@ import {
 
 async function dropAllTables(): Promise<void> {
   const order = [
+    'event_overrides',
+    'events',
+    'categories',
     'shares',
     'invites',
     'alerts',
@@ -118,5 +122,116 @@ describe('建表.sql（合并迁移）', () => {
       pk: 0,
       dflt_value: 'CURRENT_TIMESTAMP',
     })
+  })
+})
+
+describe('升级.sql（只含 0000 以后的迁移）', () => {
+  function migrationContents() {
+    return testMigrations.map((migration) => ({
+      name: migration.name,
+      content: migration.queries.map((query) => `${query};`).join('\n'),
+    }))
+  }
+
+  it('去掉 statement-breakpoint，不含 0000 的任何语句，按顺序写入新迁移名', () => {
+    const migrations = migrationContents()
+    const sql = buildUpgradeSql(migrations)
+    expect(sql).not.toContain('statement-breakpoint')
+    expect(sql).not.toContain(migrations[0].name)
+    for (const query of testMigrations[0].queries) {
+      const trimmed = query
+        .replace(/--> statement-breakpoint/g, '')
+        .trim()
+      if (trimmed.length > 0) expect(sql).not.toContain(trimmed)
+    }
+    for (const migration of testMigrations.slice(1)) {
+      expect(sql).toContain(`'${migration.name}'`)
+      for (const query of migration.queries) {
+        const trimmed = query
+          .replace(/--> statement-breakpoint/g, '')
+          .trim()
+        if (trimmed.length > 0) expect(sql).toContain(trimmed)
+      }
+    }
+    expect(sql).not.toContain('CREATE TABLE IF NOT EXISTS "d1_migrations"')
+  })
+
+  it('空库执行 0000 → 放旧数据 → 执行升级：结构和数据与正常迁移一样，旧数据一行不少', async () => {
+    await dropAllTables()
+    const first = testMigrations[0]
+    await env.DB.batch([
+      ...first.queries.map((query) => env.DB.prepare(query)),
+      env.DB.prepare(CREATE_D1_MIGRATIONS_TABLE_SQL),
+      env.DB.prepare(
+        `INSERT INTO "d1_migrations" (name) values ('${first.name.replace(/'/g, "''")}')`,
+      ),
+    ])
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO users (
+          id, username, nickname, password_hash, password_salt, password_iterations
+        ) VALUES ('u1', 'olduser', '旧用户', 'h', 's', 100000)`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO users (
+          id, username, nickname, password_hash, password_salt, password_iterations
+        ) VALUES ('u2', 'oldtwo', '旧用户二', 'h2', 's2', 100000)`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO sessions (id, user_id, token_hash, expires_at)
+         VALUES ('s1', 'u1', 'old-token', '2030-01-01T00:00:00.000Z')`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO user_prefs (user_id, theme)
+         VALUES ('u1', '{"v":1,"marker":"yellow","base":"light"}')`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO push_log (id, user_id, kind, dedupe_key)
+         VALUES ('p1', 'u1', 'summary', 'summary:2026-12-15')`,
+      ),
+    ])
+    const oldUsers = await queryAll<Record<string, unknown>>(
+      `SELECT id, username, nickname FROM users ORDER BY id`,
+    )
+    const oldSessions = await queryAll<Record<string, unknown>>(
+      `SELECT id, user_id, token_hash FROM sessions ORDER BY id`,
+    )
+    const oldPrefs = await queryAll<Record<string, unknown>>(
+      `SELECT user_id, theme FROM user_prefs ORDER BY user_id`,
+    )
+    const oldPush = await queryAll<Record<string, unknown>>(
+      `SELECT id, user_id, dedupe_key FROM push_log ORDER BY id`,
+    )
+
+    const sql = buildUpgradeSql(migrationContents())
+    const statements = sql
+      .split(';')
+      .map((statement) => statement.trim())
+      .filter((statement) => statement.length > 0)
+    await env.DB.batch(statements.map((statement) => env.DB.prepare(statement)))
+
+    const upgraded = await snapshotSchema()
+    const migrationRows = await queryAll<{ name: string }>(
+      'SELECT name FROM d1_migrations ORDER BY id',
+    )
+    expect(migrationRows.map((row) => row.name)).toEqual(
+      testMigrations.map((migration) => migration.name),
+    )
+    expect(
+      await queryAll(`SELECT id, username, nickname FROM users ORDER BY id`),
+    ).toEqual(oldUsers)
+    expect(
+      await queryAll(`SELECT id, user_id, token_hash FROM sessions ORDER BY id`),
+    ).toEqual(oldSessions)
+    expect(
+      await queryAll(`SELECT user_id, theme FROM user_prefs ORDER BY user_id`),
+    ).toEqual(oldPrefs)
+    expect(
+      await queryAll(`SELECT id, user_id, dedupe_key FROM push_log ORDER BY id`),
+    ).toEqual(oldPush)
+
+    await dropAllTables()
+    await applyMigrations()
+    expect(upgraded).toEqual(await snapshotSchema())
   })
 })

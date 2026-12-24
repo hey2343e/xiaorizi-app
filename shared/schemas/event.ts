@@ -175,21 +175,23 @@ const remindRawSchema = z.number().nullable().superRefine((value, ctx) => {
   }
 })
 
+export const eventInputShape = {
+  kind: z.enum(EVENT_KINDS, {
+    message: '类型只能是日程或截止',
+  }),
+  title: eventTitleSchema,
+  note: eventNoteSchema,
+  date: eventDateSchema,
+  allDay: z.boolean(),
+  startTime: eventTimeSchema.nullable(),
+  endTime: eventTimeSchema.nullable(),
+  categoryId: z.string().nullable().optional(),
+  remindMinutes: remindRawSchema,
+  repeat: recurrenceOptionSchema,
+} as const
+
 export const eventInputSchema = z
-  .object({
-    kind: z.enum(EVENT_KINDS, {
-      message: '类型只能是日程或截止',
-    }),
-    title: eventTitleSchema,
-    note: eventNoteSchema,
-    date: eventDateSchema,
-    allDay: z.boolean(),
-    startTime: eventTimeSchema.nullable(),
-    endTime: eventTimeSchema.nullable(),
-    categoryId: z.string().nullable().optional(),
-    remindMinutes: remindRawSchema,
-    repeat: recurrenceOptionSchema,
-  })
+  .object(eventInputShape)
   .strict()
   .superRefine((value, ctx) => {
     if (value.kind === 'deadline') {

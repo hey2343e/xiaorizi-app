@@ -21,6 +21,14 @@ import {
   listCategoriesHandler,
   updateCategoryHandler,
 } from './routes/categories.ts'
+import {
+  createEventHandler,
+  deleteEventHandler,
+  listEventsHandler,
+  restoreEventHandler,
+  setEventCompletionHandler,
+  updateEventHandler,
+} from './routes/events.ts'
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>()
 
@@ -53,6 +61,12 @@ app.get('/api/categories', listCategoriesHandler)
 app.post('/api/categories', createCategoryHandler)
 app.patch('/api/categories/:id', updateCategoryHandler)
 app.delete('/api/categories/:id', deleteCategoryHandler)
+app.get('/api/events', listEventsHandler)
+app.post('/api/events', createEventHandler)
+app.patch('/api/events/:id', updateEventHandler)
+app.delete('/api/events/:id', deleteEventHandler)
+app.post('/api/events/:id/restore', restoreEventHandler)
+app.put('/api/events/:id/completion', setEventCompletionHandler)
 
 // 未匹配的路径：/api/ 走 404（鉴权中间件已跑过）；其余交给 ASSETS 或 404。
 app.notFound((c) => {
