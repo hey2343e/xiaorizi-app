@@ -1,20 +1,32 @@
 import { Suspense, lazy } from 'react'
 import type { ReactNode } from 'react'
-import { Navigate, Route, Routes, useNavigate } from 'react-router'
+import { Navigate, Route, Routes } from 'react-router'
+import { DEFAULT_NAV } from '../shared/schemas/nav'
 import { AlertBar } from './components/ui/AlertBar'
-import { Button } from './components/ui/Button'
 import { ErrorState } from './components/ui/ErrorState'
 import { Skeleton } from './components/ui/Skeleton'
+import { ForbiddenView, RequireAdmin, RequireAuth } from './app/guards'
+import {
+  PAGE_LIST,
+  PAGES,
+  SETTINGS_CATEGORIES,
+  pageHasBottomNav,
+} from './app/nav'
+import type { PageId } from './app/nav'
+import { PlainLayout, ScrollManager, TabLayout } from './app/layouts'
 import { AuthProvider } from './modules/account/auth'
 import { useAuth } from './modules/account/auth-context'
 import { AccountSettingsPage } from './modules/account/AccountSettingsPage'
-import { HomePage } from './modules/account/HomePage'
 import { LoginPage } from './modules/account/LoginPage'
 import { RecoverPage } from './modules/account/RecoverPage'
 import { RecoveryCodesProvider } from './modules/account/recovery-codes'
 import { useRecoveryCodes } from './modules/account/recovery-codes-context'
 import { RecoveryCodesView } from './modules/account/RecoveryCodesView'
 import { SetupPage } from './modules/account/SetupPage'
+import { MePage } from './modules/me/MePage'
+import { SettingsCategoryPage } from './modules/settings/SettingsCategoryPage'
+import { SoonPage } from './modules/settings/SoonPage'
+import { TodayPage } from './modules/today/TodayPage'
 
 const DesignPage = lazy(() =>
   import('./design/DesignPage').then((module) => ({
@@ -71,32 +83,6 @@ function NotConfiguredView({ message }: { message: string }) {
   )
 }
 
-function ForbiddenView() {
-  const navigate = useNavigate()
-  return (
-    <AccountPaper>
-      <main className="hd-cover">
-        <div
-          className="hd-card hd-form"
-          style={{ justifyItems: 'center', textAlign: 'center' }}
-        >
-          <div>
-            <h1 className="hd-text-title" style={{ margin: 0 }}>
-              没有权限
-            </h1>
-            <p className="hd-text-body" style={{ margin: '8px 0 0' }}>
-              这个页面只有管理员能看。
-            </p>
-          </div>
-          <Button variant="secondary" onClick={() => navigate('/')}>
-            回首页
-          </Button>
-        </div>
-      </main>
-    </AccountPaper>
-  )
-}
-
 function DesignGuard() {
   const { state } = useAuth()
   if (state.status === 'unauthenticated') {
@@ -113,13 +99,18 @@ function DesignGuard() {
   )
 }
 
-function AccountSettingsGuard() {
-  const { state } = useAuth()
-  if (state.status === 'unauthenticated') {
-    return <Navigate to="/login" replace />
-  }
-  if (state.status !== 'authenticated') return null
-  return <AccountSettingsPage />
+/** 模块的「即将推出」页：在导航栏里保留底部导航，不在就收起并返回「我的」。 */
+function ModuleSoonRoute({ pageId }: { pageId: PageId }) {
+  const page = PAGES[pageId]
+  const inNav = pageHasBottomNav(page, DEFAULT_NAV)
+  return (
+    <SoonPage pageId={pageId} backParent={inNav ? undefined : 'me'} />
+  )
+}
+
+/** 设置子页的「即将推出」页：右上角返回上一级。 */
+function SettingsSoonRoute({ pageId }: { pageId: PageId }) {
+  return <SoonPage pageId={pageId} backParent={PAGES[pageId].parent} />
 }
 
 function AppRoutes() {
@@ -140,16 +131,74 @@ function AppRoutes() {
   if (state.status === 'not-configured') {
     return <NotConfiguredView message={state.message} />
   }
+  const tabSoonPages = PAGE_LIST.filter(
+    (page) => page.module !== undefined && page.soon === true,
+  )
+  const settingsSoonPages = PAGE_LIST.filter(
+    (page) =>
+      page.module === undefined && page.soon === true && page.admin !== true,
+  )
+  const settingsCategories = SETTINGS_CATEGORIES.filter(
+    (category) => !category.adminOnly,
+  )
   return (
-    <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/recover" element={<RecoverPage />} />
-      <Route path="/setup" element={<SetupPage />} />
-      <Route path="/" element={<HomePage />} />
-      <Route path="/settings/account" element={<AccountSettingsGuard />} />
-      <Route path="/design" element={<DesignGuard />} />
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <>
+      <ScrollManager />
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/recover" element={<RecoverPage />} />
+        <Route path="/setup" element={<SetupPage />} />
+        <Route element={<RequireAuth />}>
+          <Route element={<TabLayout />}>
+            <Route path={PAGES.today.path} element={<TodayPage />} />
+            <Route path={PAGES.me.path} element={<MePage />} />
+            {tabSoonPages.map((page) => (
+              <Route
+                key={page.id}
+                path={page.path}
+                element={<ModuleSoonRoute pageId={page.id} />}
+              />
+            ))}
+          </Route>
+          <Route element={<PlainLayout />}>
+            {settingsSoonPages.map((page) => (
+              <Route
+                key={page.id}
+                path={page.path}
+                element={<SettingsSoonRoute pageId={page.id} />}
+              />
+            ))}
+            {settingsCategories.map((category) => (
+              <Route
+                key={category.id}
+                path={PAGES[category.id].path}
+                element={
+                  <SettingsCategoryPage category={category.id} />
+                }
+              />
+            ))}
+          </Route>
+          <Route element={<RequireAdmin />}>
+            <Route element={<PlainLayout />}>
+              <Route
+                path={PAGES.admin.path}
+                element={<SettingsCategoryPage category="admin" />}
+              />
+              <Route
+                path={PAGES.adminUsers.path}
+                element={<SettingsSoonRoute pageId="adminUsers" />}
+              />
+            </Route>
+          </Route>
+          <Route
+            path={PAGES.account.path}
+            element={<AccountSettingsPage />}
+          />
+        </Route>
+        <Route path={PAGES.design.path} element={<DesignGuard />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </>
   )
 }
 

@@ -6,6 +6,7 @@ import { parseStoredTheme, resolvePaper, wcagContrast } from '../../shared/logic
 import {
   applyPreviewTheme,
   resolvePreviewTheme,
+  saveAndApplyTheme,
   saveTheme,
   setFlowerMode,
 } from './themes'
@@ -804,6 +805,33 @@ describe('saveTheme', () => {
     vi.stubGlobal('localStorage', { setItem })
     expect(() => saveTheme({ v: 1, marker: 'yellow', base: 'system' })).not.toThrow()
     expect(setItem).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('saveAndApplyTheme', () => {
+  it('保存到 xiaorizi.theme 并立刻改 html 上的 data-paper / data-marker', () => {
+    const { rootAttrs, metaAttrsList } = installDomMock()
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value)
+      },
+    })
+    saveAndApplyTheme({ v: 1, marker: 'green', base: 'dark' })
+    expect(store.get('xiaorizi.theme')).toBe(
+      '{"v":1,"marker":"green","base":"dark"}',
+    )
+    expect(rootAttrs['data-paper']).toBe('dark')
+    expect(rootAttrs['data-marker']).toBe('green')
+    expect(metaAttrsList.map((meta) => meta.content)).toEqual([
+      '#22211E',
+      '#22211E',
+    ])
+
+    saveAndApplyTheme({ v: 1, marker: 'pink', base: 'light' })
+    expect(rootAttrs['data-paper']).toBe('light')
+    expect(rootAttrs['data-marker']).toBe('pink')
   })
 })
 

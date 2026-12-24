@@ -16,6 +16,7 @@ import {
   customDateUnitSuffix,
   daysInMonth,
   formatDateLabel,
+  formatTodayLabel,
   hasCustomDate,
   isValidDateString,
   mergeCommonTimes,
@@ -67,6 +68,36 @@ describe('日期加减', () => {
     expect(weekdayIndexMonday('2026-02-02')).toBe(0) // 周一
     expect(formatDateLabel('2026-12-24', '2026-01-01')).toBe('12月24日 周四')
     expect(formatDateLabel('2026-02-01', '2026-01-01')).toBe('2月1日 周日')
+  })
+})
+
+describe('今天页日期文字（北京时间）', () => {
+  it('同一时刻的 UTC 日期和北京日期不同时，用北京日期', () => {
+    // UTC 2026-12-23 16:30 = 北京时间 2026-12-24 00:30
+    const instant = Date.parse('2026-12-23T16:30:00Z')
+    const shanghai = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(instant))
+    const utc = new Date(instant).toISOString().slice(0, 10)
+    expect(shanghai).not.toBe(utc)
+    expect(shanghai).toBe('2026-12-24')
+    expect(formatTodayLabel(instant)).toBe('12月24日 周四')
+  })
+
+  it('北京零点前一分钟仍是前一天', () => {
+    // UTC 2026-12-23 15:59 = 北京时间 2026-12-23 23:59
+    expect(formatTodayLabel(Date.parse('2026-12-23T15:59:00Z'))).toBe(
+      '12月23日 周三',
+    )
+  })
+
+  it('接受 Date 对象', () => {
+    expect(formatTodayLabel(new Date('2026-02-01T04:00:00Z'))).toBe(
+      '2月1日 周日',
+    )
   })
 })
 

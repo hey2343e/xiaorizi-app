@@ -264,7 +264,7 @@ test.describe('登录页交互状态（仅 Chromium）', () => {
     await page.getByRole('button', { name: '继续' }).click()
     await expect(page).toHaveURL('/')
     await expect(
-      page.getByRole('heading', { name: '你好，alice' }),
+      page.getByRole('heading', { name: '今天' }),
     ).toBeFocused()
   })
 })
@@ -423,13 +423,13 @@ test.describe('第一次设置页交互（仅 Chromium）', () => {
     await page.getByRole('button', { name: '创建账号' }).click()
     await expect(page).toHaveURL(/\/login$/)
     const notice = page.getByText(
-      '管理员账号已经建好了，请直接登录。如果没看到恢复码，登录后去账号设置里重新生成',
+      '管理员账号已经建好了，请直接登录。如果没看到恢复码，登录后去账号与安全里重新生成',
     )
     await expect(notice).toBeVisible()
     await page.reload()
     await expect(
       page.getByText(
-        '管理员账号已经建好了，请直接登录。如果没看到恢复码，登录后去账号设置里重新生成',
+        '管理员账号已经建好了，请直接登录。如果没看到恢复码，登录后去账号与安全里重新生成',
       ),
     ).toHaveCount(0)
   })

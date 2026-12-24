@@ -50,6 +50,7 @@ export interface ListRowProps {
   strikeKind?: StrikeKind
   setting?: boolean
   href?: string
+  state?: unknown
   onClick?: () => void
   className?: string
   'aria-label'?: string
@@ -70,6 +71,7 @@ export function ListRow({
   strikeKind = 'pen',
   setting = false,
   href,
+  state,
   onClick,
   className,
   'aria-label': ariaLabel,
@@ -135,6 +137,7 @@ export function ListRow({
       return (
         <Link
           to={href}
+          state={state}
           className={classes}
           aria-label={ariaLabel}
           data-type={dataProps['data-type']}
@@ -188,7 +191,12 @@ export function ListRow({
     )
   } else if (href !== undefined) {
     main = isInternal ? (
-      <Link to={href} className={mainClasses} aria-label={ariaLabel}>
+      <Link
+        to={href}
+        state={state}
+        className={mainClasses}
+        aria-label={ariaLabel}
+      >
         {content}
       </Link>
     ) : (

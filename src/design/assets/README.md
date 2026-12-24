@@ -1,6 +1,6 @@
 # 手绘组件样式 · 接入说明
 
-由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`flowers/`、`icons/`、`decor/`。
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`stickyNote.ts`、`flowers/`、`icons/`、`decor/`。
 样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
 
 ## 接入
@@ -160,6 +160,50 @@ pager.destroy()  // 组件卸载、换成编辑滚轮时调用，会自己清干
 - 锁定的倒计时放在 `<time aria-live="off">` 里，免得读屏每秒念一次。写成「还要等 2 分 32 秒」，不到 1 分钟写「还要等 10 秒」，不要写「2:32」，容易看成钟点。
 - 输错只说「用户名或密码不对」。用户名不存在时，文字、锁定和响应快慢都要和密码错一样，否则别人能试出有哪些账号。
 - 浏览器自动填充：登录用 `username` 和 `current-password`，设置新密码用 `new-password`，初始化口令用 `off`。不要禁止粘贴。
+
+## 今天页、我的页、「即将推出」页
+
+样子见 02 第 8.2 节，整页可以照 `docs/原型/今天和我的/home.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.home` 是预览外壳，不要搬。
+
+- 新图标七个：`refresh`（刷新）、`tag`（分类）、`lock`（账号）、`nav-bar`（导航栏）、`note`（粘住便利贴的角）、`key`（管理）、`send`（微信推送），都在 `icons/`，请加进 `Icon.tsx` 的名单。加之前图标清单的测试会失败，是正常的。
+
+| 类名 | 写法 |
+|---|---|
+| `.hd-tiles` | 功能格子的外框，里面放 `Link.hd-card.hd-tile.hd-press` > 图标 + `span`（名字用 `.hd-text-strong`，「即将推出」用 `.hd-text-sub`）。只剩一个时自动占满一行 |
+| `.hd-row--pick` | 列表行里放一组选项，和 `.hd-row` 一起用：名字（`.hd-text-strong`）+ `RadioOptions` |
+| `.hd-empty__art` | 「即将推出」页的花：`span.hd-flower.hd-empty__art`，对读屏隐藏 |
+
+### 设置便利贴
+
+```tsx
+const [off, setOff] = useState(0)          // 掉下来以后，露出来的那块要多高
+const [again, setAgain] = useState(false)  // 贴回来时播放一次「贴上去」
+
+useLayoutEffect(() => {
+  if (!off && noteRef.current) return attachStickyNote(noteRef.current, { onFall: setOff })
+}, [off])
+
+<div className="hd-stick" data-off={off ? '' : undefined}>
+  <div className="hd-behind" inert={!off} style={off ? { minHeight: off } : undefined}>
+    {off ? <>…太阳、「被你发现了」、按钮…</> : <Icon name="sun-doodle" className="hd-behind__peek" />}
+  </div>
+  {off ? null : (
+    <div className="hd-note" ref={noteRef} data-again={again || undefined} data-flat={flat ? '' : undefined}>
+      <div className="hd-note__body">
+        <h3 className="hd-note__title hd-text-headline">设置<svg …>下划线，从原型里抄</svg></h3>
+        <ListRow setting icon="palette" title="外观" arrow href="…" />…
+      </div>
+    </div>
+  )}
+</div>
+```
+
+- 卷角、影子、胶带、拨动的按钮都由 `attachStickyNote` 加进 `.hd-note`，React 里不用写，也不要在 `.hd-note` 上写别的 `style`。返回值就是清理函数，`.hd-note` 卸载时一定要调用。
+- `.hd-note` 里只放一个 `.hd-note__body`，两边的宽度跟着页面走，高度跟着内容走，变了会自动重画。
+- `data-flat`：用户打开「粘住便利贴的角」时加上，随时可以切换。
+- `onFall` 只调用一次，这时便利贴已经掉出屏幕，直接把它从页面里拿掉就行。然后把焦点放到「被你发现了」（`tabIndex={-1}`，`focus({ preventScroll: true })`）。
+- 外面的页面容器要写 `overflow: clip`，不然便利贴掉下来时会多出一条横向滚动。不要写 `hidden`，会影响吸顶。
+- 手机拉卷角时页面不会跟着滚；`.hd-note__grip` 之外照常滚动。
 
 ## 弹窗里的两个变量
 

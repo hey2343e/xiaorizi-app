@@ -32,8 +32,14 @@ describe('默认值', () => {
     expect(themeSchema.parse(DEFAULT_THEME)).toEqual(LOGIC_DEFAULT_THEME)
   })
 
-  it('nav 默认今天/日历/学习/我的，我的在最右', () => {
-    expect(DEFAULT_NAV).toEqual(['today', 'calendar', 'study', 'me'])
+  it('nav 默认今天/日历/学习/社交/我的，我的在最右', () => {
+    expect(DEFAULT_NAV).toEqual([
+      'today',
+      'calendar',
+      'study',
+      'friends',
+      'me',
+    ])
     expect(parseNav(null)).toEqual(DEFAULT_NAV)
     expect(navSchema.parse(DEFAULT_NAV)).toEqual(DEFAULT_NAV)
   })

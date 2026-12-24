@@ -99,7 +99,9 @@ function applyPaperAttributes(marker: Marker, paper: 'light' | 'dark'): void {
 
 function ensureSystemListener(): void {
   if (systemListenerReady) return
-  if (typeof window.matchMedia !== 'function') return
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return
+  }
   systemListenerReady = true
 
   const media = window.matchMedia('(prefers-color-scheme: dark)')
@@ -130,6 +132,12 @@ export function saveTheme(theme: StoredTheme): void {
   } catch {
     // localStorage 不可用（如隐私模式、配额满），忽略
   }
+}
+
+/** 保存并立即应用到当前文档（设置页选底色、马克笔时用）。 */
+export function saveAndApplyTheme(theme: StoredTheme): void {
+  saveTheme(theme)
+  applyTheme(theme)
 }
 
 /** 应用用户存储的主题（读取后不写回存储）。 */

@@ -21,7 +21,7 @@ import { useAccountLock } from './useAccountLock'
 type Missing = 'username' | 'password' | null
 
 const SETUP_CLOSED_NOTICE =
-  '管理员账号已经建好了，请直接登录。如果没看到恢复码，登录后去账号设置里重新生成'
+  '管理员账号已经建好了，请直接登录。如果没看到恢复码，登录后去账号与安全里重新生成'
 
 interface LoginLocationState {
   setupClosed?: boolean
