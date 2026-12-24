@@ -1,6 +1,6 @@
 # 手绘组件样式 · 接入说明
 
-由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`stickyNote.ts`、`flowers/`、`icons/`、`decor/`。
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`stickyNote.ts`、`flowers/`、`icons/`、`decor/`。
 样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
 
 ## 接入
@@ -217,6 +217,48 @@ useLayoutEffect(() => {
 - **自己写**：输入框是 `.hd-field` > `label` + `textarea.hd-input` + `.hd-field__note` 或 `.hd-field__error`，插入按钮用 `.hd-chip`。在同一个 `BottomSheet` 里换内容，不要再开一个。
 - 没有底部导航的页面，提示条加 `.hd-toast--low`，离屏幕底边近一点。
 - 确认弹窗的按钮顺序：左边「关掉」`--danger`，右边「先留着」`--primary`。
+
+## 日历页
+
+样子和文字见 02 第 9、9.2、9.4 节，可以照 `docs/原型/日历页/calendar.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.scroll`、`.home` 是预览外壳，不要搬。没有新图标。
+
+结构（页面容器 `.hd-paper` 要是纵向 flex，`.hd-cal` 才能占满剩下的高度）：
+
+```
+.hd-cal > .hd-pages > 三页 .hd-page[data-at]（写法见「月历翻页」）
+  .hd-weekhead > 7 个 span
+  .hd-days（--hd-row：每行多高，px）
+    .hd-weekrow（--hd-i：第几行；data-pos="up|on|down"：在选中那行的上面、就是、下面）
+      .hd-weekno + .hd-week（荧光笔 + 7 个 .hd-cell，空的日子放空 span）
+    section.hd-card.hd-dayview（只在 now 那页放，一直在 DOM 里）
+      .hd-dayview__head > div（日期 + 小字）
+      .hd-dayview__list > 每条一个 div（--hd-n：第几条，从 0 数）
+```
+
+```tsx
+const day = attachDayOpen(daysRef.current!, setOpen) // now 那页的 .hd-days
+day.open(week)          // 展开，week 是第几行，从 0 数
+day.close()
+day.snap(false)         // 不放动画直接收起：换月、跳日期之前用
+day.destroy()           // 换月后 .hd-days 换了一个，要先 destroy 再重新 attach
+```
+
+- 这一页的 `main`：纵向 flex、占满高度，间距 14px，上边 12px，底部给导航留 84px（都再加安全区）。
+- 展开时点同一周别的日期，只换选中的日子和卡片内容，不要再调 `open`。`.hd-dayview__list` 用日期做 `key`，入场动画才会重放。
+- 展开时左右滑不会换月，已处理。`--hd-open`、`--hd-at`、`data-open`、`data-shown`、`data-moving`、`data-fresh`、`data-scrolls`、`data-pointer` 都由它写，组件不要碰。
+- Esc 和系统返回要自己接：有弹窗开着时先关弹窗，没有才调 `day.close()`。
+- `--hd-row` 用 `ResizeObserver` 量 `.hd-days` 的高度来算；放得下几条色条照原型的 `fits()`。
+- `--hd-dot-x`、`--hd-dot-y` 写在 `.hd-pages` 上：页面左上角减去 `.hd-pages` 左上角，`y` 再减 14。翻页时点阵才对得齐。
+- 换月效果传用户在「外观」里选的那个，和选日期用同一个设置。
+- 色条完成了加 `data-done`；截止完成后不放 `alert` 图标。
+- 安排每行用 `ListRow` + `Checkbox`，外面套 `SwipeRow`。日程和截止都放勾选框，点勾选框不能打开弹窗。
+- 弹窗：没填好时，要滚到第一处 `.hd-field__error`；没存上时滚到提示条。小弹窗（重复、提醒、分类、改哪几次）叠在上面，关掉后回到原来的弹窗。
+- 星期几：`ToggleOptions` 加 `.hd-options--week`。分类颜色块：`span.hd-swatch[data-cat]`，对读屏隐藏。
+- 放假和调休现在写在原型里，正式的数据由规划另给。
+
+## 滚动条
+
+电脑上的样子已经写在样式里，全站自动生效，组件里不要另写。手机用系统自己的。
 
 ## 弹窗里的两个变量
 

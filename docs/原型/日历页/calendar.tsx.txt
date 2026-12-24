@@ -1,0 +1,323 @@
+/* 日历页：月视图、点开一天、加日程和改日程的弹窗。规范见 docs/02 第 9、9.2、9.4 节。 */
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
+import { MemoryRouter } from 'react-router'
+import { addDays, addMonths, currentHourTimeShanghai, formatDate, formatDateLabel, parseDateParts, parseTimeParts, todayShanghai, weekdayIndexMonday } from '../../xiaorizi/shared/logic/dateTime'
+import type { CustomDate } from '../../xiaorizi/shared/logic/dateTime'
+import { getCalendarCellNote, getFestivals, getIsoWeek, getLunarDay, getSolarTerm } from '../../xiaorizi/shared/logic/lunar'
+import { WEEKDAYS, buildRule, describeRule, expandOccurrences, firstOccurrence } from '../../xiaorizi/shared/logic/recurrence'
+import type { CustomUnit, RecurrenceOption, Weekday } from '../../xiaorizi/shared/logic/recurrence'
+import { AlertBar } from '../../xiaorizi/src/components/ui/AlertBar'
+import { BottomNav } from '../../xiaorizi/src/components/ui/BottomNav'
+import { BottomSheet } from '../../xiaorizi/src/components/ui/BottomSheet'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { Checkbox } from '../../xiaorizi/src/components/ui/Checkbox'
+import { DateField } from '../../xiaorizi/src/components/ui/DateField'
+import { FlowerModeButton } from '../../xiaorizi/src/components/ui/FlowerModeButton'
+import { Icon } from '../../xiaorizi/src/components/ui/Icon'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { Input } from '../../xiaorizi/src/components/ui/Input'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { OfflineBar } from '../../xiaorizi/src/components/ui/OfflineBar'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { RadioOptions } from '../../xiaorizi/src/components/ui/RadioOptions'
+import { SwipeRow } from '../../xiaorizi/src/components/ui/SwipeRow'
+import { Switch } from '../../xiaorizi/src/components/ui/Switch'
+import { TimeField } from '../../xiaorizi/src/components/ui/TimeField'
+import { ToggleOptions } from '../../xiaorizi/src/components/ui/ToggleOptions'
+import { UndoToast } from '../../xiaorizi/src/components/ui/UndoToast'
+import { Wheel } from '../../xiaorizi/src/components/ui/Wheel'
+import type { WheelHandle } from '../../xiaorizi/src/components/ui/Wheel'
+import { attachDayOpen } from '../../xiaorizi/src/design/assets/dayOpen'
+import type { DayOpen } from '../../xiaorizi/src/design/assets/dayOpen'
+import { highlight } from '../../xiaorizi/src/design/assets/highlighter'
+import { attachMonthPager } from '../../xiaorizi/src/design/assets/monthPager'
+import type { MonthPager, PagerKind } from '../../xiaorizi/src/design/assets/monthPager'
+import './calendar.css'
+
+const q = new URLSearchParams(location.search)
+const INIT = { state: 'ok', turn: 'turn', ink: 'wide', flower: '', paper: 'light', marker: 'yellow' }
+type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+const TODAY = todayShanghai(Date.now()), WD = '一二三四五六日'
+const wd = (d: string) => `周${WD[weekdayIndexMonday(d)]}`
+const parts = (d: string) => parseDateParts(d)!
+
+/* ===== 放假：2026、2027 年，按国务院办公厅通知 ===== */
+const OFF: [string, string, string][] = [['2026-01-01', '2026-01-03', '元旦'], ['2026-02-15', '2026-02-23', '春节'], ['2026-04-04', '2026-04-06', '清明'], ['2026-05-01', '2026-05-05', '劳动节'], ['2026-06-19', '2026-06-21', '端午'], ['2026-09-25', '2026-09-27', '中秋'], ['2026-10-01', '2026-10-07', '国庆'],
+  ['2027-01-01', '2027-01-03', '元旦'], ['2027-02-05', '2027-02-13', '春节'], ['2027-04-03', '2027-04-05', '清明'], ['2027-05-01', '2027-05-05', '劳动节'], ['2027-06-09', '2027-06-09', '端午'], ['2027-09-15', '2027-09-15', '中秋'], ['2027-10-01', '2027-10-07', '国庆']]
+const WORK = new Set(['2026-01-04', '2026-02-14', '2026-02-28', '2026-05-09', '2026-09-20', '2026-10-10', '2027-01-31', '2027-02-14', '2027-05-08', '2027-09-26', '2027-10-09'])
+const off = (d: string) => OFF.find(([a, b]) => d >= a && d <= b)
+const span = (a: string, b: string) => { let n = 1; while (a < b) { a = addDays(a, 1); n++ } return n }
+
+/* ===== 日程 ===== */
+type Kind = 'event' | 'deadline'
+type Item = { id: number; kind: Kind; title: string; cat: string; date: string; allDay: boolean; start: string; end: string; rule: RecurrenceOption; remind: string; note: string; skip?: string[]; stop?: string; done?: string[] }
+const CATS: [string, string][] = [['blue', '学习'], ['green', '课程'], ['orange', '作业考试'], ['amber', '生活'], ['teal', '运动'], ['pink', '娱乐'], ['purple', '社交'], ['gray', '其他']]
+let uid = 100
+const mk = (id: number, date: string, title: string, cat: string, start: string, end = '', x: Partial<Item> = {}): Item => ({ id, kind: 'event', title, cat, date, allDay: false, start, end, rule: { type: 'none' }, remind: 'none', note: '', ...x })
+const weekly: RecurrenceOption = { type: 'weekly' }
+const SEED: Item[] = [
+  mk(1, '2026-12-01', '健身', 'teal', '18:30', '19:30', { rule: weekly, remind: '15' }), mk(2, '2026-12-03', '组会', 'blue', '14:00', '15:30', { rule: weekly }),
+  mk(3, '2026-12-05', '洗衣服', 'gray', '10:00', '10:30', { done: ['2026-12-05'] }), mk(4, '2026-12-09', '看牙', 'amber', '09:30', '10:30', { remind: '60' }),
+  mk(5, '2026-12-12', '看电影', 'pink', '19:30', '21:40'), mk(6, '2026-12-18', '交论文', 'orange', '23:59', '', { kind: 'deadline' }),
+  mk(7, '2026-12-19', '妈妈生日', 'amber', '', '', { allDay: true, rule: { type: 'yearly' } }), mk(8, '2026-12-19', '聚餐', 'purple', '18:00', '20:00'),
+  mk(9, '2026-12-24', '取快递', 'gray', '11:00', '11:20', { done: ['2026-12-24'] }), mk(10, '2026-12-24', '平安夜吃火锅', 'purple', '18:00', '20:30', { remind: '60' }), mk(11, '2026-12-24', '交实验报告', 'orange', '23:59', '', { kind: 'deadline' }),
+  mk(12, '2026-12-26', '剪头发', 'gray', '14:00', '15:00'), mk(13, '2026-12-31', '跨年', 'pink', '22:00', '00:30'), mk(14, '2027-01-08', '期末考高数', 'orange', '09:00', '11:00', { kind: 'event' }), mk(15, '2026-11-20', '实验报告', 'orange', '23:59', '', { kind: 'deadline' }), mk(16, '2026-10-03', '爬山', 'teal', '08:00', '16:00'),
+  mk(17, '2026-12-28', '把上周借的三本书还给图书馆，顺便问问能不能续借', 'blue', '16:00', '16:30'),
+]
+const expand = (items: Item[], from: string, to: string) => {
+  const map = new Map<string, Item[]>()
+  for (const it of items) for (const o of expandOccurrences(it.date, buildRule(it.date, it.rule), (it.skip ?? []).map((occurrenceDate) => ({ occurrenceDate, action: 'cancel' as const })), from, to)) { if (it.stop && o.date >= it.stop) continue; const l = map.get(o.date) ?? []; l.push(it); map.set(o.date, l) }
+  for (const l of map.values()) l.sort((a, b) => (a.allDay ? '' : a.start).localeCompare(b.allDay ? '' : b.start))
+  return map
+}
+const p2 = (n: number) => String(n).padStart(2, '0')
+const shift = (t: string, by: number) => { const p = parseTimeParts(t)!; const m = (p.hour * 60 + p.minute + by + 2880) % 1440; return `${p2(Math.floor(m / 60))}:${p2(m % 60)}` }
+const mins = (a: string, b: string) => { const x = parseTimeParts(a)!, y = parseTimeParts(b)!; return (y.hour * 60 + y.minute - x.hour * 60 - x.minute + 1440) % 1440 }
+
+/* ===== 重复的文字：自定义写全 ===== */
+const UNITS: [CustomUnit, string][] = [['day', '天'], ['week', '周'], ['month', '个月'], ['year', '年']]
+function ruleText(date: string, r: RecurrenceOption, long = false): string {
+  if (r.type === 'none') return '不重复'
+  if (r.type !== 'custom') return describeRule(date, r)
+  const p = parts(date), u = UNITS.find(([k]) => k === r.unit)![1]
+  const days = r.weekdays?.length === 7 ? '每一天' : (r.weekdays ?? []).map((w) => '周' + WD[WEEKDAYS.indexOf(w)]).join('、')
+  const at = r.unit === 'week' ? `（${days}）` : r.unit === 'month' ? `（${p.day}日）` : r.unit === 'year' ? `（${p.month}月${p.day}日）` : ''
+  const head = (r.n === 1 ? (r.unit === 'month' ? '每月' : `每${u}`) : `每 ${r.n} ${u}`) + at
+  if (!long) return head
+  return head + (r.end.type === 'until' ? `，到 ${formatDateLabel(r.end.date, TODAY)}` : r.end.type === 'count' ? `，一共 ${r.end.count} 次` : '')
+}
+const REMIND: [string, string][] = [['none', '不提醒'], ['0', '准时'], ['5', '5 分钟前'], ['15', '15 分钟前'], ['30', '30 分钟前'], ['60', '1 小时前'], ['1440', '1 天前']]
+const remindText = (d: Item) => d.remind === 'none' ? '不提醒' : d.allDay ? (d.remind.startsWith('p') ? '前一天 ' : '当天 ') + d.remind.slice(1) : REMIND.find(([k]) => k === d.remind)?.[1] ?? '不提醒'
+
+/* ===== 月视图 ===== */
+const rem = () => parseFloat(getComputedStyle(document.documentElement).fontSize)
+/** 这一格放得下几条色条：最多 2 条，放不下就少放，多的写「+N」 */
+const fits = (n: number, row: number, r: number) => { const top = 6 + 2.375 * r, bar = .9375 * r + 2, more = .8125 * r + 1; for (const k of [2, 1]) if (k <= n || k === 1) { const show = Math.min(k, n); if (top + show * bar + (n > show ? more : 0) <= row) return show } return 0 }
+function grid(y: number, m: number) {
+  const first = formatDate(y, m, 1), lead = weekdayIndexMonday(first), n = parts(addDays(addMonths(first, 1), -1)).day
+  return Array.from({ length: Math.ceil((lead + n) / 7) }, (_, w) => Array.from({ length: 7 }, (_, k) => { const d = w * 7 + k - lead + 1; return d >= 1 && d <= n ? formatDate(y, m, d) : '' }))
+}
+type PageProps = { ym: number; at: 'prev' | 'now' | 'next'; height: number; sel: string; open: boolean; map: Map<string, Item[]>; ink: string; pick: (d: string, week: number) => void; root?: (el: HTMLDivElement | null) => void; children?: ReactNode }
+function MonthPage({ ym, at, height, sel, open, map, ink, pick, root, children }: PageProps) {
+  const y = Math.floor(ym / 12), m = (ym % 12) + 1, weeks = useMemo(() => grid(y, m), [y, m]), r = rem(), row = Math.max(3.4 * r, Math.min(8 * r, height / weeks.length)), week = weeks.findIndex((w) => w.includes(sel)), now = at === 'now'
+  return <div className="hd-page" data-at={at} inert={!now} aria-hidden={!now || undefined}>
+    <div className="hd-weekhead hd-text-small" aria-hidden="true">{[...WD].map((x) => <span key={x}>{x}</span>)}</div>
+    <div className="hd-days" ref={root} style={{ '--hd-row': `${row}px` } as CSSProperties}>
+      {weeks.map((ds, i) => { const run = ds.filter((d) => d && off(d)), a = run[0], b = run[run.length - 1]
+        const p = a && b ? highlight({ days: run.length, seed: Number(a.replaceAll('-', '')), fromPrevious: !!off(addDays(a, -1)), toNext: !!off(addDays(b, 1)) }, ink as 'wide' | 'thin') : null, no = getIsoWeek(ds.find(Boolean)!).week
+        return <div key={i} className="hd-weekrow" data-pos={i < week ? 'up' : i > week ? 'down' : 'on'} inert={now && open && i !== week} style={{ '--hd-i': i } as CSSProperties}>
+          <span className="hd-weekno" aria-label={`第 ${no} 周`}>{no}</span>
+          <div className="hd-week">
+            {p ? <svg className="hd-hl" data-ink="green" viewBox={p.viewBox} preserveAspectRatio="none" aria-hidden="true" style={{ '--hd-from': ds.indexOf(a!), '--hd-days': run.length } as CSSProperties}><path className="hd-hl__ink" d={p.ink} /><path className="hd-hl__again" d={p.again} /></svg> : null}
+            {ds.map((d, k) => { if (!d) return <span key={k} />
+              const list = map.get(d) ?? [], show = fits(list.length, row, r), note = getCalendarCellNote(d), h = off(d), day = parts(d).day
+              return <button key={k} type="button" className="hd-cell" data-selected={(now && d === sel && (open || d !== TODAY)) || undefined} data-holiday={h ? ink : undefined} aria-current={d === TODAY ? 'date' : undefined} aria-expanded={now && open && d === sel}
+                aria-label={[`${m}月${day}日 ${wd(d)}`, d === TODAY ? '今天' : '', note.text, h ? '放假' : WORK.has(d) ? '调休上班' : '', list.length ? `${list.length} 项安排` + (list.some((e) => e.done?.includes(d)) ? `，完成 ${list.filter((e) => e.done?.includes(d)).length} 项` : '') : '没有安排'].filter(Boolean).join('，')} onClick={() => pick(d, i)}>
+                <span className="hd-cell__top"><span className="hd-cell__num">{day}{d === TODAY ? <Icon name="today-circle" className="hd-cell__circle" /> : null}</span><span className="hd-cell__lunar" data-special={note.kind !== 'lunar' || undefined}>{note.text}</span></span>
+                <span className="hd-cell__bars">{list.slice(0, show).map((e) => <span key={e.id} className="hd-bar" data-cat={e.cat} data-done={e.done?.includes(d) || undefined}>{e.kind === 'deadline' && !e.done?.includes(d) ? <Icon name="alert" /> : null}{e.title}</span>)}{list.length > show ? <span className="hd-cell__more">+{list.length - show}</span> : null}</span>
+              </button> })}
+          </div></div> })}
+      {children}
+    </div></div>
+}
+
+/* ===== 点开一天 ===== */
+function dayNote(d: string) {
+  const l = getLunarDay(d), h = off(d), names = [...getFestivals(d).map((f) => f.name), getSolarTerm(d)].filter(Boolean)
+  return [d === TODAY ? '今天' : '', h ? `${h[2]}放假` + (h[0] === h[1] ? '' : ` 第 ${span(h[0], d)} 天，共 ${span(h[0], h[1])} 天`) : WORK.has(d) ? '调休上班' : '', `${l.monthText}${l.dayText}`, ...names].filter(Boolean).join(' · ')
+}
+function DayView({ date, list, readOnly, edit, del, add, toggle }: { date: string; list: Item[]; readOnly: boolean; edit: (i: Item) => void; del: (i: Item) => void; add: () => void; toggle: (i: Item) => void }) {
+  const p = parts(date)
+  return <section className="hd-card hd-dayview" aria-label={`${p.month}月${p.day}日的安排`}>
+    <div className="hd-dayview__head"><div><b className="hd-text-headline hd-num">{p.month}月{p.day}日 {wd(date)}</b><span className="hd-text-sub hd-num">{dayNote(date)}</span></div></div>
+    <div className="hd-dayview__list" key={date}>
+      {list.map((e, i) => { const dead = e.kind === 'deadline', done = !!e.done?.includes(date), late = dead && !done && date < TODAY, next = !e.allDay && !dead && e.end <= e.start
+        const row = <ListRow dot type={e.kind} done={done} title={e.title} subtitle={next ? `到第二天 ${e.end}` : undefined}
+          time={e.allDay ? '全天' : dead || next ? e.start : <>{e.start}<br />{e.end}</>} tag={late ? <span className="inline-flex items-center gap-1"><Icon name="alert" className="size-4" />过期了</span> : dead ? '截止' : '日程'}
+          aria-label={`${e.title}，点开修改`} onClick={readOnly ? undefined : () => edit(e)} control={<Checkbox aria-label={`完成：${e.title}`} disabled={readOnly} checked={done} onCheckedChange={() => toggle(e)} />} />
+        return <div key={e.id} style={{ '--hd-n': i } as CSSProperties}>{i ? <hr className="hd-divider" /> : null}{readOnly ? row : <SwipeRow title={e.title} onEdit={() => edit(e)} onDelete={() => del(e)}>{row}</SwipeRow>}</div> })}
+      {list.length ? <div style={{ '--hd-n': list.length } as CSSProperties}><hr className="hd-divider" />{readOnly ? null : <Button variant="text" className="-ml-3" onClick={add}>＋ 添加日程</Button>}</div>
+        : <div className="flex flex-col items-center gap-3 pt-8"><p className="hd-text-body">这一天还没有安排</p>{readOnly ? null : <Button variant="secondary" onClick={add}>添加日程</Button>}</div>}
+    </div>
+  </section>
+}
+
+/** 没填好时，滚到第一处出错的地方 */
+const toError = () => requestAnimationFrame(() => [...document.querySelectorAll('.hd-sheet .hd-field__error')].pop()?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+
+/* ===== 弹窗里的小弹窗 ===== */
+const Foot = ({ no = '取消', yes = '确定', cancel, ok }: { no?: string; yes?: string; cancel: () => void; ok: () => void | Promise<void> }) => <><Button variant="secondary" block onClick={cancel}>{no}</Button><Button variant="primary" block onClick={ok}>{yes}</Button></>
+const Part = ({ title, children }: { title: string; children: ReactNode }) => <div className="flex min-w-0 flex-col gap-2"><p className="hd-text-strong">{title}</p>{children}</div>
+
+type Shared = { dates: CustomDate[]; setDates: (d: CustomDate[]) => void; times: string[]; setTimes: (t: string[]) => void; turn: PagerKind }
+function RepeatSheet({ date, value, close, save, s }: { date: string; value: RecurrenceOption; close: () => void; save: (r: RecurrenceOption) => void; s: Shared }) {
+  const c = value.type === 'custom' ? value : null, [type, setType] = useState<string>(q.get('repeat') === 'custom' ? 'custom' : value.type), [n, setN] = useState(c?.n ?? 2), [unit, setUnit] = useState<CustomUnit>(c?.unit ?? 'week'), [days, setDays] = useState<string[]>([...(c?.weekdays ?? (q.get('never') ? ['WE'] : [WEEKDAYS[weekdayIndexMonday(date)]]))])
+  const [end, setEnd] = useState(q.get('never') ? 'until' : c?.end.type ?? 'never'), [until, setUntil] = useState(c?.end.type === 'until' ? c.end.date : q.get('never') ? addDays(date, 3) : addMonths(date, 3)), [count, setCount] = useState(c?.end.type === 'count' ? String(c.end.count) : '10'), [tried, setTried] = useState(q.has('never')), nw = useRef<WheelHandle>(null), uw = useRef<WheelHandle>(null)
+  const make = (n0 = n, u0 = unit): RecurrenceOption => type !== 'custom' ? { type } as RecurrenceOption : { type: 'custom', n: n0, unit: u0, ...(u0 === 'week' ? { weekdays: WEEKDAYS.filter((w) => days.includes(w)) as Weekday[] } : {}), end: end === 'until' ? { type: 'until', date: until } : end === 'count' ? { type: 'count', count: Number(count) } : { type: 'never' } }
+  const check = (r: RecurrenceOption): { where: string; text: string } | null => { if (r.type !== 'custom') return null
+    if (r.unit === 'week' && !days.length) return { where: 'days', text: '至少选一天' }
+    if (end === 'count' && !(/^\d+$/.test(count) && +count >= 1 && +count <= 999)) return { where: 'end', text: '填 1 到 999 的数字' }
+    if (end === 'until' && until < date) return { where: 'end', text: '最后一天不能比第一天早' }
+    if (!firstOccurrence(date, buildRule(date, r))) return { where: 'end', text: '这样一次都轮不到，换个星期或者晚一点结束' }
+    return null }
+  const r = make(), bad = check(r), first = !bad && r.type !== 'none' ? firstOccurrence(date, buildRule(date, r)) : null
+  const ok = () => { const last = type === 'custom' ? make(nw.current?.flush() ?? n, UNITS[(uw.current?.flush() ?? 1) - 1]![0]) : r; if (check(last)) { setTried(true); toError(); return } save(last) }
+  const PRESET: RecurrenceOption[] = [{ type: 'none' }, { type: 'daily' }, { type: 'workday' }, { type: 'weekly' }, { type: 'monthly' }, { type: 'yearly' }]
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title="重复" footer={<Foot cancel={close} ok={ok} />}>
+    <div className="flex min-w-0 flex-col gap-4">
+      <RadioOptions label="重复" value={type} onValueChange={setType} options={[...PRESET.map((o) => ({ value: o.type, label: ruleText(date, o) })), { value: 'custom', label: '自定义' }]} />
+      {type === 'custom' ? <>
+        <Part title="隔多久"><div className="hd-wheels" data-sheet-no-drag=""><Wheel ref={nw} count={99} min={1} value={n} formatValue={(x) => `每 ${x}`} label="隔几" onValueChange={setN} /><b /><Wheel ref={uw} count={4} min={1} value={UNITS.findIndex(([k]) => k === unit) + 1} formatValue={(x) => UNITS[x - 1]![1]} label="单位" onValueChange={(x) => setUnit(UNITS[x - 1]![0])} /></div></Part>
+        {unit === 'week' ? <Part title="星期几"><ToggleOptions label="星期几" className="hd-options--week" value={days} onValueChange={setDays} error={tried && bad?.where === 'days' ? bad.text : undefined} options={WEEKDAYS.map((w, i) => ({ value: w, label: WD[i] }))} /></Part> : null}
+        <Part title="到什么时候"><RadioOptions label="到什么时候" value={end} onValueChange={(v) => setEnd(v as typeof end)} options={[{ value: 'never', label: '一直重复' }, { value: 'until', label: '到某一天' }, { value: 'count', label: '重复几次' }]} />
+          {end === 'until' ? <DateField label="最后一天" value={until} onValueChange={setUntil} customDates={s.dates} onCustomDatesChange={s.setDates} pagerKind={s.turn} error={tried && bad?.where === 'end' ? bad.text : undefined} /> : null}
+          {end === 'count' ? <Input label="一共几次" inputMode="numeric" maxLength={3} value={count} onChange={(e) => setCount(e.target.value)} error={bad?.where === 'end' ? bad.text : undefined} /> : null}</Part>
+        {!bad ? <p className="hd-text-sub hd-num" role="status">{ruleText(date, r, true)}{first && first !== date ? `。第一次是 ${formatDateLabel(first, TODAY)}` : ''}</p> : null}
+      </> : null}
+    </div></BottomSheet>
+}
+function RemindSheet({ d, close, save, s }: { d: Item; close: () => void; save: (r: string) => void; s: Shared }) {
+  const [v, setV] = useState(d.remind), kind = v === 'none' ? 'none' : v[0]!
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title="提醒" footer={<Foot cancel={close} ok={() => save(v)} />}>
+    <div className="flex min-w-0 flex-col gap-4">
+      {d.allDay ? <><RadioOptions label="提醒" value={kind} onValueChange={(k) => setV(k === 'none' ? k : k + (k === 'p' ? '20:00' : '08:00'))} options={[{ value: 'none', label: '不提醒' }, { value: 'p', label: '前一天' }, { value: 'd', label: '当天' }]} />
+        {kind !== 'none' ? <TimeField label="几点提醒" value={v.slice(1)} onValueChange={(t) => setV(kind + t)} customTimes={s.times} onCustomTimesChange={s.setTimes} /> : null}</>
+        : <RadioOptions label="提醒" value={v} onValueChange={setV} options={REMIND.map(([value, label]) => ({ value, label }))} />}
+    </div></BottomSheet>
+}
+const Swatch = ({ c }: { c: string }) => <span className="hd-swatch" data-cat={c} aria-hidden="true" />
+function CatSheet({ value, close, save }: { value: string; close: () => void; save: (c: string) => void }) {
+  const [v, setV] = useState(value)
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title="分类" footer={<Foot cancel={close} ok={() => save(v)} />}>
+    <RadioOptions label="分类" value={v} onValueChange={setV} options={CATS.map(([c, t]) => ({ value: c, label: <><Swatch c={c} />{t}</> }))} /></BottomSheet>
+}
+type Scope = 'one' | 'after' | 'all'
+function ScopeSheet({ del, date, close, ok }: { del: boolean; date: string; close: () => void; ok: (s: Scope) => void }) {
+  const [v, setV] = useState<Scope>('one'), p = parts(date), w = del ? '删掉' : '改'
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title={del ? '删哪几次？' : '改哪几次？'} footer={<><Button variant="secondary" block onClick={close}>取消</Button><Button variant={del ? 'danger' : 'primary'} block onClick={() => ok(v)}>{del ? '删除' : '保存'}</Button></>}>
+    <div className="flex min-w-0 flex-col gap-4"><RadioOptions label={del ? '删哪几次' : '改哪几次'} value={v} onValueChange={(x) => setV(x as Scope)} options={[{ value: 'one', label: '只这一次' }, { value: 'after', label: '这次和以后' }, { value: 'all', label: '全部' }]} />
+      <p className="hd-text-sub hd-num" role="status">{v === 'one' ? `只${w} ${p.month}月${p.day}日 这一次，其他的不动` : v === 'after' ? `从 ${p.month}月${p.day}日 起都${w}，之前的不动` : `每一次都${w}，以前的也算`}</p></div></BottomSheet>
+}
+
+/* ===== 加日程、改日程 ===== */
+function EventSheet({ item, date, fail, close, save, del, s }: { item: Item | null; date: string; fail: boolean; close: () => void; save: (d: Item, scope?: Scope) => void; del: () => void; s: Shared }) {
+  const blank = useMemo((): Item => { const h = date === TODAY ? Math.min(23, parseTimeParts(currentHourTimeShanghai(Date.now()))!.hour + 1) : 9, start = `${p2(h)}:00`; return mk(0, date, q.get('title') ?? '', 'gray', start, shift(start, 60)) }, [date])
+  const [d, setD] = useState<Item>(() => ({ ...(item ?? blank), date, ...(q.get('kind') === 'deadline' ? { kind: 'deadline' as const, start: '23:59' } : {}) })), start0 = useRef(d), put = (x: Partial<Item>) => setD((o) => ({ ...o, ...x }))
+  const extra = !!item && (item.rule.type !== 'none' || item.remind !== 'none' || item.cat !== 'gray' || !!item.note), [more, setMore] = useState(extra || q.has('more')), [sub, setSub] = useState(q.get('sub') ?? ''), [tried, setTried] = useState(q.has('tried')), [err, setErr] = useState(false), alert = useRef<HTMLDivElement>(null)
+  const dead = d.kind === 'deadline', time = !d.allDay && !dead, same = time && d.start === d.end, next = time && d.end < d.start, noName = tried && !d.title.trim(), dirty = JSON.stringify(d) !== JSON.stringify(start0.current)
+  const leave = () => { if (dirty && (d.title.trim() || item)) setSub('leave'); else close() }
+  const ok = async () => { if (!d.title.trim() || same) { setTried(true); toError(); return }
+    if (item && item.rule.type !== 'none') return setSub('scope')
+    await new Promise((r) => setTimeout(r, 700)); if (fail) { setErr(true); requestAnimationFrame(() => alert.current?.scrollIntoView({ block: 'nearest' })); return } save({ ...d, title: d.title.trim() }) }
+  const go = (k: Kind) => put(k === 'deadline' ? { kind: k, allDay: false, start: '23:59', end: '', remind: 'none' } : { kind: k, start: blank.start, end: blank.end })
+  const Val = ({ children }: { children: ReactNode }) => <span className="hd-text-sub hd-num text-right">{children}</span>
+  return <>
+    <BottomSheet open onOpenChange={(x) => !x && leave()} title={item ? '改日程' : '添加日程'} footer={<Foot yes="保存" cancel={leave} ok={ok} />}>
+      <div className="flex min-w-0 flex-col gap-4">
+        {err ? <AlertBar ref={alert}>没存上，写的都还在，再点一次「保存」</AlertBar> : null}
+        <RadioOptions label="类型" value={d.kind} onValueChange={(k) => go(k as Kind)} options={[{ value: 'event', label: '日程' }, { value: 'deadline', label: '截止' }]} />
+        <Input label="标题" placeholder={dead ? '比如 交论文' : '比如 和朋友吃饭'} maxLength={100} enterKeyHint="done" value={d.title} onChange={(e) => put({ title: e.target.value })} error={noName ? '写个标题吧' : undefined} />
+        <DateField label={dead ? '哪天截止' : '日期'} value={d.date} onValueChange={(x) => put({ date: x })} customDates={s.dates} onCustomDatesChange={s.setDates} pagerKind={s.turn} />
+        {dead ? <TimeField label="几点截止" value={d.start} onValueChange={(start) => put({ start })} customTimes={s.times} onCustomTimesChange={s.setTimes} /> : <>
+          <ListRow className="-my-2" title="全天" control={<Switch aria-label="全天" checked={d.allDay} onCheckedChange={(allDay) => put({ allDay, remind: 'none', ...(allDay || d.start ? {} : { start: blank.start, end: blank.end }) })} />} />
+          {time ? <div className="flex flex-col gap-2"><div className="grid grid-cols-2 gap-3"><TimeField label="开始" value={d.start} onValueChange={(start) => put({ start, end: shift(start, mins(d.start, d.end)) })} customTimes={s.times} onCustomTimesChange={s.setTimes} /><TimeField label="结束" value={d.end} onValueChange={(end) => put({ end })} customTimes={s.times} onCustomTimesChange={s.setTimes} /></div>
+            {same ? <div className="hd-field__error" role="alert"><Icon name="alert" />开始和结束是同一个时间，改一下</div> : next ? <p className="hd-text-sub hd-num" role="status">第二天 {d.end} 结束</p> : null}</div> : null}</>}
+        {more ? <div className="flex min-w-0 flex-col gap-4">
+          <List>
+            <ListRow setting icon="refresh" title="重复" subtitle={d.rule.type === 'custom' ? ruleText(d.date, d.rule, true) : undefined} end={d.rule.type === 'custom' ? undefined : <Val>{ruleText(d.date, d.rule)}</Val>} arrow onClick={() => setSub('repeat')} />
+            {dead ? null : <ListRow setting icon="bell" title="提醒" end={<Val>{remindText(d)}</Val>} arrow onClick={() => setSub('remind')} />}
+            <ListRow setting icon="tag" title="分类" end={<Val><Swatch c={d.cat} />{CATS.find(([c]) => c === d.cat)![1]}</Val>} arrow onClick={() => setSub('cat')} />
+          </List>
+          {dead ? <p className="hd-text-sub">截止提醒在「消息提醒」里统一设</p> : null}
+          <div className="hd-field"><label className="hd-field__label" htmlFor="note">备注</label><textarea id="note" className="hd-input" maxLength={500} value={d.note} onChange={(e) => put({ note: e.target.value })} /></div>
+        </div> : <button type="button" className="hd-row w-full text-left" aria-expanded={false} onClick={() => setMore(true)}><span className="hd-row__main"><span className="hd-row__title block">更多选项</span><span className="hd-row__sub block">重复、{dead ? '' : '提醒、'}分类、备注</span></span><span className="hd-row__end"><Icon name="chevron-down" /></span></button>}
+        {item ? <Button variant="danger" block onClick={del}>删除</Button> : null}
+      </div>
+    </BottomSheet>
+    {sub === 'repeat' ? <RepeatSheet date={d.date} value={d.rule} s={s} close={() => setSub('')} save={(rule) => { put({ rule }); setSub('') }} /> : null}
+    {sub === 'remind' ? <RemindSheet d={d} s={s} close={() => setSub('')} save={(remind) => { put({ remind }); setSub('') }} /> : null}
+    {sub === 'cat' ? <CatSheet value={d.cat} close={() => setSub('')} save={(cat) => { put({ cat }); setSub('') }} /> : null}
+    {sub === 'scope' ? <ScopeSheet del={false} date={date} close={() => setSub('')} ok={(x) => save({ ...d, title: d.title.trim() }, x)} /> : null}
+    {sub === 'leave' ? <BottomSheet open onOpenChange={(x) => !x && setSub('')} title={item ? '改的不要了？' : '写的不要了？'} footer={<><Button variant="danger" block onClick={close}>不要了</Button><Button variant="primary" block onClick={() => setSub('')}>接着写</Button></>}><p className="hd-text-body">还没保存，关掉就没有了。</p></BottomSheet> : null}
+  </>
+}
+
+/* ===== 日历页 ===== */
+const ymOf = (d: string) => parts(d).year * 12 + parts(d).month - 1
+type Edit = { item: Item | null; date: string }
+function Calendar({ o }: { o: Opt }) {
+  const [ym, setYm] = useState(() => { const m = q.get('m'); return m ? ymOf(m + '-01') : ymOf(TODAY) }), ymRef = useRef(ym); ymRef.current = ym
+  const [side, setSide] = useState<Record<string, number>>({}), [sel, setSel] = useState(q.get('d') ?? TODAY), [open, setOpen] = useState(false), [view, setView] = useState('month'), [height, setHeight] = useState(500)
+  const [items, setItems] = useState(() => o.state === 'empty' ? [] : SEED), [edit, setEdit] = useState<Edit | null>(() => q.has('add') ? { item: null, date: q.get('d') ?? TODAY } : q.has('edit') ? { item: SEED.find((i) => i.id === +q.get('edit')!)!, date: q.get('d') ?? TODAY } : null), [ask, setAsk] = useState<Edit | null>(() => q.has('ask') ? { item: SEED[0]!, date: '2026-12-22' } : null), [undo, setUndo] = useState<{ old: Item[]; key: number } | null>(null), [failed, setFailed] = useState(o.state === 'error')
+  const [dates, setDates] = useState<CustomDate[]>([]), [times, setTimes] = useState<string[]>([]), s: Shared = { dates, setDates, times, setTimes, turn: o.turn as PagerKind }
+  const pages = useRef<HTMLDivElement>(null), pager = useRef<MonthPager | null>(null), day = useRef<DayOpen | null>(null), kind = useRef(o.turn as PagerKind); kind.current = o.turn as PagerKind
+  const offline = o.state === 'off', shown = failed ? [] : items
+  const map = useMemo(() => expand(shown, addDays(formatDate(Math.floor((ym - 1) / 12), ((ym - 1) % 12) + 1, 1), 0), addMonths(formatDate(Math.floor(ym / 12), (ym % 12) + 1, 1), 2)), [shown, ym])
+  const far = useMemo(() => new Map(Object.values(side).flatMap((n) => { const f = formatDate(Math.floor(n / 12), (n % 12) + 1, 1); return [...expand(shown, f, addMonths(f, 1))] })), [side, shown])
+  /** 换到某个月。选中的日子：本月选今天，别的月选 1 日 */
+  const land = (n: number, d?: string) => { setSide({}); setYm(n); setSel(d ?? (n === ymOf(TODAY) ? TODAY : formatDate(Math.floor(n / 12), (n % 12) + 1, 1))) }
+  const wantRef = useRef<string | undefined>(undefined), sideRef = useRef(side); sideRef.current = side
+  useLayoutEffect(() => { if (view !== 'month') return; const p = attachMonthPager(pages.current!, (dir) => { const to = sideRef.current[dir > 0 ? 'next' : 'prev'] ?? ymRef.current + dir; flushSync(() => land(to, wantRef.current)); wantRef.current = undefined }, () => kind.current); pager.current = p; return () => p.destroy() }, [view])
+  const root = useCallback((el: HTMLDivElement | null) => { day.current?.destroy(); day.current = el ? attachDayOpen(el, setOpen) : null; setOpen(false) }, [])
+  useLayoutEffect(() => { if (view !== 'month') return; const el = pages.current!; const f = () => { const d = el.querySelector('.hd-page[data-at="now"] .hd-days')!; setHeight(d.clientHeight); const r = el.getBoundingClientRect(), b = el.closest('.hd-paper')!.getBoundingClientRect(); el.style.setProperty('--hd-dot-x', `${b.left - r.left}px`); el.style.setProperty('--hd-dot-y', `${b.top - r.top - 14}px`) }; f(); const ro = new ResizeObserver(f); ro.observe(el); return () => ro.disconnect() }, [view])
+  useEffect(() => { if (q.has('open')) day.current?.snap(true, grid(Math.floor(ym / 12), (ym % 12) + 1).findIndex((w) => w.includes(sel))) }, [])
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.hd-sheet')) day.current?.close() }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) }, [])
+  const goTo = (d: string) => { const n = ymOf(d); pager.current?.settle(); const cur = ymRef.current; if (n === cur) { if (d !== sel) { day.current?.snap(false); setSel(d) } else day.current?.close(); return } day.current?.snap(false); wantRef.current = d; const dir = n > cur ? 1 : -1; flushSync(() => setSide({ [dir > 0 ? 'next' : 'prev']: n })); pager.current?.go(dir) }
+  const pick = (d: string, w: number) => { if (open) { if (d === sel) day.current?.close(); else setSel(d); return } setSel(d); day.current?.open(w) }
+  const apply = (old: Item | null, at: string, next: Item | null, scope: Scope = 'all') => setItems((l) => { const rest = old ? l.filter((i) => i.id !== old.id) : l; if (!old) return [...l, { ...next!, id: ++uid }]
+    if (scope === 'all') return next ? [...rest, { ...next, date: next.date === at ? old.date : next.date }] : rest
+    const kept: Item = scope === 'one' ? { ...old, skip: [...(old.skip ?? []), at] } : { ...old, stop: at }
+    return next ? [...rest, kept, { ...next, id: ++uid, skip: [], rule: scope === 'one' ? { type: 'none' } : next.rule }] : [...rest, kept] })
+  const remove = (e: Edit, scope?: Scope) => { setUndo({ old: items, key: Date.now() }); apply(e.item, e.date, null, scope); setEdit(null); setAsk(null) }
+  const askDel = (e: Edit) => { if (e.item!.rule.type !== 'none') setAsk(e); else remove(e) }
+  const y = Math.floor(ym / 12), mo = (ym % 12) + 1, prev = side.prev ?? ym - 1, next = side.next ?? ym + 1
+  return <>
+    <main className="main" data-nav="">
+      <PageHeader title={view === 'month' ? `${mo}月` : '日历'} subtitle={view === 'month' ? <span className="hd-num">{y}年</span> : undefined} actions={[<Button key="t" variant="text" onClick={() => goTo(TODAY)}>今天</Button>, o.flower ? <FlowerModeButton key="f" active={false} onToggle={() => {}} /> : null, <IconButton key="a" icon="plus" variant="ink" aria-label="添加日程" disabled={offline} onClick={() => setEdit({ item: null, date: sel })} />].filter(Boolean)} />
+      <RadioOptions label="看哪种" value={view} onValueChange={setView} options={[['month', '月'], ['week', '周'], ['day', '日'], ['list', '列表'], ['class', '课表']].map(([value, label]) => ({ value: value!, label }))} />
+      {failed ? <AlertBar tone="warning" dismissLabel="重试" onDismiss={() => setFailed(false)}>安排没加载出来</AlertBar> : null}
+      {view !== 'month' ? <div className="hd-empty flex-1 justify-center"><span className="hd-flower hd-empty__art" aria-hidden="true" /><p className="hd-text-strong">即将推出</p></div> : <div className="hd-cal"><div className="hd-pages" ref={pages}>
+        {([[prev, 'prev'], [ym, 'now'], [next, 'next']] as const).map(([n, at]) => <MonthPage key={n} ym={n} at={at} height={height} sel={sel} open={open && at === 'now'} map={n === ym || Math.abs(n - ym) === 1 ? map : far} ink={o.ink} pick={pick} root={at === 'now' ? root : undefined}>
+          {at === 'now' ? <DayView date={sel} list={map.get(sel) ?? []} readOnly={offline} edit={(item) => setEdit({ item, date: sel })} del={(item) => askDel({ item, date: sel })} add={() => setEdit({ item: null, date: sel })} toggle={(e) => setItems((l) => l.map((i) => i.id !== e.id ? i : { ...i, done: i.done?.includes(sel) ? i.done.filter((x) => x !== sel) : [...(i.done ?? []), sel] }))} /> : null}
+        </MonthPage>)}
+        <span className="sr-only" aria-live="polite">{y}年{mo}月</span></div></div>}
+    </main>
+    {edit ? <EventSheet key={edit.item?.id ?? 'new'} item={edit.item} date={edit.date} fail={o.state === 'fail'} s={s} close={() => setEdit(null)} del={() => askDel(edit)} save={(d, scope) => { apply(edit.item, edit.date, d, scope); setEdit(null); if (d.date !== sel) goTo(d.date) }} /> : null}
+    {ask ? <ScopeSheet del date={ask.date} close={() => setAsk(null)} ok={(x) => remove(ask, x)} /> : null}
+    <UndoToast open={!!undo} toastKey={undo?.key} onUndo={() => { if (undo) setItems(undo.old); setUndo(null) }} onDismiss={() => setUndo(null)} />
+  </>
+}
+
+/* ===== 预览外壳 ===== */
+function App() {
+  const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold') || innerWidth < 800), phone = useRef<HTMLDivElement>(null)
+  const set: SetO = (k) => (v) => setO((x) => ({ ...x, [k]: v }))
+  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper; d.marker = o.marker }, [o.paper, o.marker])
+  useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
+  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, string][] }) =>
+    <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => set(k)(v)}>{t}</button>)}</div></div>
+  return <>
+    <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
+      <div className="top"><strong>小日子 · 日历和加日程</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
+      <G k="state" label="情况" items={[['ok', '平时'], ['empty', '没有安排'], ['error', '没加载出来'], ['off', '断网'], ['fail', '没存上']]} />
+      <G k="turn" label="换月效果" items={[['turn', '翻页'], ['slide', '平移']]} />
+      <G k="ink" label="放假的笔" items={[['wide', '宽笔'], ['thin', '细笔']]} />
+      <G k="flower" label="花期按钮" items={[['', '现在先不放'], ['1', '以后放这里']]} />
+      <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
+      <G k="marker" label="马克笔" items={[['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']]} />
+      <p>安排都是示例，放假是真的，有 2026 和 2027 年。</p>
+    </aside>
+    <div className="phone" ref={phone}>
+      <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
+      {o.state === 'off' ? <OfflineBar online={false} /> : null}
+      <div className="scroll" data-fixed=""><div className="hd-paper"><Calendar key={o.state} o={o} /></div></div>
+      <BottomNav active="/calendar" onNavigate={(_, e) => e.preventDefault()} items={[{ to: '/', label: '今天', icon: 'nav-today' }, { to: '/calendar', label: '日历', icon: 'calendar' }, { to: '/study', label: '学习', icon: 'study' }, { to: '/social', label: '社交', icon: 'friends' }, { to: '/me', label: '我的', icon: 'me' }]} />
+      <div className="home" aria-hidden="true" />
+    </div>
+  </>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><App /></MemoryRouter>)
