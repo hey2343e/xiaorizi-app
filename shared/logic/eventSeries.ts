@@ -367,12 +367,6 @@ function repeatShapeUnchanged(params: {
       incomingDay === currentDay ||
       (dateChanged && incomingDay === originalCurrentDay)
     if (!daySame) return false
-    if (currentFamily === 'year') {
-      const currentMonth = dateChanged
-        ? partsOf(formDate).month
-        : partsOf(currentDate).month
-      if (currentMonth !== partsOf(formDate).month) return false
-    }
     return true
   }
 
@@ -428,6 +422,14 @@ function analyzeRepeatChange(
       if (incomingWeekdays.length === 1) {
         const requested = incomingWeekdays[0]
         if (requested === oldWeekday) {
+          if (newWeekday === oldWeekday) {
+            // 日期挪了整整一周或几周，新日期还是那个星期几：整个跟着挪。
+            return {
+              changed: !settingsSame,
+              shapeUnchanged: true,
+              specialOldWeekday: false,
+            }
+          }
           if (!settingsSame) {
             return {
               changed: true,
@@ -460,6 +462,18 @@ function analyzeRepeatChange(
           changed: true,
           shapeUnchanged: false,
           specialOldWeekday: false,
+        }
+      }
+      // 只选一个星期几、改了日期、原来的星期几还在、新日期的那个却不在
+      // （还多选了别的）：星期几不动，日期只挪点开的这一次（docs/04，和 E38 一样）。
+      if (
+        incomingWeekdays.includes(oldWeekday) &&
+        !incomingWeekdays.includes(newWeekday)
+      ) {
+        return {
+          changed: true,
+          shapeUnchanged: true,
+          specialOldWeekday: true,
         }
       }
       const shapeUnchanged = incomingWeekdays.includes(newWeekday)
@@ -687,6 +701,14 @@ function withExtendedEnd(
   return option
 }
 
+/** 第一步只改日期时，先不管结束日期和次数，免得中间少掉完成记录（docs/04）。 */
+function withoutEnd(option: RecurrenceOption): RecurrenceOption {
+  if (option.type === 'custom') {
+    return { ...option, end: { type: 'never' } }
+  }
+  return option
+}
+
 function selectedWeekdays(
   option: RecurrenceOption,
   referenceDate: string,
@@ -705,6 +727,16 @@ function isMultiWeekdayOption(
 ): boolean {
   const weekdays = selectedWeekdays(option, referenceDate)
   return weekdays !== null && weekdays.length > 1
+}
+
+/** 表单日期的星期几在选中的里面（不是按周的重复都算在）。 */
+function formDateWeekdayAllowed(
+  option: RecurrenceOption,
+  formDate: string,
+): boolean {
+  const weekdays = selectedWeekdays(option, formDate)
+  if (weekdays === null) return true
+  return weekdays.includes(weekdayCode(formDate))
 }
 
 function ruleOccursOn(
@@ -1763,9 +1795,10 @@ function applyNonRepeatChanges(params: {
       occurrenceDate,
       input.date,
     )
+    // 第一步先不管结束日期和次数，两步都算完再去掉轮不到的（docs/04）。
     const newRule = buildRuleAt(
       newFirst,
-      withExtendedEnd(shiftOptionDate(option, input.date), input.date),
+      withoutEnd(shiftOptionDate(option, input.date)),
     )
     assertRuleOccurs(newFirst, newRule)
     const nextEvent = applyChangedContent(event, input, seriesChanged)
@@ -2103,28 +2136,6 @@ export function planEventSeriesChange(
             input.date,
           ),
         )
-        if (!optionHasCount(input.repeat)) {
-          const backFirst = backtrackRepeatChange(
-            input.repeat,
-            input.date,
-            split.after.firstDate,
-          )
-          const backRule = buildRuleAt(
-            backFirst,
-            withExtendedEnd(
-              optionForRepeatChangeAt(
-                input.repeat,
-                backFirst,
-                input.date,
-              ),
-              input.date,
-            ),
-          )
-          if (ruleOccursOn(backFirst, backRule, input.date)) {
-            newFirst = backFirst
-            newRule = backRule
-          }
-        }
       } else if (changed.date) {
         newFirst = input.date
         const afterOption = currentOption({
@@ -2265,7 +2276,11 @@ export function planEventSeriesChange(
           input.date,
         ),
       )
-      if (!ruleOccursOn(newFirst, newRule, input.date)) {
+      // 用户自己换了星期几、把表单日期排除掉的：照旧往前补，不改成从表单日期起算。
+      if (
+        formDateWeekdayAllowed(input.repeat, input.date) &&
+        !ruleOccursOn(newFirst, newRule, input.date)
+      ) {
         newFirst = input.date
         newRule = buildRuleAt(
           newFirst,

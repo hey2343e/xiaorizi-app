@@ -1326,21 +1326,27 @@ describe('改重复日程：日期和重复一起改的固定种子随机场景'
       if (dateChanged && cur.length === 1) {
         const oldWeekday = cur[0]
         const newWeekday = weekdayOfDate(input.date)
-        if (
-          inc.length === 1 &&
-          inc[0] === oldWeekday &&
-          settingsSame
-        ) {
-          // E28：没动别的重复设置时，星期几跟着新日期变。
-          return {
-            shapeUnchanged: true,
-            specialOldWeekday: false,
-            seriesShift: true,
-            family,
-            currentWeekdays: cur,
-          }
-        }
         if (inc.length === 1 && inc[0] === oldWeekday) {
+          if (newWeekday === oldWeekday) {
+            // 日期挪了整整一周或几周，新日期还是原来那个星期几：整个跟着挪。
+            return {
+              shapeUnchanged: true,
+              specialOldWeekday: false,
+              seriesShift: true,
+              family,
+              currentWeekdays: cur,
+            }
+          }
+          if (settingsSame) {
+            // E28：没动别的重复设置时，星期几跟着新日期变。
+            return {
+              shapeUnchanged: true,
+              specialOldWeekday: false,
+              seriesShift: true,
+              family,
+              currentWeekdays: cur,
+            }
+          }
           shifted = [oldWeekday]
           specialOldWeekday = true
         } else {
@@ -1385,13 +1391,8 @@ describe('改重复日程：日期和重复一起改的固定种子随机场景'
         incomingDay === undefined ||
         incomingDay === shiftedDay ||
         (dateChanged && incomingDay === currentDay)
-      let monthSame = true
-      if (family === 'year') {
-        const baseMonth = parseDateParts(baseEvent.date)?.month ?? 1
-        const formMonth = parseDateParts(input.date)?.month ?? 1
-        monthSame = (dateChanged ? formMonth : baseMonth) === formMonth
-      }
-      const shapeUnchanged = daySame && monthSame
+      // 没动日期就不比月份（docs/04）：按年只看几号，月份跟着首次日期走。
+      const shapeUnchanged = daySame
       return {
         shapeUnchanged,
         specialOldWeekday: false,
@@ -1640,6 +1641,7 @@ describe('改重复日程：日期和重复一起改的固定种子随机场景'
         preservedMoved: 0,
         noExtraComplete: 0,
         afterBeforeUnchanged: 0,
+        shapeChangedAfterNoEarly: 0,
       }
       let scenarioIndex = 0
 
@@ -1881,6 +1883,26 @@ describe('改重复日程：日期和重复一起改的固定种子随机场景'
               const clickedItem = targetItems.find(
                 (item) => item.title === CLICK_MARK,
               )
+              if (!shape.shapeUnchanged && scope === 'after') {
+                const movedOverrideDates = new Set(
+                  overrides
+                    .filter(
+                      (item) =>
+                        item.occurrenceDate !== clickedDate &&
+                        item.patch.date !== undefined,
+                    )
+                    .map((item) => item.occurrenceDate),
+                )
+                for (const item of targetItems) {
+                  if (item.date >= input.date) continue
+                  if (movedOverrideDates.has(item.originalDate)) continue
+                  expect(
+                    item.date >= input.date,
+                    `场景 ${scenarioIndex} ${sourceKind}->${targetKind} 样子变了的新一段不能早于表单日期`,
+                  ).toBe(true)
+                }
+                counters.shapeChangedAfterNoEarly += 1
+              }
               if (shape.shapeUnchanged) {
                 expect(
                   clickedItem,
@@ -2007,7 +2029,583 @@ describe('改重复日程：日期和重复一起改的固定种子随机场景'
       expect(counters.preservedMoved).toBeGreaterThan(0)
       expect(counters.noExtraComplete).toBeGreaterThan(0)
       expect(counters.afterBeforeUnchanged).toBeGreaterThan(0)
+      expect(counters.shapeChangedAfterNoEarly).toBeGreaterThan(0)
     },
     20_000,
   )
+
+  it(
+    '只选一个星期几、日期挪了整整一周或几周、又改了每几周或结束次数：整个跟着挪，点开那次在新日期且不是单独挪的',
+    () => {
+      const rng = mulberry32(0x1a03e51)
+      let scenarios = 0
+      let forward = 0
+      let backward = 0
+      for (
+        let attempt = 0;
+        attempt < 3000 && scenarios < 160;
+        attempt += 1
+      ) {
+        const firstDate = addDays(
+          '2026-10-01',
+          randomInt(rng, 0, 45),
+        )
+        const oldWeekday = weekdayOfDate(firstDate)
+        const sourceEndRoll = rng()
+        const sourceEnd: RecurrenceEnd =
+          sourceEndRoll < 0.4
+            ? { type: 'never' }
+            : sourceEndRoll < 0.7
+              ? { type: 'count', count: randomInt(rng, 4, 8) }
+              : {
+                  type: 'until',
+                  date: addDays(firstDate, randomInt(rng, 200, 500)),
+                }
+        const sourceOption: RecurrenceOption =
+          rng() < 0.5
+            ? { type: 'weekly' }
+            : {
+                type: 'custom',
+                n: randomInt(rng, 1, 2),
+                unit: 'week',
+                weekdays: [oldWeekday],
+                end: sourceEnd,
+              }
+        const rule = buildRule(firstDate, sourceOption)
+        const eventDate = firstDate
+        const baseEvent: SeriesEvent = {
+          kind: 'event',
+          title: '原标题',
+          note: '',
+          categoryId: 'cat-1',
+          date: eventDate,
+          allDay: false,
+          startTime: '14:00',
+          endTime: '15:00',
+          remindMinutes: null,
+          rule,
+          completedAt: null,
+        }
+        let occurrences: string[]
+        try {
+          occurrences = expandOccurrences(
+            eventDate,
+            rule,
+            [],
+            eventDate,
+            addDays(eventDate, 1200),
+          ).map((item) => item.date)
+        } catch {
+          continue
+        }
+        if (occurrences.length < 2) continue
+        const clickable = occurrences.slice(
+          1,
+          Math.min(occurrences.length, 12),
+        )
+        const clickedDate = pick(rng, clickable)
+        const weeks = randomInt(rng, 1, 3) * (rng() < 0.5 ? 1 : -1)
+        const inputDate = addDays(clickedDate, weeks * 7)
+        let targetOption: RecurrenceOption
+        do {
+          const endRoll = rng()
+          const end: RecurrenceEnd =
+            endRoll < 0.35
+              ? { type: 'never' }
+              : endRoll < 0.7
+                ? { type: 'count', count: randomInt(rng, 2, 6) }
+                : {
+                    type: 'until',
+                    date: addDays(inputDate, randomInt(rng, 120, 500)),
+                  }
+          targetOption = {
+            type: 'custom',
+            n: randomInt(rng, 1, 4),
+            unit: 'week',
+            weekdays: [oldWeekday],
+            end,
+          }
+        } while (
+          intervalOfOption(sourceOption) ===
+            intervalOfOption(targetOption) &&
+          endKeyOfOption(sourceOption) === endKeyOfOption(targetOption)
+        )
+        const overrides: SeriesOverride[] = [
+          {
+            occurrenceDate: clickedDate,
+            action: 'modify',
+            patch: { title: '点开的那次' },
+            completedAt: null,
+          },
+        ]
+        const visible = visibleClicked(baseEvent, overrides, clickedDate)
+        const input = baseInput(baseEvent, visible)
+        input.date = inputDate
+        input.repeat = optionToInput(targetOption)
+        const plan = planEventSeriesChange({
+          event: baseEvent,
+          overrides,
+          scope: 'after',
+          occurrenceDate: clickedDate,
+          input,
+        })
+        scenarios += 1
+        if (weeks > 0) forward += 1
+        else backward += 1
+        expect(plan.scope, `场景 ${scenarios} 这次和以后要拆成两段`).toBe(
+          'after',
+        )
+        const targetEvent = plan.newEvent ?? plan.event
+        const targetOverrides = plan.newEvent
+          ? (plan.newOverrides ?? [])
+          : plan.overrides
+        expect(
+          targetEvent.date,
+          `场景 ${scenarios} 新的一段从新日期开始`,
+        ).toBe(inputDate)
+        const targetItems = expandCalendar(
+          [eventSource('t', targetEvent)],
+          targetOverrides.map((item) => overrideSource('t', item)),
+          BASE_FROM,
+          BASE_TO,
+        )
+        const clickedItem = targetItems.find(
+          (item) => item.title === '点开的那次',
+        )
+        expect(
+          clickedItem,
+          `场景 ${scenarios} 点开的那次不能消失`,
+        ).toBeTruthy()
+        expect(
+          clickedItem?.date,
+          `场景 ${scenarios} 点开的那次就在新日期上`,
+        ).toBe(inputDate)
+        expect(
+          clickedItem?.originalDate,
+          `场景 ${scenarios} 点开的那次是跟着系列挪过去的，不是单独挪的`,
+        ).toBe(inputDate)
+        const seriesDates = expandOccurrences(
+          targetEvent.date,
+          targetEvent.rule,
+          [],
+          BASE_FROM,
+          BASE_TO,
+        ).map((item) => item.date)
+        expect(
+          seriesDates[0],
+          `场景 ${scenarios} 新的一段从新日期起算`,
+        ).toBe(inputDate)
+      }
+      expect(scenarios).toBe(160)
+      expect(forward).toBeGreaterThan(0)
+      expect(backward).toBeGreaterThan(0)
+    },
+    20_000,
+  )
+})
+
+describe('第 5 次返工随机场景：全部没次数、样子变了', () => {
+  it('点开那天被排除掉，之前那次在新重复里也会发生的完成和删除都还在', () => {
+    const rng = mulberry32(0x1a03e53)
+    let scenarios = 0
+    let preservedComplete = 0
+    let preservedCancel = 0
+    let attempts = 0
+    while (scenarios < 200 && attempts < 20_000) {
+      attempts += 1
+      const firstDate = addDays('2026-10-01', randomInt(rng, 0, 60))
+      const parts = parseDateParts(firstDate)
+      if (!parts) continue
+      const eventDate = formatDate(
+        parts.year,
+        parts.month,
+        randomInt(rng, 1, 28),
+      )
+      // 源都是按天，换成每周固定某一天：样子变了，且表单日期一般会被排除。
+      const option: RecurrenceOption = { type: 'daily' }
+      let rule: RecurrenceRule
+      try {
+        rule = buildRule(eventDate, option)
+      } catch {
+        continue
+      }
+      const baseEvent: SeriesEvent = {
+        kind: 'event',
+        title: '原标题',
+        note: '',
+        categoryId: 'cat-1',
+        date: eventDate,
+        allDay: false,
+        startTime: '14:00',
+        endTime: '15:00',
+        remindMinutes: null,
+        rule,
+        completedAt: null,
+      }
+      let occurrences: string[]
+      try {
+        occurrences = expandOccurrences(
+          eventDate,
+          rule,
+          [],
+          '2026-11-01',
+          '2027-03-31',
+        ).map((item) => item.date)
+      } catch {
+        continue
+      }
+      if (occurrences.length < 3) continue
+      const clickedDate = pick(rng, occurrences.slice(1, -1))
+      const beforeClicked = occurrences.filter((date) => date < clickedDate)
+      if (beforeClicked.length === 0) continue
+      const overrides: SeriesOverride[] = []
+      for (const date of beforeClicked) {
+        if (rng() >= 0.6) continue
+        if (rng() < 0.5) {
+          overrides.push({
+            occurrenceDate: date,
+            action: 'cancel',
+            patch: {},
+            completedAt: null,
+          })
+        } else {
+          overrides.push({
+            occurrenceDate: date,
+            action: 'modify',
+            patch: {},
+            completedAt: `${date}T01:00:00.000Z`,
+          })
+        }
+      }
+      if (overrides.length === 0) continue
+      const visible = visibleClicked(baseEvent, overrides, clickedDate)
+      const input = baseInput(baseEvent, visible)
+      // 换成一个不包含表单日期星期几的固定星期几，保证点开那天被排除。
+      let targetWeekday: Weekday
+      do {
+        targetWeekday = pick(rng, [...WEEKDAYS])
+      } while (targetWeekday === weekdayOfDate(clickedDate))
+      input.repeat = {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: [targetWeekday],
+        end: { type: 'never' },
+      }
+      const plan = planEventSeriesChange({
+        event: baseEvent,
+        overrides,
+        scope: 'all',
+        occurrenceDate: clickedDate,
+        input,
+      })
+      const targetEvent = plan.newEvent ?? plan.event
+      for (const override of overrides) {
+        const occurs =
+          targetEvent.rule.type === 'none'
+            ? targetEvent.date === override.occurrenceDate
+            : expandOccurrences(
+                targetEvent.date,
+                targetEvent.rule,
+                [],
+                override.occurrenceDate,
+                override.occurrenceDate,
+              ).length > 0
+        if (!occurs) continue
+        const kept = plan.overrides.find(
+          (item) => item.occurrenceDate === override.occurrenceDate,
+        )
+        expect(
+          kept,
+          `场景 ${scenarios} 原来的 ${override.occurrenceDate} 不能没`,
+        ).toBeTruthy()
+        if (override.action === 'cancel') {
+          expect(kept?.action).toBe('cancel')
+          preservedCancel += 1
+        } else {
+          expect(kept?.completedAt).toBe(override.completedAt)
+          preservedComplete += 1
+        }
+      }
+      scenarios += 1
+    }
+    expect(scenarios).toBe(200)
+    expect(preservedComplete).toBeGreaterThan(0)
+    expect(preservedCancel).toBeGreaterThan(0)
+  })
+})
+
+describe('第 5 次返工随机场景：只改内容，重复和日期完全不动', () => {
+  it('按年、按月、挪到别的月份的，只改标题或备注或时间：日期和完成都完全一样，不报错', () => {
+    const rng = mulberry32(0x1a03e55)
+    let scenarios = 0
+    let yearly = 0
+    let monthly = 0
+    let movedToOtherMonth = 0
+    const families: Array<'monthly' | 'yearly' | 'customMonth' | 'customYear'> =
+      ['monthly', 'yearly', 'customMonth', 'customYear']
+    while (scenarios < 160) {
+      const family = pick(rng, families)
+      const firstDate = addDays('2025-01-01', randomInt(rng, 0, 365))
+      const parts = parseDateParts(firstDate)
+      if (!parts) continue
+      const eventDate = formatDate(
+        parts.year,
+        parts.month,
+        randomInt(rng, 1, 28),
+      )
+      const option: RecurrenceOption =
+        family === 'monthly'
+          ? { type: 'monthly' }
+          : family === 'yearly'
+            ? { type: 'yearly' }
+            : family === 'customMonth'
+              ? { type: 'custom', n: randomInt(rng, 1, 3), unit: 'month', end: { type: 'never' } }
+              : { type: 'custom', n: randomInt(rng, 1, 3), unit: 'year', end: { type: 'never' } }
+      let rule: RecurrenceRule
+      try {
+        rule = buildRule(eventDate, option)
+      } catch {
+        continue
+      }
+      const baseEvent: SeriesEvent = {
+        kind: 'event',
+        title: '原标题',
+        note: '',
+        categoryId: 'cat-1',
+        date: eventDate,
+        allDay: false,
+        startTime: '14:00',
+        endTime: '15:00',
+        remindMinutes: null,
+        rule,
+        completedAt: null,
+      }
+      let occurrences: string[]
+      try {
+        occurrences = expandOccurrences(
+          eventDate,
+          rule,
+          [],
+          '2025-01-01',
+          '2028-12-31',
+        ).map((item) => item.date)
+      } catch {
+        continue
+      }
+      if (occurrences.length < 2) continue
+      const clickedDate = pick(rng, occurrences.slice(1))
+      // 挪到别的月份：下个月的同一号（越界就往后推）。
+      const clickedParts = parseDateParts(clickedDate)
+      if (!clickedParts) continue
+      const movedTo = formatDate(
+        clickedParts.year,
+        clickedParts.month + 1 > 12 ? 1 : clickedParts.month + 1,
+        Math.min(clickedParts.day, 28),
+      )
+      if (movedTo === clickedDate) continue
+      const overrides: SeriesOverride[] = [
+        {
+          occurrenceDate: clickedDate,
+          action: 'modify',
+          patch: { date: movedTo },
+          completedAt: null,
+        },
+      ]
+      const visible = visibleClicked(baseEvent, overrides, clickedDate)
+      const input = baseInput(baseEvent, visible)
+      const action = pick(rng, ['title', 'note', 'time'] as const)
+      if (action === 'title') input.title = '新标题'
+      else if (action === 'note') input.note = '新备注'
+      else {
+        input.startTime = '10:00'
+        input.endTime = '11:00'
+      }
+      const plan = planEventSeriesChange({
+        event: baseEvent,
+        overrides,
+        scope: 'all',
+        occurrenceDate: clickedDate,
+        input,
+      })
+      const before = expandBefore(
+        baseEvent,
+        overrides,
+        '2025-01-01',
+        '2028-12-31',
+      )
+      const after = expandAfter(plan, '2025-01-01', '2028-12-31')
+      expect(
+        sortedDates(after),
+        `场景 ${scenarios} 只改内容日期完全一样`,
+      ).toEqual(sortedDates(before))
+      expect(
+        after
+          .map((item) => `${item.originalDate}:${item.completed}`)
+          .sort(),
+        `场景 ${scenarios} 只改内容完成完全一样`,
+      ).toEqual(
+        before
+          .map((item) => `${item.originalDate}:${item.completed}`)
+          .sort(),
+      )
+      if (family === 'monthly' || family === 'customMonth') monthly += 1
+      else yearly += 1
+      if (parseDateParts(movedTo)?.month !== clickedParts.month) {
+        movedToOtherMonth += 1
+      }
+      scenarios += 1
+    }
+    expect(yearly).toBeGreaterThan(0)
+    expect(monthly).toBeGreaterThan(0)
+    expect(movedToOtherMonth).toBeGreaterThan(0)
+  })
+})
+
+describe('第 5 次返工随机场景：日期往后挪、同时延长结束日期', () => {
+  it('原来的完成、删除、单独挪过的，按第几次都还在', () => {
+    const rng = mulberry32(0x1a03e57)
+    let scenarios = 0
+    let attempts = 0
+    while (scenarios < 150 && attempts < 20_000) {
+      attempts += 1
+      const firstDate = addDays('2026-10-01', randomInt(rng, 0, 60))
+      const parts = parseDateParts(firstDate)
+      if (!parts) continue
+      const eventDate = formatDate(
+        parts.year,
+        parts.month,
+        randomInt(rng, 1, 28),
+      )
+      const sourceOption: RecurrenceOption = {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: [pick(rng, [...WEEKDAYS])],
+        end: { type: 'until', date: addDays('2026-10-01', randomInt(rng, 90, 200)) },
+      }
+      let rule: RecurrenceRule
+      try {
+        rule = buildRule(eventDate, sourceOption)
+      } catch {
+        continue
+      }
+      const baseEvent: SeriesEvent = {
+        kind: 'event',
+        title: '原标题',
+        note: '',
+        categoryId: 'cat-1',
+        date: eventDate,
+        allDay: false,
+        startTime: '14:00',
+        endTime: '15:00',
+        remindMinutes: null,
+        rule,
+        completedAt: null,
+      }
+      let occurrences: string[]
+      try {
+        occurrences = expandOccurrences(
+          eventDate,
+          rule,
+          [],
+          '2026-11-01',
+          '2027-03-31',
+        ).map((item) => item.date)
+      } catch {
+        continue
+      }
+      if (occurrences.length < 3) continue
+      const clickedDate = pick(rng, occurrences.slice(1, -1))
+      const others = occurrences.filter((date) => date !== clickedDate)
+      const overrides: SeriesOverride[] = []
+      const used = new Set<string>([clickedDate])
+      for (const date of others) {
+        if (rng() >= 0.5) continue
+        const roll = rng()
+        if (roll < 0.33) {
+          overrides.push({
+            occurrenceDate: date,
+            action: 'cancel',
+            patch: {},
+            completedAt: null,
+          })
+        } else if (roll < 0.66) {
+          overrides.push({
+            occurrenceDate: date,
+            action: 'modify',
+            patch: {},
+            completedAt: `${date}T01:00:00.000Z`,
+          })
+        } else {
+          const moved = addDays(date, randomInt(rng, 1, 3))
+          if (used.has(moved)) continue
+          used.add(moved)
+          overrides.push({
+            occurrenceDate: date,
+            action: 'modify',
+            patch: { date: moved },
+            completedAt: null,
+          })
+        }
+      }
+      if (overrides.length === 0) continue
+      const visible = visibleClicked(baseEvent, overrides, clickedDate)
+      const input = baseInput(baseEvent, visible)
+      // 日期往后挪，同时延长结束日期，星期几跟着新日期变。
+      input.date = addDays(visible.date, randomInt(rng, 1, 5))
+      const newWeekday = weekdayOfDate(input.date)
+      const endDate = addDays('2026-10-01', randomInt(rng, 200, 300))
+      input.repeat = {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: [newWeekday],
+        end: { type: 'until', date: endDate },
+      }
+      const plan = planEventSeriesChange({
+        event: baseEvent,
+        overrides,
+        scope: 'all',
+        occurrenceDate: clickedDate,
+        input,
+      })
+      // 独立算：每个单次改动按第几次（ordinal）跟到新的第几次。
+      const targetEvent = plan.newEvent ?? plan.event
+      for (const override of overrides) {
+        if (override.occurrenceDate === clickedDate) continue
+        const ordinal = expandOccurrences(
+          baseEvent.date,
+          baseEvent.rule,
+          [],
+          baseEvent.date,
+          override.occurrenceDate,
+        ).filter((item) => item.date <= override.occurrenceDate).length
+        const newDate = expandOccurrences(
+          targetEvent.date,
+          targetEvent.rule,
+          [],
+          baseEvent.date,
+          addDays(baseEvent.date, 2600),
+        )[ordinal - 1]?.date
+        if (newDate === undefined) continue
+        const kept = plan.overrides.find(
+          (item) => item.occurrenceDate === newDate,
+        )
+        expect(
+          kept,
+          `场景 ${scenarios} 第 ${ordinal} 次要还在 ${newDate}`,
+        ).toBeTruthy()
+        if (override.action === 'cancel') {
+          expect(kept?.action).toBe('cancel')
+        } else if (override.completedAt !== null) {
+          expect(kept?.completedAt).toBe(override.completedAt)
+        } else if (override.patch.date !== undefined) {
+          expect(kept?.patch.date).toBe(override.patch.date)
+        }
+      }
+      scenarios += 1
+    }
+    expect(scenarios).toBe(150)
+  })
 })
