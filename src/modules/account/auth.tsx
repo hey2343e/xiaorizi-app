@@ -9,8 +9,9 @@ import {
 } from '../../lib/api'
 import { AuthContext } from './auth-context'
 import type { AuthStatus } from './auth-context'
-import type { MeUser } from '../../lib/api'
+import type { AuthPrefs, MeUser } from '../../lib/api'
 import { setPendingLoginNotice } from './login-notice'
+import { prefsStore } from '../prefs/prefsStore'
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate()
@@ -21,8 +22,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const check = useCallback(async () => {
     setState({ status: 'loading' })
     try {
-      const { user } = await api.me()
-      setState({ status: 'authenticated', user })
+      const { user, prefs } = await api.me()
+      prefsStore.setAuth(user.username, prefs)
+      setState({ status: 'authenticated', user, prefs })
     } catch (error) {
       if (error instanceof ApiError && error.code === 'NOT_CONFIGURED') {
         setState({ status: 'not-configured', message: error.message })
@@ -44,11 +46,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void check()
   }, [check])
 
-  const setUser = useCallback((user: MeUser) => {
-    setState({ status: 'authenticated', user })
-  }, [])
+  const setUser = useCallback(
+    (user: MeUser, prefs?: AuthPrefs | null) => {
+      prefsStore.setAuth(user.username, prefs)
+      setState({ status: 'authenticated', user, prefs })
+    },
+    [],
+  )
 
   const clear = useCallback(() => {
+    prefsStore.signOut()
     setState((prev) =>
       prev.status === 'unauthenticated' ? prev : { status: 'unauthenticated' },
     )
@@ -57,6 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       if (stateRef.current.status !== 'authenticated') return
+      prefsStore.signOut()
       setPendingLoginNotice({
         tone: 'info',
         text: '登录已过期，请重新登录',

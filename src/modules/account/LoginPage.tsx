@@ -151,8 +151,8 @@ export function LoginPage() {
     setBusy(true)
     setWrong(false)
     try {
-      const { user } = await api.login({ username: name, password })
-      setUser(user)
+      const { user, prefs } = await api.login({ username: name, password })
+      setUser(user, prefs)
       navigate('/', { replace: true })
     } catch (error) {
       if (error instanceof NetworkError) {

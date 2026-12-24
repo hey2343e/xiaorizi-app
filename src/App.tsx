@@ -15,6 +15,7 @@ import {
 import type { PageId } from './app/nav'
 import { PlainLayout, ScrollManager, TabLayout } from './app/layouts'
 import { AuthProvider } from './modules/account/auth'
+import { PrefsProvider } from './modules/prefs/prefs'
 import { useAuth } from './modules/account/auth-context'
 import { AccountSettingsPage } from './modules/account/AccountSettingsPage'
 import { LoginPage } from './modules/account/LoginPage'
@@ -205,9 +206,11 @@ function AppRoutes() {
 function App() {
   return (
     <AuthProvider>
-      <RecoveryCodesProvider>
-        <AppRoutes />
-      </RecoveryCodesProvider>
+      <PrefsProvider>
+        <RecoveryCodesProvider>
+          <AppRoutes />
+        </RecoveryCodesProvider>
+      </PrefsProvider>
     </AuthProvider>
   )
 }

@@ -1,5 +1,6 @@
 // 同源 fetch 接口客户端：统一解析 { error: { code, message } }，
 // 断网（NetworkError）和服务器错误（ApiError）能区分。
+import type { Effects, Notify, Theme } from '../../shared/schemas/index.ts'
 
 export class ApiError extends Error {
   readonly status: number
@@ -87,9 +88,34 @@ export interface MeUser {
   role: 'admin' | 'user'
 }
 
+export interface AuthPrefs {
+  theme: Theme | null
+  effects: Effects | null
+}
+
+export interface ClientPrefs {
+  theme: Theme
+  effects: Effects
+  notify: Notify
+  calendar: { customTimes: string[] }
+}
+
+export interface PrefsPatch {
+  theme?: Theme
+  effects?: Partial<Effects>
+  notify?: Partial<Notify>
+  calendar?: { customTimes: string[] }
+}
+
 export interface SetupResult {
   user: MeUser
   recoveryCodes: string[]
+  prefs?: AuthPrefs
+}
+
+export interface MeResult {
+  user: MeUser
+  prefs?: AuthPrefs
 }
 
 function jsonInit(body: unknown, method: string): RequestInit {
@@ -105,7 +131,7 @@ export const api = {
   setup: (body: { setupToken: string; username: string; password: string }) =>
     apiFetch<SetupResult>('/api/setup', jsonInit(body, 'POST')),
   login: (body: { username: string; password: string }) =>
-    apiFetch<{ user: MeUser }>('/api/auth/login', jsonInit(body, 'POST')),
+    apiFetch<MeResult>('/api/auth/login', jsonInit(body, 'POST')),
   recover: (body: {
     username: string
     recoveryCode: string
@@ -121,5 +147,8 @@ export const api = {
       jsonInit(body, 'POST'),
     ),
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-  me: () => apiFetch<{ user: MeUser }>('/api/auth/me'),
+  me: () => apiFetch<MeResult>('/api/auth/me'),
+  prefs: () => apiFetch<ClientPrefs>('/api/prefs'),
+  patchPrefs: (body: PrefsPatch) =>
+    apiFetch<ClientPrefs>('/api/prefs', jsonInit(body, 'PATCH')),
 }

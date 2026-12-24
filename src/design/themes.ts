@@ -149,6 +149,12 @@ function applyTheme(theme: StoredTheme): void {
   ensureSystemListener()
 }
 
+/** 应用服务器或缓存里的用户主题；正在展示页预览时不要盖掉预览。 */
+export function applyUserTheme(theme: StoredTheme): void {
+  if (mode === 'preview') return
+  applyTheme(theme)
+}
+
 /** 初始化：读取并应用主题，返回当前主题。不写回存储。 */
 export function initTheme(): StoredTheme {
   const theme = loadTheme()

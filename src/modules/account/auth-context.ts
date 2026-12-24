@@ -1,17 +1,21 @@
 import { createContext, useContext } from 'react'
-import type { MeUser } from '../../lib/api'
+import type { AuthPrefs, MeUser } from '../../lib/api'
 
 export type AuthStatus =
   | { status: 'loading' }
   | { status: 'error'; message?: string }
   | { status: 'not-configured'; message: string }
   | { status: 'unauthenticated' }
-  | { status: 'authenticated'; user: MeUser }
+  | {
+      status: 'authenticated'
+      user: MeUser
+      prefs?: AuthPrefs | null
+    }
 
 export interface AuthContextValue {
   state: AuthStatus
   retry: () => void
-  setUser: (user: MeUser) => void
+  setUser: (user: MeUser, prefs?: AuthPrefs | null) => void
   clear: () => void
 }
 
