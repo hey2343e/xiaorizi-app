@@ -1,6 +1,6 @@
 # 手绘组件样式 · 接入说明
 
-由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`stickyNote.ts`、`flowers/`、`icons/`、`decor/`。
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`yearView.ts`、`stickyNote.ts`、`flowers/`、`icons/`、`decor/`。
 样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
 
 ## 接入
@@ -255,6 +255,44 @@ day.destroy()           // 换月后 .hd-days 换了一个，要先 destroy 再�
 - 弹窗：没填好时，要滚到第一处 `.hd-field__error`；没存上时滚到提示条。小弹窗（重复、提醒、分类、改哪几次）叠在上面，关掉后回到原来的弹窗。
 - 星期几：`ToggleOptions` 加 `.hd-options--week`。分类颜色块：`span.hd-swatch[data-cat]`，对读屏隐藏。
 - 放假和调休现在写在原型里，正式的数据由规划另给。
+
+## 年视图
+
+样子见 02 第 9.3、11.5 节，可以照 `docs/原型/年视图/year.tsx.txt` 搬（在日历页的基础上加的）。没有新图标。
+
+```
+main.hd-zoom（日历页原来的 main）
+  PageHeader：标题和小字都放两份，写 data-when="month" 和 data-when="year"，显示哪份由样式管
+    小字的月份那份是 button.hd-back > back 图标 + 「2026年」
+  .hd-zoom__stage
+    .hd-zoom__month（月、周、日那一排，和「没加载出来」的提示条）
+    .hd-cal（原来的月历，不变）
+    .hd-year > 每年一个 section
+      h2.hd-year__title（年份 + 干支生肖）
+      .hd-year__months > 12 个 button.hd-mini[data-ym="2026-5"]（不补零）> b（月份名）+ canvas
+```
+
+```tsx
+const minis = attachMiniMonths(yearRef.current!, (y, m) => ({ holidays: [1, 2, 3], today: 24 }), () => inkRef.current)
+minis.redraw()   // 换了放假颜色、过了零点、放假数据更新后
+minis.destroy()  // 年份范围变了，要先 destroy 再重新 attach
+
+const zoom = attachYearZoom(mainRef.current!, {
+  current: () => '2026-12',                                  // 现在是哪个月，读最新的值
+  show: (y, m) => flushSync(() => changeMonth(y, m)),        // 返回时新的月份必须在 DOM 里
+  before: () => { pager.settle(); day.close() },
+  onView: (view) => setInYear(view === 'year'),
+})
+zoom.toYear()               // 「‹ 2026年」、Esc
+zoom.toToday(2026, 12)      // 「今天」：在年历里，或在别的月份时。已经在本月就不用它
+zoom.destroy()              // 换到周、日等别的视图时
+```
+
+- 点小月历、两指捏合都已处理，组件里不要再加 `onClick`。键盘回车也能进。
+- `inYear` 时给 `.hd-zoom__month`、`.hd-cal` 加 `inert`；不是时给 `.hd-year` 加 `inert`。
+- `data-view`、`data-near`、`data-zooming`、`--hd-title`、`--hd-month`、`--hd-others` 由它写，组件不要碰。
+- 只有月视图放 `.hd-year`，换到别的视图就拿掉。
+- 年历里没有要去的那个月时，会直接切换，不放动画。所以年份范围一定要包含正在看的月份。
 
 ## 分类页
 
