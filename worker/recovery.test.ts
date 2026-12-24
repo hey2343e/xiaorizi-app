@@ -17,6 +17,7 @@ import { resetClock, setClock } from './platform/clock.ts'
 import { attemptKey } from './services/loginAttempts.ts'
 import {
   createCountingDb,
+  createGatedBatchDb,
   execSql,
   prepareDatabase,
   queryAll,
@@ -166,6 +167,43 @@ async function attemptRowCount(): Promise<number> {
     'SELECT count(*) AS count FROM login_attempts',
   )
   return rows[0]?.count ?? 0
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void
+  const promise = new Promise<void>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
+async function accountSnapshot(userId: string): Promise<{
+  user: unknown
+  sessions: unknown[]
+  codes: unknown[]
+  attempts: unknown[]
+}> {
+  const user = await queryAll(
+    `SELECT password_hash, password_salt, password_iterations, updated_at
+     FROM users WHERE id = ?`,
+    [userId],
+  )
+  const sessions = await queryAll(
+    `SELECT id, user_id, token_hash, expires_at, created_at, last_seen_at,
+            user_agent
+     FROM sessions WHERE user_id = ? ORDER BY id`,
+    [userId],
+  )
+  const codes = await queryAll(
+    `SELECT id, user_id, code_hash, used_at
+     FROM recovery_codes WHERE user_id = ? ORDER BY id`,
+    [userId],
+  )
+  const attempts = await queryAll(
+    `SELECT key, failed_count, locked_until, updated_at
+     FROM login_attempts ORDER BY key`,
+  )
+  return { user, sessions, codes, attempts }
 }
 
 function malformedCodeResponse(): {
@@ -679,6 +717,67 @@ describe('用恢复码重设密码', () => {
     expect(usedRows.filter((row) => row.used_at !== null)).toHaveLength(1)
   })
 
+  it('重设写入前码已被另一个请求用掉：失败请求不删会话也不清计数', async () => {
+    await seedUser('u1', 'alice')
+    const reached = deferred()
+    const release = deferred()
+    const gatedDb = createGatedBatchDb(
+      2,
+      () => reached.resolve(),
+      release.promise,
+    )
+    const firstPromise = post(
+      '/api/auth/recover',
+      {
+        username: 'alice',
+        recoveryCode: RECOVERY_CODES[0],
+        newPassword: NEW_PASSWORD,
+      },
+      testEnv({ DB: gatedDb }),
+    )
+    await reached.promise
+
+    const second = await post('/api/auth/recover', {
+      username: 'alice',
+      recoveryCode: RECOVERY_CODES[0],
+      newPassword: NEW_PASSWORD_2,
+    })
+    expect(second.status).toBe(200)
+
+    const newSession = await createSession('u1')
+    const wrongLogin = await post('/api/auth/login', {
+      username: 'alice',
+      password: 'wrong-password',
+    })
+    expect(wrongLogin.status).toBe(401)
+    expect((await attemptRow('alice'))?.failed_count).toBe(1)
+
+    release.resolve()
+    const first = await firstPromise
+    expect(first.status).toBe(401)
+    expect(await first.text()).toBe(malformedCodeResponse().body)
+
+    const me = await get('/api/auth/me', testEnv(), BASE, authHeader(newSession))
+    expect(me.status).toBe(200)
+    expect((await attemptRow('alice'))?.failed_count).toBe(1)
+    const userRows = await queryAll<{
+      password_hash: string
+      password_salt: string
+      password_iterations: number
+    }>(
+      `SELECT password_hash, password_salt, password_iterations
+       FROM users WHERE id = 'u1'`,
+    )
+    expect(
+      await verifyPassword(
+        NEW_PASSWORD_2,
+        userRows[0].password_hash,
+        userRows[0].password_salt,
+        userRows[0].password_iterations,
+      ),
+    ).toBe(true)
+  })
+
   it('重设后另一台设备的旧会话立即 401（A14）', async () => {
     await seedUser('u1', 'alice')
     const deviceA = await createSession('u1')
@@ -926,6 +1025,109 @@ describe('修改密码', () => {
       error: { code: 'WRONG_PASSWORD', message: '当前密码不对' },
     })
   })
+
+  it('锁定中用正确的当前密码改密码、重新生成：都 429 且不改任何数据', async () => {
+    await seedUser('u1', 'alice')
+    const token = await createSession('u1')
+    for (let i = 0; i < 4; i++) {
+      const res = await post(
+        '/api/auth/password',
+        { currentPassword: 'wrong-password', newPassword: NEW_PASSWORD },
+        testEnv(),
+        BASE,
+        authHeader(token),
+      )
+      expect(res.status).toBe(401)
+    }
+    const fifth = await post(
+      '/api/auth/password',
+      { currentPassword: 'wrong-password', newPassword: NEW_PASSWORD },
+      testEnv(),
+      BASE,
+      authHeader(token),
+    )
+    expect(fifth.status).toBe(429)
+
+    const before = await accountSnapshot('u1')
+
+    const change = await post(
+      '/api/auth/password',
+      { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
+      testEnv(),
+      BASE,
+      authHeader(token),
+    )
+    expect(change.status).toBe(429)
+    await expect(bodyJson(change)).resolves.toMatchObject({
+      error: { code: 'LOCKED' },
+    })
+
+    const regenerate = await post(
+      '/api/auth/recovery-codes',
+      { currentPassword: PASSWORD },
+      testEnv(),
+      BASE,
+      authHeader(token),
+    )
+    expect(regenerate.status).toBe(429)
+    await expect(bodyJson(regenerate)).resolves.toMatchObject({
+      error: { code: 'LOCKED' },
+    })
+
+    expect(await accountSnapshot('u1')).toEqual(before)
+  })
+
+  it('登录核对后密码被改：插入会话失败返回 401，不建会话也不清计数', async () => {
+    await seedUser('u1', 'alice')
+    const token = await createSession('u1')
+    const reached = deferred()
+    const release = deferred()
+    const gatedDb = createGatedBatchDb(
+      2,
+      () => reached.resolve(),
+      release.promise,
+    )
+    const loginPromise = post(
+      '/api/auth/login',
+      { username: 'alice', password: PASSWORD },
+      testEnv({ DB: gatedDb }),
+    )
+    await reached.promise
+
+    const changed = await post(
+      '/api/auth/password',
+      { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
+      testEnv(),
+      BASE,
+      authHeader(token),
+    )
+    expect(changed.status).toBe(200)
+
+    const wrongLogin = await post('/api/auth/login', {
+      username: 'alice',
+      password: 'wrong-password',
+    })
+    expect(wrongLogin.status).toBe(401)
+    expect((await attemptRow('alice'))?.failed_count).toBe(1)
+
+    release.resolve()
+    const login = await loginPromise
+    expect(login.status).toBe(401)
+    await expect(bodyJson(login)).resolves.toEqual({
+      error: {
+        code: 'INVALID_CREDENTIALS',
+        message: '用户名或密码不对，再试一次',
+      },
+    })
+    expect(login.headers.get('set-cookie')).toBeNull()
+
+    const sessions = await queryAll<{ id: string }>(
+      'SELECT id FROM sessions WHERE user_id = ?',
+      ['u1'],
+    )
+    expect(sessions).toHaveLength(0)
+    expect((await attemptRow('alice'))?.failed_count).toBe(1)
+  })
 })
 
 describe('恢复码状态与重新生成', () => {
@@ -1140,6 +1342,60 @@ describe('恢复码状态与重新生成', () => {
       ['u1'],
     )
     expect(sessions).toHaveLength(2)
+  })
+
+  it('重新生成核对后密码被改：401 WRONG_PASSWORD，旧码不删也不清计数', async () => {
+    await seedUser('u1', 'alice')
+    const token = await createSession('u1')
+    const before = await queryAll(
+      `SELECT id, user_id, code_hash, used_at
+       FROM recovery_codes WHERE user_id = 'u1' ORDER BY id`,
+    )
+    const reached = deferred()
+    const release = deferred()
+    const gatedDb = createGatedBatchDb(
+      2,
+      () => reached.resolve(),
+      release.promise,
+    )
+    const regenPromise = post(
+      '/api/auth/recovery-codes',
+      { currentPassword: PASSWORD },
+      testEnv({ DB: gatedDb }),
+      BASE,
+      authHeader(token),
+    )
+    await reached.promise
+
+    const changed = await post(
+      '/api/auth/password',
+      { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
+      testEnv(),
+      BASE,
+      authHeader(token),
+    )
+    expect(changed.status).toBe(200)
+
+    const wrongLogin = await post('/api/auth/login', {
+      username: 'alice',
+      password: 'wrong-password',
+    })
+    expect(wrongLogin.status).toBe(401)
+    expect((await attemptRow('alice'))?.failed_count).toBe(1)
+
+    release.resolve()
+    const res = await regenPromise
+    expect(res.status).toBe(401)
+    await expect(bodyJson(res)).resolves.toEqual({
+      error: { code: 'WRONG_PASSWORD', message: '当前密码不对' },
+    })
+
+    const after = await queryAll(
+      `SELECT id, user_id, code_hash, used_at
+       FROM recovery_codes WHERE user_id = 'u1' ORDER BY id`,
+    )
+    expect(after).toEqual(before)
+    expect((await attemptRow('alice'))?.failed_count).toBe(1)
   })
 
   it('并发用恢复码重设和重新生成恢复码：不会留下半截数据', async () => {

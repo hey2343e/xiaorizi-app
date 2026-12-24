@@ -63,9 +63,18 @@ test.describe('登录页交互状态（仅 Chromium）', () => {
   test('正在登录时进入加载状态，不能重复提交', async ({ page }) => {
     await mockLoginOnly(page)
     let loginCalls = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let requestArrived!: () => void
+    const arrived = new Promise<void>((resolve) => {
+      requestArrived = resolve
+    })
     await page.route('**/api/auth/login', async (route) => {
       loginCalls += 1
-      await new Promise((resolve) => setTimeout(resolve, 800))
+      requestArrived()
+      await gate
       await route.fulfill({
         status: 401,
         contentType: 'application/json',
@@ -76,10 +85,12 @@ test.describe('登录页交互状态（仅 Chromium）', () => {
     await page.getByLabel('用户名').fill('alice')
     await page.getByLabel('密码', { exact: true }).fill('wrong')
     await page.getByRole('button', { name: '登录' }).click()
+    await arrived
     await expect(page.getByRole('button', { name: '正在登录' })).toBeVisible()
     // 连点不重复提交
     await page.getByRole('button', { name: '正在登录' }).click({ force: true })
-    await page.waitForTimeout(1000)
+    release()
+    await expect(page.getByText('用户名或密码不对，再试一次')).toBeVisible()
     expect(loginCalls).toBe(1)
   })
 
@@ -187,6 +198,7 @@ test.describe('登录页交互状态（仅 Chromium）', () => {
   test('账号界面外层有 .hd-paper 且铺满整屏', async ({ page }) => {
     await mockLoginOnly(page)
     await page.goto('/login')
+    await expect(page.getByRole('button', { name: '登录' })).toBeVisible()
     const paper = page.locator('#root > .hd-paper')
     await expect(paper).toBeVisible()
     const box = await paper.boundingBox()
@@ -249,6 +261,11 @@ test.describe('登录页交互状态（仅 Chromium）', () => {
     expect(await beforeUnloadPrevented()).toBe(true)
     await page.getByRole('checkbox', { name: '我已经存好了' }).check()
     expect(await beforeUnloadPrevented()).toBe(false)
+    await page.getByRole('button', { name: '继续' }).click()
+    await expect(page).toHaveURL('/')
+    await expect(
+      page.getByRole('heading', { name: '你好，alice' }),
+    ).toBeFocused()
   })
 })
 

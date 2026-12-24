@@ -53,6 +53,24 @@ test.describe('0-09 WebKit 忘记密码与改密码（预先插入的用户）',
       page.getByText('密码改好了，请用新密码登录', { exact: true }),
     ).toBeVisible()
 
+    // 改密码后直接用新密码登录，不刷新就能看到首页
+    await page.evaluate(() => {
+      ;(window as unknown as { __noReload?: boolean }).__noReload = true
+    })
+    await page.getByLabel('用户名').fill(info.recoveryUsername)
+    await page.getByLabel('密码', { exact: true }).fill(finalPassword)
+    await page.getByRole('button', { name: '登录' }).click()
+    await expect(
+      page.getByRole('heading', { name: `你好，${info.recoveryUsername}` }),
+    ).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __noReload?: boolean }).__noReload,
+      ),
+    ).toBe(true)
+
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await expect(page).toHaveURL(/\/login$/)
     await page.goto('/settings/account')
     await expect(page).toHaveURL(/\/login$/)
     await page.getByLabel('用户名').fill(info.recoveryUsername)

@@ -1,6 +1,6 @@
 // 账号与权限的业务逻辑：setup、login、logout、会话校验。
 // 只依赖 platform/ 的适配层与 shared/schemas，不直接接触 D1。
-import { and, eq, gt, isNull, lt, lte, or, sql } from 'drizzle-orm'
+import { and, eq, gt, isNull, sql } from 'drizzle-orm'
 import {
   normalizeUsername,
   passwordCodePointLength,
@@ -29,16 +29,13 @@ import { nowIso, nowMs } from '../platform/clock.ts'
 import { batchRaw, type Database } from '../platform/db.ts'
 import type { RawBatchStatement } from '../platform/db.ts'
 import { newUuidV7 } from '../platform/id.ts'
-import { loginAttempts, recoveryCodes, sessions, users } from '../platform/schema.ts'
+import { recoveryCodes, sessions, users } from '../platform/schema.ts'
 import {
   ATTEMPT_RETENTION_MS,
   attemptKey,
   incrementAttempt,
   retryAfterSecondsUntil,
 } from './loginAttempts.ts'
-
-type BatchStatement = Parameters<Database['batch']>[0][number]
-type BatchTuple = Parameters<Database['batch']>[0]
 
 const USER_AGENT_MAX_LENGTH = 200
 
@@ -312,40 +309,68 @@ export async function login(
       timestampMs - ATTEMPT_RETENTION_MS,
     ).toISOString()
 
-    const statements: BatchStatement[] = [
-      db.delete(loginAttempts).where(eq(loginAttempts.key, key)),
-      db
-        .delete(loginAttempts)
-        .where(
-          and(
-            lt(loginAttempts.updatedAt, attemptCutoff),
-            or(
-              isNull(loginAttempts.lockedUntil),
-              lte(loginAttempts.lockedUntil, timestamp),
-            ),
-          ),
-        ),
-      db.insert(sessions).values({
-        id: sessionId,
-        userId: user.id,
-        tokenHash,
-        expiresAt,
-        createdAt: timestamp,
-        lastSeenAt: timestamp,
-        userAgent: storedUserAgent,
-      }),
-      db
-        .delete(sessions)
-        .where(
-          and(eq(sessions.userId, user.id), lte(sessions.expiresAt, timestamp)),
-        ),
+    // 插入会话前再次确认密码哈希和盐仍是刚才核对的那份：
+    // 如果核对之后密码被改过（或恢复码重设），这次登录不能重新建会话。
+    const sessionInserted = `EXISTS (SELECT 1 FROM sessions
+      WHERE id = ? AND token_hash = ?)`
+    const sessionGuardParams = [sessionId, tokenHash]
+    const statements: RawBatchStatement[] = [
+      {
+        sql: `INSERT INTO sessions (
+            id, user_id, token_hash, expires_at, created_at, last_seen_at,
+            user_agent
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM users
+            WHERE id = ? AND password_hash = ? AND password_salt = ?
+              AND password_iterations = ?)
+          RETURNING id`,
+        params: [
+          sessionId,
+          user.id,
+          tokenHash,
+          expiresAt,
+          timestamp,
+          timestamp,
+          storedUserAgent,
+          user.id,
+          user.passwordHash,
+          user.passwordSalt,
+          user.passwordIterations,
+        ],
+      },
+      {
+        sql: `DELETE FROM login_attempts
+          WHERE key = ? AND ${sessionInserted}`,
+        params: [key, ...sessionGuardParams],
+      },
+      {
+        sql: `DELETE FROM login_attempts
+          WHERE updated_at < ?
+            AND (locked_until IS NULL OR locked_until <= ?)
+            AND ${sessionInserted}`,
+        params: [attemptCutoff, timestamp, ...sessionGuardParams],
+      },
+      {
+        sql: `DELETE FROM sessions
+          WHERE user_id = ? AND expires_at <= ? AND ${sessionInserted}`,
+        params: [user.id, timestamp, ...sessionGuardParams],
+      },
     ]
     if (oldTokenHash) {
       statements.push(
-        db.delete(sessions).where(eq(sessions.tokenHash, oldTokenHash)),
+        {
+          sql: `DELETE FROM sessions
+            WHERE token_hash = ? AND ${sessionInserted}`,
+          params: [oldTokenHash, ...sessionGuardParams],
+        },
       )
     }
-    await db.batch(statements as unknown as BatchTuple)
+    const results = await batchRaw(db, statements)
+    const insertedRows = (results[0]?.results ?? []) as Array<{ id: string }>
+    if (insertedRows.length === 0) {
+      throw invalidCredentials()
+    }
 
     return {
       user: {
@@ -732,22 +757,42 @@ export async function regenerateRecoveryCodes(
     })),
   )
 
+  const passwordGuard = `EXISTS (SELECT 1 FROM users
+    WHERE id = ? AND password_hash = ? AND password_salt = ?
+      AND password_iterations = ?)`
+  const guardParams = [
+    user.id,
+    user.passwordHash,
+    user.passwordSalt,
+    user.passwordIterations,
+  ]
   const statements: RawBatchStatement[] = [
     {
-      sql: `DELETE FROM recovery_codes WHERE user_id = ?`,
-      params: [user.id],
+      sql: `SELECT id FROM users
+        WHERE id = ? AND password_hash = ? AND password_salt = ?
+          AND password_iterations = ?`,
+      params: guardParams,
+    },
+    {
+      sql: `DELETE FROM recovery_codes
+        WHERE user_id = ? AND ${passwordGuard}`,
+      params: [user.id, ...guardParams],
     },
     ...rows.map((row) => ({
       sql: `INSERT INTO recovery_codes (id, user_id, code_hash)
-        VALUES (?, ?, ?)`,
-      params: [row.id, user.id, row.codeHash],
+        SELECT ?, ?, ? WHERE ${passwordGuard}`,
+      params: [row.id, user.id, row.codeHash, ...guardParams],
     })),
     {
-      sql: `DELETE FROM login_attempts WHERE key = ?`,
-      params: [key],
+      sql: `DELETE FROM login_attempts WHERE key = ? AND ${passwordGuard}`,
+      params: [key, ...guardParams],
     },
   ]
-  await batchRaw(db, statements)
+  const results = await batchRaw(db, statements)
+  const guardRows = (results[0]?.results ?? []) as Array<{ id: string }>
+  if (guardRows.length === 0) {
+    throw wrongPassword()
+  }
 
   return { recoveryCodes: codes.map(formatRecoveryCode) }
 }

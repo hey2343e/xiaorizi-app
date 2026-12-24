@@ -20,8 +20,15 @@ async function tabTo(page: Page, target: Locator): Promise<void> {
 
 async function mockSignedIn(
   page: Page,
-  options: { remaining?: number; onRegenerate?: (route: import('@playwright/test').Route) => Promise<void> } = {},
+  options: {
+    remaining?: number
+    remainingAfterRegenerate?: number
+    onRegenerate?: (
+      route: import('@playwright/test').Route,
+    ) => Promise<void>
+  } = {},
 ): Promise<void> {
+  let remaining = options.remaining ?? 7
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
       status: 200,
@@ -43,9 +50,12 @@ async function mockSignedIn(
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ remaining: options.remaining ?? 7 }),
+        body: JSON.stringify({ remaining }),
       })
       return
+    }
+    if (options.remainingAfterRegenerate !== undefined) {
+      remaining = options.remainingAfterRegenerate
     }
     if (options.onRegenerate) {
       await options.onRegenerate(route)
@@ -56,6 +66,49 @@ async function mockSignedIn(
       contentType: 'application/json',
       body: JSON.stringify({ recoveryCodes: [] }),
     })
+  })
+}
+
+const GENERATED_CODES = [
+  'AAAA-BBBB',
+  'CCCC-DDDD',
+  'EEEE-FFFF',
+  'GGGG-HHHH',
+  'JJJJ-KKKK',
+  'MMMM-NNNN',
+  'PPPP-QQQQ',
+  'RRRR-SSSS',
+]
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void
+  const promise = new Promise<void>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
+async function trackReactCommits(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    ;(window as unknown as { __reactCommits: number }).__reactCommits = 0
+    const hook = {
+      supportsFiber: true,
+      renderers: new Map<number, unknown>(),
+      inject(this: { renderers: Map<number, unknown> }, renderer: unknown) {
+        const id = this.renderers.size + 1
+        this.renderers.set(id, renderer)
+        return id
+      },
+      onCommitFiberRoot() {
+        ;(window as unknown as { __reactCommits: number }).__reactCommits += 1
+      },
+      onCommitFiberUnmount() {},
+      onPostCommitFiberRoot() {},
+      checkDCE() {},
+    }
+    ;(
+      window as unknown as { __REACT_DEVTOOLS_GLOBAL_HOOK__?: unknown }
+    ).__REACT_DEVTOOLS_GLOBAL_HOOK__ = hook
   })
 }
 
@@ -159,6 +212,24 @@ test.describe('0-09 Chromium 完整流程（独立空数据库）', () => {
       page.getByRole('heading', { name: `你好，${username}` }),
     ).toBeVisible()
 
+    // 退出后再登录，不刷新也直接看到首页
+    await page.evaluate(() => {
+      ;(window as unknown as { __noReload?: boolean }).__noReload = true
+    })
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await expect(page).toHaveURL(/\/login$/)
+    await page.getByLabel('用户名').fill(username)
+    await page.getByLabel('密码', { exact: true }).fill(resetPassword)
+    await page.getByRole('button', { name: '登录' }).click()
+    await expect(
+      page.getByRole('heading', { name: `你好，${username}` }),
+    ).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __noReload?: boolean }).__noReload,
+      ),
+    ).toBe(true)
+
     // 账号设置里看到还剩 7 个
     await page.getByRole('button', { name: '账号设置' }).click()
     await expect(page).toHaveURL(/\/settings\/account$/)
@@ -227,13 +298,31 @@ test.describe('0-09 Chromium 完整流程（独立空数据库）', () => {
       page.getByText('密码改好了，请用新密码登录', { exact: true }),
     ).toBeVisible()
 
-    // 要求重新登录：直接访问账号设置回登录页；旧密码不行，新密码可以
-    await page.goto('/settings/account')
-    await expect(page).toHaveURL(/\/login$/)
+    // 改密码后直接用新密码登录，不刷新就能看到首页；旧密码不行
+    await page.evaluate(() => {
+      ;(window as unknown as { __noReload?: boolean }).__noReload = true
+    })
     await page.getByLabel('用户名').fill(username)
     await page.getByLabel('密码', { exact: true }).fill(resetPassword2)
     await page.getByRole('button', { name: '登录' }).click()
     await expect(page.getByText('用户名或密码不对，再试一次')).toBeVisible()
+    await page.getByLabel('密码', { exact: true }).fill(finalPassword)
+    await page.getByRole('button', { name: '登录' }).click()
+    await expect(
+      page.getByRole('heading', { name: `你好，${username}` }),
+    ).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __noReload?: boolean }).__noReload,
+      ),
+    ).toBe(true)
+
+    // 退出后直接访问账号设置回登录页；新密码可以登录
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await expect(page).toHaveURL(/\/login$/)
+    await page.goto('/settings/account')
+    await expect(page).toHaveURL(/\/login$/)
+    await page.getByLabel('用户名').fill(username)
     await page.getByLabel('密码', { exact: true }).fill(finalPassword)
     await page.getByRole('button', { name: '登录' }).click()
     await expect(
@@ -493,6 +582,7 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
     ]
     await mockSignedIn(page, {
       remaining: 7,
+      remainingAfterRegenerate: 8,
       onRegenerate: (route) =>
         route.fulfill({
           status: 200,
@@ -536,5 +626,340 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
     await page.getByRole('button', { name: '继续' }).click()
     await expect(page).toHaveURL(/\/settings\/account$/)
     await expect(page.getByText('还剩 8 个没用过')).toBeVisible()
+    await expect(
+      page.getByRole('heading', { name: '账号设置' }),
+    ).toBeFocused()
+  })
+
+  test('改密码/重设后不刷新登录、退出后再登录、停在登录页渲染次数不增长', async ({
+    page,
+  }) => {
+    await trackReactCommits(page)
+    await page.addInitScript(() => {
+      ;(window as unknown as { __loads?: number }).__loads =
+        ((window as unknown as { __loads?: number }).__loads ?? 0) + 1
+    })
+    await mockSignedIn(page)
+    const loginBody = JSON.stringify({
+      user: { username: 'alice', nickname: '爱丽丝', role: 'user' },
+    })
+    await page.route('**/api/auth/password', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '{"ok":true}',
+      }),
+    )
+    await page.route('**/api/auth/login', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: loginBody,
+      }),
+    )
+    await page.route('**/api/auth/logout', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '{"ok":true}',
+      }),
+    )
+    await page.route('**/api/auth/recover', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '{"remaining":7}',
+      }),
+    )
+
+    const loads = (): Promise<number> =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __loads?: number }).__loads ?? 0,
+      )
+    const login = async (password: string): Promise<void> => {
+      await page.getByLabel('用户名').fill('alice')
+      await page.getByLabel('密码', { exact: true }).fill(password)
+      await page.getByRole('button', { name: '登录' }).click()
+      await expect(
+        page.getByRole('heading', { name: '你好，爱丽丝' }),
+      ).toBeVisible()
+    }
+
+    await page.goto('/settings/account')
+    await expect(page.getByRole('heading', { name: '账号设置' })).toBeVisible()
+    expect(await loads()).toBe(1)
+
+    await page.getByLabel('当前密码', { exact: true }).fill('old-password-123')
+    await page.getByLabel('新密码', { exact: true }).fill('new-password-123')
+    await page.getByLabel('再输一遍新密码').fill('new-password-123')
+    await page.getByRole('button', { name: '修改密码' }).click()
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(
+      page.getByText('密码改好了，请用新密码登录', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.locator('.hd-alert[data-tone="success"]'),
+    ).toContainText('密码改好了，请用新密码登录')
+
+    // 停在登录页 1 秒，渲染次数不能一直增长
+    await expect(page.getByRole('button', { name: '登录' })).toBeVisible()
+    await page.waitForTimeout(200)
+    const commitsBefore = await page.evaluate(
+      () => (window as unknown as { __reactCommits: number }).__reactCommits,
+    )
+    await page.waitForTimeout(1000)
+    const commitsAfter = await page.evaluate(
+      () => (window as unknown as { __reactCommits: number }).__reactCommits,
+    )
+    expect(commitsAfter - commitsBefore).toBeLessThanOrEqual(1)
+
+    // 改密码后不刷新登录
+    await login('new-password-123')
+    expect(await loads()).toBe(1)
+
+    // 退出后再登录
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await expect(page).toHaveURL(/\/login$/)
+    await login('new-password-123')
+    expect(await loads()).toBe(1)
+
+    // 重设密码后登录
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await expect(page).toHaveURL(/\/login$/)
+    await page.getByLabel('用户名').fill('alice')
+    await page.getByRole('button', { name: '忘记密码' }).click()
+    await expect(page).toHaveURL(/\/recover$/)
+    await page.getByLabel('恢复码').fill('AAAA-BBBB')
+    await page.getByLabel('新密码', { exact: true }).fill('reset-password-123')
+    await page.getByLabel('再输一遍新密码').fill('reset-password-123')
+    await page.getByRole('button', { name: '重设密码' }).click()
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(
+      page.getByText('密码改好了，请用新密码登录。恢复码还剩 7 个'),
+    ).toBeVisible()
+    await login('reset-password-123')
+    expect(await loads()).toBe(1)
+  })
+
+  test('恢复码页按返回、前进码还在；继续后从内存清掉，再返回看不到', async ({
+    page,
+  }) => {
+    await mockSignedIn(page, {
+      remaining: 7,
+      remainingAfterRegenerate: 8,
+      onRegenerate: (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ recoveryCodes: GENERATED_CODES }),
+        }),
+    })
+    await page.goto('/')
+    await expect(
+      page.getByRole('heading', { name: '你好，爱丽丝' }),
+    ).toBeVisible()
+    await page.getByRole('button', { name: '账号设置' }).click()
+    await expect(page).toHaveURL(/\/settings\/account$/)
+    await page.getByRole('button', { name: '重新生成' }).click()
+    const dialog = page.getByRole('dialog', { name: '重新生成恢复码' })
+    await dialog.getByLabel('当前密码', { exact: true }).fill('old-password-123')
+    await dialog.getByRole('button', { name: '重新生成' }).click()
+    const heading = page.getByRole('heading', { name: '存好这 8 个恢复码' })
+    await expect(heading).toBeVisible()
+
+    await page.goBack()
+    await expect(page).toHaveURL('/')
+    await expect(heading).toBeVisible()
+    await expect(page.locator('.hd-codes li')).toHaveCount(8)
+
+    await page.goForward()
+    await expect(page).toHaveURL(/\/settings\/account$/)
+    await expect(heading).toBeVisible()
+    await expect(page.locator('.hd-codes li')).toHaveCount(8)
+
+    await page.getByRole('checkbox', { name: '我已经存好了' }).check()
+    await page.getByRole('button', { name: '继续' }).click()
+    await expect(page).toHaveURL(/\/settings\/account$/)
+    await expect(heading).toHaveCount(0)
+    await expect(
+      page.getByRole('heading', { name: '账号设置' }),
+    ).toBeFocused()
+
+    await page.goBack()
+    await expect(page).toHaveURL('/')
+    await expect(heading).toHaveCount(0)
+    await expect(
+      page.getByRole('heading', { name: '你好，爱丽丝' }),
+    ).toBeVisible()
+  })
+
+  test('生成途中关弹窗回首页：响应回来后仍显示恢复码，继续后聚焦首页标题', async ({
+    page,
+  }) => {
+    const started = deferred()
+    const release = deferred()
+    await mockSignedIn(page, {
+      remaining: 7,
+      remainingAfterRegenerate: 8,
+      onRegenerate: async (route) => {
+        started.resolve()
+        await release.promise
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ recoveryCodes: GENERATED_CODES }),
+        })
+      },
+    })
+    await page.goto('/settings/account')
+    await expect(page.getByText('还剩 7 个没用过')).toBeVisible()
+    await page.getByRole('button', { name: '重新生成' }).click()
+    const dialog = page.getByRole('dialog', { name: '重新生成恢复码' })
+    await dialog.getByLabel('当前密码', { exact: true }).fill('old-password-123')
+    await dialog.getByRole('button', { name: '重新生成' }).click()
+    await started.promise
+
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect(dialog).toHaveCount(0)
+    await page.getByRole('button', { name: '返回首页' }).click()
+    await expect(page).toHaveURL('/')
+    await expect(
+      page.getByRole('heading', { name: '你好，爱丽丝' }),
+    ).toBeVisible()
+
+    release.resolve()
+    const heading = page.getByRole('heading', { name: '存好这 8 个恢复码' })
+    await expect(heading).toBeVisible()
+    await expect(page.locator('.hd-codes li')).toHaveCount(8)
+    await page.getByRole('checkbox', { name: '我已经存好了' }).check()
+    await page.getByRole('button', { name: '继续' }).click()
+    await expect(page).toHaveURL('/')
+    await expect(heading).toHaveCount(0)
+    await expect(
+      page.getByRole('heading', { name: '你好，爱丽丝' }),
+    ).toBeFocused()
+
+    await page.goBack()
+    await expect(page).toHaveURL(/\/settings\/account$/)
+    await expect(heading).toHaveCount(0)
+  })
+
+  test('会话在别处失效：账号设置和首页退出都清登录态并回登录页提示', async ({
+    page,
+  }) => {
+    await mockSignedIn(page)
+    await page.route('**/api/auth/recovery-codes', (route) => {
+      if (route.request().method() === 'GET') {
+        return route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
+        })
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '{"recoveryCodes":[]}',
+      })
+    })
+    await page.goto('/settings/account')
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(
+      page.locator('.hd-alert[data-tone="info"]'),
+    ).toContainText('登录已过期，请重新登录')
+    // 登录态已清掉：再回首页不会显示成已登录
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(
+      page.getByRole('heading', { name: '你好，爱丽丝' }),
+    ).toHaveCount(0)
+
+    await page.unroute('**/api/auth/recovery-codes')
+    await page.unroute('**/api/auth/me')
+    await mockSignedIn(page)
+    await page.route('**/api/auth/logout', (route) =>
+      route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
+      }),
+    )
+    await page.goto('/')
+    await expect(
+      page.getByRole('heading', { name: '你好，爱丽丝' }),
+    ).toBeVisible()
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(
+      page.locator('.hd-alert[data-tone="info"]'),
+    ).toContainText('登录已过期，请重新登录')
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(
+      page.getByRole('heading', { name: '你好，爱丽丝' }),
+    ).toHaveCount(0)
+  })
+
+  test('请求发出后连接断了：改密码、重新生成、重设密码都给出对应提示并重查数量', async ({
+    page,
+  }) => {
+    await mockSignedIn(page, {
+      remaining: 7,
+      onRegenerate: (route) => route.abort('failed'),
+    })
+    let recoveryCodeGets = 0
+    page.on('request', (request) => {
+      if (
+        request.method() === 'GET' &&
+        request.url().includes('/api/auth/recovery-codes')
+      ) {
+        recoveryCodeGets += 1
+      }
+    })
+    await page.route('**/api/auth/password', (route) => route.abort('failed'))
+    await page.goto('/settings/account')
+    await expect(page.getByText('还剩 7 个没用过')).toBeVisible()
+
+    await page.getByLabel('当前密码', { exact: true }).fill('old-password-123')
+    await page.getByLabel('新密码', { exact: true }).fill('new-password-123')
+    await page.getByLabel('再输一遍新密码').fill('new-password-123')
+    await page.getByRole('button', { name: '修改密码' }).click()
+    await expect(
+      page.getByText(
+        '没收到结果，密码可能已经改好了。先退出，用新密码登录试试',
+      ),
+    ).toBeVisible()
+
+    await page.getByRole('button', { name: '重新生成' }).click()
+    const dialog = page.getByRole('dialog', { name: '重新生成恢复码' })
+    await dialog.getByLabel('当前密码', { exact: true }).fill('old-password-123')
+    const getsBeforeRegenerate = recoveryCodeGets
+    await dialog.getByRole('button', { name: '重新生成' }).click()
+    await expect(
+      dialog.getByText('没收到结果，恢复码可能已经换了。请再生成一次'),
+    ).toBeVisible()
+    await expect.poll(() => recoveryCodeGets).toBeGreaterThan(
+      getsBeforeRegenerate,
+    )
+
+    await page.route('**/api/auth/recover', (route) => route.abort('failed'))
+    await page.goto('/recover')
+    await page.getByLabel('用户名').fill('alice')
+    await page.getByLabel('恢复码').fill('AAAA-BBBB')
+    await page.getByLabel('新密码', { exact: true }).fill('new-password-123')
+    await page.getByLabel('再输一遍新密码').fill('new-password-123')
+    await page.getByRole('button', { name: '重设密码' }).click()
+    await expect(
+      page.getByText(
+        '没收到结果，密码可能已经改好了。先用新密码登录试试',
+      ),
+    ).toBeVisible()
   })
 })

@@ -22,6 +22,18 @@ export async function gotoDesign(page: Page, search = ''): Promise<void> {
   ).toBeVisible({ timeout: 15000 })
 }
 
+/** 离开展示页后先等首页出现，再确认展示页自己的标题和内容都已卸载。 */
+export async function expectHomeAfterLeavingDesign(page: Page): Promise<void> {
+  await expect(page).toHaveURL('/')
+  await expect(
+    page.getByRole('heading', { name: '你好，管理员' }),
+  ).toBeVisible({ timeout: 15000 })
+  await expect(
+    page.getByRole('heading', { name: '小日子 · 组件展示页' }),
+  ).toHaveCount(0)
+  await expect(page.locator('#root [data-section]')).toHaveCount(0)
+}
+
 /** 模拟「未登录、且已完成第一次设置」，让首页稳定落在登录页。 */
 export async function mockLoginOnly(page: Page): Promise<void> {
   await page.route('**/api/auth/me', (route) =>

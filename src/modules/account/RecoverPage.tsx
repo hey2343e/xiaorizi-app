@@ -109,7 +109,9 @@ export function RecoverPage() {
     } catch (error) {
       if (error instanceof NetworkError) {
         if (navigator.onLine) {
-          setGeneralError('连不上服务器，请稍后再试')
+          setGeneralError(
+            '没收到结果，密码可能已经改好了。先用新密码登录试试',
+          )
         }
       } else if (error instanceof ApiError && error.code === 'LOCKED') {
         registerLock(normalized, error.retryAfterSeconds ?? 10)
@@ -138,7 +140,7 @@ export function RecoverPage() {
 
   return (
     <div className="hd-paper min-h-dvh">
-      <OfflineBar online={online} message="网络已断开，暂时不能登录" />
+      <OfflineBar online={online} message="网络已断开，暂时不能重设密码" />
       <main className="hd-cover" data-busy={busy || undefined}>
         <Brand />
         <form

@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { expect, test, type Page } from '@playwright/test'
 import {
+  expectHomeAfterLeavingDesign,
   gotoDesign,
   trackFlowerImages,
   waitForFlowerImages,
@@ -181,7 +182,7 @@ test.describe('展示页花期切换动画', () => {
       window.history.pushState({}, '', '/left-design')
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
-    await expect(page.locator('#root main')).toHaveCount(0)
+    await expectHomeAfterLeavingDesign(page)
     await expect(page.locator('[data-flower-transition]')).toHaveCount(0)
     await expect(page.locator('canvas')).toHaveCount(0)
   })

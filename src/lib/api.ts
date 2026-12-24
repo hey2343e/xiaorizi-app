@@ -35,6 +35,17 @@ export interface ApiErrorBody {
   }
 }
 
+type UnauthorizedHandler = () => void
+
+let unauthorizedHandler: UnauthorizedHandler | null = null
+
+/** 注册会话失效时的处理（清登录态并回登录页）。 */
+export function setUnauthorizedHandler(
+  handler: UnauthorizedHandler | null,
+): void {
+  unauthorizedHandler = handler
+}
+
 async function parseApiError(res: Response): Promise<ApiError> {
   let code = 'ERROR'
   let message = '服务器开小差了，请稍后再试'
@@ -61,7 +72,11 @@ export async function apiFetch<T>(
     throw new NetworkError()
   }
   if (!res.ok) {
-    throw await parseApiError(res)
+    const error = await parseApiError(res)
+    if (error.code === 'UNAUTHORIZED') {
+      unauthorizedHandler?.()
+    }
+    throw error
   }
   return (await res.json()) as T
 }

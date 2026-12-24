@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { expect, test, type Page } from '@playwright/test'
 import {
+  expectHomeAfterLeavingDesign,
   gotoDesign,
   trackFlowerImages,
   waitForFlowerImages,
@@ -259,7 +260,9 @@ test.describe('花期模式', () => {
         window.history.pushState({}, '', '/left-design')
         window.dispatchEvent(new PopStateEvent('popstate'))
       })
-      await expect(page.locator('#root main')).toHaveCount(0)
+      await expectHomeAfterLeavingDesign(page)
+      await expect(page.locator('[data-flower-transition]')).toHaveCount(0)
+      await expect(page.locator('canvas')).toHaveCount(0)
       expect(
         await page.evaluate(() => ({
           htmlMode: document.documentElement.hasAttribute('data-mode'),

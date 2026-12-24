@@ -161,3 +161,62 @@ export function createCountingDb(counter: DbOperationCounter): Env['DB'] {
     },
   }) as Env['DB']
 }
+
+/**
+ * 测试用：包一层 D1，第 gateAt 次 batch 到达后先通知 onReach，再等 wait 放行。
+ * 用来确定性地把另一个请求插在「核对密码之后、写数据库之前」。
+ */
+export function createGatedBatchDb(
+  gateAt: number,
+  onReach: () => void,
+  wait: Promise<void>,
+): Env['DB'] {
+  let batchCount = 0
+  const wrapStatement = (
+    stmt: D1PreparedStatement,
+  ): D1PreparedStatement =>
+    new Proxy(stmt, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target)
+        if (typeof value !== 'function') return value
+        if (prop === 'bind') {
+          return (...args: unknown[]) =>
+            wrapStatement(
+              (value as (...a: unknown[]) => D1PreparedStatement).apply(
+                target,
+                args,
+              ),
+            )
+        }
+        return (...args: unknown[]) =>
+          (value as (...a: unknown[]) => unknown).apply(target, args)
+      },
+    }) as D1PreparedStatement
+
+  return new Proxy(env.DB, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      if (prop === 'prepare') {
+        return (query: string) =>
+          wrapStatement(
+            (value as (q: string) => D1PreparedStatement).call(target, query),
+          )
+      }
+      if (prop === 'batch') {
+        return async (statements: D1PreparedStatement[]) => {
+          batchCount += 1
+          if (batchCount === gateAt) {
+            onReach()
+            await wait
+          }
+          return (
+            value as (s: D1PreparedStatement[]) => Promise<unknown>
+          ).call(target, statements)
+        }
+      }
+      return (...args: unknown[]) =>
+        (value as (...a: unknown[]) => unknown).apply(target, args)
+    },
+  }) as Env['DB']
+}

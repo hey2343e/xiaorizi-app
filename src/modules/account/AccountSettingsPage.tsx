@@ -20,7 +20,8 @@ import { SecretInput } from '../../components/ui/SecretInput'
 import { Skeleton } from '../../components/ui/Skeleton'
 import { useAuth } from './auth-context'
 import { LockedAlert } from './LockedAlert'
-import { RecoveryCodesView } from './RecoveryCodesView'
+import { setPendingLoginNotice } from './login-notice'
+import { useRecoveryCodes } from './recovery-codes-context'
 import { useAccountLock } from './useAccountLock'
 
 type PasswordField = 'current' | 'new' | 'new2'
@@ -33,6 +34,7 @@ interface FieldError {
 export function AccountSettingsPage() {
   const navigate = useNavigate()
   const { state: authState, clear } = useAuth()
+  const { showRecoveryCodes } = useRecoveryCodes()
   const online = useBrowserOnline()
   const username =
     authState.status === 'authenticated' ? authState.user.username : ''
@@ -54,7 +56,6 @@ export function AccountSettingsPage() {
   const [loadingCodes, setLoadingCodes] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
-  const [newCodes, setNewCodes] = useState<string[] | null>(null)
 
   const [sheetOpen, setSheetOpen] = useState(false)
   const [sheetPassword, setSheetPassword] = useState('')
@@ -163,14 +164,21 @@ export function AccountSettingsPage() {
         currentPassword: pwCurrent,
         newPassword: pwNew,
       })
+      setPendingLoginNotice({
+        tone: 'success',
+        text: '密码改好了，请用新密码登录',
+      })
       navigate('/login', {
         replace: true,
         state: { passwordChanged: true },
       })
+      clear()
     } catch (error) {
       if (error instanceof NetworkError) {
         if (navigator.onLine) {
-          setPwBanner('连不上服务器，请稍后再试')
+          setPwBanner(
+            '没收到结果，密码可能已经改好了。先退出，用新密码登录试试',
+          )
         }
       } else if (error instanceof ApiError && error.code === 'LOCKED') {
         registerLock(username, error.retryAfterSeconds ?? 10)
@@ -234,11 +242,14 @@ export function AccountSettingsPage() {
       })
       closeSheet()
       setRemaining(recoveryCodes.length)
-      setNewCodes(recoveryCodes)
+      showRecoveryCodes(recoveryCodes)
     } catch (error) {
       if (error instanceof NetworkError) {
         if (navigator.onLine) {
-          setSheetBanner('连不上服务器，请稍后再试')
+          setSheetBanner(
+            '没收到结果，恢复码可能已经换了。请再生成一次',
+          )
+          setReloadNonce((value) => value + 1)
         }
       } else if (error instanceof ApiError && error.code === 'LOCKED') {
         registerLock(username, error.retryAfterSeconds ?? 10)
@@ -271,18 +282,6 @@ export function AccountSettingsPage() {
     }
   }
 
-  if (newCodes) {
-    return (
-      <RecoveryCodesView
-        codes={newCodes}
-        onContinue={() => {
-          setNewCodes(null)
-          setRemaining(newCodes.length)
-        }}
-      />
-    )
-  }
-
   const sheetPasswordError =
     sheetError ??
     (sheetTried && !sheetPassword ? '还没填当前密码' : undefined)
@@ -299,6 +298,7 @@ export function AccountSettingsPage() {
       >
         <PageHeader
           title="账号设置"
+          titleTabIndex={-1}
           actions={[
             <IconButton
               key="back"
@@ -322,6 +322,16 @@ export function AccountSettingsPage() {
             noValidate
             onSubmit={submitPassword}
           >
+            <input
+              type="text"
+              name="username"
+              autoComplete="username"
+              value={username}
+              readOnly
+              tabIndex={-1}
+              aria-hidden="true"
+              className="sr-only"
+            />
             <SecretInput
               ref={pwCurrentRef}
               label="当前密码"
