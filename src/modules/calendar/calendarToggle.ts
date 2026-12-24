@@ -1,7 +1,8 @@
 /// 勾完成的排队、乐观更新、409 重取重试和失败回退。
-import { ApiError } from '../../lib/api.ts'
+import { ApiError, NetworkError } from '../../lib/api.ts'
 import { dateMonthSerial } from './calendarMath.ts'
 import { computeMonthItems } from './calendarData.ts'
+import type { EventDto, EventOverrideDto } from './calendarApi.ts'
 import type { CalendarItem } from './types.ts'
 import type { ToggleState } from './calendarStoreTypes.ts'
 import {
@@ -20,19 +21,22 @@ export function createToggleActions(
   ctx: CalendarStoreContext,
   deps: CalendarStoreDeps,
 ): ToggleActions {
-  const { events, eventOverrides, completionOverlay, toggles } = ctx
+  const { completionOverlay, toggles } = ctx
   const active = (startedSession: number): boolean =>
     ctx.isAuthActive() && ctx.getSession() === startedSession
 
-  const latestCompleted = (item: CalendarItem): boolean | null => {
-    const withoutKey = new Map(completionOverlay)
-    withoutKey.delete(overlayKey(item.eventId, item.originalDate))
+  const latestCompletedIn = (
+    sourceEvents: ReadonlyMap<string, EventDto>,
+    sourceOverrides: ReadonlyMap<string, EventOverrideDto>,
+    item: CalendarItem,
+  ): boolean | null => {
+    const emptyOverlay = new Map<string, boolean>()
     const find = (serial: number): boolean | null => {
       const list = computeMonthItems({
-        events,
-        overrides: eventOverrides,
+        events: sourceEvents,
+        overrides: sourceOverrides,
         categories: ctx.getCategories(),
-        completionOverlay: withoutKey,
+        completionOverlay: emptyOverlay,
         deletes: [],
         serial,
       })
@@ -67,6 +71,7 @@ export function createToggleActions(
     startedSession: number,
   ): Promise<void> => {
     let conflictRetried = false
+    let networkRetried = false
     while (true) {
       if (!active(startedSession) || toggles.get(state.key) !== state) return
       const want = state.wanted
@@ -88,17 +93,24 @@ export function createToggleActions(
       } catch (error) {
         if (!active(startedSession)) return
         if (isUnauthorized(error) || isAborted(error)) return
+        const conflict = error instanceof ApiError && error.status === 409
+        const network = error instanceof NetworkError
         if (
-          error instanceof ApiError &&
-          error.status === 409 &&
-          !conflictRetried
+          (conflict && !conflictRetried) ||
+          (network && !networkRetried)
         ) {
-          conflictRetried = true
-          const ok = await ctx.refresh()
+          if (conflict) conflictRetried = true
+          else networkRetried = true
+          const verified = await ctx.verifyRanges()
           if (!active(startedSession)) return
-          if (ok) {
-            const latest = latestCompleted(state.item)
+          if (verified.ok) {
+            const latest = latestCompletedIn(
+              verified.events,
+              verified.overrides,
+              state.item,
+            )
             if (latest === null || latest === state.wanted) {
+              state.confirmed = state.wanted
               finishToggle(state)
               return
             }

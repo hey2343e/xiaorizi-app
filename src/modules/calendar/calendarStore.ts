@@ -37,6 +37,7 @@ import {
   type DeleteOp,
   type ToastAction,
   type ToggleState,
+  type VerifiedData,
 } from './calendarStoreTypes.ts'
 
 export type {
@@ -70,7 +71,7 @@ export function createCalendarStore(
   const activeRanges: CalendarDateRange[] = []
   let categories: CategoryDto[] = []
   let snapshot: CalendarSnapshot = {
-    status: 'loading', version: 0, categories: [], toast: null,
+    status: 'loading', version: 0, categories: [], toast: null, loadFailed: false,
   }
   let authActive = false
   let currentUserKey: string | null = null
@@ -81,6 +82,9 @@ export function createCalendarStore(
   let activeKey = ''
   let opSeq = 0
   let toastSeq = 0
+  let everLoaded = false
+  let requestSeq = 0
+  let lastAppliedSeq = 0
 
   const emit = (): void => {
     snapshot = { ...snapshot, version: snapshot.version + 1 }
@@ -93,16 +97,10 @@ export function createCalendarStore(
     for (let index = deleteOps.length - 1; index >= 0; index -= 1) {
       const op = deleteOps[index]
       if (!op) continue
-      if (
-        op.undoRequested ||
-        op.status === 'undoing' ||
-        op.status === 'undoFailed'
-      ) {
-        continue
-      }
-      const isToastOp =
-        snapshot.toast?.action === 'undo' && snapshot.toast.opId === op.id
-      if (op.status === 'deleted' && !op.hide && !isToastOp) {
+      if (op.status === 'deleting' || op.status === 'undoing') continue
+      if (op.undoRequested && op.status !== 'undoFailed') continue
+      const isToastOp = snapshot.toast?.opId === op.id
+      if (!op.hide && !isToastOp) {
         deleteOps.splice(index, 1)
       }
     }
@@ -114,6 +112,10 @@ export function createCalendarStore(
     snapshot = { ...snapshot, toast: { key: toastSeq, message, actionLabel, action, opId } }
     cleanupDeleteOps()
     emit()
+  }
+  const clearToastForOp = (opId: number): void => {
+    if (snapshot.toast?.opId !== opId) return
+    snapshot = { ...snapshot, toast: null }
   }
   const applyEvent = (event: EventDto): void => {
     events.set(event.id, event)
@@ -145,13 +147,20 @@ export function createCalendarStore(
     let changedDeletes = false
     if (!batch.failed) {
       for (const op of deleteOps) {
-        if (
-          op.status === 'deleted' && op.hide && op.confirmBatch !== null &&
-          batch.id >= op.confirmBatch &&
-          batch.ranges.some((range) =>
-            (op.occurrenceDate >= range.from && op.occurrenceDate <= range.to) ||
-            (op.displayDate >= range.from && op.displayDate <= range.to))
-        ) {
+        if (op.status === 'deleting' || op.status === 'undoing') continue
+        const covers = batch.ranges.some((range) =>
+          (op.occurrenceDate >= range.from && op.occurrenceDate <= range.to) ||
+          (op.displayDate >= range.from && op.displayDate <= range.to))
+        if (!covers) continue
+        const isToastOp = snapshot.toast?.opId === op.id
+        if (op.status === 'deleted' && op.hide) {
+          const confirmReady =
+            op.confirmBatch !== null && batch.id >= op.confirmBatch
+          if (confirmReady || !isToastOp) {
+            op.hide = false
+            changedDeletes = true
+          }
+        } else if (op.status === 'undoFailed' && op.hide) {
           op.hide = false
           changedDeletes = true
         }
@@ -159,9 +168,16 @@ export function createCalendarStore(
       if (changedDeletes) cleanupDeleteOps()
     }
     if (batch.failed) {
-      if (!batch.silent) snapshot = { ...snapshot, status: 'error' }
-    } else if (snapshot.status !== 'ready') {
-      snapshot = { ...snapshot, status: 'ready' }
+      if (!everLoaded) {
+        snapshot = { ...snapshot, status: 'error', loadFailed: true }
+      } else if (!batch.silent) {
+        snapshot = { ...snapshot, status: 'ready', loadFailed: true }
+      }
+    } else {
+      if (snapshot.status !== 'ready') {
+        snapshot = { ...snapshot, status: 'ready' }
+      }
+      if (snapshot.loadFailed) snapshot = { ...snapshot, loadFailed: false }
     }
     batch.resolve(!batch.failed)
     emit()
@@ -177,6 +193,8 @@ export function createCalendarStore(
     const done = new Promise<boolean>((resolve) => {
       resolveDone = resolve
     })
+    requestSeq += 1
+    const seq = requestSeq
     const copiedRanges = ranges.map((range) => ({ ...range }))
     const batch: Batch = {
       id: batchSeq,
@@ -206,9 +224,19 @@ export function createCalendarStore(
       void deps.listEvents(range.from, range.to).then(
         (result) => {
           if (stale()) return
-          mergeRangeResponse(events, eventOverrides, range.from, range.to, result)
-          setDataChanged()
-          emit()
+          everLoaded = true
+          if (seq >= lastAppliedSeq) {
+            lastAppliedSeq = seq
+            mergeRangeResponse(
+              events,
+              eventOverrides,
+              range.from,
+              range.to,
+              result,
+            )
+            setDataChanged()
+            emit()
+          }
           settle(false)
         },
         (error: unknown) => {
@@ -222,10 +250,12 @@ export function createCalendarStore(
       void deps.listCategories().then(
         (result) => {
           if (stale()) return
-          categories = result.categories
-          snapshot = { ...snapshot, categories: result.categories }
-          setDataChanged()
-          emit()
+          if (seq >= lastAppliedSeq) {
+            categories = result.categories
+            snapshot = { ...snapshot, categories: result.categories }
+            setDataChanged()
+            emit()
+          }
           settle(false)
         },
         (error: unknown) => {
@@ -252,6 +282,8 @@ export function createCalendarStore(
     eventQueues.clear()
     activeRanges.length = 0
     activeKey = ''
+    everLoaded = false
+    lastAppliedSeq = 0
     setDataChanged()
   }
 
@@ -260,7 +292,9 @@ export function createCalendarStore(
     clearAll()
     authActive = true
     currentUserKey = userKey
-    snapshot = { ...snapshot, status: 'loading', categories: [], toast: null }
+    snapshot = {
+      ...snapshot, status: 'loading', categories: [], toast: null, loadFailed: false,
+    }
     emit()
   }
 
@@ -268,7 +302,9 @@ export function createCalendarStore(
     clearAll()
     authActive = false
     currentUserKey = null
-    snapshot = { ...snapshot, status: 'loading', categories: [], toast: null }
+    snapshot = {
+      ...snapshot, status: 'loading', categories: [], toast: null, loadFailed: false,
+    }
     emit()
   }
 
@@ -293,7 +329,7 @@ export function createCalendarStore(
 
   const retry = (): Promise<boolean> => {
     if (!authActive || activeRanges.length === 0) return Promise.resolve(false)
-    snapshot = { ...snapshot, status: 'loading' }
+    snapshot = { ...snapshot, status: 'loading', loadFailed: false }
     emit()
     return startBatch(activeRanges, { silent: false, includeCategories: true })
   }
@@ -323,6 +359,65 @@ export function createCalendarStore(
     return currentBatch?.id ?? null
   }
 
+  /** 动作没收到回应时核对服务器数据：不占当前批次的位，不会被换月取数顶掉。 */
+  const verifyRanges = async (): Promise<VerifiedData> => {
+    const startedSession = session
+    const copiedRanges = activeRanges.map((range) => ({ ...range }))
+    const localEvents = new Map(events)
+    const localOverrides = new Map(eventOverrides)
+    if (copiedRanges.length === 0) {
+      return {
+        ok: authActive && session === startedSession,
+        events: localEvents,
+        overrides: localOverrides,
+      }
+    }
+    requestSeq += 1
+    const seq = requestSeq
+    try {
+      const results = await Promise.all(
+        copiedRanges.map(async (range) => ({
+          range,
+          result: await deps.listEvents(range.from, range.to),
+        })),
+      )
+      if (!authActive || session !== startedSession) {
+        return { ok: false, events: localEvents, overrides: localOverrides }
+      }
+      for (const { range, result } of results) {
+        mergeRangeResponse(
+          localEvents,
+          localOverrides,
+          range.from,
+          range.to,
+          result,
+        )
+      }
+      everLoaded = true
+      if (seq >= lastAppliedSeq) {
+        lastAppliedSeq = seq
+        for (const { range, result } of results) {
+          mergeRangeResponse(
+            events,
+            eventOverrides,
+            range.from,
+            range.to,
+            result,
+          )
+        }
+        snapshot = { ...snapshot, status: 'ready', loadFailed: false }
+        setDataChanged()
+        emit()
+      }
+      return { ok: true, events: localEvents, overrides: localOverrides }
+    } catch (error) {
+      if (isUnauthorized(error) || isAborted(error)) {
+        return { ok: false, events: localEvents, overrides: localOverrides }
+      }
+      return { ok: false, events: localEvents, overrides: localOverrides }
+    }
+  }
+
   const replaceCategories = (
     nextCategories: readonly CategoryDto[],
   ): void => {
@@ -337,9 +432,9 @@ export function createCalendarStore(
     getCategories: () => categories,
     getSession: () => session,
     isAuthActive: () => authActive,
-    emit, setDataChanged, setToast, cleanupDeleteOps, applyEvent,
-    applyLocalCompletion, restoreDeleteSnapshot, enqueueEvent, startBatch,
-    scheduleConfirmRefresh, refresh,
+    emit, setDataChanged, setToast, clearToastForOp, cleanupDeleteOps,
+    applyEvent, applyLocalCompletion, restoreDeleteSnapshot, enqueueEvent,
+    startBatch, scheduleConfirmRefresh, refresh, verifyRanges,
     replaceCategories,
     getToast: () => snapshot.toast,
     nextOpId: () => {

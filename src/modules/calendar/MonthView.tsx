@@ -16,6 +16,7 @@ import {
   dateMonthSerial,
   firstDateOfMonth,
   isMonthSerialInRange,
+  itemKey,
   yearMonthOf,
 } from './calendarMath'
 import { CALENDAR_VIEW_OPTIONS, NO_CALENDAR_ITEMS } from './calendarView'
@@ -33,6 +34,7 @@ export function MonthCalendar({
   items,
   monthItems,
   status,
+  loadFailed = false,
   onRetry,
   onRangesChange,
   onToggle,
@@ -73,9 +75,6 @@ export function MonthCalendar({
   kindRef.current = monthTurn
   onRangesChangeRef.current = onRangesChange
 
-  const clock = useDeadlineClock(
-    status === 'error' ? NO_CALENDAR_ITEMS : items,
-  )
   const isPaging = useCallback(
     () => pagesRef.current?.dataset.moving !== undefined,
     [],
@@ -247,6 +246,12 @@ export function MonthCalendar({
     () => nowItems.filter((item) => item.date === selected),
     [nowItems, selected],
   )
+  const clockItems = useMemo(() => {
+    const unique = new Map<string, CalendarItem>()
+    for (const item of [...nowItems, ...dayItems]) unique.set(itemKey(item), item)
+    return [...unique.values()]
+  }, [nowItems, dayItems])
+  const clock = useDeadlineClock(clockItems)
   const actions: ReactNode[] = [
     <Button key="today" variant="text" onClick={() => goTo(today)}>
       今天
@@ -280,7 +285,7 @@ export function MonthCalendar({
         onValueChange={changeView}
         options={CALENDAR_VIEW_OPTIONS}
       />
-      {status === 'error' ? (
+      {status === 'error' || loadFailed ? (
         <AlertBar tone="warning" dismissLabel="重试" onDismiss={onRetry}>
           安排没加载出来
         </AlertBar>
@@ -315,6 +320,7 @@ export function MonthCalendar({
                 {at === 'now' ? (
                   <DayView
                     date={selected}
+                    open={open}
                     items={dayItems}
                     today={today}
                     clock={clock}

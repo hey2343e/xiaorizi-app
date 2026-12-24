@@ -246,6 +246,37 @@ export function rawDeleteApplied(
   return true
 }
 
+/** 撤销请求没收到回应时，用最新的原始数据判断是不是其实已经回来了。 */
+export function rawRestoreApplied(
+  events: ReadonlyMap<string, EventDto>,
+  overrides: ReadonlyMap<string, EventOverrideDto>,
+  target: {
+    eventId: string
+    occurrenceDate: string
+    scope: DeleteScope
+    restoredRrule?: string
+    beforeRule?: EventDto['rule']
+  },
+): boolean {
+  const event = events.get(target.eventId)
+  if (target.scope === 'all') return event !== undefined
+  if (!event) return false
+  if (target.scope === 'one') {
+    const override = findOverride(overrides, target.eventId, target.occurrenceDate)
+    return override?.action !== 'cancel'
+  }
+  if (target.restoredRrule !== undefined) {
+    return (
+      event.rule.type === 'rrule' &&
+      event.rule.rrule === target.restoredRrule
+    )
+  }
+  if (target.beforeRule !== undefined) {
+    return JSON.stringify(event.rule) === JSON.stringify(target.beforeRule)
+  }
+  return false
+}
+
 /** 本地套用一次勾完成成功后的原始数据改动。 */
 export function applyLocalCompletionTo(
   events: Map<string, EventDto>,

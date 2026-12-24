@@ -157,6 +157,7 @@ test.describe('日历页：月视图、放假荧光笔', () => {
     await expect(
       page.getByRole('button', { name: '添加日程', exact: true }).first(),
     ).toBeVisible()
+    await openDay(page, '2026-12-24')
     await expect(page.getByText('添加日程', { exact: true })).toHaveCount(1)
     await expect(page.locator('.hd-topbar__tools button')).toHaveCount(2)
 

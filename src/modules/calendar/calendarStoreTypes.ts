@@ -27,6 +27,14 @@ export interface CalendarSnapshot {
   version: number
   categories: readonly CategoryDto[]
   toast: CalendarToast | null
+  /** 已经取成功过以后，某次取数失败要显示提示条和重试，但不清空已有内容。 */
+  loadFailed: boolean
+}
+
+export interface VerifiedData {
+  ok: boolean
+  events: ReadonlyMap<string, EventDto>
+  overrides: ReadonlyMap<string, EventOverrideDto>
 }
 
 export interface CalendarStoreDeps {
@@ -107,6 +115,7 @@ export interface CalendarStoreContext {
     action: ToastAction,
     opId?: number,
   ) => void
+  clearToastForOp: (opId: number) => void
   cleanupDeleteOps: () => void
   applyEvent: (event: EventDto) => void
   applyLocalCompletion: (
@@ -122,6 +131,7 @@ export interface CalendarStoreContext {
   ) => Promise<boolean>
   scheduleConfirmRefresh: () => number | null
   refresh: () => Promise<boolean>
+  verifyRanges: () => Promise<VerifiedData>
   replaceCategories: (categories: readonly CategoryDto[]) => void
 }
 

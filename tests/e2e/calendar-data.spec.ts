@@ -338,3 +338,136 @@ test('10. 320、360 宽和字号 125% 浅色、夜间都没有横向滚动', asy
     expect(opened.bodyScrollWidth, `${base} open`).toBeLessThanOrEqual(opened.clientWidth)
   }
 })
+
+
+test('11. 点开今天：09:05 的截止到 09:06 自己变「过期了」', async ({ page }, testInfo) => {
+  await installClock(page)
+  await prepareUser(page, testInfo)
+  await createEvent(page, {
+    title: '交作业',
+    date: '2026-12-24',
+    kind: 'deadline',
+    startTime: '09:05',
+  })
+  await page.goto('/calendar')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await openDay(page, '2026-12-24')
+  const row = dayRow(page, '交作业')
+  await expect(row).toContainText('截止')
+  await expect(row).not.toContainText('过期了')
+  await page.clock.fastForward('00:06:01')
+  await expect(row).toContainText('过期了')
+})
+
+test('12. 断网翻月保留已有内容；联网但请求失败一次也不清空别的月份', async ({ page }, testInfo) => {
+  await installClock(page)
+  await prepareUser(page, testInfo)
+  await createEvent(page, { title: '十二月安排', date: '2026-12-24' })
+  await createEvent(page, { title: '一月安排', date: '2027-01-05' })
+  await page.goto('/calendar')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await expect(cell(page, '2026-12-24').locator('.hd-bar')).toContainText('十二月安排')
+
+  await page.context().setOffline(true)
+  await dragMonth(page, 'left')
+  await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+  await expect(page.getByText('安排没加载出来')).toBeVisible({ timeout: 5000 })
+  await expect(cell(page, '2027-01-05').locator('.hd-bar')).toContainText('一月安排')
+  await dragMonth(page, 'right')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+  await expect(cell(page, '2026-12-24').locator('.hd-bar')).toContainText('十二月安排')
+  await expect(page.getByText('安排没加载出来')).toBeVisible()
+
+  await page.context().setOffline(false)
+  await expect(page.getByText('安排没加载出来')).toHaveCount(0, {
+    timeout: 10000,
+  })
+  await page.unroute(/\/api\/events\?/)
+
+  let failOnce = true
+  await page.route(/\/api\/events\?/, async (route) => {
+    if (failOnce) {
+      failOnce = false
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.continue()
+  })
+  await dragMonth(page, 'left')
+  await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+  await expect(page.getByText('安排没加载出来')).toBeVisible({ timeout: 5000 })
+  await expect(cell(page, '2027-01-05').locator('.hd-bar')).toContainText('一月安排')
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(page.getByText('安排没加载出来')).toHaveCount(0)
+  await dragMonth(page, 'right')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+  await expect(cell(page, '2026-12-24').locator('.hd-bar')).toContainText('十二月安排')
+  await page.unroute(/\/api\/events\?/)
+})
+
+test('13. 回应丢了：删除 404、撤销和勾完成核对后按服务器为准，不说失败', async ({ page }, testInfo) => {
+  await installClock(page)
+  await prepareUser(page, testInfo)
+  const restoreLostId = await createEvent(page, { title: '撤销丢了', date: '2026-12-24' })
+  const completionId = await createEvent(page, { title: '勾完成丢了', date: '2026-12-24' })
+  const deleteGoneId = await createEvent(page, { title: '删了报404', date: '2026-12-24' })
+  await page.goto('/calendar')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await openDay(page, '2026-12-24')
+
+  await page.evaluate(async (id) => {
+    await fetch(`/api/events/${id}?scope=all`, { method: 'DELETE' })
+  }, deleteGoneId)
+  const deletePattern = new RegExp(`/api/events/${deleteGoneId}\\?scope=`)
+  await page.route(deletePattern, (route) =>
+    route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: '{"error":{"code":"NOT_FOUND","message":"找不到这条安排"}}',
+    }),
+  )
+  await deleteViaSwipe(page, '删了报404')
+  await expect(dayRow(page, '删了报404')).toHaveCount(0)
+  await expect(undoToast(page)).toContainText('已删除')
+  await page.unroute(deletePattern)
+
+  await deleteViaSwipe(page, '撤销丢了')
+  await expect(undoToast(page)).toContainText('已删除')
+  const restorePattern = new RegExp(`/api/events/${restoreLostId}/restore`)
+  await page.route(restorePattern, async (route) => {
+    await route.fetch()
+    await route.abort('failed')
+  })
+  await undoToast(page).getByRole('button', { name: '撤销' }).click()
+  await expect(dayRow(page, '撤销丢了')).toBeVisible()
+  await expect(undoToast(page)).toHaveCount(0)
+  await page.unroute(restorePattern)
+
+  await page.evaluate(
+    async ({ id, date }) => {
+      const res = await fetch(`/api/events/${id}/completion`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ occurrenceDate: date, completed: true }),
+      })
+      if (!res.ok) throw new Error(`准备状态失败：${res.status}`)
+    },
+    { id: completionId, date: '2026-12-24' },
+  )
+  await page.route('**/api/events/*/completion', (route) =>
+    route.abort('failed'),
+  )
+  const check = dayRow(page, '勾完成丢了').getByRole('checkbox', { name: '完成：勾完成丢了' })
+  await check.click()
+  await expect(dayRow(page, '勾完成丢了')).toHaveAttribute('data-done', '')
+  await expect(undoToast(page)).toHaveCount(0)
+  await page.unroute('**/api/events/*/completion')
+  await page.reload()
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await openDay(page, '2026-12-24')
+  await expect(dayRow(page, '勾完成丢了')).toHaveAttribute('data-done', '')
+})

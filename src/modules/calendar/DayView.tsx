@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { Button } from '../../components/ui/Button'
@@ -19,6 +20,8 @@ import type { CalendarItem } from './types'
 
 export interface DayViewProps {
   date: string
+  /** 月历没点开时不画当天的安排行，点开的那一刻再画。 */
+  open: boolean
   items: readonly CalendarItem[]
   today: string
   clock: DeadlineClock
@@ -33,6 +36,7 @@ export interface DayViewProps {
 /** 点开一天以后展开的当天安排卡片。 */
 export function DayView({
   date,
+  open,
   items,
   today,
   clock,
@@ -49,6 +53,29 @@ export function DayView({
   const canEdit = online && onEdit !== undefined
   const canSwipe = online && onDelete !== undefined
   const canAdd = online && onAdd !== undefined
+  const sectionRef = useRef<HTMLElement>(null)
+  const [listMounted, setListMounted] = useState(open)
+
+  useLayoutEffect(() => {
+    if (open) {
+      setListMounted(true)
+      return
+    }
+    const root = sectionRef.current?.closest('.hd-days')
+    if (!root || !root.hasAttribute('data-shown')) {
+      setListMounted(false)
+      return
+    }
+    const check = (): void => {
+      if (!root.hasAttribute('data-shown')) setListMounted(false)
+    }
+    const observer = new MutationObserver(check)
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ['data-shown'],
+    })
+    return () => observer.disconnect()
+  }, [open])
 
   const renderRow = (item: CalendarItem) => {
     const overdue = isOverdueDeadline(item, clock)
@@ -107,6 +134,7 @@ export function DayView({
 
   return (
     <section
+      ref={sectionRef}
       className="hd-card hd-dayview"
       aria-label={`${month}月${day}日的安排`}
     >
@@ -121,7 +149,7 @@ export function DayView({
         </div>
       </div>
       <div className="hd-dayview__list" key={date}>
-        {items.map((item, index) => {
+        {!listMounted ? null : items.map((item, index) => {
           const row = renderRow(item)
           return (
             <div
@@ -143,7 +171,7 @@ export function DayView({
             </div>
           )
         })}
-        {items.length > 0 ? (
+        {!listMounted ? null : items.length > 0 ? (
           <div style={{ '--hd-n': items.length } as CSSProperties}>
             <hr className="hd-divider" />
             {canAdd && onAdd ? (

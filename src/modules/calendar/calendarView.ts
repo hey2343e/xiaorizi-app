@@ -25,6 +25,7 @@ export interface MonthCalendarProps {
   /** 真实数据按月份取展开好的安排；不传时按 items 过滤（展示页用）。 */
   monthItems?: (monthSerial: number) => readonly CalendarItem[]
   status: 'loading' | 'ready' | 'error'
+  loadFailed?: boolean
   onRetry: () => void
   onRangesChange: (ranges: CalendarDateRange[]) => void
   onToggle: (item: CalendarItem) => void

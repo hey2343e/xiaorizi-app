@@ -116,6 +116,7 @@ export function CalendarPage() {
         items={NO_CALENDAR_ITEMS}
         monthItems={calendarStore.getMonthItems}
         status={snapshot.status}
+        loadFailed={snapshot.loadFailed}
         onRetry={() => {
           void calendarStore.retry()
         }}

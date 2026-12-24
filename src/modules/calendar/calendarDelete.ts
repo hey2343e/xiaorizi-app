@@ -1,6 +1,6 @@
 /// 删除和撤销：三种范围、乐观隐藏、回滚、回应丢失时重取确认。
-import { NetworkError } from '../../lib/api.ts'
-import { rawDeleteApplied } from './calendarData.ts'
+import { ApiError, NetworkError } from '../../lib/api.ts'
+import { rawDeleteApplied, rawRestoreApplied } from './calendarData.ts'
 import type { DeleteScope, RestoreRequest } from './calendarApi.ts'
 import type { CalendarItem } from './types.ts'
 import type { DeleteOp } from './calendarStoreTypes.ts'
@@ -25,6 +25,10 @@ export function createDeleteActions(
   const { events, eventOverrides, deleteOps } = ctx
   const active = (startedSession: number): boolean =>
     ctx.isAuthActive() && ctx.getSession() === startedSession
+
+  const isRetryableSignal = (error: unknown): boolean =>
+    error instanceof NetworkError ||
+    (error instanceof ApiError && (error.status === 404 || error.status === 409))
 
   const failDelete = (op: DeleteOp, startedSession: number): void => {
     const index = deleteOps.indexOf(op)
@@ -66,23 +70,19 @@ export function createDeleteActions(
     } catch (error) {
       if (!active(startedSession)) return
       if (isUnauthorized(error) || isAborted(error)) return
-      if (error instanceof NetworkError) {
-        const ok = ctx.startBatch(ctx.activeRanges, {
-          silent: true,
-          includeCategories: false,
-        })
-        const refreshed = await ok
+      if (isRetryableSignal(error)) {
+        const verified = await ctx.verifyRanges()
         if (!active(startedSession)) return
         if (
-          refreshed &&
-          rawDeleteApplied(events, eventOverrides, {
+          verified.ok &&
+          rawDeleteApplied(verified.events, verified.overrides, {
             eventId: op.eventId,
             occurrenceDate: op.occurrenceDate,
             scope: op.requestedScope,
             beforeRule: op.beforeRule,
           })
         ) {
-          const eventStill = events.has(op.eventId)
+          const eventStill = verified.events.has(op.eventId)
           op.serverScope =
             op.requestedScope === 'all'
               ? 'all'
@@ -97,6 +97,8 @@ export function createDeleteActions(
           op.previousRrule = op.capturedRrule
           op.status = 'deleted'
           op.hide = false
+          ctx.setDataChanged()
+          ctx.emit()
           return
         }
       }
@@ -136,6 +138,27 @@ export function createDeleteActions(
     void ctx.enqueueEvent(op.eventId, () => runDelete(op, startedSession))
   }
 
+  const finishUndo = (
+    op: DeleteOp,
+    restoreSnapshot: boolean,
+    refresh: boolean,
+  ): void => {
+    op.hide = false
+    if (restoreSnapshot) ctx.restoreDeleteSnapshot(op)
+    const index = deleteOps.indexOf(op)
+    if (index >= 0) deleteOps.splice(index, 1)
+    ctx.clearToastForOp(op.id)
+    ctx.setDataChanged()
+    ctx.cleanupDeleteOps()
+    ctx.emit()
+    if (refresh) {
+      void ctx.startBatch(ctx.activeRanges, {
+        silent: true,
+        includeCategories: false,
+      })
+    }
+  }
+
   const runRestore = async (
     op: DeleteOp,
     startedSession: number,
@@ -157,18 +180,30 @@ export function createDeleteActions(
     try {
       await deps.restoreEvent(op.eventId, body)
       if (!active(startedSession)) return
-      ctx.restoreDeleteSnapshot(op)
-      const index = deleteOps.indexOf(op)
-      if (index >= 0) deleteOps.splice(index, 1)
-      ctx.cleanupDeleteOps()
-      ctx.emit()
-      void ctx.startBatch(ctx.activeRanges, {
-        silent: true,
-        includeCategories: false,
-      })
+      if (!deleteOps.includes(op)) return
+      finishUndo(op, true, true)
     } catch (error) {
       if (!active(startedSession)) return
+      if (!deleteOps.includes(op)) return
       if (isUnauthorized(error) || isAborted(error)) return
+      if (isRetryableSignal(error)) {
+        const verified = await ctx.verifyRanges()
+        if (!active(startedSession)) return
+        if (!deleteOps.includes(op)) return
+        if (
+          verified.ok &&
+          rawRestoreApplied(verified.events, verified.overrides, {
+            eventId: op.eventId,
+            occurrenceDate: op.occurrenceDate,
+            scope,
+            restoredRrule: op.previousRrule ?? op.capturedRrule,
+            beforeRule: op.beforeRule,
+          })
+        ) {
+          finishUndo(op, false, false)
+          return
+        }
+      }
       op.status = 'undoFailed'
       op.hide = true
       ctx.setToast('没撤销成，再试一次', '撤销', 'undo', op.id)

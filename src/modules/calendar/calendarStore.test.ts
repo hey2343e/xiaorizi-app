@@ -378,3 +378,168 @@ describe('勾完成', () => {
     })
   })
 })
+
+
+describe('必现问题和断网翻月', () => {
+  it('取成功过以后换月失败：保留已有内容并给提示和重试，不清空别的月份', async () => {
+    let fail = false
+    const decEvent = event({ id: 'dec', date: '2026-12-24' })
+    const janEvent = event({ id: 'jan', date: '2027-01-05' })
+    const h = createHarness({
+      listEvents: async (_from, to) => {
+        if (fail) throw new NetworkError()
+        if (to.startsWith('2027-02')) {
+          return { events: [janEvent], overrides: [] }
+        }
+        return { events: [decEvent, janEvent], overrides: [] }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    expect(h.store.getSnapshot().status).toBe('ready')
+    expect(findItem(h.store, 'dec', '2026-12-24')).toBeDefined()
+    expect(findItem(h.store, 'jan', '2027-01-05')).toBeDefined()
+
+    fail = true
+    h.store.setRanges([{ from: '2026-12-01', to: '2027-02-28' }])
+    await flush()
+    const snapshot = h.store.getSnapshot() as unknown as {
+      status: string
+      loadFailed?: boolean
+    }
+    expect(snapshot.status).toBe('ready')
+    expect(snapshot.loadFailed).toBe(true)
+    expect(findItem(h.store, 'dec', '2026-12-24')).toBeDefined()
+    expect(findItem(h.store, 'jan', '2027-01-05')).toBeDefined()
+
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    expect(findItem(h.store, 'dec', '2026-12-24')).toBeDefined()
+    expect(findItem(h.store, 'jan', '2027-01-05')).toBeDefined()
+
+    fail = false
+    await h.store.retry()
+    await flush()
+    expect(h.store.getSnapshot().status).toBe('ready')
+    expect(
+      (h.store.getSnapshot() as unknown as { loadFailed?: boolean }).loadFailed,
+    ).toBe(false)
+    expect(findItem(h.store, 'dec', '2026-12-24')).toBeDefined()
+  })
+
+  it('第一次加载途中被悄悄重取顶掉又失败：还没成功过就给重试，不能停在空月历', async () => {
+    const first = deferred<EventListResult>()
+    let listCalls = 0
+    const h = createHarness({
+      listEvents: () => {
+        listCalls += 1
+        if (listCalls === 1) return first.promise
+        if (listCalls === 2) return Promise.reject(new NetworkError())
+        return Promise.resolve({
+          events: [event({ id: 'e1', date: '2026-12-24' })],
+          overrides: [],
+        })
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    await h.store.refresh()
+    await flush()
+    expect(h.store.getSnapshot().status).toBe('error')
+    first.resolve({ events: [], overrides: [] })
+    await flush()
+    expect(h.store.getSnapshot().status).toBe('error')
+    await h.store.retry()
+    await flush()
+    expect(h.store.getSnapshot().status).toBe('ready')
+    expect(findItem(h.store, 'e1', '2026-12-24')).toBeDefined()
+  })
+
+  it('勾完成没收到回应：重取核对服务器已经是想要的，就当存好', async () => {
+    let scanned = false
+    const h = createHarness({
+      listEvents: async () => ({
+        events: [
+          event({
+            id: 'e1',
+            date: '2026-12-24',
+            completedAt: scanned ? '2026-12-24T01:00:00.000Z' : null,
+          }),
+        ],
+        overrides: [],
+      }),
+      setCompletion: async () => {
+        scanned = true
+        throw new NetworkError()
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')
+    if (!item) throw new Error('缺少测试日程')
+    h.store.toggleItem(item)
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toBeNull()
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
+  })
+
+  it('勾完成核对时换了月：核对不被顶掉，服务器已存好就不弹回', async () => {
+    let scanned = false
+    const verify = deferred<EventListResult>()
+    let listCalls = 0
+    const h = createHarness({
+      listEvents: () => {
+        listCalls += 1
+        if (listCalls === 1) {
+          return Promise.resolve({
+            events: [event({ id: 'e1', date: '2026-12-24' })],
+            overrides: [],
+          })
+        }
+        if (listCalls === 2) return verify.promise
+        return Promise.resolve({
+          events: [
+            event({
+              id: 'e1',
+              date: '2026-12-24',
+              completedAt: scanned ? '2026-12-24T01:00:00.000Z' : null,
+            }),
+          ],
+          overrides: [],
+        })
+      },
+      setCompletion: async () => {
+        scanned = true
+        throw new ApiError(409, 'INVALID_INPUT', '这条安排已经变了')
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')
+    if (!item) throw new Error('缺少测试日程')
+    h.store.toggleItem(item)
+    await flush()
+    h.store.setRanges([{ from: '2027-01-01', to: '2027-02-28' }])
+    await flush()
+    verify.resolve({
+      events: [
+        event({
+          id: 'e1',
+          date: '2026-12-24',
+          completedAt: '2026-12-24T01:00:00.000Z',
+        }),
+      ],
+      overrides: [],
+    })
+    await flush()
+    await flush()
+    expect(h.calls.completion).toHaveLength(1)
+    expect(h.store.getSnapshot().toast).toBeNull()
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
+  })
+})

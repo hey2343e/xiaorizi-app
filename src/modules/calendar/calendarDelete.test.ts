@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { NetworkError } from '../../lib/api.ts'
+import { ApiError, NetworkError } from '../../lib/api.ts'
 import type {
   DeleteScope,
   EventDto,
@@ -201,15 +201,20 @@ describe('删除和撤销', () => {
 
   it('撤销失败保留「撤销」可再点', async () => {
     let restoreCalls = 0
+    let deleted = false
     const h = createHarness({
       listEvents: async () => ({
-        events: [event({ id: 'e1', date: '2026-12-24' })],
+        events: deleted ? [] : [event({ id: 'e1', date: '2026-12-24' })],
         overrides: [],
       }),
-      deleteEvent: async () => ({ scope: 'all' }),
+      deleteEvent: async () => {
+        deleted = true
+        return { scope: 'all' }
+      },
       restoreEvent: async () => {
         restoreCalls += 1
         if (restoreCalls === 1) throw new NetworkError()
+        deleted = false
         return { event: event({ id: 'e1', date: '2026-12-24' }) }
       },
     })
@@ -292,5 +297,342 @@ describe('删除和撤销', () => {
       overrides: [],
     })
     expect(findItem(h.store, 'batch', '2026-12-24')?.title).toBe('批量')
+  })
+})
+
+
+describe('删除和撤销没收到回应、404、409，以及换月时核对', () => {
+  for (const status of [404, 409]) {
+    it(`删除时服务器说 ${status}：重取真的没了就当删好，不说没删掉`, async () => {
+      let gone = false
+      const h = createHarness({
+        listEvents: async () => ({
+          events: gone ? [] : [event({ id: 'e1', date: '2026-12-24' })],
+          overrides: [],
+        }),
+        deleteEvent: async () => {
+          gone = true
+          throw new ApiError(status, 'INVALID_INPUT', '这条安排已经变了')
+        },
+      })
+      h.store.setAuth('alice')
+      h.store.setRanges(RANGE_DEC)
+      await flush()
+      const item = findItem(h.store, 'e1', '2026-12-24')
+      if (!item) throw new Error('缺少测试日程')
+      h.store.deleteItem(item, 'all')
+      await flush()
+      await flush()
+      expect(findItem(h.store, 'e1', '2026-12-24')).toBeUndefined()
+      expect(h.store.getSnapshot().toast).toMatchObject({
+        message: '已删除',
+        actionLabel: '撤销',
+        action: 'undo',
+      })
+    })
+  }
+
+  it('删除核对成功后取消隐藏：之后服务器又有了就显示出来', async () => {
+    let serverHas = true
+    const h = createHarness({
+      listEvents: async () => ({
+        events: serverHas ? [event({ id: 'e1', date: '2026-12-24' })] : [],
+        overrides: [],
+      }),
+      deleteEvent: async () => {
+        serverHas = false
+        throw new NetworkError()
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')
+    if (!item) throw new Error('缺少测试日程')
+    h.store.deleteItem(item, 'all')
+    await flush()
+    await flush()
+    expect(findItem(h.store, 'e1', '2026-12-24')).toBeUndefined()
+    serverHas = true
+    await h.store.refresh()
+    await flush()
+    expect(findItem(h.store, 'e1', '2026-12-24')).toBeDefined()
+  })
+
+  it('删除核对时换了月：核对照样完成，不当成没删掉', async () => {
+    let gone = false
+    const verify = deferred<EventListResult>()
+    let listCalls = 0
+    const h = createHarness({
+      listEvents: () => {
+        listCalls += 1
+        if (listCalls === 1) {
+          return Promise.resolve({
+            events: [event({ id: 'e1', date: '2026-12-24' })],
+            overrides: [],
+          })
+        }
+        if (listCalls === 2) return verify.promise
+        return Promise.resolve({ events: [], overrides: [] })
+      },
+      deleteEvent: async () => {
+        gone = true
+        throw new NetworkError()
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')
+    if (!item) throw new Error('缺少测试日程')
+    h.store.deleteItem(item, 'all')
+    await flush()
+    h.store.setRanges([{ from: '2027-01-01', to: '2027-02-28' }])
+    await flush()
+    verify.resolve({ events: [], overrides: [] })
+    await flush()
+    await flush()
+    expect(gone).toBe(true)
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已删除',
+      action: 'undo',
+    })
+  })
+
+  type UndoScope = 'one' | 'after' | 'all' | 'single'
+
+  function createUndoHarness(
+    scope: UndoScope,
+    options: {
+      restoreError?: () => unknown | null
+      failVerify?: () => boolean
+    } = {},
+  ) {
+    const originalRule = 'FREQ=WEEKLY;BYDAY=TU;WKST=MO'
+    const shorterRule = 'FREQ=WEEKLY;BYDAY=TU;COUNT=3;WKST=MO'
+    const targetDate = '2026-12-22'
+    const state = {
+      hidden: false,
+      cancelled: new Set<string>(),
+      rule: originalRule,
+      failVerify: false,
+    }
+    const single = event({ id: 'e1', date: '2026-12-24' })
+    const series = weekly('s1', '2026-12-01')
+    const eventId = scope === 'single' ? 'e1' : 's1'
+    const listEvents = async (): Promise<EventListResult> => {
+      if (options.failVerify?.() || state.failVerify) {
+        throw new NetworkError()
+      }
+      if (scope === 'all' || scope === 'single') {
+        if (state.hidden) return { events: [], overrides: [] }
+        return {
+          events: [
+            scope === 'single'
+              ? single
+              : { ...series, rule: { type: 'rrule' as const, rrule: state.rule } },
+          ],
+          overrides: [],
+        }
+      }
+      return {
+        events: [
+          {
+            ...series,
+            rule:
+              scope === 'after'
+                ? { type: 'rrule' as const, rrule: state.rule }
+                : series.rule,
+          },
+        ],
+        overrides: [...state.cancelled].map((date, index) => ({
+          id: `cancel-${index}`,
+          eventId,
+          occurrenceDate: date,
+          action: 'cancel' as const,
+          patch: {},
+          completedAt: null,
+        })),
+      }
+    }
+    const deleteEvent = async (
+      _id: string,
+      requested: DeleteScope,
+      occurrenceDate?: string,
+    ): Promise<{ scope: DeleteScope; previousRrule?: string }> => {
+      if (scope === 'one') {
+        state.cancelled.add(occurrenceDate ?? targetDate)
+        return { scope: 'one' }
+      }
+      if (scope === 'after') {
+        state.rule = shorterRule
+        return { scope: 'after', previousRrule: originalRule }
+      }
+      state.hidden = true
+      return { scope: requested }
+    }
+    const restoreEvent = async (
+      _id: string,
+      body: RestoreRequest,
+    ): Promise<{ event: EventDto }> => {
+      if (scope === 'one') {
+        state.cancelled.delete(body.occurrenceDate ?? targetDate)
+      } else if (scope === 'after') {
+        state.rule = body.rrule ?? originalRule
+      } else {
+        state.hidden = false
+      }
+      const error = options.restoreError?.() ?? null
+      if (error !== null) throw error
+      return { event: scope === 'single' ? single : series }
+    }
+    const h = createHarness({
+      listEvents,
+      deleteEvent,
+      restoreEvent,
+    })
+    const clickedDate = scope === 'single' ? '2026-12-24' : targetDate
+    return { h, state, eventId, clickedDate }
+  }
+
+  for (const scope of ['one', 'after', 'all', 'single'] as const) {
+    it(`撤销没收到回应（${scope}）：重取看到回来就当撤销成功`, async () => {
+      const { h, clickedDate } = createUndoHarness(scope, {
+        restoreError: () => new NetworkError(),
+      })
+      h.store.setAuth('alice')
+      h.store.setRanges(RANGE_DEC)
+      await flush()
+      const item = findItem(h.store, scope === 'single' ? 'e1' : 's1', clickedDate)
+      if (!item) throw new Error('缺少测试日程')
+      h.store.deleteItem(item, scope === 'one' || scope === 'after' ? scope : 'all')
+      await flush()
+      expect(findItem(h.store, scope === 'single' ? 'e1' : 's1', clickedDate)).toBeUndefined()
+      h.store.undoToast()
+      await flush()
+      await flush()
+      expect(
+        findItem(h.store, scope === 'single' ? 'e1' : 's1', clickedDate),
+      ).toBeDefined()
+      expect(h.store.getSnapshot().toast?.message).not.toBe('没撤销成，再试一次')
+    })
+
+    it(`撤销没收到回应且核对也失败（${scope}）：提示消失后重取以服务器为准`, async () => {
+      const { h, state, clickedDate } = createUndoHarness(scope, {
+        restoreError: () => new NetworkError(),
+      })
+      h.store.setAuth('alice')
+      h.store.setRanges(RANGE_DEC)
+      await flush()
+      const eventId = scope === 'single' ? 'e1' : 's1'
+      const item = findItem(h.store, eventId, clickedDate)
+      if (!item) throw new Error('缺少测试日程')
+      h.store.deleteItem(item, scope === 'one' || scope === 'after' ? scope : 'all')
+      await flush()
+      await flush()
+      state.failVerify = true
+      h.store.undoToast()
+      await flush()
+      await flush()
+      expect(findItem(h.store, eventId, clickedDate)).toBeUndefined()
+      h.store.dismissToast()
+      state.failVerify = false
+      await h.store.refresh()
+      await flush()
+      expect(findItem(h.store, eventId, clickedDate)).toBeDefined()
+    })
+
+    it(`撤销回应丢了再点得到 404/409（${scope}）：重取看到回来就当撤销成功`, async () => {
+      let restoreAttempts = 0
+      const { h, state, clickedDate } = createUndoHarness(scope, {
+        restoreError: () => {
+          restoreAttempts += 1
+          if (restoreAttempts === 1) return new NetworkError()
+          return new ApiError(
+            scope === 'one' || scope === 'single' ? 404 : 409,
+            'NOT_FOUND',
+            '已经改过了',
+          )
+        },
+      })
+      h.store.setAuth('alice')
+      h.store.setRanges(RANGE_DEC)
+      await flush()
+      const eventId = scope === 'single' ? 'e1' : 's1'
+      const item = findItem(h.store, eventId, clickedDate)
+      if (!item) throw new Error('缺少测试日程')
+      h.store.deleteItem(item, scope === 'one' || scope === 'after' ? scope : 'all')
+      await flush()
+      await flush()
+      state.failVerify = true
+      h.store.undoToast()
+      await flush()
+      await flush()
+      expect(h.store.getSnapshot().toast).toMatchObject({
+        message: '没撤销成，再试一次',
+        action: 'undo',
+      })
+      state.failVerify = false
+      h.store.undoToast()
+      await flush()
+      await flush()
+      expect(findItem(h.store, eventId, clickedDate)).toBeDefined()
+      expect(h.store.getSnapshot().toast?.message).not.toBe('没撤销成，再试一次')
+    })
+  }
+
+  it('撤销核对时换了月：核对不被顶掉，服务器已经回来就当撤销成功', async () => {
+    let hidden = false
+    const verify = deferred<EventListResult>()
+    let listCalls = 0
+    const h = createHarness({
+      listEvents: () => {
+        listCalls += 1
+        if (listCalls === 1) {
+          return Promise.resolve({
+            events: [event({ id: 'e1', date: '2026-12-24' })],
+            overrides: [],
+          })
+        }
+        if (listCalls === 2) {
+          return Promise.resolve({ events: [], overrides: [] })
+        }
+        if (listCalls === 3) return verify.promise
+        return Promise.resolve({
+          events: hidden
+            ? []
+            : [event({ id: 'e1', date: '2026-12-24' })],
+          overrides: [],
+        })
+      },
+      deleteEvent: async () => {
+        hidden = true
+        return { scope: 'all' }
+      },
+      restoreEvent: async () => {
+        hidden = false
+        throw new NetworkError()
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')
+    if (!item) throw new Error('缺少测试日程')
+    h.store.deleteItem(item, 'all')
+    await flush()
+    await flush()
+    h.store.undoToast()
+    await flush()
+    h.store.setRanges([{ from: '2027-01-01', to: '2027-02-28' }])
+    await flush()
+    verify.resolve({
+      events: [event({ id: 'e1', date: '2026-12-24' })],
+      overrides: [],
+    })
+    await flush()
+    await flush()
+    expect(findItem(h.store, 'e1', '2026-12-24')).toBeDefined()
+    expect(h.store.getSnapshot().toast?.message).not.toBe('没撤销成，再试一次')
   })
 })
