@@ -119,6 +119,7 @@ export function EventSheet({
   const [tried, setTried] = useState(false)
   const [saving, setSaving] = useState(false)
   const [deleted, setDeleted] = useState(initialInfo.deleted)
+  const [conflictLocked, setConflictLocked] = useState(false)
   const [alert, setAlert] = useState<AlertKind>(
     initialInfo.deleted ? 'deleted' : null,
   )
@@ -129,6 +130,7 @@ export function EventSheet({
   const updatedAtRef = useRef(initialInfo.updatedAt)
   const lastFailedAttemptRef = useRef<SaveAttemptInfo | null>(null)
   const firstAfterAppliedRef = useRef(false)
+  const needsVerifyOnCloseRef = useRef(false)
 
   const latestEvent = isEdit && item ? calendarStore.getEvent(item.eventId) : undefined
   useEffect(() => {
@@ -157,13 +159,20 @@ export function EventSheet({
     : { multiWeekday: false, dateOnly: false }
 
   const forceClose = (): void => {
+    if (needsVerifyOnCloseRef.current) {
+      needsVerifyOnCloseRef.current = false
+      void calendarStore.verifyRanges()
+    }
     setSub('')
     onClose()
   }
 
   const requestClose = (): void => {
     if (savingRef.current) return
-    if (dirty && (isEdit || form.title.trim().length > 0)) setSub('leave')
+    const ask = isEdit
+      ? dirty
+      : form.title.trim().length > 0 || form.note.trim().length > 0
+    if (ask) setSub('leave')
     else forceClose()
   }
 
@@ -180,6 +189,7 @@ export function EventSheet({
       savingRef.current = false
       setSaving(false)
       lastFailedAttemptRef.current = null
+      needsVerifyOnCloseRef.current = false
       onSaved(result.savedDate)
       onClose()
       return
@@ -187,10 +197,16 @@ export function EventSheet({
     savingRef.current = false
     setSaving(false)
     if (result.kind === 'conflict') {
+      if (result.locked) {
+        setConflictLocked(true)
+        setAlert('conflict')
+        return
+      }
       if (result.eventId === initialInfo.eventId) {
         updatedAtRef.current = result.updatedAt
       }
-      setAlert('conflict')
+      setConflictLocked(false)
+      setAlert('save')
       return
     }
     if (result.kind === 'deleted') {
@@ -200,10 +216,15 @@ export function EventSheet({
     }
     if (result.kind === 'network') {
       lastFailedAttemptRef.current = result.attempt
+      needsVerifyOnCloseRef.current = true
       setAlert('save')
       return
     }
-    if (result.kind === 'failed') setAlert('save')
+    if (result.kind === 'failed') {
+      if (result.attempt) lastFailedAttemptRef.current = result.attempt
+      needsVerifyOnCloseRef.current = true
+      setAlert('save')
+    }
   }
 
   const startSave = (scope?: DeleteScope): void => {
@@ -222,6 +243,7 @@ export function EventSheet({
     setAlert(null)
     const host: EventSaveHost = {
       refresh: () => calendarStore.refresh(),
+      verify: () => calendarStore.verifyRanges(),
       getEvent: (eventId) => calendarStore.getEvent(eventId),
       getOverride: (eventId, occurrenceDate) =>
         calendarStore.getOverride(eventId, occurrenceDate),
@@ -283,7 +305,7 @@ export function EventSheet({
         : alert === 'save'
           ? '没存上，写的都还在，再点一次「保存」'
           : null
-  const saveDisabled = !online || deleted
+  const saveDisabled = !online || deleted || conflictLocked
 
   return (
     <>
@@ -330,7 +352,6 @@ export function EventSheet({
             repeatTouched={repeatTouched}
             today={today}
             tried={tried}
-            onTried={() => setTried(true)}
             categories={categories}
             more={more}
             onMore={() => setMore(true)}
@@ -360,6 +381,7 @@ export function EventSheet({
         categories={categories}
         online={online}
         hints={hints}
+        repeatTouched={repeatTouched}
         onSub={setSub}
         onForceClose={forceClose}
         onSaveRepeat={(choice) => {
@@ -389,7 +411,8 @@ export function EventSheet({
           startSave(scope)
         }}
         onConfirmDeleteScope={(scope) => {
-          if (isEdit && item && online) calendarStore.deleteItem(item, scope)
+          if (!online) return
+          if (isEdit && item) calendarStore.deleteItem(item, scope)
           setSub('')
           onClose()
         }}

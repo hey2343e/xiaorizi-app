@@ -11,8 +11,11 @@ import {
   isEventFormDirty,
   isOnlyDateChanged,
   scopeHintsForForm,
+  setFormAllDay,
+  setFormKind,
   shiftEndForStart,
 } from './eventForm.ts'
+import { resolveRepeatDates } from './eventRepeat.ts'
 
 const TODAY = '2026-12-24'
 const NOW = new Date('2026-12-24T09:20:00+08:00')
@@ -137,6 +140,44 @@ describe('有没有改过', () => {
     expect(deadline.deadlineTime).toBe('18:30')
     expect(isEventFormDirty(initial, deadline)).toBe(true)
   })
+
+  it('关掉全天：提醒清成不提醒，原来的时间留着', () => {
+    const allDay = {
+      ...formFrom(
+        event({
+          allDay: true,
+          startTime: null,
+          endTime: null,
+          remindMinutes: 240,
+        }),
+      ),
+      eventStart: '14:00',
+      eventEnd: '15:00',
+    }
+    const timed = setFormAllDay(allDay, false)
+    expect(timed.remindMinutes).toBeNull()
+    expect(timed.eventStart).toBe('14:00')
+    expect(timed.eventEnd).toBe('15:00')
+    const back = setFormAllDay(timed, true)
+    expect(back.remindMinutes).toBeNull()
+    expect(back.eventStart).toBe('14:00')
+    expect(back.eventEnd).toBe('15:00')
+  })
+
+  it('日程和截止来回切：提醒清成不提醒，两边的钟点都留着', () => {
+    const initial = {
+      ...formFrom(event({ remindMinutes: 15 })),
+      deadlineTime: '18:30',
+    }
+    const deadline = setFormKind(initial, 'deadline')
+    expect(deadline.remindMinutes).toBeNull()
+    expect(deadline.deadlineTime).toBe('18:30')
+    expect(deadline.eventStart).toBe('09:00')
+    const back = setFormKind(deadline, 'event')
+    expect(back.remindMinutes).toBeNull()
+    expect(back.eventStart).toBe('09:00')
+    expect(back.deadlineTime).toBe('18:30')
+  })
 })
 describe('改了日期后的重复和 monthday', () => {
   const monthly31 = event({
@@ -236,6 +277,31 @@ describe('改了日期后的重复和 monthday', () => {
     })
     expect(back.repeat).toEqual({ type: 'monthly', monthday: 31 })
     expect(formRepeatForSave(initial, back)).toEqual(initial.repeat)
+  })
+
+  it('没动日期按原来轮到的那天算星期几，动了才按新日期', () => {
+    const moved = formFrom(
+      event({
+        date: '2026-12-01',
+        repeat: { type: 'weekly' },
+        rule: { type: 'rrule', rrule: 'FREQ=WEEKLY;BYDAY=TU' },
+      }),
+      { occurrenceDate: '2026-12-22', displayDate: '2026-12-23' },
+    )
+    expect(
+      resolveRepeatDates({
+        initialDate: moved.date,
+        originalDate: moved.originalDate,
+        formDate: moved.date,
+      }).referenceDate,
+    ).toBe('2026-12-22')
+    expect(
+      resolveRepeatDates({
+        initialDate: moved.date,
+        originalDate: moved.originalDate,
+        formDate: '2026-12-25',
+      }).referenceDate,
+    ).toBe('2026-12-25')
   })
 
   it('每月改成每年这种样子变了的不带旧 monthday', () => {

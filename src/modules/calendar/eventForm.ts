@@ -7,7 +7,13 @@ import {
   formatTime,
   parseTimeParts,
 } from '../../../shared/logic/dateTime.ts'
-import type { EventInput, EventKind } from '../../../shared/schemas/index.ts'
+import {
+  ALL_DAY_REMINDER_MAX,
+  ALL_DAY_REMINDER_MIN,
+  TIMED_REMIND_MINUTES,
+  type EventInput,
+  type EventKind,
+} from '../../../shared/schemas/index.ts'
 import type { RecurrenceOption } from '../../../shared/logic/recurrence.ts'
 import type { CategoryDto, EventDto, EventOverrideDto } from './calendarApi.ts'
 import {
@@ -24,6 +30,8 @@ export interface EventFormState {
   title: string
   note: string
   date: string
+  /** 点开那一次原来轮到的日期（不重复的和 date 一样）。 */
+  originalDate: string
   allDay: boolean
   /** 日程的时间；全天时也留着，关掉全天不会变空。 */
   eventStart: string
@@ -104,6 +112,7 @@ export function blankEventForm(params: {
     title: '',
     note: '',
     date: params.date,
+    originalDate: params.date,
     allDay: false,
     eventStart: times.startTime,
     eventEnd: times.endTime,
@@ -184,6 +193,7 @@ export function eventFormFromDto(
     title,
     note,
     date,
+    originalDate: occurrenceDate,
     allDay: kind === 'event' ? allDay : false,
     eventStart,
     eventEnd,
@@ -285,6 +295,43 @@ export function isEventFormDirty(
   return !sameComparable(comparable(initial), comparable(current))
 }
 
+function reminderFits(
+  kind: EventKind,
+  allDay: boolean,
+  minutes: number | null,
+): boolean {
+  if (minutes === null) return true
+  if (kind === 'deadline') return false
+  if (allDay) {
+    return (
+      Number.isInteger(minutes) &&
+      minutes >= ALL_DAY_REMINDER_MIN &&
+      minutes <= ALL_DAY_REMINDER_MAX
+    )
+  }
+  return (TIMED_REMIND_MINUTES as readonly number[]).includes(minutes)
+}
+
+/** 开、关「全天」：提醒清成不提醒，原来的开始结束时间留着（和原型一样）。 */
+export function setFormAllDay(
+  form: EventFormState,
+  allDay: boolean,
+): EventFormState {
+  return { ...form, allDay, remindMinutes: null }
+}
+
+/** 日程和截止来回切：提醒对不上的清成不提醒，时间两边都留着。 */
+export function setFormKind(
+  form: EventFormState,
+  kind: EventKind,
+): EventFormState {
+  if (form.kind === kind) return form
+  const next: EventFormState = { ...form, kind }
+  return reminderFits(kind, next.allDay, next.remindMinutes)
+    ? next
+    : { ...next, remindMinutes: null }
+}
+
 /** 只改了日期（其他内容、重复设置都没动）。 */
 export function isOnlyDateChanged(
   initial: EventFormState,
@@ -328,6 +375,7 @@ export function applyFormRepeatChoice(
   const repeat = applyRepeatChoice(initial.repeat, choice, {
     formDate: form.date,
     initialDate: initial.date,
+    originalDate: initial.originalDate,
   })
   return { ...form, repeat }
 }
@@ -340,6 +388,7 @@ export function formRepeatForSave(
     originalRepeat: initial.repeat,
     formRepeat: current.repeat,
     initialDate: initial.date,
+    originalDate: initial.originalDate,
     formDate: current.date,
   })
 }
@@ -359,6 +408,7 @@ export function scopeHintsForForm(
     formRepeat: current.repeat,
     eventFirstDate,
     initialDate: initial.date,
+    originalDate: initial.originalDate,
     formDate: current.date,
     otherContentChanged: !isOnlyDateChanged(initial, current),
   })

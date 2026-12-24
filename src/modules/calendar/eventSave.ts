@@ -22,6 +22,7 @@ import type {
   UpdateEventRequest,
 } from './calendarApi.ts'
 import { resolveActiveCategoryId } from './eventForm.ts'
+import { repeatSame } from './eventRepeat.ts'
 
 export const EVENT_SAVE_TIMEOUT_MS = 20000
 
@@ -54,6 +55,22 @@ export function buildUpdateRequest(params: UpdateBodyParams): UpdateEventRequest
       ? { newId: params.newId }
       : {}),
   }
+}
+
+/** 两次发出去的 EventInput 内容是不是一样（标题、日期、重复等全部）。 */
+export function sameEventInput(a: EventInput, b: EventInput): boolean {
+  return (
+    a.kind === b.kind &&
+    a.title === b.title &&
+    a.note === b.note &&
+    a.date === b.date &&
+    a.allDay === b.allDay &&
+    a.startTime === b.startTime &&
+    a.endTime === b.endTime &&
+    (a.categoryId ?? null) === (b.categoryId ?? null) &&
+    a.remindMinutes === b.remindMinutes &&
+    repeatSame(a.repeat, b.repeat)
+  )
 }
 
 
@@ -244,11 +261,41 @@ export interface MatchSavedParams {
   categories: readonly CategoryDto[]
   input: EventInput
   scope: DeleteScope
+  /** 发出去之前本地的日程首次日期，用来判断整段日期真的挪过去了。 */
+  previousEventDate?: string
+}
+
+function occursOn(
+  firstDate: string,
+  rule: EventDto['rule'],
+  date: string,
+): boolean {
+  try {
+    return occurrenceNumber(firstDate, rule, date) !== null
+  } catch {
+    return false
+  }
+}
+
+function overridePatchDate(override?: EventOverrideDto): string | null {
+  if (!override || override.action !== 'modify') return null
+  const patch = override.patch as Record<string, unknown>
+  return patchHas(patch, 'date') && typeof patch.date === 'string'
+    ? patch.date
+    : null
 }
 
 /** 冲突后重新取回来的这一条，是不是已经和刚才填的一样（上次其实存好了）。 */
 export function savedContentMatchesForm(params: MatchSavedParams): boolean {
-  const { event, override, occurrenceDate, categories, input, scope } = params
+  const {
+    event,
+    override,
+    occurrenceDate,
+    categories,
+    input,
+    scope,
+    previousEventDate,
+  } = params
   if (scope === 'one') {
     const visible = visibleFields({ event, override, occurrenceDate, categories })
     return sameFields(visible, inputFields(input))
@@ -277,17 +324,38 @@ export function savedContentMatchesForm(params: MatchSavedParams): boolean {
       visible.endTime === expected.endTime &&
       visible.remindMinutes === expected.remindMinutes
     if (!fieldsSame) return false
+    if (event.rule.type === 'none') {
+      if (event.date !== input.date) return false
+    } else if (occursOn(event.date, event.rule, occurrenceDate)) {
+      const effectiveDate = overridePatchDate(override) ?? occurrenceDate
+      if (
+        effectiveDate !== input.date &&
+        !(
+          previousEventDate !== undefined &&
+          event.date !== previousEventDate &&
+          occursOn(event.date, event.rule, input.date)
+        )
+      ) {
+        return false
+      }
+    } else if (!occursOn(event.date, event.rule, input.date)) {
+      return false
+    }
     if (input.repeat.type === 'none') {
       return event.rule.type === 'none' && visible.date === input.date
     }
     if (event.rule.type === 'none') return false
     const repeatSame = repeatMatches(input.repeat, event.repeat, input.date)
     if (!repeatSame) return false
-    try {
-      return occurrenceNumber(event.date, event.rule, input.date) !== null
-    } catch {
-      return false
+    const movedDate = overridePatchDate(override)
+    if (
+      movedDate !== null &&
+      movedDate === input.date &&
+      occursOn(event.date, event.rule, occurrenceDate)
+    ) {
+      return true
     }
+    return occursOn(event.date, event.rule, input.date)
   }
   // 「这次和以后」冲突时不能确定新的一段有没有建好，留给下一次保存处理。
   return false

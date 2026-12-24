@@ -13,11 +13,13 @@ import type {
   EventMutationResult,
   EventOverrideDto,
 } from './calendarApi.ts'
+import { findOverride } from './calendarData.ts'
 import {
   buildCreateBody,
   buildUpdateRequest,
   classifySaveError,
   newEventMatchesForm,
+  sameEventInput,
   savedContentMatchesForm,
 } from './eventSave.ts'
 import {
@@ -25,7 +27,11 @@ import {
   toEventInput,
   type EventFormState,
 } from './eventForm.ts'
-import type { SavedMutationParams } from './calendarStoreTypes.ts'
+import { repeatSame } from './eventRepeat.ts'
+import type {
+  SavedMutationParams,
+  VerifiedData,
+} from './calendarStoreTypes.ts'
 
 export interface SaveAttemptInfo {
   eventId: string
@@ -38,6 +44,7 @@ export interface SaveAttemptInfo {
 
 export interface EventSaveHost {
   refresh: () => Promise<boolean>
+  verify: () => Promise<VerifiedData>
   getEvent: (eventId: string) => EventDto | undefined
   getOverride: (
     eventId: string,
@@ -50,10 +57,10 @@ export interface EventSaveHost {
 
 export type SaveFlowResult =
   | { kind: 'saved'; savedDate: string }
-  | { kind: 'conflict'; updatedAt: string; eventId: string }
+  | { kind: 'conflict'; updatedAt: string; eventId: string; locked: boolean }
   | { kind: 'deleted' }
   | { kind: 'network'; attempt: SaveAttemptInfo }
-  | { kind: 'failed' }
+  | { kind: 'failed'; attempt?: SaveAttemptInfo }
   | { kind: 'aborted' }
 
 export interface RunEventSaveParams {
@@ -67,7 +74,7 @@ export interface RunEventSaveParams {
   updatedAt?: string
   createId?: string
   splitId?: string
-  previousAttempt?: { input: EventInput; scope: DeleteScope } | null
+  previousAttempt?: SaveAttemptInfo | null
   firstAfterApplied?: boolean
   onFirstAfterApplied?: () => void
 }
@@ -100,6 +107,7 @@ async function handleUpdateError(params: {
   input: EventInput
   savedDate: string
   attempt: SaveAttemptInfo
+  previousAttempt?: SaveAttemptInfo | null
 }): Promise<SaveFlowResult> {
   const {
     host,
@@ -111,6 +119,7 @@ async function handleUpdateError(params: {
     input,
     savedDate,
     attempt,
+    previousAttempt,
   } = params
   const kind = classifySaveError(error)
   if (kind === 'aborted') return { kind: 'aborted' }
@@ -120,28 +129,101 @@ async function handleUpdateError(params: {
     return { kind: 'deleted' }
   }
   if (kind === 'stale') {
-    const refreshed = await host.refresh()
-    if (!refreshed) {
-      return { kind: 'conflict', updatedAt, eventId: targetEventId }
+    const beforeEvent = host.getEvent(targetEventId)
+    const verified = await host.verify()
+    if (!verified.ok) {
+      return {
+        kind: 'network',
+        attempt: makeAttempt({
+          eventId: targetEventId,
+          occurrenceDate: targetOccurrenceDate,
+          scope,
+          updatedAt,
+          input,
+        }),
+      }
     }
-    const latest = host.getEvent(targetEventId)
+    const latest = verified.events.get(targetEventId)
     if (!latest) return { kind: 'deleted' }
-    const override = host.getOverride(targetEventId, targetOccurrenceDate)
-    if (
+    const override = findOverride(
+      verified.overrides,
+      targetEventId,
+      targetOccurrenceDate,
+    )
+    const lastSent =
+      previousAttempt &&
+      previousAttempt.eventId === targetEventId &&
+      previousAttempt.occurrenceDate === targetOccurrenceDate &&
+      previousAttempt.scope === scope
+        ? previousAttempt
+        : null
+    const matchesLastSent =
+      lastSent !== null &&
       savedContentMatchesForm({
         event: latest,
         override,
         occurrenceDate: targetOccurrenceDate,
         categories: host.getCategories(),
-        input,
+        input: lastSent.input,
         scope,
+        previousEventDate: beforeEvent?.date,
       })
-    ) {
+    const matchesCurrent = savedContentMatchesForm({
+      event: latest,
+      override,
+      occurrenceDate: targetOccurrenceDate,
+      categories: host.getCategories(),
+      input,
+      scope,
+      previousEventDate: beforeEvent?.date,
+    })
+    if (lastSent !== null) {
+      if (matchesLastSent && sameEventInput(lastSent.input, input)) {
+        return { kind: 'saved', savedDate }
+      }
+      if (matchesLastSent) {
+        return {
+          kind: 'conflict',
+          updatedAt: latest.updatedAt,
+          eventId: targetEventId,
+          locked: false,
+        }
+      }
+      return {
+        kind: 'conflict',
+        updatedAt: latest.updatedAt,
+        eventId: targetEventId,
+        locked: true,
+      }
+    }
+    if (matchesCurrent) {
       return { kind: 'saved', savedDate }
     }
-    return { kind: 'conflict', updatedAt: latest.updatedAt, eventId: targetEventId }
+    return {
+      kind: 'conflict',
+      updatedAt: latest.updatedAt,
+      eventId: targetEventId,
+      locked: true,
+    }
   }
-  return { kind: 'failed' }
+  return { kind: 'failed', attempt }
+}
+
+function matchingPreviousAttempt(
+  previous: SaveAttemptInfo | null | undefined,
+  eventId: string,
+  occurrenceDate: string,
+  scope: DeleteScope,
+): SaveAttemptInfo | null {
+  if (!previous) return null
+  if (
+    previous.eventId !== eventId ||
+    previous.occurrenceDate !== occurrenceDate ||
+    previous.scope !== scope
+  ) {
+    return null
+  }
+  return previous
 }
 
 export async function runEventSave(
@@ -172,7 +254,16 @@ export async function runEventSave(
           }),
         }
       }
-      return { kind: 'failed' }
+      return {
+        kind: 'failed',
+        attempt: makeAttempt({
+          eventId: createId,
+          occurrenceDate: form.date,
+          scope: 'all',
+          updatedAt: '',
+          input,
+        }),
+      }
     }
   }
 
@@ -203,8 +294,14 @@ export async function runEventSave(
       if (!newEvent) {
         return { kind: 'failed' }
       }
+      const lastSent = matchingPreviousAttempt(
+        params.previousAttempt,
+        eventId,
+        occurrenceDate,
+        scope,
+      )
       if (!params.firstAfterApplied) {
-        const previousInput = params.previousAttempt?.input ?? input
+        const previousInput = lastSent?.input ?? input
         host.applyMutation({
           eventId,
           occurrenceDate,
@@ -216,11 +313,21 @@ export async function runEventSave(
       }
       const newOccurrence =
         firstOccurrence(newEvent.date, newEvent.rule) ?? newEvent.date
+      if (lastSent && sameEventInput(lastSent.input, input)) {
+        host.putEvent(newEvent)
+        return { kind: 'saved', savedDate: form.date }
+      }
+      const repeatUnchanged = lastSent
+        ? repeatSame(input.repeat, lastSent.input.repeat)
+        : repeatSame(input.repeat, initial.repeat)
+      const sendInput: EventInput = repeatUnchanged
+        ? { ...input, repeat: newEvent.repeat }
+        : input
       if (
         newEventMatchesForm({
           event: newEvent,
           categories: host.getCategories(),
-          input,
+          input: sendInput,
         })
       ) {
         if (params.firstAfterApplied) {
@@ -228,7 +335,7 @@ export async function runEventSave(
             eventId: newEvent.id,
             occurrenceDate: newOccurrence,
             scope: 'all',
-            input,
+            input: sendInput,
             result: { event: newEvent },
           })
         } else {
@@ -242,7 +349,7 @@ export async function runEventSave(
           scope: 'all',
           occurrenceDate: newOccurrence,
           updatedAt: newEvent.updatedAt,
-          input,
+          input: sendInput,
         })
         second = await updateEvent(newEvent.id, secondBody)
       } catch (error) {
@@ -253,22 +360,23 @@ export async function runEventSave(
           targetOccurrenceDate: newOccurrence,
           scope: 'all',
           updatedAt: newEvent.updatedAt,
-          input,
+          input: sendInput,
           savedDate: form.date,
           attempt: makeAttempt({
             eventId: newEvent.id,
             occurrenceDate: newOccurrence,
             scope: 'all',
             updatedAt: newEvent.updatedAt,
-            input,
+            input: sendInput,
           }),
+          previousAttempt: null,
         })
       }
       host.applyMutation({
         eventId: newEvent.id,
         occurrenceDate: newOccurrence,
         scope: 'all',
-        input,
+        input: sendInput,
         result: second,
       })
       return { kind: 'saved', savedDate: form.date }
@@ -286,6 +394,7 @@ export async function runEventSave(
       input,
       savedDate: form.date,
       attempt,
+      previousAttempt: params.previousAttempt,
     })
   }
 }

@@ -26,7 +26,7 @@ import { RadioOptions } from '../../components/ui/RadioOptions.tsx'
 import { ToggleOptions } from '../../components/ui/ToggleOptions.tsx'
 import { Wheel } from '../../components/ui/Wheel.tsx'
 import type { WheelHandle } from '../../components/ui/Wheel.tsx'
-import { applyRepeatChoice } from './eventRepeat.ts'
+import { applyRepeatChoice, resolveRepeatDates } from './eventRepeat.ts'
 import { scrollToFirstFieldError } from './eventUi.ts'
 
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'] as const
@@ -134,7 +134,7 @@ function firstOccurrenceOrNull(
 export interface RepeatSheetProps {
   open: boolean
   date: string
-  validationDate: string
+  originalDate: string
   value: RecurrenceOption
   originalRepeat: RecurrenceOption
   initialDate: string
@@ -149,7 +149,7 @@ export interface RepeatSheetProps {
 export function RepeatSheet({
   open,
   date,
-  validationDate,
+  originalDate,
   value,
   originalRepeat,
   initialDate,
@@ -161,17 +161,24 @@ export function RepeatSheet({
   onSave,
 }: RepeatSheetProps) {
   const custom = value.type === 'custom' ? value : null
+  const referenceDate = resolveRepeatDates({
+    initialDate,
+    originalDate,
+    formDate: date,
+  }).referenceDate
   const [type, setType] = useState<string>(value.type)
   const [n, setN] = useState(custom?.n ?? 2)
   const [unit, setUnit] = useState<CustomUnit>(custom?.unit ?? 'week')
   const [days, setDays] = useState<string[]>(
     custom?.weekdays
       ? [...custom.weekdays]
-      : [WEEKDAYS[weekdayIndexMonday(date)]],
+      : [WEEKDAYS[weekdayIndexMonday(referenceDate)]],
   )
   const [end, setEnd] = useState<EndType>(custom?.end.type ?? 'never')
   const [until, setUntil] = useState(
-    custom?.end.type === 'until' ? custom.end.date : addMonths(date, 3),
+    custom?.end.type === 'until'
+      ? custom.end.date
+      : addMonths(referenceDate, 3),
   )
   const [count, setCount] = useState(
     custom?.end.type === 'count' ? String(custom.end.count) : '10',
@@ -181,7 +188,11 @@ export function RepeatSheet({
   const unitWheel = useRef<WheelHandle>(null)
 
   const resolve = (choice: RecurrenceOption): RecurrenceOption =>
-    applyRepeatChoice(originalRepeat, choice, { formDate: date, initialDate })
+    applyRepeatChoice(originalRepeat, choice, {
+      formDate: date,
+      initialDate,
+      originalDate,
+    })
 
   const unitValue = UNITS.findIndex((item) => item.value === unit) + 1
 
@@ -212,15 +223,15 @@ export function RepeatSheet({
   }
 
   const current = make()
-  const bad = checkRepeat(date, validationDate, current, count, end)
+  const bad = checkRepeat(referenceDate, referenceDate, current, count, end)
   const first =
     !bad && current.type !== 'none'
-      ? firstOccurrenceOrNull(validationDate, current)
+      ? firstOccurrenceOrNull(referenceDate, current)
       : null
   const preview = bad
     ? null
-    : `${recurrenceText(date, current, { long: true, today })}${
-        first && first !== date && first > date
+    : `${recurrenceText(referenceDate, current, { long: true, today })}${
+        first && first !== referenceDate && first > referenceDate
           ? `。第一次是 ${formatDateLabel(first, today)}`
           : ''
       }`
@@ -237,7 +248,7 @@ export function RepeatSheet({
     } else {
       last = make()
     }
-    if (checkRepeat(date, validationDate, last, count, end)) {
+    if (checkRepeat(referenceDate, referenceDate, last, count, end)) {
       setTried(true)
       scrollToFirstFieldError()
       return
@@ -280,7 +291,7 @@ export function RepeatSheet({
           options={[
             ...presetOptions.map((option) => ({
               value: option.type,
-              label: recurrenceText(date, resolve(option)),
+              label: recurrenceText(referenceDate, resolve(option)),
             })),
             { value: 'custom', label: '自定义' },
           ]}

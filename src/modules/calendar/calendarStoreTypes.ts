@@ -151,6 +151,7 @@ export interface CalendarStoreType {
   setRanges: (ranges: readonly CalendarDateRange[]) => void
   refresh: () => Promise<boolean>
   retry: () => Promise<boolean>
+  verifyRanges: () => Promise<VerifiedData>
   getMonthItems: (serial: number) => readonly CalendarItem[]
   toggleItem: (item: CalendarItem) => void
   deleteItem: (item: CalendarItem, scope: DeleteScope) => void

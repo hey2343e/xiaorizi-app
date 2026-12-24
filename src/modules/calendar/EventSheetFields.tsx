@@ -15,9 +15,12 @@ import { TimeField } from '../../components/ui/TimeField.tsx'
 import type { CategoryDto } from './calendarApi.ts'
 import {
   changeFormDate,
+  setFormAllDay,
+  setFormKind,
   shiftEndForStart,
   type EventFormState,
 } from './eventForm.ts'
+import { resolveRepeatDates } from './eventRepeat.ts'
 
 const TIMED_REMIND_LABELS: Record<number, string> = {
   0: '准时',
@@ -52,7 +55,6 @@ export interface EventSheetFieldsProps {
   repeatTouched: boolean
   today: string
   tried: boolean
-  onTried: () => void
   categories: readonly CategoryDto[]
   more: boolean
   onMore: () => void
@@ -77,7 +79,6 @@ export function EventSheetFields({
   repeatTouched,
   today,
   tried,
-  onTried,
   categories,
   more,
   onMore,
@@ -103,6 +104,11 @@ export function EventSheetFields({
     categories.find((category) => category.id === form.categoryId) ??
     categories.find((category) => category.isDefault) ??
     categories[0]
+  const repeatDate = resolveRepeatDates({
+    initialDate,
+    originalDate: form.originalDate,
+    formDate: form.date,
+  }).referenceDate
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -110,10 +116,9 @@ export function EventSheetFields({
         label="类型"
         value={form.kind}
         onValueChange={(value) =>
-          onFormChange((previous) => ({
-            ...previous,
-            kind: value === 'deadline' ? 'deadline' : 'event',
-          }))
+          onFormChange((previous) =>
+            setFormKind(previous, value === 'deadline' ? 'deadline' : 'event'),
+          )
         }
         options={[
           { value: 'event', label: '日程' },
@@ -132,7 +137,6 @@ export function EventSheetFields({
             title: event.target.value,
           }))
         }
-        onBlur={onTried}
         error={tried && !form.title.trim() ? '写个标题吧' : undefined}
       />
       <DateField
@@ -174,11 +178,7 @@ export function EventSheetFields({
                 aria-label="全天"
                 checked={form.allDay}
                 onCheckedChange={(checked) =>
-                  onFormChange((previous) => ({
-                    ...previous,
-                    allDay: checked,
-                    ...(checked ? { remindMinutes: null } : {}),
-                  }))
+                  onFormChange((previous) => setFormAllDay(previous, checked))
                 }
               />
             }
@@ -239,7 +239,7 @@ export function EventSheetFields({
               title="重复"
               subtitle={
                 form.repeat.type === 'custom'
-                  ? recurrenceText(form.date, form.repeat, {
+                  ? recurrenceText(repeatDate, form.repeat, {
                       long: true,
                       today,
                     })
@@ -248,7 +248,7 @@ export function EventSheetFields({
               end={
                 form.repeat.type === 'custom' ? undefined : (
                   <span className="hd-text-sub hd-num text-right">
-                    {recurrenceText(form.date, form.repeat)}
+                    {recurrenceText(repeatDate, form.repeat)}
                   </span>
                 )
               }
@@ -337,4 +337,3 @@ export function EventSheetFields({
     </div>
   )
 }
-

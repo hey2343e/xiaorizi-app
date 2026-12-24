@@ -5,7 +5,6 @@ import { usePrefs } from '../prefs/prefs-context.ts'
 import type { CategoryDto, DeleteScope } from './calendarApi.ts'
 import { CategoryPickSheet } from './CategoryPickSheet.tsx'
 import type { EventFormState, EventScopeHints } from './eventForm.ts'
-import { originalMonthday } from './eventRepeat.ts'
 import { RemindSheet } from './RemindSheet.tsx'
 import { RepeatSheet } from './RepeatSheet.tsx'
 import { ScopeSheet } from './ScopeSheet.tsx'
@@ -31,6 +30,7 @@ export interface EventSheetSubSheetsProps {
   categories: readonly CategoryDto[]
   online: boolean
   hints: EventScopeHints
+  repeatTouched: boolean
   onSub: (sub: EventSubName) => void
   onForceClose: () => void
   onSaveRepeat: (choice: RecurrenceOption) => void
@@ -53,6 +53,7 @@ export function EventSheetSubSheets({
   categories,
   online,
   hints,
+  repeatTouched,
   onSub,
   onForceClose,
   onSaveRepeat,
@@ -73,12 +74,7 @@ export function EventSheetSubSheets({
         <RepeatSheet
           open
           date={form.date}
-          validationDate={
-            originalMonthday(form.repeat) !== undefined &&
-            form.date === initial.date
-              ? originalDate
-              : form.date
-          }
+          originalDate={originalDate}
           value={form.repeat}
           originalRepeat={initial.repeat}
           initialDate={initial.date}
@@ -120,6 +116,7 @@ export function EventSheetSubSheets({
           date={originalDate}
           multiWeekday={hints.multiWeekday}
           dateOnly={hints.dateOnly}
+          repeatChanged={repeatTouched}
           onClose={() => onSub('')}
           onConfirm={onConfirmScope}
         />
@@ -129,6 +126,7 @@ export function EventSheetSubSheets({
           open
           mode="delete"
           date={item.originalDate}
+          online={online}
           onClose={() => onSub('')}
           onConfirm={onConfirmDeleteScope}
         />

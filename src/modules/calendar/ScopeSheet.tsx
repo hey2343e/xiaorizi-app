@@ -11,6 +11,9 @@ export interface ScopeSheetProps {
   date: string
   multiWeekday?: boolean
   dateOnly?: boolean
+  /** 改了重复时不能只改这一次，去掉这个选项并默认选「这次和以后」。 */
+  repeatChanged?: boolean
+  online?: boolean
   onClose: () => void
   onConfirm: (scope: DeleteScope) => void
 }
@@ -22,11 +25,22 @@ export function ScopeSheet({
   date,
   multiWeekday,
   dateOnly,
+  repeatChanged,
+  online = true,
   onClose,
   onConfirm,
 }: ScopeSheetProps) {
-  const [scope, setScope] = useState<DeleteScope>('one')
+  const [scope, setScope] = useState<DeleteScope>(
+    repeatChanged ? 'after' : 'one',
+  )
   const isDelete = mode === 'delete'
+  const options = [
+    { value: 'one', label: '只这一次' },
+    { value: 'after', label: '这次和以后' },
+    { value: 'all', label: '全部' },
+  ].filter((option) =>
+    isDelete || !repeatChanged ? true : option.value !== 'one',
+  )
   return (
     <BottomSheet
       open={open}
@@ -42,6 +56,7 @@ export function ScopeSheet({
           <Button
             variant={isDelete ? 'danger' : 'primary'}
             block
+            disabled={isDelete && !online}
             onClick={() => onConfirm(scope)}
           >
             {isDelete ? '删除' : '保存'}
@@ -54,11 +69,7 @@ export function ScopeSheet({
           label={isDelete ? '删哪几次' : '改哪几次'}
           value={scope}
           onValueChange={(value) => setScope(value as DeleteScope)}
-          options={[
-            { value: 'one', label: '只这一次' },
-            { value: 'after', label: '这次和以后' },
-            { value: 'all', label: '全部' },
-          ]}
+          options={options}
         />
         <p className="hd-text-sub hd-num" role="status">
           {scopeHintText({ mode, scope, date, multiWeekday, dateOnly })}

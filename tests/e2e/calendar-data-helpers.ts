@@ -121,6 +121,8 @@ export interface CreateEventInput {
   startTime?: string | null
   endTime?: string | null
   categoryId?: string | null
+  note?: string
+  remindMinutes?: number | null
   repeat?: Record<string, unknown>
 }
 
@@ -132,13 +134,13 @@ export async function createEvent(
   const body = {
     kind: input.kind ?? 'event',
     title: input.title,
-    note: '',
+    note: input.note ?? '',
     date: input.date,
     allDay: input.allDay ?? false,
     startTime: input.allDay ? null : (input.startTime ?? '09:00'),
     endTime: input.allDay ? null : (input.endTime ?? '10:00'),
     categoryId: input.categoryId ?? null,
-    remindMinutes: null,
+    remindMinutes: input.remindMinutes ?? null,
     repeat: input.repeat ?? { type: 'none' },
   }
   if (body.kind === 'deadline' && input.endTime === undefined) {

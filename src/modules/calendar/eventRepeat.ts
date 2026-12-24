@@ -16,6 +16,31 @@ import { repeatShapeUnchanged } from '../../../shared/logic/eventSeries.ts'
 
 type RepeatKind = 'day' | 'week' | 'month' | 'year' | null
 
+export interface RepeatDateInput {
+  /** 打开弹窗时显示的日期（挪过日子的按挪后的那天）。 */
+  initialDate: string
+  /** 点开那一次原来轮到的日期。 */
+  originalDate: string
+  /** 表单上现在的日期。 */
+  formDate: string
+}
+
+export interface RepeatDates {
+  /** 日期在表单里有没有动过（改走又改回来等于没动）。 */
+  dateChanged: boolean
+  /** 算星期几、几号、几月用的日期：没动日期用原来轮到的那天，动了才跟着新日期走。 */
+  referenceDate: string
+}
+
+/** 重复相关的星期几、几号、几月统一从这里取日期，不要各算各的。 */
+export function resolveRepeatDates(input: RepeatDateInput): RepeatDates {
+  const dateChanged = input.formDate !== input.initialDate
+  return {
+    dateChanged,
+    referenceDate: dateChanged ? input.formDate : input.originalDate,
+  }
+}
+
 function cloneEnd(end: RecurrenceEnd): RecurrenceEnd {
   if (end.type === 'until') return { type: 'until', date: end.date }
   if (end.type === 'count') return { type: 'count', count: end.count }
@@ -204,6 +229,7 @@ export function adjustRepeatForDate(
 export interface RepeatChoiceContext {
   formDate: string
   initialDate: string
+  originalDate: string
 }
 
 /**
@@ -216,7 +242,8 @@ export function applyRepeatChoice(
   context: RepeatChoiceContext,
 ): RecurrenceOption {
   const next = cloneRepeat(choice)
-  if (context.formDate !== context.initialDate) {
+  const { dateChanged } = resolveRepeatDates(context)
+  if (dateChanged) {
     return repeatKindOf(next) === 'month' || repeatKindOf(next) === 'year'
       ? withoutMonthday(next)
       : next
@@ -234,17 +261,19 @@ export interface RepeatForSaveInput {
   originalRepeat: RecurrenceOption
   formRepeat: RecurrenceOption
   initialDate: string
+  originalDate: string
   formDate: string
 }
 
 /** 发给接口的 repeat：没动日期也没动重复就原样发回；改了日期不带旧的 monthday。 */
 export function repeatForSave(input: RepeatForSaveInput): RecurrenceOption {
-  const { originalRepeat, formRepeat, initialDate, formDate } = input
-  if (formDate === initialDate && repeatSame(formRepeat, originalRepeat)) {
+  const { originalRepeat, formRepeat } = input
+  const { dateChanged } = resolveRepeatDates(input)
+  if (!dateChanged && repeatSame(formRepeat, originalRepeat)) {
     return cloneRepeat(originalRepeat)
   }
   let result = cloneRepeat(formRepeat)
-  if (formDate !== initialDate) {
+  if (dateChanged) {
     const kind = repeatKindOf(result)
     if (kind === 'month' || kind === 'year') result = withoutMonthday(result)
     return result
@@ -303,6 +332,8 @@ export interface ScopeHintFlagsInput {
   eventFirstDate: string
   /** 点开那一次实际显示的日期（单独挪过日子的按挪后的那天）。 */
   initialDate: string
+  /** 点开那一次原来轮到的日期。 */
+  originalDate: string
   formDate: string
   /** 除了日期以外是不是什么都没改（包括标题、时间、重复设置等）。 */
   otherContentChanged: boolean
@@ -318,10 +349,15 @@ export function scopeHintFlags(input: ScopeHintFlagsInput): {
     formRepeat,
     eventFirstDate,
     initialDate,
+    originalDate,
     formDate,
     otherContentChanged,
   } = input
-  const dateChanged = formDate !== initialDate
+  const { dateChanged } = resolveRepeatDates({
+    initialDate,
+    originalDate,
+    formDate,
+  })
   if (!dateChanged || repeatKindOf(originalRepeat) === null) {
     return { multiWeekday: false, dateOnly: false }
   }

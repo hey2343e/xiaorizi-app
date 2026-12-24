@@ -474,7 +474,7 @@ export function createCalendarStore(
         listeners.delete(listener)
       }
     },
-    setAuth, signOut, setRanges, refresh, retry, getMonthItems,
+    setAuth, signOut, setRanges, refresh, retry, verifyRanges, getMonthItems,
     toggleItem: toggleActions.toggleItem,
     deleteItem: deleteActions.deleteItem,
     undoToast: deleteActions.undoToast,
