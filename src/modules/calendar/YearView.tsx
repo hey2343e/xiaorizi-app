@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { zodiacYear } from '../../../shared/logic/zodiacYear'
 import { attachMiniMonths } from '../../design/assets/yearView'
@@ -22,7 +22,21 @@ export interface YearViewProps {
  * 年历：按年份上下滚动，每行 3 个小月历（docs/02 §9.3）。
  * 小月历画在 canvas 上，只显示日期、今天圈和放假荧光笔，不显示农历、日程和经期内容。
  */
-export function YearView({
+function sameYearViewProps(prev: YearViewProps, next: YearViewProps): boolean {
+  if (
+    prev.today !== next.today ||
+    prev.inYear !== next.inYear ||
+    (prev.holidayInk ?? 'green') !== (next.holidayInk ?? 'green')
+  ) {
+    return false
+  }
+  // 翻月跨年时年份会变，但显示范围没变就不用重画 252 个小月历
+  const prevRange = yearRange(prev.today, prev.year)
+  const nextRange = yearRange(next.today, next.year)
+  return prevRange.from === nextRange.from && prevRange.to === nextRange.to
+}
+
+export const YearView = memo(function YearView({
   year,
   today,
   inYear,
@@ -132,4 +146,4 @@ export function YearView({
       })}
     </div>
   )
-}
+}, sameYearViewProps)

@@ -76,6 +76,18 @@ async function waitPagerSettled(page: Page): Promise<void> {
     .toBeNull()
 }
 
+async function waitZoomSettled(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.locator('.hd-zoom').evaluate((element) => ({
+        view: element.getAttribute('data-view'),
+        near: element.getAttribute('data-near'),
+        zooming: element.hasAttribute('data-zooming'),
+      })),
+    )
+    .toEqual({ view: 'month', near: 'month', zooming: false })
+}
+
 async function dragHorizontal(
   page: Page,
   target: Locator,
@@ -152,7 +164,9 @@ test.describe('日历页：月视图、放假荧光笔', () => {
     await mockCalendarAccount(page)
     await page.goto('/calendar')
     await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
-    await expect(page.getByText('2026年', { exact: true })).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '看 2026 年的年历', exact: true }),
+    ).toBeVisible()
 
     await expect(
       page.getByRole('button', { name: '添加日程', exact: true }).first(),
@@ -284,7 +298,9 @@ test.describe('换月', () => {
     })
     await waitPagerSettled(page)
     await expect(heading(page, '1月')).toBeVisible()
-    await expect(page.getByText('2027年', { exact: true })).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '看 2027 年的年历', exact: true }),
+    ).toBeVisible()
     await expect(nowCell(page, '2027-01-01')).toHaveAttribute(
       'data-selected',
       '',
@@ -304,7 +320,9 @@ test.describe('换月', () => {
     }
     await waitPagerSettled(page)
     await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
-    await expect(page.getByText('2027年', { exact: true })).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '看 2027 年的年历', exact: true }),
+    ).toBeVisible()
     await expect(page.locator('.hd-dayview')).toHaveAttribute(
       'aria-label',
       '3月1日的安排',
@@ -328,7 +346,9 @@ test.describe('换月', () => {
     await page.getByRole('button', { name: '今天', exact: true }).click()
     await waitPagerSettled(page)
     await expect(heading(page, '12月')).toBeVisible()
-    await expect(page.getByText('2026年', { exact: true })).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '看 2026 年的年历', exact: true }),
+    ).toBeVisible()
     await expect(page.locator('.hd-dayview')).toHaveAttribute(
       'aria-label',
       '12月24日的安排',
@@ -480,7 +500,7 @@ test.describe('点开一天', () => {
 })
 
 test.describe('展示页的日历页', () => {
-  test('色条和 +N、勾选、过期、跨半夜、点勾选框不触发修改、左滑、断网、出错重试', async ({
+  test('色条和 +N、勾选、过期、跨半夜、点勾选框不触发修改、左滑', async ({
     page,
   }) => {
     const errors: string[] = []
@@ -612,6 +632,21 @@ test.describe('展示页的日历页', () => {
     await expect(day18.locator('.hd-bar > svg')).toHaveCount(0)
     await expect(status).toHaveText('点了：删除 跨年')
     await day18.click()
+    expect(errors).toEqual([])
+  })
+
+  test('没有安排、断网、出错重试', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await installClock(page)
+    await gotoDesign(page)
+    const section = page.locator('[data-section="calendar"]')
+    await section.scrollIntoViewIfNeeded()
+    const status = section.locator('p[role="status"]')
+    const day24 = section.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
+    )
+    const card = section.locator('.hd-dayview')
 
     // 没有安排
     await section
@@ -694,7 +729,9 @@ test.describe('四种视图、按需加载、适配、减少动态效果', () =>
     }
     await viewGroup.getByRole('radio', { name: '月', exact: true }).click()
     await expect(heading(page, '1月')).toBeVisible()
-    await expect(page.getByText('2027年', { exact: true })).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '看 2027 年的年历', exact: true }),
+    ).toBeVisible()
     await expect(nowCell(page, '2027-01-05')).toHaveAttribute(
       'data-selected',
       '',
@@ -1062,8 +1099,11 @@ test.describe('翻到一半的其他操作', () => {
     await dragHorizontal(page, pages, 'left')
     await clickToday()
     await waitPagerSettled(page)
+    await waitZoomSettled(page)
     await expect(heading(page, '12月')).toBeVisible()
-    await expect(page.getByText('2026年', { exact: true })).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '看 2026 年的年历', exact: true }),
+    ).toBeVisible()
     await expect(card).toHaveAttribute('aria-label', '12月24日的安排')
     await expect(
       section
@@ -1081,6 +1121,7 @@ test.describe('翻到一半的其他操作', () => {
     await dragHorizontal(page, pages, 'left')
     await clickToday()
     await waitPagerSettled(page)
+    await waitZoomSettled(page)
     await expect(heading(page, '12月')).toBeVisible()
     await expect(card).toHaveAttribute('aria-label', '12月24日的安排')
     await expect(section).toHaveAttribute(
@@ -1128,6 +1169,7 @@ test.describe('翻到一半的其他操作', () => {
     // 回到 12 月，往左滑还没停稳就点加号：用停稳后的 1 月 1 日
     await section.getByRole('button', { name: '今天', exact: true }).click()
     await waitPagerSettled(page)
+    await waitZoomSettled(page)
     await expect(heading(page, '12月')).toBeVisible()
     await dragHorizontal(page, pages, 'left')
     await plus.click({ force: true })

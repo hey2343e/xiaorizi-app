@@ -43,7 +43,10 @@ import type { RefObject } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { attachYearZoom } from '../../design/assets/yearView'
 import type { YearZoom } from '../../design/assets/yearView'
-import { useBackLayer } from '../../lib/backLayers'
+import {
+  registerBackLayer,
+  type BackLayerHandle,
+} from '../../lib/backLayers'
 
 export interface UseYearZoomOptions {
   /** 缩放根元素 .hd-zoom */
@@ -65,6 +68,8 @@ export interface UseYearZoomResult {
   inYear: boolean
   /** 进入年历（「‹ 2026年」和 Esc 用） */
   toYear: () => void
+  /** 从年历放大进某个月（存好日程后 focusRequest 用） */
+  toMonth: (year: number, month: number) => void
   /**
    * 「今天」：在年历里直接放大进本月；在别的月份先缩回年历再放大进本月。
    * 已经在本月且不在年历里时返回 false，交给调用方按原来的做法处理。
@@ -90,7 +95,10 @@ export function useYearZoom({
   today,
 }: UseYearZoomOptions): UseYearZoomResult {
   const zoomRef = useRef<YearZoom | null>(null)
+  const layerRef = useRef<BackLayerHandle | null>(null)
+  const pendingBackRef = useRef<number | null>(null)
   const viewRef = useRef<'year' | 'month'>('month')
+  const enteredMonthRef = useRef<{ year: number; month: number } | null>(null)
   const currentRef = useRef(current)
   const showRef = useRef(show)
   const beforeRef = useRef(before)
@@ -103,6 +111,48 @@ export function useYearZoom({
   enabledRef.current = enabled
 
   const [inYear, setInYear] = useState(false)
+
+  const closeYearLayer = (): void => {
+    const layer = layerRef.current
+    layerRef.current = null
+    layer?.close()
+  }
+  const cancelPendingBack = (): void => {
+    if (pendingBackRef.current !== null) {
+      cancelAnimationFrame(pendingBackRef.current)
+      pendingBackRef.current = null
+    }
+  }
+
+  // 系统返回：在年历里按返回先回到刚才进入年历时的月份，不离开这一页
+  const backToMonth = (): void => {
+    const zoom = zoomRef.current
+    if (!zoom) return
+    const month = enteredMonthRef.current ?? parseCurrent(currentRef.current())
+    if (!month) {
+      zoom.toYear()
+      return
+    }
+    const root = rootRef.current
+    if (root?.hasAttribute('data-zooming')) {
+      // 进年历的动画还没停：等停稳再缩回去，返回不会白按
+      if (pendingBackRef.current !== null) return
+      const wait = (): void => {
+        pendingBackRef.current = null
+        if (!layerRef.current) return
+        if (root.hasAttribute('data-zooming')) {
+          pendingBackRef.current = requestAnimationFrame(wait)
+          return
+        }
+        zoomRef.current?.toMonth(month.year, month.month)
+      }
+      pendingBackRef.current = requestAnimationFrame(wait)
+      return
+    }
+    zoom.toMonth(month.year, month.month)
+  }
+  const backToMonthRef = useRef(backToMonth)
+  backToMonthRef.current = backToMonth
 
   useLayoutEffect(() => {
     if (!enabled) {
@@ -117,6 +167,18 @@ export function useYearZoom({
       show: (year, month) => showRef.current(year, month),
       before: () => beforeRef.current(),
       onView: (view) => {
+        if (view === 'year') {
+          enteredMonthRef.current = parseCurrent(currentRef.current())
+          if (!layerRef.current) {
+            layerRef.current = registerBackLayer(() => {
+              backToMonthRef.current()
+            })
+          }
+        } else {
+          enteredMonthRef.current = null
+          cancelPendingBack()
+          closeYearLayer()
+        }
         viewRef.current = view
         setInYear(view === 'year')
       },
@@ -125,10 +187,17 @@ export function useYearZoom({
     const initial = root.dataset.view === 'year' ? 'year' : 'month'
     viewRef.current = initial
     setInYear(initial === 'year')
+    if (initial === 'year' && !layerRef.current) {
+      layerRef.current = registerBackLayer(() => {
+        backToMonthRef.current()
+      })
+    }
     return () => {
       zoom.destroy()
       if (zoomRef.current === zoom) zoomRef.current = null
       viewRef.current = 'month'
+      cancelPendingBack()
+      closeYearLayer()
     }
   }, [enabled, rootRef])
 
@@ -141,25 +210,16 @@ export function useYearZoom({
       if (document.querySelector('.hd-days[data-open]')) return
       zoomRef.current?.toYear()
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [enabled])
-
-  // 系统返回：在年历里按返回先回到刚才的月历，不离开这一页
-  const backToMonth = (): void => {
-    const zoom = zoomRef.current
-    if (!zoom) return
-    const month = parseCurrent(currentRef.current())
-    if (!month) {
-      zoom.toYear()
-      return
-    }
-    zoom.toMonth(month.year, month.month)
-  }
-  useBackLayer(inYear, backToMonth)
 
   const toYear = (): void => {
     zoomRef.current?.toYear()
+  }
+
+  const toMonth = (year: number, month: number): void => {
+    zoomRef.current?.toMonth(year, month)
   }
 
   const toToday = (): boolean => {
@@ -178,5 +238,5 @@ export function useYearZoom({
     return false
   }
 
-  return { inYear, toYear, toToday }
+  return { inYear, toYear, toMonth, toToday }
 }

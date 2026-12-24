@@ -126,15 +126,121 @@ export async function mockPrefsApi(page: Page, fake: FakePrefs): Promise<void> {
   })
 }
 
-/** 假的日程和分类接口：旧测试用假登录打开日历页时用空数据。 */
-export async function mockCalendarApi(page: Page): Promise<void> {
+export interface FakeCalendarEvent {
+  id: string
+  kind: 'event' | 'deadline'
+  title: string
+  note?: string
+  categoryId?: string | null
+  date: string
+  allDay?: boolean
+  startTime?: string | null
+  endTime?: string | null
+  tz?: string
+  remindMinutes?: number | null
+  completedAt?: string | null
+  repeat?: unknown
+  rule?: unknown
+  createdAt?: string
+  updatedAt?: string
+}
+
+/** 假的日程和分类接口：旧测试用假登录打开日历页时默认用空数据。 */
+export async function mockCalendarApi(
+  page: Page,
+  options: { events?: readonly FakeCalendarEvent[] } = {},
+): Promise<void> {
+  const stamp = '2026-12-01T00:00:00.000Z'
+  const events = (options.events ?? []).map((event) => ({
+    note: '',
+    categoryId: null,
+    allDay: false,
+    startTime: null,
+    endTime: null,
+    tz: 'Asia/Shanghai',
+    remindMinutes: null,
+    completedAt: null,
+    repeat: { type: 'none' },
+    rule: { type: 'none' },
+    createdAt: stamp,
+    updatedAt: stamp,
+    ...event,
+  }))
   await page.route('**/api/events**', async (route) => {
+    const url = new URL(route.request().url())
     const method = route.request().method()
-    if (method === 'GET') {
+    if (url.pathname === '/api/events' && method === 'GET') {
+      const from = url.searchParams.get('from')
+      const to = url.searchParams.get('to')
+      const list = events.filter(
+        (event) =>
+          (!from || event.date >= from) && (!to || event.date <= to),
+      )
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: '{"events":[],"overrides":[]}',
+        body: JSON.stringify({ events: list, overrides: [] }),
+      })
+      return
+    }
+    if (url.pathname === '/api/events' && method === 'POST') {
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      const id = typeof body.id === 'string' ? body.id : 'new-event'
+      const event = {
+        note: '',
+        categoryId: null,
+        allDay: false,
+        startTime: null,
+        endTime: null,
+        tz: 'Asia/Shanghai',
+        remindMinutes: null,
+        completedAt: null,
+        repeat: { type: 'none' },
+        rule: { type: 'none' },
+        createdAt: stamp,
+        updatedAt: stamp,
+        ...body,
+        id,
+      }
+      events.push(event as (typeof events)[number])
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({ event }),
+      })
+      return
+    }
+    if (url.pathname.endsWith('/completion') && method === 'PUT') {
+      const parts = url.pathname.split('/')
+      const id = decodeURIComponent(parts[parts.length - 2] ?? '')
+      const body = route.request().postDataJSON() as {
+        completed?: boolean
+      }
+      const event = events.find((item) => item.id === id)
+      if (event) {
+        event.completedAt = body.completed ? stamp : null
+        event.updatedAt = stamp
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ event }),
+      })
+      return
+    }
+    if (method === 'PATCH' && /^\/api\/events\/[^/]+$/.test(url.pathname)) {
+      const id = decodeURIComponent(url.pathname.split('/')[3] ?? '')
+      const body = route.request().postDataJSON() as {
+        input?: Record<string, unknown>
+      }
+      const index = events.findIndex((item) => item.id === id)
+      const current = index >= 0 ? events[index] : undefined
+      const event = { ...current, ...body.input, id, updatedAt: stamp }
+      if (index >= 0) events[index] = event as (typeof events)[number]
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ event }),
       })
       return
     }

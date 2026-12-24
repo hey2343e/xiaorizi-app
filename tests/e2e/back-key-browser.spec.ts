@@ -432,3 +432,63 @@ test('完整 Chromium 按过返回后碰一下屏幕，记录又补满 6 条', a
     await context.close()
   }
 })
+
+test('完整 Chromium 点开一天再进年历：返回回月历，再返回才离开日历', async ({
+  browserName,
+  baseURL,
+}, testInfo) => {
+  test.skip(browserName !== 'chromium', '只在安卓 Chromium 的完整浏览器里跑')
+  if (!baseURL) throw new Error('缺少 baseURL')
+  const info = readInfo(browserName)
+  const { context, page, sw, tabId } = await launchBackContext(baseURL)
+  try {
+    await loginApi(page, baseURL, userAt(info, testInfo.repeatEachIndex, 50))
+    await page.goto('/')
+    await expect(
+      page.getByRole('heading', { name: '今天', level: 1 }),
+    ).toBeVisible({ timeout: 15000 })
+    await page
+      .getByRole('navigation', { name: '主导航' })
+      .getByRole('link', { name: '日历', exact: true })
+      .click()
+    await expect(page).toHaveURL(/\/calendar$/)
+    await expect(
+      page.getByRole('heading', { name: /^\d+月$/, level: 1 }),
+    ).toBeVisible({ timeout: 15000 })
+
+    const todayCell = page.locator(
+      '.hd-page[data-at="now"] .hd-cell[aria-current="date"]',
+    )
+    await todayCell.click()
+    await expect(todayCell).toHaveAttribute('aria-expanded', 'true')
+    await page
+      .getByRole('button', { name: /^看 \d{4} 年的年历$/ })
+      .click()
+    await expect(
+      page.getByRole('heading', { name: '年历', level: 1 }),
+    ).toBeVisible({ timeout: 5000 })
+
+    await pressBack(sw, tabId)
+    await expect
+      .poll(() =>
+        page.locator('.hd-zoom').evaluate((element) => ({
+          view: element.getAttribute('data-view'),
+          zooming: element.hasAttribute('data-zooming'),
+        })),
+      )
+      .toEqual({ view: 'month', zooming: false })
+    await expect(
+      page.getByRole('heading', { name: /^\d+月$/, level: 1 }),
+    ).toBeVisible({ timeout: 5000 })
+    await expect(page).toHaveURL(/\/calendar$/)
+    await expect(todayCell).toHaveAttribute('aria-expanded', 'false')
+
+    await pressBack(sw, tabId)
+    expect(pathOf(await getTabUrl(sw, tabId))).toBe('/')
+    await expect(
+      page.getByRole('heading', { name: '今天', level: 1 }),
+    ).toBeVisible({ timeout: 15000 })
+  } finally {
+    await context.close()
+  }
+})
