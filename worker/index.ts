@@ -1,0 +1,79 @@
+import { Hono } from 'hono'
+import type { ContentfulStatusCode } from 'hono/utils/http-status'
+import { ApiError, ERROR_CODES } from './errors.ts'
+import { auth, noStore, pepperGuard, security } from './middleware.ts'
+import type { AppVariables } from './middleware.ts'
+import { isDbHealthy } from './platform/db.ts'
+import {
+  changePasswordHandler,
+  loginHandler,
+  logoutHandler,
+  meHandler,
+  recoverHandler,
+  recoveryCodesStatusHandler,
+  regenerateRecoveryCodesHandler,
+} from './routes/auth.ts'
+import { setup, setupStatus } from './routes/setup.ts'
+
+const app = new Hono<{ Bindings: Env; Variables: AppVariables }>()
+
+// 中间件顺序：no-store → pepper 守卫 → 安全（体积/Origin/内容类型）→ 鉴权。
+app.use('/api/*', noStore)
+app.use('/api/*', pepperGuard)
+app.use('/api/*', security)
+app.use('/api/*', auth)
+
+app.on(['GET', 'HEAD'], '/api/health', async (c) => {
+  const dbOk = await isDbHealthy(c.env)
+  if (!dbOk) {
+    return c.json({ ok: false }, 503)
+  }
+  return c.json({ ok: true, db: 'ok' })
+})
+
+app.get('/api/setup/status', setupStatus)
+app.post('/api/setup', setup)
+app.post('/api/auth/login', loginHandler)
+app.post('/api/auth/logout', logoutHandler)
+app.post('/api/auth/recover', recoverHandler)
+app.post('/api/auth/password', changePasswordHandler)
+app.get('/api/auth/recovery-codes', recoveryCodesStatusHandler)
+app.post('/api/auth/recovery-codes', regenerateRecoveryCodesHandler)
+app.get('/api/auth/me', meHandler)
+
+// 未匹配的路径：/api/ 走 404（鉴权中间件已跑过）；其余交给 ASSETS 或 404。
+app.notFound((c) => {
+  if (c.req.path.startsWith('/api/')) {
+    c.header('X-Content-Type-Options', 'nosniff')
+    return c.json(
+      { error: { code: ERROR_CODES.NOT_FOUND, message: '接口不存在' } },
+      404,
+    )
+  }
+  const assets = c.env.ASSETS
+  if (assets) return assets.fetch(c.req.raw)
+  return c.text('Not Found', 404)
+})
+
+app.onError((err, c) => {
+  c.header('X-Content-Type-Options', 'nosniff')
+  if (err instanceof ApiError) {
+    if (err.extra?.retryAfterSeconds !== undefined) {
+      c.header('Retry-After', String(err.extra.retryAfterSeconds))
+    }
+    return c.json(
+      { error: { code: err.code, message: err.message, ...err.extra } },
+      err.status as ContentfulStatusCode,
+    )
+  }
+  // 只记录错误的类型名和路径，禁止记录 message、cause、请求体（Drizzle 的错误
+  // 信息里带参数，会泄露哈希）。
+  const name = err instanceof Error ? err.constructor.name : 'Error'
+  console.error(`${name} ${c.req.path}`)
+  return c.json(
+    { error: { code: ERROR_CODES.INTERNAL, message: '服务器开小差了，请稍后再试' } },
+    500,
+  )
+})
+
+export default app

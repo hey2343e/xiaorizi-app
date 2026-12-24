@@ -1,0 +1,94 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import type { FormEvent, ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { Checkbox } from '../../xiaorizi/src/components/ui/Checkbox'
+import { Icon } from '../../xiaorizi/src/components/ui/Icon'
+import { Input } from '../../xiaorizi/src/components/ui/Input'
+import { OfflineBar } from '../../xiaorizi/src/components/ui/OfflineBar'
+import eye from '../../xiaorizi/src/design/assets/icons/eye.svg?raw'
+import eyeOff from '../../xiaorizi/src/design/assets/icons/eye-off.svg?raw'
+import copy from '../../xiaorizi/src/design/assets/icons/copy.svg?raw'
+import './login.css'
+
+const q = new URLSearchParams(location.search)
+const Raw = ({ s }: { s: string }) => <span className="raw" aria-hidden="true" dangerouslySetInnerHTML={{ __html: s }} />
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/* 抬头 */
+const Brand = () => <div className="hd-brand"><span className="hd-flower" aria-hidden="true" /><h1 className="hd-brand__name">小日子<svg viewBox="0 0 160 20" preserveAspectRatio="none" aria-hidden="true"><path d="M2 5C30 2 62 4 96 2.500C122 1.5 144 3 158 1.500C156.5 6 159.5 12 157 17.500C128 19 98 16.5 66 18.500C42 19.5 20 17.5 3 19C4.5 14 .5 10 2 5Z" /></svg></h1><span className="hd-flower hd-flower--pink" aria-hidden="true" /></div>
+
+/* 密码框：眼睛点开能看 */
+function Secret({ label, error, note, ...rest }: { label: string; error?: string; note?: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+  const id = useId(), [show, setShow] = useState(false), ref = useRef<HTMLInputElement>(null)
+  return <div className="hd-field"><label className="hd-field__label" htmlFor={id}>{label}</label>
+    <div className="hd-secret"><input {...rest} ref={ref} id={id} className="hd-input" type={show ? 'text' : 'password'} autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-invalid={error ? true : undefined} aria-describedby={error || note ? id + 'd' : undefined} />
+      <button type="button" className="hd-icon-btn" aria-label="显示密码" aria-pressed={show} onPointerDown={(e) => e.preventDefault()} onClick={() => setShow(!show)}><Raw s={show ? eye : eyeOff} /></button></div>
+    {error ? <div id={id + 'd'} className="hd-field__error" role="alert"><Icon name="alert" />{error}</div> : note ? <div id={id + 'd'} className="hd-field__note">{note}</div> : null}</div>
+}
+const Alert = ({ tone, children }: { tone?: string; children: ReactNode }) => <div className="hd-alert" role="alert" data-tone={tone}><Icon name="alert" /><span className="hd-alert__text">{children}</span></div>
+
+type Go = (s: string) => void
+function Login({ state, setState, go }: { state: string; setState: Go; go: Go }) {
+  const [n, setN] = useState(''), [p, setP] = useState(''), [miss, setMiss] = useState(''), [left, setLeft] = useState(15 * 60), [shake, setShake] = useState(false), tries = useRef(0)
+  const lock = state === 'lock', off = state === 'off', busy = state === 'busy', wrong = state === 'wrong'
+  useEffect(() => { if (!lock) return; setLeft(15 * 60); const t = setInterval(() => setLeft((x) => Math.max(0, x - 1)), 1000); return () => clearInterval(t) }, [lock])
+  useEffect(() => { if (wrong) setShake(true) }, [wrong])
+  const send = async (e: FormEvent) => { e.preventDefault(); if (busy || lock || off) return; if (!n.trim() || !p) { setMiss(!n.trim() ? 'n' : 'p'); return } setMiss(''); setState('busy'); await wait(1300)
+    if (p.length >= 10) { go('home'); return } tries.current++; if (tries.current >= 5) { tries.current = 0; setState('lock') } else setState('wrong') }
+  return <><OfflineBar online={!off} message="网络已断开，暂时不能登录" />
+    <main className="hd-cover" data-busy={busy || undefined}><Brand />
+      <form className="hd-card hd-form" noValidate data-wrong={shake || undefined} onAnimationEnd={() => setShake(false)} onSubmit={send}>
+        <Input label="用户名" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} enterKeyHint="next" value={n} onChange={(e) => { setN(e.target.value); setMiss('') }} error={miss === 'n' ? '还没填用户名' : undefined} />
+        <Secret label="密码" name="password" autoComplete="current-password" enterKeyHint="go" value={p} onChange={(e) => { setP(e.target.value); setMiss(''); if (wrong) setState('') }} error={miss === 'p' ? '还没填密码' : wrong ? '用户名或密码不对，再试一次' : undefined} />
+        {lock && <Alert tone="warning">输错太多次了，还要等 <time aria-live="off">{Math.floor(left / 60)} 分 {left % 60} 秒</time></Alert>}
+        <Button type="submit" block loading={busy} loadingLabel="正在登录" disabled={lock || off}>登录</Button>
+        <Button variant="text">忘记密码</Button>
+      </form></main></>
+}
+function Setup({ state, go }: { state: string; go: Go }) {
+  const bad = state === 'wrong', [v, setV] = useState({ t: '', n: '', a: '', b: '' }), [tried, setT] = useState(false), [busy, setB] = useState(false)
+  const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value })
+  const err = { t: tried && !v.t ? '还没填口令' : bad ? '口令不对，看看有没有漏字' : '', n: tried && !v.n.trim() ? '还没起用户名' : '', a: tried && v.a.length < 10 ? `密码至少 10 位，现在 ${v.a.length} 位` : '', b: (tried || bad) && v.a !== v.b || bad ? '两次输入的密码不一样' : '' }
+  const send = async (e: FormEvent) => { e.preventDefault(); setT(true); if (!v.t || !v.n.trim() || v.a.length < 10 || v.a !== v.b) return; setB(true); await wait(1200); go('codes') }
+  return <main className="hd-cover" data-busy={busy || undefined}><Brand />
+    <form className="hd-card hd-form" noValidate onSubmit={send}>
+      <div><h2 className="hd-text-title" style={{ margin: 0 }}>第一次使用</h2><p className="hd-text-sub" style={{ margin: '4px 0 0' }}>先建一个管理员账号，只需要做一次。</p></div>
+      <Secret label="初始化口令" name="setup-token" autoComplete="off" value={v.t} onChange={set('t')} error={err.t || undefined} note="部署时设置的那一串，用来确认是你本人" />
+      <Input label="用户名" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={v.n} onChange={set('n')} error={err.n || undefined} note="登录时用，大写小写都一样" />
+      <Secret label="密码" name="new-password" autoComplete="new-password" value={v.a} onChange={set('a')} error={err.a || undefined} note="至少 10 位" />
+      <Secret label="再输一遍密码" name="new-password-2" autoComplete="new-password" value={v.b} onChange={set('b')} error={err.b || undefined} />
+      <Button type="submit" block loading={busy} loadingLabel="正在创建">创建账号</Button>
+    </form></main>
+}
+const CODES = ['K7QM-4XDP', 'W3HT-9RBC', 'P6NJ-2VFY', 'D8GX-7MKA', 'T4CR-5WQH', 'F9BY-3NJE', 'H2VK-8PTD', 'M5AW-6GXR']
+function Codes({ go }: { go: Go }) {
+  const [ok, setOk] = useState(false), [done, setDone] = useState(''), id = useId()
+  const cp = async () => { try { await navigator.clipboard.writeText(CODES.join('\n')); setDone('ok') } catch { setDone('no') } }
+  useEffect(() => { if (done !== 'ok') return; const t = setTimeout(() => setDone(''), 2500); return () => clearTimeout(t) }, [done])
+  return <main className="hd-cover">
+    <div className="hd-card hd-form">
+      <div><h1 className="hd-text-title" style={{ margin: 0 }}>存好这 8 个恢复码</h1><p className="hd-text-body" style={{ margin: '8px 0 0' }}>忘记密码时，用其中一个就能重新设密码。每个只能用一次。</p></div>
+      <ol className="hd-codes">{CODES.map((c) => <li key={c}>{c}</li>)}</ol>
+      <Button variant="secondary" block onClick={cp}>{done === 'ok' ? <><Icon name="check-small" />复制好了</> : <><Raw s={copy} />复制全部</>}</Button>
+      {done === 'no' && <Alert tone="warning">复制不了，请截图或者抄下来</Alert>}
+      <Alert tone="warning">离开这一页就再也看不到了。截图存一份，再抄一份在纸上。</Alert>
+      <div className="foot"><label className="hd-agree" htmlFor={id}><Checkbox id={id} checked={ok} onCheckedChange={(v) => setOk(v === true)} />我已经存好了</label>
+        <Button block disabled={!ok} onClick={() => go('home')}>继续</Button></div>
+    </div></main>
+}
+const Home = ({ go }: { go: Go }) => <main className="hd-cover"><Brand />
+  <div className="hd-card hd-form" style={{ justifyItems: 'center', textAlign: 'center' }}><div><h2 className="hd-text-title" style={{ margin: 0 }}>你好，testuser</h2><p className="hd-text-body" style={{ margin: '8px 0 0' }}>已经登录了，日历和打卡还在做。</p></div>
+    <Button variant="secondary" onClick={async () => { await wait(700); go('login') }} loadingLabel="正在退出">退出登录</Button></div></main>
+
+const VIEWS = [['login', '登录'], ['setup', '第一次设置'], ['codes', '恢复码'], ['home', '登录后']], ST: Record<string, [string, string][]> = { login: [['', '平常'], ['wrong', '输错了'], ['lock', '锁定'], ['busy', '正在登录'], ['off', '断网']], setup: [['', '平常'], ['wrong', '填错了']] }
+function App() {
+  const [paper, setP] = useState(q.get('p') ?? 'light'), [view, setV] = useState(q.get('v') ?? 'login'), [state, setS] = useState(q.get('s') ?? ''), root = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => { document.documentElement.dataset.paper = paper; document.body.style.background = getComputedStyle(root.current!).backgroundColor }, [paper])
+  const go = (v: string) => { setV(v); setS(''); scrollTo(0, 0) }
+  const Bar = ({ items, on, set, label }: { items: string[][]; on: string; set: (v: string) => void; label: string }) => <div role="group" aria-label={label}>{items.map(([k, t]) => <button key={k} aria-pressed={k === on} onClick={() => set(k!)}>{t}</button>)}</div>
+  return <><nav className="ctl2" aria-label="预览切换">
+      <Bar label="界面" items={VIEWS} on={view} set={go} />{ST[view] && <Bar label="状态" items={ST[view]!} on={state} set={setS} />}<Bar label="底色" items={[['light', '浅色'], ['dark', '夜间']]} on={paper} set={setP} /></nav>
+    <div className="hd-paper" ref={root}>{view === 'login' ? <Login key={view} state={state} setState={setS} go={go} /> : view === 'setup' ? <Setup key={state} state={state} go={go} /> : view === 'codes' ? <Codes go={go} /> : <Home go={go} />}</div></>
+}
+createRoot(document.getElementById('root')!).render(<App />)

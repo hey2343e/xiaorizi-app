@@ -1,0 +1,775 @@
+// 账号与权限的业务逻辑：setup、login、logout、会话校验。
+// 只依赖 platform/ 的适配层与 shared/schemas，不直接接触 D1。
+import { and, eq, gt, isNull, lt, lte, or, sql } from 'drizzle-orm'
+import {
+  normalizeUsername,
+  passwordCodePointLength,
+  passwordSchema,
+  usernameSchema,
+  PASSWORD_MAX_LENGTH,
+} from '../../shared/schemas/index.ts'
+import { sha256Bytes, timingSafeEqualBytes } from '../auth/crypto.ts'
+import {
+  burnPbkdf2,
+  hashPassword,
+  verifyPassword,
+} from '../auth/password.ts'
+import {
+  formatRecoveryCode,
+  generateRecoveryCodes,
+  hashRecoveryCode,
+} from '../auth/recovery.ts'
+import {
+  generateSessionToken,
+  hashSessionToken,
+  SESSION_MAX_AGE_SECONDS,
+} from '../auth/session.ts'
+import { ApiError, ERROR_CODES } from '../errors.ts'
+import { nowIso, nowMs } from '../platform/clock.ts'
+import { batchRaw, type Database } from '../platform/db.ts'
+import type { RawBatchStatement } from '../platform/db.ts'
+import { newUuidV7 } from '../platform/id.ts'
+import { loginAttempts, recoveryCodes, sessions, users } from '../platform/schema.ts'
+import {
+  ATTEMPT_RETENTION_MS,
+  attemptKey,
+  incrementAttempt,
+  retryAfterSecondsUntil,
+} from './loginAttempts.ts'
+
+type BatchStatement = Parameters<Database['batch']>[0][number]
+type BatchTuple = Parameters<Database['batch']>[0]
+
+const USER_AGENT_MAX_LENGTH = 200
+
+function truncateUserAgent(userAgent: string | null): string | null {
+  if (userAgent === null) return null
+  return userAgent.slice(0, USER_AGENT_MAX_LENGTH)
+}
+
+export interface AuthUser {
+  id: string
+  username: string
+  nickname: string
+  role: 'admin' | 'user'
+}
+
+export interface SessionRecord {
+  id: string
+  lastSeenAt: string
+}
+
+const INVALID_CREDENTIALS = '用户名或密码不对，再试一次'
+const INVALID_RECOVERY = '用户名或恢复码不对，再试一次'
+const WRONG_PASSWORD = '当前密码不对'
+const SAME_PASSWORD = '新密码和现在的一样'
+const LOCKED_MESSAGE = '输错太多次了，请稍后再试'
+
+/** 用户名不存在时也用它算一次恢复码 HMAC 并查一次，操作数与真实用户一致。 */
+const FAKE_RECOVERY_USER_ID = '00000000-0000-0000-0000-000000000000'
+
+function invalidCredentials(): ApiError {
+  return new ApiError(401, ERROR_CODES.INVALID_CREDENTIALS, INVALID_CREDENTIALS)
+}
+
+function invalidRecovery(): ApiError {
+  return new ApiError(401, ERROR_CODES.INVALID_RECOVERY, INVALID_RECOVERY)
+}
+
+function wrongPassword(): ApiError {
+  return new ApiError(401, ERROR_CODES.WRONG_PASSWORD, WRONG_PASSWORD)
+}
+
+function lockedError(retryAfterSeconds: number): ApiError {
+  return new ApiError(429, ERROR_CODES.LOCKED, LOCKED_MESSAGE, {
+    retryAfterSeconds,
+  })
+}
+
+function validateNewPassword(password: string): void {
+  const result = passwordSchema.safeParse(password)
+  if (!result.success) {
+    throw new ApiError(
+      400,
+      ERROR_CODES.INVALID_PASSWORD,
+      result.error.issues[0]?.message ?? '密码不符合要求',
+    )
+  }
+}
+
+function isPasswordTooLong(password: string): boolean {
+  return passwordCodePointLength(password) > PASSWORD_MAX_LENGTH
+}
+
+/** 是否还没有管理员（用于 /api/setup/status）。 */
+export async function hasAdmin(db: Database): Promise<boolean> {
+  const row = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.role, 'admin'))
+    .limit(1)
+    .get()
+  return row !== undefined
+}
+
+/** 口令比较：两边先 SHA-256 再固定时间比较。 */
+export async function verifySetupToken(
+  provided: string,
+  expected: string,
+): Promise<boolean> {
+  const a = await sha256Bytes(provided)
+  const b = await sha256Bytes(expected)
+  return timingSafeEqualBytes(a, b)
+}
+
+export interface SetupResult {
+  user: AuthUser
+  recoveryCodes: string[]
+  sessionToken: string
+}
+
+/**
+ * 创建第一个管理员：用户、8 个恢复码、会话在同一个 D1 batch 里，
+ * 用户用「不存在管理员才插入」的条件语句，并发时只能成功一个。
+ */
+export async function createAdmin(
+  db: Database,
+  pepper: string,
+  input: { username: string; password: string },
+  userAgent: string | null,
+): Promise<SetupResult> {
+  const userId = newUuidV7()
+  const passwordHash = await hashPassword(input.password)
+  const storedUserAgent = truncateUserAgent(userAgent)
+  const timestamp = nowIso()
+  const codes = generateRecoveryCodes()
+  const sessionToken = generateSessionToken()
+  const sessionTokenHash = await hashSessionToken(pepper, sessionToken)
+  const sessionId = newUuidV7()
+  const expiresAt = new Date(
+    nowMs() + SESSION_MAX_AGE_SECONDS * 1000,
+  ).toISOString()
+
+  const recoveryRows = await Promise.all(
+    codes.map(async (code) => ({
+      id: newUuidV7(),
+      userId,
+      codeHash: await hashRecoveryCode(pepper, userId, code),
+    })),
+  )
+
+  // 条件插入：只有在还没有管理员时才插入用户；恢复码与会话也只在用户确实
+  // 插入后才写（WHERE EXISTS），这样并发时另一个请求会得到 0 行而不是半截数据。
+  const statements: RawBatchStatement[] = [
+    {
+      sql: `INSERT INTO users (
+          id, username, nickname, password_hash, password_salt,
+          password_iterations, role, created_at, updated_at
+        )
+        SELECT ?, ?, '', ?, ?, ?, 'admin', ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')
+          AND NOT EXISTS (SELECT 1 FROM users WHERE username = ?)
+        RETURNING id`,
+      params: [
+        userId,
+        input.username,
+        passwordHash.hash,
+        passwordHash.salt,
+        passwordHash.iterations,
+        timestamp,
+        timestamp,
+        input.username,
+      ],
+    },
+    ...recoveryRows.map((row) => ({
+      sql: `INSERT INTO recovery_codes (id, user_id, code_hash)
+        SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)`,
+      params: [row.id, row.userId, row.codeHash, row.userId],
+    })),
+    {
+      sql: `INSERT INTO sessions (
+          id, user_id, token_hash, expires_at, created_at, last_seen_at, user_agent
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)`,
+      params: [
+        sessionId,
+        userId,
+        sessionTokenHash,
+        expiresAt,
+        timestamp,
+        timestamp,
+        storedUserAgent,
+        userId,
+      ],
+    },
+  ]
+
+  const results = await batchRaw(db, statements)
+  const userRows = results[0].results as Array<{ id: string }>
+  if (userRows.length === 0) {
+    if (!(await hasAdmin(db))) {
+      const taken = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.username, input.username))
+        .limit(1)
+        .get()
+      if (taken) {
+        throw new ApiError(
+          409,
+          ERROR_CODES.USERNAME_TAKEN,
+          '这个用户名已经有人用了',
+        )
+      }
+    }
+    throw new ApiError(
+      409,
+      ERROR_CODES.SETUP_CLOSED,
+      '已经有管理员了，设置已关闭',
+    )
+  }
+
+  return {
+    user: { id: userId, username: input.username, nickname: '', role: 'admin' },
+    recoveryCodes: codes.map(formatRecoveryCode),
+    sessionToken,
+  }
+}
+
+export interface LoginResult {
+  user: AuthUser
+  sessionToken: string
+}
+
+/**
+ * 登录。先用一条原子语句把计数加 1（并可能写入锁定），再核对密码。
+ * oldTokenHash 是请求里带来的旧会话哈希（若有），登录成功后一并删除。
+ */
+export async function login(
+  db: Database,
+  pepper: string,
+  input: { username: string; password: string },
+  oldTokenHash: string | null,
+  userAgent: string | null,
+): Promise<LoginResult> {
+  const username = normalizeUsername(input.username)
+  const timestampMs = nowMs()
+  const timestamp = new Date(timestampMs).toISOString()
+  const storedUserAgent = truncateUserAgent(userAgent)
+
+  // 格式不对或不存在：都做一次同迭代次数的假 PBKDF2，响应一致。
+  if (!usernameSchema.safeParse(username).success) {
+    await burnPbkdf2()
+    throw invalidCredentials()
+  }
+
+  // 密码超过 128 个字符直接按「用户名或密码不对」处理。
+  if (passwordCodePointLength(input.password) > PASSWORD_MAX_LENGTH) {
+    throw invalidCredentials()
+  }
+
+  // 用户名存不存在都先写计数表；一条原子语句完成加 1 和锁定。
+  const key = await attemptKey(pepper, 'login', username)
+  const attempt = await incrementAttempt(db, key, timestampMs)
+  if (!attempt.allowed) {
+    throw lockedError(attempt.retryAfterSeconds)
+  }
+
+  const user = await db
+    .select({
+      id: users.id,
+      username: users.username,
+      nickname: users.nickname,
+      role: users.role,
+      passwordHash: users.passwordHash,
+      passwordSalt: users.passwordSalt,
+      passwordIterations: users.passwordIterations,
+    })
+    .from(users)
+    .where(eq(users.username, username))
+    .get()
+
+  let ok = false
+  if (user) {
+    ok = await verifyPassword(
+      input.password,
+      user.passwordHash,
+      user.passwordSalt,
+      user.passwordIterations,
+    )
+  } else {
+    await burnPbkdf2()
+  }
+
+  if (ok && user) {
+    const sessionToken = generateSessionToken()
+    const tokenHash = await hashSessionToken(pepper, sessionToken)
+    const sessionId = newUuidV7()
+    const expiresAt = new Date(
+      timestampMs + SESSION_MAX_AGE_SECONDS * 1000,
+    ).toISOString()
+    const attemptCutoff = new Date(
+      timestampMs - ATTEMPT_RETENTION_MS,
+    ).toISOString()
+
+    const statements: BatchStatement[] = [
+      db.delete(loginAttempts).where(eq(loginAttempts.key, key)),
+      db
+        .delete(loginAttempts)
+        .where(
+          and(
+            lt(loginAttempts.updatedAt, attemptCutoff),
+            or(
+              isNull(loginAttempts.lockedUntil),
+              lte(loginAttempts.lockedUntil, timestamp),
+            ),
+          ),
+        ),
+      db.insert(sessions).values({
+        id: sessionId,
+        userId: user.id,
+        tokenHash,
+        expiresAt,
+        createdAt: timestamp,
+        lastSeenAt: timestamp,
+        userAgent: storedUserAgent,
+      }),
+      db
+        .delete(sessions)
+        .where(
+          and(eq(sessions.userId, user.id), lte(sessions.expiresAt, timestamp)),
+        ),
+    ]
+    if (oldTokenHash) {
+      statements.push(
+        db.delete(sessions).where(eq(sessions.tokenHash, oldTokenHash)),
+      )
+    }
+    await db.batch(statements as unknown as BatchTuple)
+
+    return {
+      user: {
+        id: user.id,
+        username: user.username,
+        nickname: user.nickname,
+        role: user.role as 'admin' | 'user',
+      },
+      sessionToken,
+    }
+  }
+
+  if (attempt.lockedUntil !== null) {
+    throw lockedError(
+      retryAfterSecondsUntil(attempt.lockedUntil, timestampMs),
+    )
+  }
+  throw invalidCredentials()
+}
+
+/** 按令牌哈希查有效会话，返回用户与会话；过期或不存在返回 null。 */
+export async function getSessionUser(
+  db: Database,
+  tokenHash: string,
+  now: string,
+): Promise<{ user: AuthUser; session: SessionRecord } | null> {
+  const row = await db
+    .select({
+      userId: sessions.userId,
+      sessionId: sessions.id,
+      lastSeenAt: sessions.lastSeenAt,
+      username: users.username,
+      nickname: users.nickname,
+      role: users.role,
+    })
+    .from(sessions)
+    .innerJoin(users, eq(sessions.userId, users.id))
+    .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, now)))
+    .get()
+
+  if (!row) return null
+  return {
+    user: {
+      id: row.userId,
+      username: row.username,
+      nickname: row.nickname,
+      role: row.role as 'admin' | 'user',
+    },
+    session: { id: row.sessionId, lastSeenAt: row.lastSeenAt },
+  }
+}
+
+/** last_seen_at 最多一小时更新一次。 */
+export async function touchSessionLastSeen(
+  db: Database,
+  sessionId: string,
+  lastSeenAt: string,
+): Promise<void> {
+  const lastSeenMs = Date.parse(lastSeenAt)
+  const now = nowMs()
+  if (
+    Number.isFinite(lastSeenMs) &&
+    now - lastSeenMs < 60 * 60 * 1000
+  ) {
+    return
+  }
+  await db
+    .update(sessions)
+    .set({ lastSeenAt: nowIso() })
+    .where(eq(sessions.id, sessionId))
+}
+
+export async function deleteSession(
+  db: Database,
+  tokenHash: string,
+): Promise<void> {
+  await db.delete(sessions).where(eq(sessions.tokenHash, tokenHash))
+}
+
+export interface RecoverResult {
+  remaining: number
+}
+
+interface UserPasswordRecord {
+  id: string
+  username: string
+  passwordHash: string
+  passwordSalt: string
+  passwordIterations: number
+}
+
+async function loadUserForPasswordCheck(
+  db: Database,
+  userId: string,
+): Promise<UserPasswordRecord | undefined> {
+  return db
+    .select({
+      id: users.id,
+      username: users.username,
+      passwordHash: users.passwordHash,
+      passwordSalt: users.passwordSalt,
+      passwordIterations: users.passwordIterations,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .get()
+}
+
+/**
+ * 用恢复码重设密码。计数与登录共用同一个 login key；先计数再核对。
+ * 恢复码正确后才计算新密码 PBKDF2；随后在一个 batch 里按顺序：
+ * ① 条件更新密码（恢复码未用过）② 条件删除全部会话 ③ 条件标记恢复码已用
+ * ④ 条件清计数（仅在 ① 确实成功时）⑤ 统计剩余未用码。
+ */
+export async function recoverAccount(
+  db: Database,
+  pepper: string,
+  input: {
+    username: string
+    recoveryCode: string
+    newPassword: string
+  },
+): Promise<RecoverResult> {
+  validateNewPassword(input.newPassword)
+
+  const username = normalizeUsername(input.username)
+  if (!usernameSchema.safeParse(username).success) {
+    // 用户名格式不对不写计数表，但返回与其它恢复码失败完全相同的 401。
+    throw invalidRecovery()
+  }
+
+  const timestampMs = nowMs()
+  const timestamp = new Date(timestampMs).toISOString()
+  const key = await attemptKey(pepper, 'login', username)
+  const attempt = await incrementAttempt(db, key, timestampMs)
+  if (!attempt.allowed) {
+    throw lockedError(attempt.retryAfterSeconds)
+  }
+
+  const user = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.username, username))
+    .get()
+  const userId = user?.id ?? FAKE_RECOVERY_USER_ID
+  const codeHash = await hashRecoveryCode(pepper, userId, input.recoveryCode)
+  const codeRow = await db
+    .select({ id: recoveryCodes.id })
+    .from(recoveryCodes)
+    .where(
+      and(
+        eq(recoveryCodes.userId, userId),
+        eq(recoveryCodes.codeHash, codeHash),
+        isNull(recoveryCodes.usedAt),
+      ),
+    )
+    .limit(1)
+    .get()
+
+  if (!user || !codeRow) {
+    if (attempt.lockedUntil !== null) {
+      throw lockedError(
+        retryAfterSecondsUntil(attempt.lockedUntil, timestampMs),
+      )
+    }
+    throw invalidRecovery()
+  }
+
+  // 恢复码对了才计算新密码的哈希。
+  const passwordHash = await hashPassword(input.newPassword)
+
+  const codeUnusedExists = `EXISTS (SELECT 1 FROM recovery_codes
+    WHERE id = ? AND user_id = ? AND used_at IS NULL)`
+  const updatedPasswordExists = `EXISTS (SELECT 1 FROM users
+    WHERE id = ? AND password_hash = ? AND password_salt = ?
+      AND password_iterations = ?)`
+
+  const results = await batchRaw(db, [
+    {
+      sql: `UPDATE users
+        SET password_hash = ?, password_salt = ?, password_iterations = ?,
+            updated_at = ?
+        WHERE id = ? AND ${codeUnusedExists}
+        RETURNING id`,
+      params: [
+        passwordHash.hash,
+        passwordHash.salt,
+        passwordHash.iterations,
+        timestamp,
+        user.id,
+        codeRow.id,
+        user.id,
+      ],
+    },
+    {
+      sql: `DELETE FROM sessions
+        WHERE user_id = ? AND ${codeUnusedExists}`,
+      params: [user.id, codeRow.id, user.id],
+    },
+    {
+      sql: `UPDATE recovery_codes
+        SET used_at = ?
+        WHERE id = ? AND user_id = ? AND used_at IS NULL`,
+      params: [timestamp, codeRow.id, user.id],
+    },
+    {
+      sql: `DELETE FROM login_attempts
+        WHERE key = ? AND ${updatedPasswordExists}`,
+      params: [
+        key,
+        user.id,
+        passwordHash.hash,
+        passwordHash.salt,
+        passwordHash.iterations,
+      ],
+    },
+    {
+      sql: `SELECT count(*) AS remaining FROM recovery_codes
+        WHERE user_id = ? AND used_at IS NULL`,
+      params: [user.id],
+    },
+  ])
+
+  const updatedRows = (results[0]?.results ?? []) as Array<{ id: string }>
+  if (updatedRows.length === 0) {
+    // 同一个码被另一个请求先用了，或并发重新生成把它删掉了。
+    throw invalidRecovery()
+  }
+  const remainingRows = (results[4]?.results ?? []) as Array<{
+    remaining: number | string
+  }>
+  const remaining = Number(remainingRows[0]?.remaining ?? 0)
+  return { remaining }
+}
+
+/** 修改密码：先核对当前密码（与登录共用计数），再条件更新并删全部会话。 */
+export async function changePassword(
+  db: Database,
+  pepper: string,
+  input: {
+    userId: string
+    username: string
+    currentPassword: string
+    newPassword: string
+  },
+): Promise<void> {
+  validateNewPassword(input.newPassword)
+
+  if (
+    input.currentPassword.normalize('NFC') ===
+    input.newPassword.normalize('NFC')
+  ) {
+    throw new ApiError(400, ERROR_CODES.SAME_PASSWORD, SAME_PASSWORD)
+  }
+
+  const timestampMs = nowMs()
+  const timestamp = new Date(timestampMs).toISOString()
+  const key = await attemptKey(pepper, 'login', normalizeUsername(input.username))
+  const attempt = await incrementAttempt(db, key, timestampMs)
+  if (!attempt.allowed) {
+    throw lockedError(attempt.retryAfterSeconds)
+  }
+
+  const user = await loadUserForPasswordCheck(db, input.userId)
+  let ok = false
+  if (user && !isPasswordTooLong(input.currentPassword)) {
+    ok = await verifyPassword(
+      input.currentPassword,
+      user.passwordHash,
+      user.passwordSalt,
+      user.passwordIterations,
+    )
+  }
+  if (!ok || !user) {
+    if (attempt.lockedUntil !== null) {
+      throw lockedError(
+        retryAfterSecondsUntil(attempt.lockedUntil, timestampMs),
+      )
+    }
+    throw wrongPassword()
+  }
+
+  const passwordHash = await hashPassword(input.newPassword)
+  const updatedPasswordExists = `EXISTS (SELECT 1 FROM users
+    WHERE id = ? AND password_hash = ? AND password_salt = ?
+      AND password_iterations = ?)`
+  const guardParams = [
+    user.id,
+    passwordHash.hash,
+    passwordHash.salt,
+    passwordHash.iterations,
+  ]
+
+  const results = await batchRaw(db, [
+    {
+      sql: `UPDATE users
+        SET password_hash = ?, password_salt = ?, password_iterations = ?,
+            updated_at = ?
+        WHERE id = ? AND password_hash = ? AND password_salt = ?
+          AND password_iterations = ?
+        RETURNING id`,
+      params: [
+        passwordHash.hash,
+        passwordHash.salt,
+        passwordHash.iterations,
+        timestamp,
+        user.id,
+        user.passwordHash,
+        user.passwordSalt,
+        user.passwordIterations,
+      ],
+    },
+    {
+      sql: `DELETE FROM sessions
+        WHERE user_id = ? AND ${updatedPasswordExists}`,
+      params: [user.id, ...guardParams],
+    },
+    {
+      sql: `DELETE FROM login_attempts
+        WHERE key = ? AND ${updatedPasswordExists}`,
+      params: [key, ...guardParams],
+    },
+  ])
+
+  const updatedRows = (results[0]?.results ?? []) as Array<{ id: string }>
+  if (updatedRows.length === 0) {
+    throw wrongPassword()
+  }
+}
+
+/** 还剩几个没用过的恢复码。 */
+export async function countRemainingRecoveryCodes(
+  db: Database,
+  userId: string,
+): Promise<number> {
+  const rows = await db.all<{ remaining: number | string }>(
+    sql`SELECT count(*) AS remaining FROM recovery_codes
+      WHERE user_id = ${userId} AND used_at IS NULL`,
+  )
+  return Number(rows[0]?.remaining ?? 0)
+}
+
+/** 重新生成 8 个恢复码：同一 batch 删旧码、插新码、清计数；会话不受影响。 */
+export async function regenerateRecoveryCodes(
+  db: Database,
+  pepper: string,
+  input: {
+    userId: string
+    username: string
+    currentPassword: string
+  },
+): Promise<{ recoveryCodes: string[] }> {
+  const timestampMs = nowMs()
+  const key = await attemptKey(pepper, 'login', normalizeUsername(input.username))
+  const attempt = await incrementAttempt(db, key, timestampMs)
+  if (!attempt.allowed) {
+    throw lockedError(attempt.retryAfterSeconds)
+  }
+
+  const user = await loadUserForPasswordCheck(db, input.userId)
+  let ok = false
+  if (user && !isPasswordTooLong(input.currentPassword)) {
+    ok = await verifyPassword(
+      input.currentPassword,
+      user.passwordHash,
+      user.passwordSalt,
+      user.passwordIterations,
+    )
+  }
+  if (!ok || !user) {
+    if (attempt.lockedUntil !== null) {
+      throw lockedError(
+        retryAfterSecondsUntil(attempt.lockedUntil, timestampMs),
+      )
+    }
+    throw wrongPassword()
+  }
+
+  const codes = generateRecoveryCodes()
+  const rows = await Promise.all(
+    codes.map(async (code) => ({
+      id: newUuidV7(),
+      codeHash: await hashRecoveryCode(pepper, user.id, code),
+    })),
+  )
+
+  const statements: RawBatchStatement[] = [
+    {
+      sql: `DELETE FROM recovery_codes WHERE user_id = ?`,
+      params: [user.id],
+    },
+    ...rows.map((row) => ({
+      sql: `INSERT INTO recovery_codes (id, user_id, code_hash)
+        VALUES (?, ?, ?)`,
+      params: [row.id, user.id, row.codeHash],
+    })),
+    {
+      sql: `DELETE FROM login_attempts WHERE key = ?`,
+      params: [key],
+    },
+  ]
+  await batchRaw(db, statements)
+
+  return { recoveryCodes: codes.map(formatRecoveryCode) }
+}
+
+export function validateSetupPassword(password: string): void {
+  const result = passwordSchema.safeParse(password)
+  if (!result.success) {
+    throw new ApiError(
+      400,
+      ERROR_CODES.INVALID_PASSWORD,
+      result.error.issues[0]?.message ?? '密码不符合要求',
+    )
+  }
+}
+
+export function validateSetupUsername(username: string): void {
+  const result = usernameSchema.safeParse(username)
+  if (!result.success) {
+    throw new ApiError(
+      400,
+      ERROR_CODES.INVALID_USERNAME,
+      result.error.issues[0]?.message ?? '用户名不符合要求',
+    )
+  }
+}

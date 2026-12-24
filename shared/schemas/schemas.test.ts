@@ -1,0 +1,356 @@
+import { describe, expect, it } from 'vitest'
+import { DEFAULT_THEME as LOGIC_DEFAULT_THEME } from '../logic/theme.ts'
+import {
+  DEFAULT_CALENDAR,
+  DEFAULT_EFFECTS,
+  DEFAULT_NAV,
+  DEFAULT_NOTIFY,
+  DEFAULT_PERIOD_ITEMS,
+  DEFAULT_THEME,
+  calendarSchema,
+  customDatesSchema,
+  customTimesSchema,
+  effectsSchema,
+  navSchema,
+  notifySchema,
+  parseCalendar,
+  parseEffects,
+  parseNav,
+  parseNotify,
+  parsePeriodItems,
+  parseTheme,
+  periodItemsSchema,
+  roleSchema,
+  themeSchema,
+  usernameSchema,
+} from './index.ts'
+
+describe('默认值', () => {
+  it('theme 与 shared/logic/theme.ts 一致', () => {
+    expect(DEFAULT_THEME).toEqual(LOGIC_DEFAULT_THEME)
+    expect(parseTheme(undefined)).toEqual(LOGIC_DEFAULT_THEME)
+    expect(themeSchema.parse(DEFAULT_THEME)).toEqual(LOGIC_DEFAULT_THEME)
+  })
+
+  it('nav 默认今天/日历/学习/我的，我的在最右', () => {
+    expect(DEFAULT_NAV).toEqual(['today', 'calendar', 'study', 'me'])
+    expect(parseNav(null)).toEqual(DEFAULT_NAV)
+    expect(navSchema.parse(DEFAULT_NAV)).toEqual(DEFAULT_NAV)
+  })
+
+  it('notify 按 docs/01 第 0.6 节和 docs/07 第 5.5 节', () => {
+    expect(DEFAULT_NOTIFY).toEqual({
+      master: true,
+      summary: { enabled: true, time: '07:30' },
+      deadline: { enabled: true, daysBefore: 1, time: '20:00' },
+      itemReminder: { enabled: true },
+      habit: { enabled: true, time: '21:00' },
+      period: { enabled: true, daysBefore: 2 },
+      backup: { enabled: true },
+      holiday: { enabled: true },
+      system: { enabled: true },
+    })
+    expect(parseNotify(undefined)).toEqual(DEFAULT_NOTIFY)
+    expect(notifySchema.parse(DEFAULT_NOTIFY)).toEqual(DEFAULT_NOTIFY)
+  })
+
+  it('period_items 默认除性生活外全部开启', () => {
+    expect(DEFAULT_PERIOD_ITEMS).toEqual({
+      flow: true,
+      pain: true,
+      symptoms: true,
+      moods: true,
+      discharge: true,
+      intimacy: false,
+      note: true,
+    })
+    expect(parsePeriodItems(undefined)).toEqual(DEFAULT_PERIOD_ITEMS)
+  })
+
+  it('calendar 默认显示经期点、隐藏非本周课程、自动周数、无自定义项', () => {
+    expect(DEFAULT_CALENDAR).toEqual({
+      showPeriodDots: true,
+      showOffWeekCourses: false,
+      weekNumberMode: 'auto',
+      customTimes: [],
+      customDates: [],
+    })
+    expect(parseCalendar(undefined)).toEqual(DEFAULT_CALENDAR)
+  })
+
+  it('effects 默认细笔 + 翻页', () => {
+    expect(DEFAULT_EFFECTS).toEqual({ strike: 'pen', monthTurn: 'turn' })
+    expect(parseEffects(undefined)).toEqual(DEFAULT_EFFECTS)
+  })
+})
+
+describe('读取容错', () => {
+  it('theme 某一字段坏只退回该字段，损坏 JSON 整份退回', () => {
+    expect(
+      parseTheme({
+        v: 1,
+        marker: 'unknown',
+        base: 'dark',
+      }),
+    ).toEqual({ v: 1, marker: 'yellow', base: 'dark' })
+    expect(parseTheme('{bad')).toEqual(LOGIC_DEFAULT_THEME)
+    expect(parseTheme({ v: 2, marker: 'pink', base: 'dark' })).toEqual(
+      LOGIC_DEFAULT_THEME,
+    )
+  })
+
+  it('nav 过滤坏的模块，缺字段/结果不合法回退默认', () => {
+    expect(parseNav(['today', 'bogus', 'calendar', 'me'])).toEqual([
+      'today',
+      'calendar',
+      'me',
+    ])
+    expect(parseNav(['today', 'me'])).toEqual(DEFAULT_NAV)
+    expect(parseNav('[]')).toEqual(DEFAULT_NAV)
+    expect(parseNav('{bad')).toEqual(DEFAULT_NAV)
+  })
+
+  it('notify 缺字段用默认值，单项坏只退回该项', () => {
+    const parsed = parseNotify({
+      master: false,
+      summary: { enabled: false, time: 'bad' },
+      deadline: { daysBefore: -1, time: '19:15' },
+      habit: { enabled: 'yes', time: '22:00' },
+      period: { daysBefore: 5 },
+      backup: { enabled: false },
+      extra: 'ignored',
+    })
+    expect(parsed).toEqual({
+      master: false,
+      summary: { enabled: false, time: '07:30' },
+      deadline: { enabled: true, daysBefore: 1, time: '19:15' },
+      itemReminder: { enabled: true },
+      habit: { enabled: true, time: '22:00' },
+      period: { enabled: true, daysBefore: 5 },
+      backup: { enabled: false },
+      holiday: { enabled: true },
+      system: { enabled: true },
+    })
+  })
+
+  it('period_items 缺失或非布尔字段只退回该项默认', () => {
+    expect(parsePeriodItems({ flow: false, intimacy: true, note: 'bad' })).toEqual(
+      {
+        flow: false,
+        pain: true,
+        symptoms: true,
+        moods: true,
+        discharge: true,
+        intimacy: true,
+        note: true,
+      },
+    )
+    expect(parsePeriodItems('{bad')).toEqual(DEFAULT_PERIOD_ITEMS)
+  })
+
+  it('calendar 坏字段分别回退，时间/日期用 dateTime 规则清理', () => {
+    const parsed = parseCalendar({
+      showPeriodDots: 'yes',
+      showOffWeekCourses: true,
+      weekNumberMode: 'weird',
+      customTimes: ['25:00', '08:25', '08:25', '07:00'],
+      customDates: [
+        { n: 3, unit: 'day' },
+        { n: 0, unit: 'day' },
+        { n: 2, unit: 'week' },
+        { n: 14, unit: 'day' },
+        { n: 1, unit: 'day' },
+        'bad',
+      ],
+    })
+    expect(parsed).toEqual({
+      showPeriodDots: true,
+      showOffWeekCourses: true,
+      weekNumberMode: 'auto',
+      customTimes: ['07:00', '08:25'],
+      customDates: [
+        { n: 3, unit: 'day' },
+        { n: 2, unit: 'week' },
+      ],
+    })
+    expect(parseCalendar('{bad')).toEqual(DEFAULT_CALENDAR)
+  })
+
+  it('effects 单项坏只退回该项', () => {
+    expect(parseEffects({ strike: 'marker', monthTurn: 'bad' })).toEqual({
+      strike: 'marker',
+      monthTurn: 'turn',
+    })
+    expect(parseEffects({ strike: 'bad', monthTurn: 'slide' })).toEqual({
+      strike: 'pen',
+      monthTurn: 'slide',
+    })
+  })
+})
+
+describe('写入严格校验', () => {
+  it('每个 schema 拒绝多余字段', () => {
+    expect(() =>
+      themeSchema.parse({ ...DEFAULT_THEME, extra: true }),
+    ).toThrow()
+    expect(() =>
+      notifySchema.parse({ ...DEFAULT_NOTIFY, extra: true }),
+    ).toThrow()
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        summary: { ...DEFAULT_NOTIFY.summary, extra: true },
+      }),
+    ).toThrow()
+    expect(() =>
+      periodItemsSchema.parse({ ...DEFAULT_PERIOD_ITEMS, extra: true }),
+    ).toThrow()
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, extra: true }),
+    ).toThrow()
+    expect(() =>
+      calendarSchema.parse({ ...DEFAULT_CALENDAR, extra: true }),
+    ).toThrow()
+    expect(() =>
+      customDatesSchema.parse([{ n: 3, unit: 'day', extra: true }]),
+    ).toThrow()
+  })
+
+  it('枚举、范围与格式非法时拒绝', () => {
+    expect(() =>
+      themeSchema.parse({ v: 1, marker: 'red', base: 'light' }),
+    ).toThrow()
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        summary: { enabled: true, time: '7:30' },
+      }),
+    ).toThrow()
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        deadline: { ...DEFAULT_NOTIFY.deadline, daysBefore: 1.5 },
+      }),
+    ).toThrow()
+    expect(() =>
+      effectsSchema.parse({ strike: 'brush', monthTurn: 'turn' }),
+    ).toThrow()
+    expect(() =>
+      navSchema.parse(['today', 'calendar']),
+    ).toThrow()
+    expect(() =>
+      navSchema.parse(['today', 'calendar', 'study', 'me', 'me']),
+    ).toThrow()
+    expect(() =>
+      navSchema.parse(['today', 'calendar', 'study', 'period']),
+    ).toThrow()
+    expect(() =>
+      navSchema.parse(['today', 'calendar', 'study', 'friends', 'period', 'me']),
+    ).toThrow()
+    expect(() =>
+      calendarSchema.parse({
+        ...DEFAULT_CALENDAR,
+        weekNumberMode: 'bad',
+      }),
+    ).toThrow()
+  })
+
+  it('customTimes 最多 8 个、格式 HH:mm、不重复', () => {
+    expect(() => customTimesSchema.parse(['08:25', '8:25'])).toThrow()
+    expect(() => customTimesSchema.parse(['08:25', '08:25'])).toThrow()
+    expect(() =>
+      customTimesSchema.parse([
+        '01:00',
+        '02:00',
+        '03:00',
+        '04:00',
+        '05:00',
+        '06:00',
+        '07:00',
+        '08:00',
+        '09:00',
+      ]),
+    ).toThrow()
+    expect(() => customTimesSchema.parse(['08:25', '23:59'])).not.toThrow()
+  })
+
+  it('customDates 最多 8 个、n 1–30、unit 合法、避免重复/明天', () => {
+    expect(() => customDatesSchema.parse([{ n: 0, unit: 'day' }])).toThrow()
+    expect(() => customDatesSchema.parse([{ n: 31, unit: 'day' }])).toThrow()
+    expect(() => customDatesSchema.parse([{ n: 3, unit: 'year' }])).toThrow()
+    expect(() => customDatesSchema.parse([{ n: 1, unit: 'day' }])).toThrow()
+    expect(() =>
+      customDatesSchema.parse([
+        { n: 7, unit: 'day' },
+        { n: 1, unit: 'week' },
+      ]),
+    ).toThrow()
+    expect(() =>
+      customDatesSchema.parse(
+        Array.from({ length: 9 }, (_, index) => ({
+          n: index + 1,
+          unit: 'week',
+        })),
+      ),
+    ).toThrow()
+    expect(() =>
+      customDatesSchema.parse([
+        { n: 3, unit: 'day' },
+        { n: 2, unit: 'week' },
+        { n: 1, unit: 'month' },
+      ]),
+    ).not.toThrow()
+  })
+
+  it('username 长度 3–20、只允许小写字母数字下划线', () => {
+    expect(() => usernameSchema.parse('abc')).not.toThrow()
+    expect(() => usernameSchema.parse('a_b_1')).not.toThrow()
+    expect(() => usernameSchema.parse('a'.repeat(20))).not.toThrow()
+    expect(() => usernameSchema.parse('ab')).toThrow()
+    expect(() => usernameSchema.parse('a'.repeat(21))).toThrow()
+    expect(() => usernameSchema.parse('Alice')).toThrow()
+    expect(() => usernameSchema.parse('bad-name')).toThrow()
+    expect(() => usernameSchema.parse('中文名')).toThrow()
+    expect(() => usernameSchema.parse('a b c')).toThrow()
+    expect(() => usernameSchema.parse('')).toThrow()
+  })
+
+  it('role 只允许 admin / user', () => {
+    expect(roleSchema.parse('admin')).toBe('admin')
+    expect(roleSchema.parse('user')).toBe('user')
+    expect(() => roleSchema.parse('guest')).toThrow()
+    expect(() => roleSchema.parse('ADMIN')).toThrow()
+  })
+
+  it('提前天数（截止、特殊日子）限制在 1–30', () => {
+    for (const daysBefore of [1, 30]) {
+      expect(() =>
+        notifySchema.parse({
+          ...DEFAULT_NOTIFY,
+          deadline: { ...DEFAULT_NOTIFY.deadline, daysBefore },
+          period: { ...DEFAULT_NOTIFY.period, daysBefore },
+        }),
+      ).not.toThrow()
+    }
+    for (const daysBefore of [0, 31, -1, 1.5]) {
+      expect(() =>
+        notifySchema.parse({
+          ...DEFAULT_NOTIFY,
+          deadline: { ...DEFAULT_NOTIFY.deadline, daysBefore },
+        }),
+      ).toThrow()
+      expect(() =>
+        notifySchema.parse({
+          ...DEFAULT_NOTIFY,
+          period: { ...DEFAULT_NOTIFY.period, daysBefore },
+        }),
+      ).toThrow()
+    }
+    const parsed = parseNotify({
+      deadline: { daysBefore: 0 },
+      period: { daysBefore: 31 },
+    })
+    expect(parsed.deadline.daysBefore).toBe(DEFAULT_NOTIFY.deadline.daysBefore)
+    expect(parsed.period.daysBefore).toBe(DEFAULT_NOTIFY.period.daysBefore)
+  })
+})

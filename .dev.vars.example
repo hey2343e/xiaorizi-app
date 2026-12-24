@@ -1,0 +1,10 @@
+# 本地密钥示例：复制为 .dev.vars 并填入真实值（不要提交 .dev.vars）。
+# 生成方式见 docs/09-上线清单 第 B 节：node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+
+# SESSION_PEPPER：会话令牌与恢复码的哈希附加值，至少 32 个字符。
+# 换掉以后所有人要重新登录，旧恢复码全部作废。
+SESSION_PEPPER=
+
+# SETUP_TOKEN：初始化口令，至少 16 个字符，由用户自己起。
+# 只用来在网页里创建第一个管理员，建好后可以删掉。
+SETUP_TOKEN=

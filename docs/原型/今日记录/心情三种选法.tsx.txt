@@ -1,0 +1,117 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import * as RG from '@radix-ui/react-radio-group'
+import * as TG from '@radix-ui/react-toggle-group'
+import { attachInkDrop, attachPop } from '../../xiaorizi/src/design/assets/optionMotion'
+import './mood.css'
+
+// 占位小脸：换图时只换 moods/ 里的 6 个文件，名字不变
+import happy from './moods/happy.svg?raw'
+import calm from './moods/calm.svg?raw'
+import annoyed from './moods/annoyed.svg?raw'
+import low from './moods/low.svg?raw'
+import anxious from './moods/anxious.svg?raw'
+import sensitive from './moods/sensitive.svg?raw'
+const MOODS = [['happy', '开心', happy], ['calm', '平静', calm], ['sensitive', '敏感', sensitive], ['anxious', '焦虑', anxious], ['low', '低落', low], ['annoyed', '烦躁', annoyed]] as const
+const N = MOODS.length
+type Pick = { value: number; set: (v: number) => void } // -1 = 没记
+const Face = ({ i }: { i: number }) => i < 0 ? <span className="empty" /> : <span className="face" dangerouslySetInnerHTML={{ __html: MOODS[i]![2] }} />
+const tick = () => { try { navigator.vibrate?.(8) } catch { /* 不支持震动 */ } }
+const calmMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/* A：点一下或按住，开出一朵花，每片花瓣一种心情 */
+function Bloom({ value, set }: Pick) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null), [hot, setHot] = useState(-1)
+  const g = useRef({ x: 0, y: 0, down: false, moved: false, cx: 0, cy: 0, hot: -1 })
+  const btn = useRef<HTMLButtonElement>(null)
+  const open = (x: number, y: number) => { const w = document.documentElement.clientWidth, h = innerHeight, m = 156; const c = { x: Math.min(Math.max(x, m), w - m), y: Math.min(Math.max(y, m), h - m) }; g.current.cx = c.x; g.current.cy = c.y; g.current.hot = -1; setHot(-1); setAt(c) }
+  const close = () => { setAt(null); btn.current?.focus({ preventScroll: true }) }
+  const choose = (i: number) => { set(i === value ? -1 : i); close() }
+  const over = (x: number, y: number) => { const s = g.current, dx = x - s.cx, dy = y - s.cy; const i = Math.hypot(dx, dy) < 34 ? -1 : (Math.round(Math.atan2(dx, -dy) / (2 * Math.PI / N)) + N) % N; if (i !== s.hot) { s.hot = i; setHot(i); if (i >= 0) tick() } }
+  useEffect(() => { if (!at) return; const k = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? N - 1 : 0; if (d) { const n = ((g.current.hot < 0 ? (d === 1 ? -1 : 0) : g.current.hot) + d + N) % N; g.current.hot = n; setHot(n); document.querySelectorAll<HTMLElement>('.pt')[n]?.focus() } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) })
+  return <><button ref={btn} className="hd-sketch pill grab" aria-haspopup="dialog" aria-label={`心情：${value < 0 ? '没记' : MOODS[value]![1]}`}
+    onContextMenu={(e) => e.preventDefault()}
+    onPointerDown={(e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); Object.assign(g.current, { x: e.clientX, y: e.clientY, down: true, moved: false }); tick(); open(e.clientX, e.clientY) }}
+    onPointerMove={(e) => { const s = g.current; if (!s.down) return; if (!s.moved && Math.hypot(e.clientX - s.x, e.clientY - s.y) < 14) return; s.moved = true; over(e.clientX, e.clientY) }}
+    onPointerUp={() => { const s = g.current; if (!s.down) return; s.down = false; if (s.moved) { if (s.hot >= 0) choose(s.hot); else close() } }}
+    onPointerCancel={() => { g.current.down = false; close() }}
+    onClick={(e) => { if (e.detail === 0) { const r = e.currentTarget.getBoundingClientRect(); open(r.x + r.width / 2, r.y + r.height / 2) } }}>
+    <i key={value} className={value >= 0 ? 'pop' : ''}><Face i={value} /></i>{value < 0 ? <span className="q">今天心情怎么样</span> : MOODS[value]![1]}</button>
+    {at && createPortal(<div className="veil grab" data-mode="flower" onContextMenu={(e) => e.preventDefault()} onClick={(e) => e.target === e.currentTarget && close()}>
+      <div className="fl" role="dialog" aria-label="选心情" style={{ left: at.x, top: at.y }}>
+        {MOODS.map(([k, t], i) => <button key={k} className="pt" aria-label={t} aria-pressed={i === value} data-on={(hot < 0 ? i === value : i === hot) || undefined} style={{ '--a': `${i * 360 / N}deg`, '--n': i } as React.CSSProperties} onPointerEnter={(e) => e.pointerType === 'mouse' && setHot(i)} onClick={() => choose(i)}>
+          <svg className="leaf" viewBox="0 0 92 118" aria-hidden="true"><path d="M45 117C33 103 4 76 3 45C2 18 23 2 47 2C71 3 90 20 89 46C88 76 58 102 45 117Z" /></svg><span><i><Face i={i} /></i>{t}</span></button>)}
+        <button className="core" onClick={close}>取消</button>
+      </div></div>, document.body)}</>
+}
+
+/* B：半个齿轮，左右拨，一格一种心情；其中一格是「没记」 */
+const SLOT = 15, STOPS = N + 1, RIM = 262, SEAT = 224
+const COG = (() => { let d = ''; for (let a = 0; a < 360; a += 5) { const p = (r: number, t: number) => `${(270 + r * Math.sin(t * Math.PI / 180)).toFixed(1)} ${(262 - r * Math.cos(t * Math.PI / 180)).toFixed(1)}`; const j = (a * 7) % 3 * .25; d += `${a ? 'L' : 'M'}${p(RIM - 8, a - 1.5)}L${p(RIM + j, a - .8)}L${p(RIM - j, a + .8)}L${p(RIM - 8, a + 1.5)}` } return d + 'Z' })()
+function Gear({ value, set }: Pick) {
+  const box = useRef<HTMLDivElement>(null), cog = useRef<SVGSVGElement>(null)
+  const s = useRef({ pos: value + 1, to: value + 1, v: 0, raf: 0, down: false, x: 0, moved: 0, last: 0, notch: value + 1 }), cb = useRef(set); cb.current = set
+  const wrap = (n: number, m: number) => ((n % m) + m) % m
+  const draw = () => { const p = s.current.pos; if (cog.current) cog.current.style.transform = `rotate(${-wrap(p * SLOT, 360)}deg)`
+    box.current?.querySelectorAll<HTMLElement>('.it').forEach((el, i) => { let o = wrap(i - p, STOPS); if (o > STOPS / 2) o -= STOPS; const a = o * SLOT * Math.PI / 180, near = Math.max(0, 1 - Math.abs(o)); el.style.transform = `translate(${SEAT * Math.sin(a)}px,${12 + RIM - SEAT * Math.cos(a) + 6}px) rotate(${o * SLOT}deg) scale(${.82 + near * .38})`; el.style.opacity = String(.5 + near * .5) })
+    const n = Math.round(p); if (n !== s.current.notch) { s.current.notch = n; tick() } }
+  const settle = () => { cancelAnimationFrame(s.current.raf); const c = s.current; const end = () => { c.pos = c.to; c.v = 0; draw(); cb.current(wrap(c.to, STOPS) - 1) }
+    if (calmMotion()) return end()
+    let t = performance.now(); const f = (n: number) => { const dt = Math.min(.032, (n - t) / 1000); t = n; c.v += ((c.to - c.pos) * 190 - c.v * 21) * dt; c.pos += c.v * dt; if (Math.abs(c.to - c.pos) < .004 && Math.abs(c.v) < .05) return end(); draw(); c.raf = requestAnimationFrame(f) }; c.raf = requestAnimationFrame(f) }
+  const go = (d: number) => { s.current.to = Math.round(s.current.to) + d; settle() }
+  useLayoutEffect(() => { draw(); return () => cancelAnimationFrame(s.current.raf) }, [])
+  return <div ref={box} className="gear grab" role="spinbutton" tabIndex={0} aria-label="心情" aria-valuemin={0} aria-valuemax={N} aria-valuenow={value + 1} aria-valuetext={value < 0 ? '没记' : MOODS[value]![1]}
+    onKeyDown={(e) => { const d = /Right|Up/.test(e.key) ? 1 : /Left|Down/.test(e.key) ? -1 : 0; if (d) { e.preventDefault(); go(d) } }}
+    onPointerDown={(e) => { if (e.button) return; const c = s.current; cancelAnimationFrame(c.raf); e.currentTarget.setPointerCapture(e.pointerId); Object.assign(c, { down: true, x: e.clientX, moved: 0, v: 0, last: performance.now() }) }}
+    onPointerMove={(e) => { const c = s.current; if (!c.down) return; const dx = e.clientX - c.x, n = performance.now(), d = -dx / 59; c.x = e.clientX; c.moved += Math.abs(dx); c.pos += d; c.v = c.v * .5 + d / Math.max(.008, (n - c.last) / 1000) * .5; c.last = n; draw() }}
+    onPointerUp={(e) => { const c = s.current; if (!c.down) return; c.down = false; if (c.moved < 6) { const r = e.currentTarget.getBoundingClientRect(); c.to = Math.round(c.pos) + Math.max(-2, Math.min(2, Math.round((e.clientX - r.x - r.width / 2) / 59))) } else { if (performance.now() - c.last > 80) c.v = 0; c.to = Math.round(c.pos + Math.max(-3, Math.min(3, c.v * .16))) } settle() }}
+    onPointerCancel={() => { const c = s.current; c.down = false; c.to = Math.round(c.pos); settle() }}>
+    <svg ref={cog} className="cog" viewBox="0 0 540 540" style={{ transformOrigin: '270px 262px' }} aria-hidden="true"><path className="o" d={COG} /><circle className="n" cx="270" cy="262" r="185" /></svg>
+    <span className="hl" /><svg className="tip" viewBox="0 0 14 11" aria-hidden="true"><path d="M1 1Q7 2 13 1Q10 6 7 10Q4 6 1 1Z" fill="currentColor" /></svg>
+    {[-1, ...MOODS.keys()].map((i) => <span key={i} className="it"><Face i={i} /></span>)}
+  </div>
+}
+
+/* C：六张脸排一行，点一下就选；手指划过会鼓起来 */
+function Line({ value, set }: Pick) {
+  const box = useRef<HTMLDivElement>(null), s = useRef({ down: false, hot: -1, was: -1 }), [hot, setHot] = useState(-1)
+  const at = (x: number) => { const r = box.current!.getBoundingClientRect(), u = (x - r.x) / (r.width / N); box.current!.querySelectorAll<HTMLElement>('button').forEach((b, i) => b.style.setProperty('--k', String(Math.max(0, 1 - Math.abs(i + .5 - u) / 1.7) ** 1.5))); const i = Math.max(0, Math.min(N - 1, Math.floor(u))); if (i !== s.current.hot) { s.current.hot = i; setHot(i); tick() } }
+  const off = () => { s.current.down = false; s.current.hot = -1; setHot(-1); box.current!.querySelectorAll<HTMLElement>('button').forEach((b) => b.style.removeProperty('--k')) }
+  return <div ref={box} className="line grab" role="radiogroup" aria-label="心情" data-has={value >= 0 || undefined} data-hot={hot >= 0 || undefined} onContextMenu={(e) => e.preventDefault()}
+    onPointerDown={(e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); s.current.down = true; at(e.clientX) }}
+    onPointerMove={(e) => s.current.down && at(e.clientX)}
+    onPointerUp={() => { const i = s.current.hot; if (!s.current.down) return; off(); set(i === value ? -1 : i) }} onPointerCancel={off}>
+    {MOODS.map(([k, t], i) => <button key={k} role="radio" aria-checked={i === value} aria-label={t} onClick={(e) => e.detail === 0 && set(i === value ? -1 : i)}><i><Face i={i} /></i></button>)}
+    {hot >= 0 && <span className="bub" style={{ left: `${(hot + .5) * 100 / N}%` }}>{MOODS[hot]![1]}</span>}
+  </div>
+}
+
+function One({ label, items, value, set }: { label: string; items: [string, string][]; value: string; set: (v: string) => void }) {
+  const ref = useRef<HTMLDivElement>(null); useEffect(() => attachInkDrop(ref.current!), [])
+  return <RG.Root ref={ref} className="hd-options" aria-label={label} value={value} onValueChange={set}>{items.map(([v, t]) => <RG.Item key={v} value={v} className="hd-chip" style={{ paddingInline: 10 }}>{t}</RG.Item>)}</RG.Root>
+}
+function Many({ label, items, start }: { label: string; items: string[]; start: string[] }) {
+  const ref = useRef<HTMLDivElement>(null), [v, set] = useState(start); useEffect(() => attachPop(ref.current!), [])
+  return <TG.Root ref={ref} type="multiple" className="hd-options" aria-label={label} value={v} onValueChange={set}>{items.map((t) => <TG.Item key={t} value={t} className="hd-chip" style={{ paddingInline: 10 }}>{t}</TG.Item>)}</TG.Root>
+}
+const SAY: Record<string, string> = { a: '点一下会开出一朵花，再点一片花瓣。也可以按住不放，滑到花瓣上松手。', b: '左右拨，一格一种心情，松手自动卡住。虚线圆圈是「没记」。', c: '六张脸排一行，点一下就选好。按住左右划，脸会鼓起来并显示名字。', z: '现在的样子：六个带字的按钮。' }
+function App() {
+  const q = new URLSearchParams(location.search), [way, setW] = useState(q.get('w') ?? 'a'), [paper, setP] = useState(q.get('p') ?? 'light'), [mood, setM] = useState(Number(q.get('v') ?? -1)), [flow, setF] = useState('中')
+  const page = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => { document.documentElement.dataset.paper = paper; document.body.style.background = getComputedStyle(page.current!).backgroundColor }, [paper])
+  const name = way === 'b' || way === 'c' ? (mood < 0 ? '没记' : MOODS[mood]![1]) : ''
+  return <div className="hd-paper" ref={page} data-mode="flower" style={{ minHeight: '100dvh' }}><main className="pg">
+    <h1 className="hd-text-display" style={{ margin: '0 0 14px', fontSize: 'var(--text-title)' }}><span className="hd-marker">心情怎么选</span></h1>
+    <One label="选择方式" value={way} set={setW} items={[['a', '花盘'], ['b', '齿轮'], ['c', '一排脸'], ['z', '现在的']]} />
+    <p className="hd-text-sub say">{SAY[way]}</p>
+    <section className="hd-card"><h2 className="hd-text-headline" style={{ margin: '0 0 16px' }}>今日记录</h2><div className="rows">
+      <div className="rw"><b className="hd-text-sub">流量</b><One label="流量" value={flow} set={setF} items={['无', '少', '中', '多'].map((x) => [x, x])} /></div>
+      <div className="rw"><b className="hd-text-sub">心情{name && <em aria-live="polite">{name}</em>}</b>{way === 'a' ? <Bloom value={mood} set={setM} /> : way === 'b' ? <Gear value={mood} set={setM} /> : way === 'c' ? <Line value={mood} set={setM} /> : <Many label="心情" items={['开心', '平静', '烦躁', '低落', '焦虑', '敏感']} start={['平静']} />}</div>
+      <div className="rw"><b className="hd-text-sub">症状</b><Many label="症状" items={['头痛', '腰酸', '长痘', '腹胀', '疲劳']} start={['腰酸']} /></div>
+    </div></section>
+    <div className="two rw"><b className="hd-text-sub">底色</b><One label="底色" value={paper} set={setP} items={[['light', '浅色纸'], ['dark', '夜间']]} /></div>
+    <p className="hd-text-sub" style={{ marginTop: 14 }}>小脸是占位图，画好后直接替换。记录内容是示例。</p>
+  </main></div>
+}
+createRoot(document.getElementById('root')!).render(<App />)

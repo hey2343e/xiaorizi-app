@@ -1,0 +1,167 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal, flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import * as RG from '@radix-ui/react-radio-group'
+import * as TG from '@radix-ui/react-toggle-group'
+import { attachInkDrop, attachPop } from '../../xiaorizi/src/design/assets/optionMotion'
+import './mood.css'
+
+// 手绘的表情。换图只换 moods/ 里的文件；加一种就在表里加一行，花瓣会自己变窄排开，最多 8 种
+import happy from './moods/happy.webp'
+import calm from './moods/calm.webp'
+import low from './moods/low.webp'
+import anxious from './moods/anxious.webp'
+import sensitive from './moods/sensitive.webp'
+import annoyed from './moods/annoyed.webp'
+import angry from './moods/angry.webp'
+const q = new URLSearchParams(location.search)
+const MOODS: [string, string, string][] = [['happy', '开心', happy], ['calm', '平静', calm], ['sensitive', '敏感', sensitive], ['low', '失落', low], ['anxious', '焦虑', anxious], ['annoyed', '烦躁', annoyed], ['angry', '愤怒', angry]]
+for (let i = 0; i < Number(q.get('more') ?? 0); i++) MOODS.push([`own${i}`, '新加的', happy])
+const N = MOODS.length, PETAL_W = N <= 6 ? 92 : N === 7 ? 84 : 76
+type Pick = { value: number; set: (v: number) => void } // -1 = 没记
+const Face = ({ i }: { i: number }) => i < 0 ? <span className="empty" /> : <img className="face" src={MOODS[i]![2]} alt="" draggable={false} />
+const tick = () => { try { navigator.vibrate?.(8) } catch { /* 不支持震动 */ } }
+const calmMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/* A：点一下或按住，开出一朵花，每片花瓣一种心情 */
+function Bloom({ value, set }: Pick) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null), [hot, setHot] = useState(-1)
+  const g = useRef({ x: 0, y: 0, down: false, moved: false, cx: 0, cy: 0, hot: -1 })
+  const btn = useRef<HTMLButtonElement>(null)
+  const open = (x: number, y: number) => { const w = document.documentElement.clientWidth, h = innerHeight, m = 156; const c = { x: Math.min(Math.max(x, m), w - m), y: Math.min(Math.max(y, m), h - m) }; g.current.cx = c.x; g.current.cy = c.y; g.current.hot = -1; setHot(-1); setAt(c) }
+  const close = () => { setAt(null); btn.current?.focus({ preventScroll: true }) }
+  const choose = (i: number) => { set(i === value ? -1 : i); close() }
+  const over = (x: number, y: number) => { const s = g.current, dx = x - s.cx, dy = y - s.cy; const i = Math.hypot(dx, dy) < 34 ? -1 : (Math.round(Math.atan2(dx, -dy) / (2 * Math.PI / N)) + N) % N; if (i !== s.hot) { s.hot = i; setHot(i); if (i >= 0) tick() } }
+  useEffect(() => { if (!at) return; const k = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? N - 1 : 0; if (d) { const n = ((g.current.hot < 0 ? (d === 1 ? -1 : 0) : g.current.hot) + d + N) % N; g.current.hot = n; setHot(n); document.querySelectorAll<HTMLElement>('.pt')[n]?.focus() } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) })
+  return <><button ref={btn} className="hd-sketch pill grab" aria-haspopup="dialog" aria-label={`心情：${value < 0 ? '没记' : MOODS[value]![1]}`}
+    onContextMenu={(e) => e.preventDefault()}
+    onPointerDown={(e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); Object.assign(g.current, { x: e.clientX, y: e.clientY, down: true, moved: false }); tick(); open(e.clientX, e.clientY) }}
+    onPointerMove={(e) => { const s = g.current; if (!s.down) return; if (!s.moved && Math.hypot(e.clientX - s.x, e.clientY - s.y) < 14) return; s.moved = true; over(e.clientX, e.clientY) }}
+    onPointerUp={() => { const s = g.current; if (!s.down) return; s.down = false; if (s.moved) { if (s.hot >= 0) choose(s.hot); else close() } }}
+    onPointerCancel={() => { g.current.down = false; close() }}
+    onClick={(e) => { if (e.detail === 0) { const r = e.currentTarget.getBoundingClientRect(); open(r.x + r.width / 2, r.y + r.height / 2) } }}>
+    <i key={value} className={value >= 0 ? 'pop' : ''}><Face i={value} /></i>{value < 0 ? <span className="q">今天心情怎么样</span> : MOODS[value]![1]}</button>
+    {at && createPortal(<div className="veil grab" data-mode="flower" onContextMenu={(e) => e.preventDefault()} onClick={(e) => e.target === e.currentTarget && close()}>
+      <div className="fl" role="dialog" aria-label="选心情" style={{ left: at.x, top: at.y, '--w': `${PETAL_W}px`, '--fc': N > 7 ? '38px' : N > 6 ? '43px' : '48px' } as React.CSSProperties}>
+        {MOODS.map(([k, t], i) => <button key={k} className="pt" aria-label={t} aria-pressed={i === value} data-on={(hot < 0 ? i === value : i === hot) || undefined} style={{ '--a': `${i * 360 / N}deg`, '--n': i } as React.CSSProperties} onPointerEnter={(e) => e.pointerType === 'mouse' && setHot(i)} onClick={() => choose(i)}>
+          <svg className="leaf" viewBox="0 0 92 118" preserveAspectRatio="none" aria-hidden="true"><path d="M45 117C33 103 4 76 3 45C2 18 23 2 47 2C71 3 90 20 89 46C88 76 58 102 45 117Z" /></svg><span><i><Face i={i} /></i>{t}</span></button>)}
+        <button className="core" onClick={close}>取消</button>
+      </div></div>, document.body)}</>
+}
+
+function One({ label, items, value, set }: { label: string; items: [string, string][]; value: string; set: (v: string) => void }) {
+  const ref = useRef<HTMLDivElement>(null); useEffect(() => attachInkDrop(ref.current!), [])
+  return <RG.Root ref={ref} className="hd-options" aria-label={label} value={value} onValueChange={set}>{items.map(([v, t]) => <RG.Item key={v} value={v} className="hd-chip" style={{ paddingInline: 10 }}>{t}</RG.Item>)}</RG.Root>
+}
+
+/* 流量拨杆：四档，越往右越粗；没记的时候是虚线圆圈，和「无」分开 */
+const FLOW = ['无', '少', '中', '多'], F = FLOW.length - 1
+const V = ({ children }: { children: React.ReactNode }) => <svg viewBox="0 0 48 48" aria-hidden="true">{children}</svg>
+const DROP = 'M0 -5C1.500 -2 4 0 4 2.500C4 5 2 6 0 6C-2 6 -4 5 -4 2.500C-4 0 -1.500 -2 0 -5Z'
+const PETAL = 'M24 26C18 21 16 13 19 8C21 4.500 27 4.500 29 8C32 13 30 21 24 26Z'
+const HANDLES: [id: string, name: string, say: string, el: React.ReactNode][] = [
+  ['bud', '花苞', '慢慢开成一朵花', <V><g className="bloomy">{[144, -144, 72, -72, 0].map((a) => <path key={a} className="o petal" d={PETAL} style={{ '--t': `${a}deg` } as React.CSSProperties} />)}<path className="o sepal" d="M24 32C18 31 16 26 17 22C20 25 22 25 24 22C26 25 28 25 31 22C32 26 30 31 24 32Z" /><circle className="o heart" cx="24" cy="26" r="5" /></g></V>],
+  ['cloud', '小云', '雨越下越大', <V><g className="cl"><path className="o puff" d="M13 30C6 30 4 22 9 19C9 12 17 9 21 13C25 7 35 9 35 17C42 17 44 28 36 30C29 31.500 20 31 13 30Z" /></g>{[24, 15, 33].map((x, i) => <g key={x} transform={`translate(${x} ${i ? 38 : 40})`}><path className="rain" d={DROP} style={{ '--k': i } as React.CSSProperties} /></g>)}</V>],
+]
+/* 画好的把手图片：放 1 张就一直是它，放 4 张就按 无、少、中、多 换着显示。在 HANDLES 里加一行即可 */
+const Pics = ({ src }: { src: string[] }) => <span className="pics">{src.map((u, i) => <img key={u} src={u} alt="" draggable={false} style={{ '--i': i, '--n': src.length - 1 } as React.CSSProperties} />)}</span>
+if (q.has('pic')) HANDLES.push(['p1', '一张图', '', <Pics src={[happy]} />], ['p4', '四张图', '', <Pics src={[calm, sensitive, anxious, angry]} />])
+
+function Lever({ value, set, kind }: Pick & { kind: string }) {
+  const box = useRef<HTMLDivElement>(null), s = useRef({ pos: Math.max(0, value), to: Math.max(0, value), v: 0, raf: 0, down: false, x: 0, moved: false, notch: Math.max(0, value) }), [hot, setHot] = useState(-1)
+  const draw = () => { const p = s.current.pos; box.current!.style.setProperty('--p', String(p / F)); const n = Math.max(0, Math.min(F, Math.round(p))); if (n !== s.current.notch) { s.current.notch = n; tick() } if (s.current.down && s.current.moved) setHot(n) }
+  const settle = (then?: () => void) => { const c = s.current; cancelAnimationFrame(c.raf); const end = () => { c.pos = c.to; c.v = 0; draw(); then?.() }
+    if (calmMotion()) return end()
+    let t = performance.now(); const f = (n: number) => { const dt = Math.min(.032, (n - t) / 1000); t = n; c.v += ((c.to - c.pos) * 420 - c.v * 24) * dt; c.pos += c.v * dt; if (Math.abs(c.to - c.pos) < .004 && Math.abs(c.v) < .05) return end(); draw(); c.raf = requestAnimationFrame(f) }; c.raf = requestAnimationFrame(f) }
+  const raw = (x: number) => { const r = box.current!.getBoundingClientRect(); return Math.max(0, Math.min(F, (x - r.x - 20) / (r.width - 40) * F)) }
+  // 档位感：靠近一档时被吸住，用力才滑到下一档
+  const stick = (u: number) => { const n = Math.round(u), d = (u - n) * 2; return n + Math.sign(d) * Math.abs(d) ** 2.6 / 2 }
+  useLayoutEffect(() => { draw(); return () => cancelAnimationFrame(s.current.raf) }, [])
+  useEffect(() => { const c = s.current, n = Math.max(0, value); if (!c.down && c.to !== n) { c.to = n; settle() } }, [value]) // 几把一起动
+  const go = (n: number) => { s.current.to = Math.max(0, Math.min(F, n)); set(s.current.to); settle() }
+  return <div className="lev"><span className="end">无</span>
+    <div ref={box} className="track grab" data-kind={kind} role="slider" tabIndex={0} aria-label="流量" aria-valuemin={0} aria-valuemax={F} aria-valuenow={Math.max(0, value)} aria-valuetext={value < 0 ? '没记' : FLOW[value]!} data-none={(value < 0 && hot < 0) || undefined} data-zero={((hot < 0 ? value : hot) === 0) || undefined}
+      onKeyDown={(e) => { const d = /Right|Up/.test(e.key) ? 1 : /Left|Down/.test(e.key) ? -1 : 0; if (d) { e.preventDefault(); go(value < 0 ? (d > 0 ? 1 : 0) : value + d) } else if (/Backspace|Delete/.test(e.key)) set(-1) }}
+      onContextMenu={(e) => e.preventDefault()}
+      onPointerDown={(e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); cancelAnimationFrame(s.current.raf); Object.assign(s.current, { down: true, x: e.clientX, moved: false, v: 0 }) }}
+      onPointerMove={(e) => { const c = s.current; if (!c.down) return; if (!c.moved && Math.abs(e.clientX - c.x) < 5) return; c.moved = true; c.pos = stick(raw(e.clientX)); draw() }}
+      onPointerUp={(e) => { const c = s.current; if (!c.down) return; c.down = false; setHot(-1); const n = Math.round(raw(e.clientX)); c.to = n; if (!c.moved && n === value) { c.to = 0; set(-1) } else set(n); settle() }}
+      onPointerCancel={() => { const c = s.current; c.down = false; setHot(-1); c.to = Math.max(0, value); settle() }}>
+      <svg className="rail" viewBox="0 0 200 30" preserveAspectRatio="none" aria-hidden="true"><path d="M1 16C30 14 60 13 100 11C140 9 170 6 196 4C200 8 200 23 197 26C160 25 130 22 98 20.500C60 19 30 18 1 17Z" vectorEffect="non-scaling-stroke" /></svg>
+      <svg className="rail fill" viewBox="0 0 200 30" preserveAspectRatio="none" aria-hidden="true"><path d="M1 16C30 14 60 13 100 11C140 9 170 6 196 4C200 8 200 23 197 26C160 25 130 22 98 20.500C60 19 30 18 1 17Z" vectorEffect="non-scaling-stroke" /></svg>
+      {FLOW.map((t, i) => <i key={t} className="nt" style={{ '--i': i / F } as React.CSSProperties} />)}
+      <span className="drop">{HANDLES.find(([k]) => k === kind)![3]}</span>
+      {hot >= 0 && <span className="bub">{FLOW[hot]}</span>}
+    </div><span className="end">多</span></div>
+}
+
+/* 症状：自带的 + 自己加的。点「自定义」变成输入框，这时自己加的症状带 × 可以删 */
+const BASE = ['痛经', '头痛', '腰酸', '乳房胀痛', '长痘', '腹胀', '疲劳', '腹泻', '失眠'], KEY = 'xrz-own-symptoms'
+const load = (): string[] => { try { const v = JSON.parse(localStorage.getItem(KEY) ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [] } catch { return [] } }
+function Symptoms() {
+  const [own, setOwn] = useState(load), [on, setOn] = useState<string[]>(['腰酸']), [edit, setEdit] = useState(false), [text, setText] = useState(''), [note, setNote] = useState(''), [gone, setGone] = useState<{ t: string; at: number; on: boolean } | null>(null)
+  const ref = useRef<HTMLDivElement>(null), inp = useRef<HTMLInputElement>(null), add = useRef<HTMLButtonElement>(null)
+  useEffect(() => attachPop(ref.current!), [])
+  useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(own)) } catch { /* 存不了就只在这次有效 */ } }, [own])
+  useEffect(() => { if (!gone) return; const t = setTimeout(() => setGone(null), 5000); return () => clearTimeout(t) }, [gone])
+  const start = () => { flushSync(() => { setEdit(true); setNote('') }); inp.current?.focus() } // 同步聚焦，iPhone 才会弹出键盘
+  const done = (back?: boolean) => { const t = text.trim(); if (t) { if (![...BASE, ...own].includes(t)) setOwn([...own, t]); else setNote(`已经有「${t}」了，帮你选上了`); setOn((o) => o.includes(t) ? o : [...o, t]) } setText(''); setEdit(false); if (back) requestAnimationFrame(() => add.current?.focus()) }
+  const del = (t: string) => { setGone({ t, at: own.indexOf(t), on: on.includes(t) }); setOwn(own.filter((x) => x !== t)); setOn(on.filter((x) => x !== t)); setNote('') }
+  const undo = () => { if (!gone) return; const n = [...own]; n.splice(gone.at, 0, gone.t); setOwn(n); if (gone.on) setOn([...on, gone.t]); setGone(null) }
+  return <div><TG.Root ref={ref} type="multiple" className="hd-options" aria-label="症状" value={on} onValueChange={setOn}>
+    {BASE.map((t) => <TG.Item key={t} value={t} className="hd-chip" style={{ paddingInline: 10 }}>{t}</TG.Item>)}
+    {own.map((t) => edit ? <button key={t + 'x'} type="button" className="hd-chip own" onPointerDown={(e) => e.preventDefault()} onClick={() => del(t)} aria-label={`删除 ${t}`}>{t}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.500 4C6 7 9 10 12.500 12.500M12.500 3.500C9.500 6 6.500 9.500 3.500 12.500" /></svg></button>
+      : <TG.Item key={t} value={t} className="hd-chip" style={{ paddingInline: 10 }}>{t}</TG.Item>)}
+    {edit ? <input ref={inp} className="mk" id="own-symptom" name="own-symptom" maxLength={8} placeholder="写个名字" aria-label="新症状的名字，最多 8 个字" enterKeyHint="done" autoComplete="off" value={text} onChange={(e) => setText(e.target.value)} onBlur={() => done()} onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === 'Enter') { e.preventDefault(); done(true) } else if (e.key === 'Escape') { setText(''); setEdit(false) } e.stopPropagation() }} />
+      : <button ref={add} type="button" className="mk" onClick={start}>＋ 自定义</button>}
+  </TG.Root>
+    {(edit || note) && <p className="hd-text-sub tip2" role="status">{note || (own.length ? '写好按回车。点 × 可以删掉自己加的。' : '写好按回车，以后每天都能直接点。')}</p>}
+    {gone && createPortal(<div className="hd-toast" role="status" data-mode="flower"><span>已删除「{gone.t}」</span><button className="hd-btn" onClick={undo}>撤销</button></div>, document.body)}</div>
+}
+
+/* 房事：再点一次已选的就变回「没记」。选了「有」才展开措施；措施可以选几个，「没有」和别的互斥 */
+const CARE = ['避孕套', '避孕药', '其他', '没有'], NONE = CARE[3]!
+function Intimacy() {
+  const [on, setOn] = useState(q.get('i') ?? ''), [care, setC] = useState<string[]>(q.get('i') === '有' ? ['避孕套'] : [])
+  const a = useRef<HTMLDivElement>(null), b = useRef<HTMLDivElement>(null)
+  useEffect(() => { const x = attachPop(a.current!), y = attachPop(b.current!); return () => { x(); y() } }, [])
+  const pick = (v: string[]) => { const n = v.find((x) => !care.includes(x)); setC(n === NONE ? [NONE] : n ? v.filter((x) => x !== NONE) : v) }
+  return <div><TG.Root ref={a} type="single" className="hd-options" aria-label="房事" value={on} onValueChange={(v) => { setOn(v); if (v !== '有') setC([]) }}>{['无', '有'].map((t) => <TG.Item key={t} value={t} className="hd-chip" style={{ minWidth: 52 }}>{t}</TG.Item>)}</TG.Root>
+    <div className="more" data-open={on === '有' || undefined} inert={on !== '有'}><div><p className="hd-text-sub">保护措施</p>
+      <TG.Root ref={b} type="multiple" className="hd-options" aria-label="保护措施" value={care} onValueChange={pick}>{CARE.map((t) => <TG.Item key={t} value={t} className="hd-chip" style={{ paddingInline: 10 }}>{t}</TG.Item>)}</TG.Root></div></div></div>
+}
+
+/* 分泌物：再点一次已选的就变回「没记」 */
+function Discharge() {
+  const [v, set] = useState(''), ref = useRef<HTMLDivElement>(null)
+  useEffect(() => attachPop(ref.current!), [])
+  return <TG.Root ref={ref} type="single" className="hd-options" aria-label="分泌物" value={v} onValueChange={set}>{['无', '黏稠', '乳白', '透明拉丝', '其他'].map((t) => <TG.Item key={t} value={t} className="hd-chip" style={{ paddingInline: 10 }}>{t}</TG.Item>)}</TG.Root>
+}
+/* 备注：一行起，写多了自动变高 */
+function Note() {
+  const [v, set] = useState('')
+  return <div className="grow" data-v={v}><textarea className="hd-input" rows={1} maxLength={200} aria-label="备注" placeholder="想写就写一句" value={v} onChange={(e) => set(e.target.value)} /></div>
+}
+
+function App() {
+  const [paper, setP] = useState(q.get('p') ?? 'light'), [mood, setM] = useState(Number(q.get('v') ?? -1)), [flow, setF] = useState(Number(q.get('f') ?? 2)), [kind, setK] = useState(q.get('k') ?? 'bud'), [love, setL] = useState(q.has('i'))
+  const page = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => { document.documentElement.dataset.paper = paper; document.body.style.background = getComputedStyle(page.current!).backgroundColor }, [paper])
+  return <div className="hd-paper" ref={page} data-mode="flower" style={{ minHeight: '100dvh' }}><main className="pg">
+    <h1 className="hd-text-title" style={{ margin: 0 }}><span className="hd-marker">今日记录</span></h1>
+    <section className="hd-card" style={{ marginTop: 18 }}><div className="rows">
+      <div className="rw"><b className="hd-text-sub">流量<em aria-live="polite" data-no={flow < 0 || undefined}>{flow < 0 ? '没记' : FLOW[flow]}</em></b><Lever kind={kind} value={flow} set={setF} /></div>
+      <div className="rw"><b className="hd-text-sub">心情</b><Bloom value={mood} set={setM} /></div>
+      <div className="rw top"><b className="hd-text-sub">症状</b><Symptoms /></div>
+      <div className="rw top"><b className="hd-text-sub">分泌物</b><Discharge /></div>
+      {love && <div className="rw top"><b className="hd-text-sub">房事</b><Intimacy /></div>}
+      <div className="rw top"><b className="hd-text-sub">备注</b><Note /></div>
+    </div></section>
+    <section className="sw"><h2 className="hd-text-headline">换着看看</h2>
+      <div className="rw"><b className="hd-text-sub">把手</b><One label="流量把手" value={kind} set={setK} items={HANDLES.map(([k, n]) => [k, n])} /></div>
+      <div className="rw"><b className="hd-text-sub">房事</b><One label="房事这一项" value={love ? 'on' : 'off'} set={(v) => setL(v === 'on')} items={[['off', '不显示'], ['on', '显示']]} /></div>
+      <div className="rw"><b className="hd-text-sub">底色</b><One label="底色" value={paper} set={setP} items={[['light', '浅色纸'], ['dark', '夜间']]} /></div></section>
+    <section className="sw"><h2 className="hd-text-headline">七张表情</h2><div className="gal">{MOODS.map(([k, t], i) => <figure key={k}><Face i={i} /><figcaption className="hd-text-sub">{t}</figcaption></figure>)}</div></section>
+  </main></div>
+}
+createRoot(document.getElementById('root')!).render(<App />)

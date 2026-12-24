@@ -1,0 +1,117 @@
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createRoot } from 'react-dom/client'
+import * as RG from '@radix-ui/react-radio-group'
+import * as D from '@radix-ui/react-dialog'
+import * as C from '@radix-ui/react-checkbox'
+import { attachInkDrop } from '../../xiaorizi/src/design/assets/optionMotion'
+import { highlight } from '../../xiaorizi/src/design/assets/highlighter'
+import { highlight as before } from './highlighter-old'
+import circle from '../../xiaorizi/src/design/assets/decor/today-circle.svg?raw'
+import cal from '../../xiaorizi/src/design/assets/icons/calendar.svg?raw'
+import study from '../../xiaorizi/src/design/assets/icons/study.svg?raw'
+import clock from '../../xiaorizi/src/design/assets/icons/clock.svg?raw'
+import back from '../../xiaorizi/src/design/assets/icons/back.svg?raw'
+import next from '../../xiaorizi/src/design/assets/icons/chevron-right.svg?raw'
+import xs from '../../xiaorizi/src/design/assets/icons/x-small.svg?raw'
+import check from '../../xiaorizi/src/design/assets/icons/checkbox-on.svg?raw'
+import './fix.css'
+const Svg = ({ s }: { s: string }) => <span style={{ display: 'contents' }} aria-hidden="true" dangerouslySetInnerHTML={{ __html: s }} />
+const p2 = (n: number) => String(n).padStart(2, '0'), WD = '一二三四五六日'
+const q = new URLSearchParams(location.search)
+
+function One({ label, items, value, set }: { label: string; items: [string, string][]; value: string; set: (v: string) => void }) {
+  const ref = useRef<HTMLDivElement>(null); useEffect(() => attachInkDrop(ref.current!), [])
+  return <RG.Root ref={ref} className="hd-options" aria-label={label} value={value} onValueChange={set}>{items.map(([v, t]) => <RG.Item key={v} value={v} className="hd-chip" style={{ paddingInline: 10 }}>{t}</RG.Item>)}</RG.Root>
+}
+function Sheet({ open, close, title, ok, children }: { open: boolean; close: () => void; title: string; ok: () => void; children: React.ReactNode }) {
+  const h = useRef<HTMLHeadingElement>(null)
+  return <D.Root open={open} onOpenChange={(o) => !o && close()}><D.Portal><D.Overlay className="hd-scrim" /><D.Content className="hd-sheet" aria-describedby={undefined} onOpenAutoFocus={(e) => { e.preventDefault(); h.current?.focus() }}>
+    <div className="hd-sheet__grip" /><div className="hd-sheet__head"><D.Title ref={h} tabIndex={-1} className="hd-text-headline" style={{ margin: 0, outline: 'none' }}>{title}</D.Title></div>
+    <div className="hd-sheet__body">{children}</div>
+    <div className="hd-sheet__foot"><div className="foot2"><button className="hd-btn hd-btn--secondary" onClick={close}>取消</button><button className="hd-btn hd-btn--primary" onClick={ok}>确定</button></div></div>
+  </D.Content></D.Portal></D.Root>
+}
+
+/* 日期 */
+const now = new Date(), day0 = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+const plus = (n: number) => new Date(day0.getFullYear(), day0.getMonth(), day0.getDate() + n), same = (a: Date, b: Date) => a.getTime() === b.getTime()
+const say = (d: Date) => `${d.getFullYear() === day0.getFullYear() ? '' : d.getFullYear() + '年'}${d.getMonth() + 1}月${d.getDate()}日 周${WD[(d.getDay() + 6) % 7]}`
+function DateField() {
+  const [val, setVal] = useState(plus(2)), [open, setOpen] = useState(q.get('o') === 'd'), [tmp, setTmp] = useState(val), [m, setM] = useState(new Date(val.getFullYear(), val.getMonth(), 1))
+  const pick = (d: Date) => { setTmp(d); setM(new Date(d.getFullYear(), d.getMonth(), 1)) }, lead = (m.getDay() + 6) % 7, n = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate(), mon = plus(7 - (day0.getDay() + 6) % 7)
+  const key = (e: React.KeyboardEvent, d: number) => { const k = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key]; if (!k) return; e.preventDefault(); const t = new Date(m.getFullYear(), m.getMonth(), d + k); setM(new Date(t.getFullYear(), t.getMonth(), 1)); requestAnimationFrame(() => document.querySelector<HTMLElement>(`.hd-day[data-d="${t.getDate()}"]`)?.focus()) }
+  return <div className="hd-field"><span className="hd-field__label">日期</span><button className="hd-input hd-input--pick" onClick={() => { pick(val); setOpen(true) }} aria-label={`日期：${say(val)}`}>{say(val)}<Svg s={cal} /></button>
+    <Sheet open={open} close={() => setOpen(false)} title="选日期" ok={() => { setVal(tmp); setOpen(false) }}>
+      <div className="hd-quick">{([['今天', day0], ['明天', plus(1)], ['下周一', mon]] as const).map(([t, d]) => <button key={t} className="hd-chip" style={{ paddingInline: 12 }} data-state={same(d, tmp) ? 'on' : 'off'} onClick={() => pick(d)}>{t}</button>)}</div>
+      <div className="hd-month__head"><button className="hd-icon-btn" aria-label="上个月" onClick={() => setM(new Date(m.getFullYear(), m.getMonth() - 1, 1))}><Svg s={back} /></button><b className="hd-text-headline" aria-live="polite">{m.getFullYear()}年{m.getMonth() + 1}月</b><button className="hd-icon-btn" aria-label="下个月" onClick={() => setM(new Date(m.getFullYear(), m.getMonth() + 1, 1))}><Svg s={next} /></button></div>
+      <div className="hd-month">{[...WD].map((w) => <span key={w} className="hd-text-small">{w}</span>)}{Array.from({ length: 42 }, (_, i) => { const d = i - lead + 1; if (d < 1 || d > n) return i < Math.ceil((lead + n) / 7) * 7 || i < 42 ? <span key={i} style={{ height: 36 }} /> : null; const t = new Date(m.getFullYear(), m.getMonth(), d), on = same(t, tmp), td = same(t, day0)
+        return <button key={i} className="hd-day" data-d={d} data-weekend={i % 7 > 4 || undefined} aria-pressed={on} aria-current={td ? 'date' : undefined} aria-label={`${say(t)}${td ? '，今天' : ''}`} tabIndex={on || (d === 1 && !(tmp.getMonth() === m.getMonth() && tmp.getFullYear() === m.getFullYear())) ? 0 : -1} onKeyDown={(e) => key(e, d)} onClick={() => setTmp(t)}><b>{d}</b>{td && !on && <span dangerouslySetInnerHTML={{ __html: circle.replace('<svg', '<svg class="hd-cell__circle"') }} />}</button> })}</div>
+    </Sheet></div>
+}
+
+/* 时间 */
+function Wheel({ n, value, set, label }: { n: number; value: number; set: (v: number) => void; label: string }) {
+  const ref = useRef<HTMLDivElement>(null), mine = useRef(-1), t = useRef(0)
+  useLayoutEffect(() => { if (mine.current !== value) { const first = mine.current === -1; mine.current = value; ref.current!.scrollTo({ top: value * 44, behavior: first ? 'instant' : 'smooth' }) } }, [value])
+  const onScroll = () => { const v = Math.max(0, Math.min(n - 1, Math.round(ref.current!.scrollTop / 44))); clearTimeout(t.current); t.current = window.setTimeout(() => { if (v !== mine.current) { mine.current = v; set(v) } }, 90); ref.current!.querySelectorAll('div').forEach((e, i) => e.toggleAttribute('data-on', i === v)) }
+  // 电脑上用鼠标按住也能拖；手机用系统自带的滑动
+  const drag = useRef<{ y: number; top: number; far: boolean } | null>(null)
+  const drop = () => { const g = drag.current; drag.current = null; if (!g?.far) return; const e = ref.current!; e.scrollTo({ top: Math.round(e.scrollTop / 44) * 44, behavior: 'smooth' }); setTimeout(() => { delete e.dataset.dragging }, 350) }
+  return <div ref={ref} className="hd-wheel" onPointerDown={(e) => { if (e.pointerType === 'mouse' && !e.button) drag.current = { y: e.clientY, top: ref.current!.scrollTop, far: false } }} onPointerMove={(e) => { const g = drag.current; if (!g) return; const dy = e.clientY - g.y; if (!g.far) { if (Math.abs(dy) < 4) return; g.far = true; e.currentTarget.setPointerCapture(e.pointerId); ref.current!.dataset.dragging = '' } ref.current!.scrollTop = g.top - dy }} onPointerUp={drop} onPointerCancel={drop} role="spinbutton" tabIndex={0} aria-label={label} aria-valuemin={0} aria-valuemax={n - 1} aria-valuenow={value} onScroll={onScroll} onKeyDown={(e) => { const k = { ArrowUp: -1, ArrowDown: 1, PageUp: -5, PageDown: 5 }[e.key]; if (k) { e.preventDefault(); set((value + k + n) % n) } }}>
+    {Array.from({ length: n }, (_, i) => <div key={i} data-on={i === value || undefined} aria-hidden="true" onClick={() => set(i)}>{p2(i)}</div>)}</div>
+}
+type T = [number, number]
+const BASE: T[] = [[8, 0], [12, 0], [18, 0], [23, 59]], KEY = 'xrz-own-times', eq = (a: T, b: T) => a[0] === b[0] && a[1] === b[1], fmt = (t: T) => t.map(p2).join(':')
+const store = { own: (() => { try { const v = JSON.parse(localStorage.getItem(KEY) ?? '[]'); return (Array.isArray(v) ? v : []).filter((x) => Array.isArray(x) && x[0] >= 0 && x[0] < 24 && x[1] >= 0 && x[1] < 60) as T[] } catch { return [] as T[] } })(), subs: new Set<() => void>(),
+  set(v: T[]) { store.own = v; try { localStorage.setItem(KEY, JSON.stringify(v)) } catch { /* 存不了就只在这次有效 */ } store.subs.forEach((f) => f()) } }
+const useOwn = () => useSyncExternalStore((f) => { store.subs.add(f); return () => { store.subs.delete(f) } }, () => store.own)
+function TimeBody({ t, setT }: { t: T; setT: (f: T | ((o: T) => T)) => void }) {
+  const own = useOwn(), [edit, setEdit] = useState(false), [fresh, setFresh] = useState(''), all = [...BASE, ...own].sort((a, b) => a[0] - b[0] || a[1] - b[1]), has = all.some((x) => eq(x, t)), full = own.length >= 8
+  const save = () => { store.set([...own, t]); setFresh(fmt(t)); setEdit(false) }
+  return <><div className="hd-quick" role="group" aria-label="常用时间">{all.map((x) => { const mine = own.some((o) => eq(o, x)), k = fmt(x)
+      return edit && mine ? <button key={k + 'x'} className="hd-chip hd-chip--own hd-num" aria-label={`删除 ${k}`} onClick={() => store.set(own.filter((o) => !eq(o, x)))}>{k}<Svg s={xs} /></button>
+        : <button key={k} className={`hd-chip hd-num${k === fresh ? ' hd-chip--new' : ''}`} style={{ paddingInline: 12 }} data-state={eq(x, t) ? 'on' : 'off'} aria-pressed={eq(x, t)} onClick={() => setT(x)}>{k}</button> })}
+      {!edit && <button className="hd-chip--add" onClick={() => { setFresh(''); setEdit(true) }}>＋ 自定义</button>}</div>
+    {edit && <div className="hd-quick__edit"><p className="hd-text-sub" role="status">{full ? '最多存 8 个，先点 × 删掉一个。' : has ? '拨到想要的时间，再点「存」。' : `拨好了点「存」。${own.length ? '点 × 可以删掉。' : ''}`}</p><div><button className="hd-btn hd-btn--text" onClick={() => setEdit(false)}>完成</button><button className="hd-btn hd-btn--secondary hd-num" disabled={has || full} onClick={save}>{has ? '已经有了' : `存 ${fmt(t)}`}</button></div></div>}
+    <div className="hd-wheels"><Wheel n={24} value={t[0]} set={(v) => setT(([, b]) => [v, b])} label="小时" /><b>:</b><Wheel n={60} value={t[1]} set={(v) => setT(([a]) => [a, v])} label="分钟" /></div></>
+}
+function TimeOpen() { const [t, setT] = useState<T>([8, 25]); return <div className="hd-card flat"><TimeBody t={t} setT={setT} /></div> }
+function TimeField() {
+  const [val, setVal] = useState<T>([9, 0]), [open, setOpen] = useState(q.get('o') === 'w'), [t, setT] = useState<T>(val)
+  return <div className="hd-field"><span className="hd-field__label">时间</span><button className="hd-input hd-input--pick" onClick={() => { setT(val); setOpen(true) }} aria-label={`时间 ${fmt(val)}`}><span className="hd-num">{fmt(val)}</span><Svg s={clock} /></button>
+    <Sheet open={open} close={() => setOpen(false)} title="选时间" ok={() => { setVal(t); setOpen(false) }}><TimeBody t={t} setT={setT} /></Sheet></div>
+}
+
+/* 打卡 */
+function Checks() {
+  const [on, set] = useState<Record<string, boolean>>({ 晨跑: true })
+  return <div className="hd-card hd-card--list ck">{['晨跑', '背单词 50 个', '把上周借的三本书还给图书馆，顺便问一下能不能续借另外两本'].map((t) => <div key={t} className="hd-row" data-type="checkin" data-done={on[t] ? '' : undefined}>
+    <C.Root className="hd-check" aria-label={t} checked={!!on[t]} onCheckedChange={(v) => set({ ...on, [t]: v === true })} dangerouslySetInnerHTML={{ __html: check }} /><span className="hd-row__main"><span className="hd-row__title block">{t}</span></span><span className="hd-tag">打卡</span></div>)}</div>
+}
+
+/* 荧光笔 */
+function Pen({ fn, style, ink }: { fn: typeof highlight; style: 'wide' | 'thin'; ink: string }) {
+  const rows = [[0, 0, 0, 1, 2, 3, 4], [5, 6, 7, 8, 9, 10, 11]]
+  return <div className="pair">{rows.map((ds, r) => { const from = ds.findIndex((d) => d >= 1 && d <= 7), n = ds.filter((d) => d >= 1 && d <= 7).length, p = fn({ days: n, seed: 20261000 + ds[from]!, fromPrevious: r === 1, toNext: r === 0 }, style)
+    return <div key={r} className="hd-week"><svg className="hd-hl" data-ink={ink} viewBox={p.viewBox} preserveAspectRatio="none" aria-hidden="true" style={{ '--hd-from': from, '--hd-days': n } as React.CSSProperties}><path className="hd-hl__ink" d={p.ink} /><path className="hd-hl__again" d={p.again} /></svg>
+      {ds.map((d, i) => d ? <span key={i} className="hd-cell" data-holiday={ink !== 'period' && d <= 7 ? style : undefined} data-period={ink === 'period' && d <= 7 ? 'recorded' : undefined}><span className="hd-cell__top"><span className="hd-cell__num">{d}</span><span className="hd-cell__lunar">{['国庆', '廿二', '廿三', '廿四', '廿五', '廿六', '廿七', '寒露', '廿九', '九月', '初二'][d - 1]}</span></span></span> : <span key={i} />)}</div> })}</div>
+}
+function App() {
+  const [paper, setP] = useState(q.get('p') ?? 'light'), [mk, setMk] = useState(q.get('m') ?? 'yellow'), [pen, setPen] = useState(q.get('n') ?? 'wide')
+  const root = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => { document.documentElement.dataset.paper = paper; document.documentElement.dataset.marker = mk; document.body.style.background = getComputedStyle(root.current!).backgroundColor }, [paper, mk])
+  return <div className="hd-paper" ref={root} style={{ minHeight: '100dvh' }}><main className="pg">
+    <h1 className="hd-text-title" style={{ margin: '0 0 14px' }}>手机验收的修改</h1>
+    <div className="ctl"><b className="hd-text-sub">底色</b><One label="底色" value={paper} set={setP} items={[['light', '浅色纸'], ['dark', '夜间']]} /></div>
+    <section style={{ marginTop: 30 }}><h2 className="hd-text-title">选时间</h2><p className="hd-text-sub">上下拨滚轮。想存一个常用时间，点「＋ 自定义」。</p><TimeOpen /></section>
+    <section><h2 className="hd-text-title">放进真正的界面</h2><p className="hd-text-sub">点输入框，面板会从屏幕下面升上来。</p><div className="fd"><DateField /><TimeField /></div></section>
+    <section><h2 className="hd-text-headline">标题的荧光笔</h2><p className="hd-text-sub">已按你选的「一」改好。左边浅色，右边夜间，位置一样。</p>
+      <div className="ctl"><b className="hd-text-sub">笔色</b><One label="笔色" value={mk} set={setMk} items={[['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']]} /></div>
+      <div className="two">{['light', 'dark'].map((b) => <div key={b} data-paper={b} data-marker={mk}><h4><span className="hd-marker">12月</span></h4><div className="nv"><span className="hd-nav__item" aria-current="page"><Svg s={cal} /><span>日历</span></span><span className="hd-nav__item"><Svg s={study} /><span>学习</span></span></div></div>)}</div></section>
+    <section><h2 className="hd-text-headline">打卡的横线</h2><p className="hd-text-sub">已改好。勾一下，横线从左画到右；再点一次收回去。</p><Checks /></section>
+    <section><h2 className="hd-text-headline">放假荧光笔</h2><p className="hd-text-sub">已改好。颜色加深的部分现在一直画到头。</p>
+      <div className="ctl"><b className="hd-text-sub">画法</b><One label="画法" value={pen} set={setPen} items={[['wide', '宽笔'], ['thin', '细笔'], ['period', '经期粉']]} /></div>
+      {([['现在', highlight], ['原来', before]] as const).map(([t, f]) => <div key={t} className="ba"><small>{t}</small><Pen fn={f as typeof highlight} style={pen === 'thin' ? 'thin' : 'wide'} ink={pen === 'period' ? 'period' : 'green'} /></div>)}</section>
+  </main></div>
+}
+createRoot(document.getElementById('root')!).render(<App />)

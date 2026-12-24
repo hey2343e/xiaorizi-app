@@ -1,0 +1,438 @@
+/* ============================================================
+   设计令牌（Design Tokens）— docs/02-设计规范 v2 第 2、5 节
+   仅定义令牌与 Tailwind 映射，不写死任何组件视觉。
+   ============================================================ */
+
+/* 字号（docs/02 第 5 节，px ÷ 16 = rem）。
+   Tailwind v4 的字体大小命名空间正好是 --text-*，因此用 @theme static
+   保证 --text-* 始终作为 CSS 变量输出，同时生成 text-* 工具类。 */
+@theme static {
+  --text-display: 2.125rem;
+  --text-display--line-height: var(--leading-display);
+  --text-display--font-weight: var(--weight-display);
+
+  --text-title: 1.25rem;
+  --text-title--line-height: var(--leading-title);
+  --text-title--font-weight: var(--weight-title);
+
+  --text-headline: 1.0625rem;
+  --text-headline--line-height: var(--leading-headline);
+  --text-headline--font-weight: var(--weight-headline);
+
+  --text-body-strong: 1rem;
+  --text-body-strong--line-height: var(--leading-body-strong);
+  --text-body-strong--font-weight: var(--weight-body-strong);
+
+  --text-body: 1rem;
+  --text-body--line-height: var(--leading-body);
+  --text-body--font-weight: var(--weight-body);
+
+  --text-label: 0.875rem;
+  --text-label--line-height: var(--leading-label);
+  --text-label--font-weight: var(--weight-label);
+
+  --text-date: 0.9375rem;
+  --text-date--line-height: var(--leading-date);
+  --text-date--font-weight: var(--weight-date);
+
+  --text-sub: 0.8125rem;
+  --text-sub--line-height: var(--leading-sub);
+  --text-sub--font-weight: var(--weight-sub);
+
+  --text-small: 0.75rem;
+  --text-small--line-height: var(--leading-small);
+  --text-small--font-weight: var(--weight-small);
+
+  --text-micro: 0.625rem;
+  --text-micro--line-height: var(--leading-micro);
+  --text-micro--font-weight: var(--weight-micro);
+}
+
+/* 颜色映射使用 @theme inline：工具类直接引用原始令牌变量，
+   这样局部（例如 data-mode="flower" 的容器）覆盖 --paper/--card/--marker 时，
+   bg-paper / bg-card / bg-marker 等工具类立即跟随变化。 */
+@theme inline {
+  --color-paper: var(--paper);
+  --color-paper-dot: var(--paper-dot);
+  --color-card: var(--card);
+  --color-photo: var(--photo);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-placeholder: var(--placeholder);
+  --color-on-ink: var(--on-ink);
+  --color-marker: var(--marker);
+
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+
+  --color-type-event: var(--type-event);
+  --color-type-event-text: var(--type-event-text);
+  --color-type-deadline: var(--type-deadline);
+  --color-type-deadline-text: var(--type-deadline-text);
+  --color-type-class: var(--type-class);
+  --color-type-class-text: var(--type-class-text);
+  --color-type-checkin: var(--type-checkin);
+  --color-type-checkin-text: var(--type-checkin-text);
+
+  --color-cat-blue-bg: var(--cat-blue-bg);
+  --color-cat-blue-text: var(--cat-blue-text);
+  --color-cat-sky-bg: var(--cat-sky-bg);
+  --color-cat-sky-text: var(--cat-sky-text);
+  --color-cat-teal-bg: var(--cat-teal-bg);
+  --color-cat-teal-text: var(--cat-teal-text);
+  --color-cat-green-bg: var(--cat-green-bg);
+  --color-cat-green-text: var(--cat-green-text);
+  --color-cat-lime-bg: var(--cat-lime-bg);
+  --color-cat-lime-text: var(--cat-lime-text);
+  --color-cat-amber-bg: var(--cat-amber-bg);
+  --color-cat-amber-text: var(--cat-amber-text);
+  --color-cat-orange-bg: var(--cat-orange-bg);
+  --color-cat-orange-text: var(--cat-orange-text);
+  --color-cat-red-bg: var(--cat-red-bg);
+  --color-cat-red-text: var(--cat-red-text);
+  --color-cat-pink-bg: var(--cat-pink-bg);
+  --color-cat-pink-text: var(--cat-pink-text);
+  --color-cat-purple-bg: var(--cat-purple-bg);
+  --color-cat-purple-text: var(--cat-purple-text);
+  --color-cat-indigo-bg: var(--cat-indigo-bg);
+  --color-cat-indigo-text: var(--cat-indigo-text);
+  --color-cat-gray-bg: var(--cat-gray-bg);
+  --color-cat-gray-text: var(--cat-gray-text);
+
+  --color-flower-paper: var(--flower-paper);
+  --color-flower-card: var(--flower-card);
+  --color-period-band: var(--period-band);
+  --color-period-predict: var(--period-predict);
+  --color-period-text: var(--period-text);
+  --color-fertile: var(--fertile);
+  --color-flower-marker: var(--flower-marker);
+}
+
+:root,
+[data-paper="light"] {
+  color-scheme: light;
+
+  /* 2.1 纸与墨（浅色纸） */
+  --paper: #F4F0E6;
+  --paper-dot: #D9D2C2;
+  --card: #FBF8F1;
+  --photo: #FFFDF8;
+  --ink: #1F1D1A;
+  --ink-2: #5E594F;
+  --placeholder: #6E685D;
+  --on-ink: #F4F0E6;
+
+  /* 2.2 马克笔（默认黄，浅色纸） */
+  --marker: #F5D565;
+  --hd-marker-yellow: #F5D565;
+  --hd-marker-pink: #F4B6C8;
+  --hd-marker-blue: #A9C8F5;
+  --hd-marker-green: #A8DDB5;
+
+  /* 2.3 语义色（浅色纸） */
+  --success: #2E7048;
+  --warning: #8A5F00;
+  --danger: #B3261E;
+  --info: #2F5BB8;
+
+  /* 2.4 类型色（浅色纸） */
+  --type-event: #3F6FD8;
+  --type-event-text: #2F5BB8;
+  --type-deadline: #D9573B;
+  --type-deadline-text: #B03E26;
+  --type-class: #2F8A5E;
+  --type-class-text: #26704C;
+  --type-checkin: #B27A06;
+  --type-checkin-text: #8A5F00;
+
+  /* 2.5 分类色（浅色纸） */
+  --cat-blue-bg: #D0E0FE;
+  --cat-blue-text: #294C91;
+  --cat-sky-bg: #C3E6F9;
+  --cat-sky-text: #005985;
+  --cat-teal-bg: #BFEAE6;
+  --cat-teal-text: #00635E;
+  --cat-green-bg: #CBE9D0;
+  --cat-green-text: #006129;
+  --cat-lime-bg: #D9E5C5;
+  --cat-lime-text: #415A00;
+  --cat-amber-bg: #F0DDBF;
+  --cat-amber-text: #714500;
+  --cat-orange-bg: #F8D9C4;
+  --cat-orange-text: #7F3900;
+  --cat-red-bg: #FCD5D0;
+  --cat-red-text: #852F29;
+  --cat-pink-bg: #F9D4E1;
+  --cat-pink-text: #802E53;
+  --cat-purple-bg: #E6D9F8;
+  --cat-purple-text: #5F3B84;
+  --cat-indigo-bg: #D9DDFE;
+  --cat-indigo-text: #45458F;
+  --cat-gray-bg: #DAE0E7;
+  --cat-gray-text: #445160;
+
+  /* 2.6 花期色（浅色纸） */
+  --flower-paper: #F8EAED;
+  --flower-card: #FDF5F7;
+  --period-band: #F0AFC3;
+  --period-predict: #C9628A;
+  --period-text: #A8325A;
+  --fertile: #7B5CC4;
+  --flower-marker: #F4B6C8;
+
+  /* 2.8 放假荧光笔（浅色纸） */
+  --hl-green: #C9EDA8;
+  --hl-blue: #BDE5F7;
+  --hl-yellow: #F8EC8C;
+  --hl-orange: #FCD9AE;
+  --hl-purple: #E5DBFB;
+
+  /* 5. 字体与字号配套（docs/02 第 5 节） */
+  --font-sans: -apple-system, system-ui, "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", sans-serif;
+
+  --leading-display: 1.15;
+  --weight-display: 700;
+  --leading-title: 1.3;
+  --weight-title: 700;
+  --leading-headline: 1.35;
+  --weight-headline: 700;
+  --leading-body-strong: 1.4;
+  --weight-body-strong: 600;
+  --leading-body: 1.5;
+  --weight-body: 400;
+  --leading-label: 1.4;
+  --weight-label: 600;
+  --leading-date: 1.0625rem;
+  --weight-date: 500;
+  --leading-sub: 1.35;
+  --weight-sub: 600;
+  --leading-small: 1.3;
+  --weight-small: 600;
+  --leading-micro: 0.8125rem;
+  --weight-micro: 500;
+}
+
+/* 2.2 马克笔（浅色纸，非默认色） */
+:root[data-marker="pink"],
+[data-paper="light"][data-marker="pink"] {
+  --marker: #F4B6C8;
+}
+
+:root[data-marker="blue"],
+[data-paper="light"][data-marker="blue"] {
+  --marker: #A9C8F5;
+}
+
+:root[data-marker="green"],
+[data-paper="light"][data-marker="green"] {
+  --marker: #A8DDB5;
+}
+
+[data-marker="pink"]:not([data-paper]) {
+  --marker: var(--hd-marker-pink);
+}
+
+[data-marker="yellow"]:not([data-paper]) {
+  --marker: var(--hd-marker-yellow);
+}
+
+[data-marker="blue"]:not([data-paper]) {
+  --marker: var(--hd-marker-blue);
+}
+
+[data-marker="green"]:not([data-paper]) {
+  --marker: var(--hd-marker-green);
+}
+
+/* 夜间手账 */
+:root[data-paper="dark"],
+[data-paper="dark"] {
+  color-scheme: dark;
+
+  --paper: #22211E;
+  --paper-dot: #3A3833;
+  --card: #2B2A26;
+  --photo: #33312C;
+  --ink: #EDE8DC;
+  --ink-2: #ADA699;
+  --placeholder: #A09A8D;
+  --on-ink: #22211E;
+
+  --marker: #E8C547;
+  --hd-marker-yellow: #E8C547;
+  --hd-marker-pink: #E58FAA;
+  --hd-marker-blue: #7FA6E8;
+  --hd-marker-green: #7CC79A;
+
+  --success: #8FD3AE;
+  --warning: #E0B54A;
+  --danger: #F5A28A;
+  --info: #9DB8F5;
+
+  --type-event: #7EA2F0;
+  --type-event-text: #9DB8F5;
+  --type-deadline: #F08A6E;
+  --type-deadline-text: #F5A28A;
+  --type-class: #6CC49A;
+  --type-class-text: #8FD3AE;
+  --type-checkin: #E0B54A;
+  --type-checkin-text: #E0B54A;
+
+  --cat-blue-bg: #2B3F65;
+  --cat-blue-text: #C2DCFF;
+  --cat-sky-bg: #0B465E;
+  --cat-sky-text: #ACE4FF;
+  --cat-teal-bg: #004B48;
+  --cat-teal-text: #A4EAE5;
+  --cat-green-bg: #214A2B;
+  --cat-green-text: #BBE8C3;
+  --cat-lime-bg: #374619;
+  --cat-lime-text: #D0E3B1;
+  --cat-amber-bg: #533B0A;
+  --cat-amber-text: #F3D6A7;
+  --cat-orange-bg: #5C3518;
+  --cat-orange-text: #FFCFAF;
+  --cat-red-bg: #60302B;
+  --cat-red-text: #FFCAC2;
+  --cat-pink-bg: #5C2F42;
+  --cat-pink-text: #FFC8DD;
+  --cat-purple-bg: #48365D;
+  --cat-purple-text: #E5D0FF;
+  --cat-indigo-bg: #393B64;
+  --cat-indigo-text: #D1D6FF;
+  --cat-gray-bg: #3A4148;
+  --cat-gray-text: #D4DCE5;
+
+  --flower-paper: #2A2124;
+  --flower-card: #33282C;
+  --period-band: #7A3A50;
+  --period-predict: #D27C9A;
+  --period-text: #F2A7BE;
+  --fertile: #B9A2F0;
+  --flower-marker: #E58FAA;
+
+  --hl-green: #36501F;
+  --hl-blue: #1D4A5E;
+  --hl-yellow: #554A12;
+  --hl-orange: #5F4020;
+  --hl-purple: #463C68;
+}
+
+/* 2.2 马克笔（夜间手账） */
+:root[data-paper="dark"][data-marker="pink"],
+[data-paper="dark"][data-marker="pink"] {
+  --marker: #E58FAA;
+}
+
+:root[data-paper="dark"][data-marker="blue"],
+[data-paper="dark"][data-marker="blue"] {
+  --marker: #7FA6E8;
+}
+
+:root[data-paper="dark"][data-marker="green"],
+[data-paper="dark"][data-marker="green"] {
+  --marker: #7CC79A;
+}
+
+/* 没有 JS 时：由 prefers-color-scheme 决定纸色。
+   已有 data-paper="light" 时不允许被系统深色覆盖。 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-paper]) {
+    color-scheme: dark;
+
+    --paper: #22211E;
+    --paper-dot: #3A3833;
+    --card: #2B2A26;
+    --photo: #33312C;
+    --ink: #EDE8DC;
+    --ink-2: #ADA699;
+    --placeholder: #A09A8D;
+    --on-ink: #22211E;
+
+    --marker: #E8C547;
+    --hd-marker-yellow: #E8C547;
+    --hd-marker-pink: #E58FAA;
+    --hd-marker-blue: #7FA6E8;
+    --hd-marker-green: #7CC79A;
+
+    --success: #8FD3AE;
+    --warning: #E0B54A;
+    --danger: #F5A28A;
+    --info: #9DB8F5;
+
+    --type-event: #7EA2F0;
+    --type-event-text: #9DB8F5;
+    --type-deadline: #F08A6E;
+    --type-deadline-text: #F5A28A;
+    --type-class: #6CC49A;
+    --type-class-text: #8FD3AE;
+    --type-checkin: #E0B54A;
+    --type-checkin-text: #E0B54A;
+
+    --cat-blue-bg: #2B3F65;
+    --cat-blue-text: #C2DCFF;
+    --cat-sky-bg: #0B465E;
+    --cat-sky-text: #ACE4FF;
+    --cat-teal-bg: #004B48;
+    --cat-teal-text: #A4EAE5;
+    --cat-green-bg: #214A2B;
+    --cat-green-text: #BBE8C3;
+    --cat-lime-bg: #374619;
+    --cat-lime-text: #D0E3B1;
+    --cat-amber-bg: #533B0A;
+    --cat-amber-text: #F3D6A7;
+    --cat-orange-bg: #5C3518;
+    --cat-orange-text: #FFCFAF;
+    --cat-red-bg: #60302B;
+    --cat-red-text: #FFCAC2;
+    --cat-pink-bg: #5C2F42;
+    --cat-pink-text: #FFC8DD;
+    --cat-purple-bg: #48365D;
+    --cat-purple-text: #E5D0FF;
+    --cat-indigo-bg: #393B64;
+    --cat-indigo-text: #D1D6FF;
+    --cat-gray-bg: #3A4148;
+    --cat-gray-text: #D4DCE5;
+
+    --flower-paper: #2A2124;
+    --flower-card: #33282C;
+    --period-band: #7A3A50;
+    --period-predict: #D27C9A;
+    --period-text: #F2A7BE;
+    --fertile: #B9A2F0;
+    --flower-marker: #E58FAA;
+
+    --hl-green: #36501F;
+    --hl-blue: #1D4A5E;
+    --hl-yellow: #554A12;
+    --hl-orange: #5F4020;
+    --hl-purple: #463C68;
+  }
+
+  :root:not([data-paper])[data-marker="pink"] {
+    --marker: #E58FAA;
+  }
+
+  :root:not([data-paper])[data-marker="blue"] {
+    --marker: #7FA6E8;
+  }
+
+  :root:not([data-paper])[data-marker="green"] {
+    --marker: #7CC79A;
+  }
+}
+
+/* 2.6 花期配色：带 data-mode="flower" 的任意元素局部换色（不依赖 html/body 上的 data-mode）。
+   浅色与夜间分别继承对应纸色下的 --flower-* 值。 */
+[data-mode="flower"],
+[data-paper][data-mode="flower"],
+[data-marker][data-mode="flower"],
+[data-paper][data-marker][data-mode="flower"],
+:root[data-mode="flower"],
+:root[data-mode="flower"][data-paper] {
+  --paper: var(--flower-paper);
+  --card: var(--flower-card);
+  --marker: var(--flower-marker);
+}

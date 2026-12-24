@@ -1,0 +1,42 @@
+from psd_tools import PSDImage
+from PIL import Image
+import numpy as np,os
+from scipy import ndimage as nd
+p=PSDImage.open('mood.psd');L={l.name:l for l in p}
+M=np.array(p.topil().convert('RGBA')).astype(float)
+def al(n):
+  a=L[n].topil().convert('RGBA');o=np.zeros((1600,2560));x,y=L[n].left,L[n].top;v=np.array(a)[...,3];o[y:y+v.shape[0],x:x+v.shape[1]]=v;return o
+A={n:al(n) for n in('图层10','图层11','图层12')}
+S={'happy':(('图层12','图层11'),(2020,720,2470,1140)),'calm':(('图层12',),(0,385,450,735)),'low':(('图层10','图层11'),(2120,295,2440,590)),'sensitive':(('图层12',),(1590,860,1935,1370)),'anxious':(('图层10',),(185,1025,505,1330)),'annoyed':(('图层10',),(1330,270,1700,600)),'angry':(('图层11',),(925,1010,1320,1475))}
+os.makedirs('out',exist_ok=True);tiles=[]
+for k,(ns,(x0,y0,x1,y1)) in S.items():
+  a=np.max([A[n][y0:y1,x0:x1] for n in ns],0);rgb=M[y0:y1,x0:x1,:3].copy()
+  lab,n=nd.label(a>20,np.ones((3,3)));sz=nd.sum(a>20,lab,range(1,n+1));big=1+int(np.argmax(sz));near=nd.binary_dilation(lab==big,iterations=34)
+  keep=np.zeros_like(a,bool);info=[]
+  for i in range(1,n+1):
+    m=lab==i;white=(rgb[m].min(1)>245).mean()
+    ok=i==big or (white<.6 and (near&m).any() and sz[i-1]>12);keep|=m&ok
+    if sz[i-1]>30:info.append((int(sz[i-1]),round(float(white),2),bool(ok)))
+  a=np.where(keep,a,0)
+  # 从外面往里，把连着外面的白色擦除痕迹去掉；画里的白色（眼泪、眼白）有线围着，不受影响
+  solid=a>20;pale=solid&(rgb.min(2)>215)
+  P=lambda m:np.pad(m,1,constant_values=False)
+  if k!='anxious':
+    free=~P(solid);walk=free|P(pale);seed=np.pad(np.zeros_like(solid),1,constant_values=True)
+    wide=walk&~nd.binary_dilation(P(solid&~pale),iterations=4) # 先把描线加粗，堵住小缺口
+    out=nd.binary_propagation(seed&wide,mask=wide);out=nd.binary_dilation(out,iterations=5,mask=walk)[1:-1,1:-1]
+    a=np.where(out,0,a);solid=a>20;l2,n2=nd.label(solid,np.ones((3,3)));z2=nd.sum(solid,l2,range(1,n2+1));a=np.where(np.isin(l2,1+np.where(z2>40)[0]),a,0);solid=a>20
+    a=np.where(nd.binary_erosion(P(nd.binary_fill_holes(solid)),iterations=2)[1:-1,1:-1],255,a) # 镂空的高光补成白色，和原画在白纸上一样
+  else: # 线团：里面垫一层白，深色底上才看得清脸
+    body=nd.binary_erosion(nd.binary_fill_holes(nd.binary_closing(P(solid),iterations=9)),iterations=3)[1:-1,1:-1];f=np.array([252,246,253.]);al=a[...,None]/255;rgb=np.where(body[...,None],rgb*al+f*(1-al),rgb);a=np.where(body,255,a)
+  ys,xs=np.where(a>20);im=np.dstack([rgb,a]).clip(0,255).astype('uint8')[ys.min():ys.max()+1,xs.min():xs.max()+1]
+  print(k,im.shape,info[:8])
+  im=Image.fromarray(im,'RGBA');s=max(im.size);q=Image.new('RGBA',(s,s));q.paste(im,((s-im.width)//2,(s-im.height)//2))
+  # 预乘后缩小，边缘才不会带白边
+  v=np.array(q).astype(float);v[...,:3]*=v[...,3:]/255;z=[np.array(Image.fromarray(v[...,c].astype('float32'),'F').resize((248,248),Image.LANCZOS)) for c in range(4)];z=np.dstack(z);al2=z[...,3:].clip(1e-3,255);z[...,:3]=z[...,:3]/al2*255
+  o=Image.new('RGBA',(256,256));o.paste(Image.fromarray(z.clip(0,255).round().astype('uint8'),'RGBA'),(4,4));o.save(f'out/{k}.webp',quality=90,method=6,alpha_quality=95);tiles.append(o)
+W=Image.new('RGB',(7*270,3*270))
+for r,bg in enumerate(('#FBF8F1','#2A2823','#F9DCE5')):
+  for c,t in enumerate(tiles):
+    b=Image.new('RGBA',(270,270),bg);b.alpha_composite(t,(7,7));W.paste(b.convert('RGB'),(c*270,r*270))
+W.save('cut.png')

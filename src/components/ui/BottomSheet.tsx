@@ -1,0 +1,392 @@
+import * as DialogPrimitive from '@radix-ui/react-dialog'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+
+const MOVE_THRESHOLD = 8
+
+type DragSource = 'handle' | 'body'
+
+interface DragState {
+  source: DragSource
+  target: Element | null
+  startX: number
+  startY: number
+  startTime: number
+  dragging: boolean
+  cancelled: boolean
+  touch: boolean
+  pointerId: number | null
+}
+
+export interface BottomSheetTheme {
+  mode?: string
+  paper?: 'light' | 'dark'
+  marker?: string
+}
+
+export interface BottomSheetProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  title: ReactNode
+  children?: ReactNode
+  footer?: ReactNode
+  theme?: BottomSheetTheme
+  className?: string
+}
+
+export function BottomSheet({
+  open,
+  onOpenChange,
+  title,
+  children,
+  footer,
+  theme,
+  className,
+}: BottomSheetProps) {
+  const [sheetEl, setSheetEl] = useState<HTMLDivElement | null>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const titleRef = useRef<HTMLHeadingElement>(null)
+  const dragRef = useRef<DragState | null>(null)
+  const suppressClickUntilRef = useRef(0)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const onOpenChangeRef = useRef(onOpenChange)
+  const openRef = useRef(open)
+
+  onOpenChangeRef.current = onOpenChange
+  openRef.current = open
+
+  const setSheetRef = useCallback((node: HTMLDivElement | null) => {
+    setSheetEl(node)
+  }, [])
+
+  useEffect(() => {
+    if (!open || !sheetEl) return
+    const sheet = sheetEl
+    sheet.style.setProperty('--hd-drag', '0px')
+
+    const updateKeyboard = (): void => {
+      const viewport = window.visualViewport
+      const keyboard =
+        viewport && viewport.scale !== 1
+          ? 0
+          : viewport
+            ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
+            : 0
+      sheet.style.setProperty('--hd-keyboard', `${keyboard}px`)
+      const body = bodyRef.current
+      const active = document.activeElement
+      if (
+        body &&
+        active instanceof HTMLElement &&
+        body.contains(active)
+      ) {
+        const bodyRect = body.getBoundingClientRect()
+        const activeRect = active.getBoundingClientRect()
+        if (activeRect.bottom > bodyRect.bottom) {
+          body.scrollTop += activeRect.bottom - bodyRect.bottom
+        } else if (activeRect.top < bodyRect.top) {
+          body.scrollTop -= bodyRect.top - activeRect.top
+        }
+      }
+    }
+
+    updateKeyboard()
+    const viewport = window.visualViewport
+    viewport?.addEventListener('resize', updateKeyboard)
+    viewport?.addEventListener('scroll', updateKeyboard)
+    window.addEventListener('resize', updateKeyboard)
+
+    const hasScrolledAncestor = (target: EventTarget | null): boolean => {
+      const body = bodyRef.current
+      if (!body) return false
+      let element: Element | null =
+        target instanceof Element ? target : null
+      while (element) {
+        if (element === body) return body.scrollTop > 0
+        if (element instanceof HTMLElement) {
+          const overflowY = getComputedStyle(element).overflowY
+          if (
+            /(auto|scroll|overlay)/.test(overflowY) &&
+            element.scrollTop > 0
+          ) {
+            return true
+          }
+        }
+        if (element === sheet) break
+        element = element.parentElement
+      }
+      return false
+    }
+
+    const sourceForTarget = (
+      target: EventTarget | null,
+    ): DragSource | null => {
+      const element = target instanceof Element ? target : null
+      if (!element) return null
+      // 滚轮自己处理上下滑动，不触发弹窗下滑关闭。
+      if (element.closest('[data-sheet-no-drag]')) return null
+      if (element.closest('.hd-sheet__grip, .hd-sheet__head')) return 'handle'
+      if (element.closest('.hd-sheet__body')) {
+        const body = bodyRef.current
+        if (!body || hasScrolledAncestor(target)) return null
+        return 'body'
+      }
+      return null
+    }
+
+    const startDrag = (
+      source: DragSource,
+      target: Element | null,
+      clientX: number,
+      clientY: number,
+      pointerId: number | null,
+      touch: boolean,
+    ): void => {
+      if (source === 'body' && hasScrolledAncestor(target)) return
+      dragRef.current = {
+        source,
+        target,
+        startX: clientX,
+        startY: clientY,
+        startTime: performance.now(),
+        dragging: false,
+        cancelled: false,
+        touch,
+        pointerId,
+      }
+    }
+
+    const updateDrag = (
+      drag: DragState,
+      clientX: number,
+      clientY: number,
+    ): boolean => {
+      if (drag.cancelled) return false
+      if (drag.source === 'body' && hasScrolledAncestor(drag.target)) {
+        drag.cancelled = true
+        return false
+      }
+      const dx = clientX - drag.startX
+      const dy = clientY - drag.startY
+      if (!drag.dragging) {
+        if (Math.abs(dx) < MOVE_THRESHOLD && Math.abs(dy) < MOVE_THRESHOLD) {
+          return false
+        }
+        if (dy <= 0 || Math.abs(dx) > Math.abs(dy)) {
+          drag.cancelled = true
+          return false
+        }
+        drag.dragging = true
+        sheet.setAttribute('data-dragging', '')
+      }
+      const offset = Math.max(0, dy)
+      sheet.style.setProperty('--hd-drag', `${offset}px`)
+      return true
+    }
+
+    const finishDrag = (cancelledEvent: boolean): void => {
+      const drag = dragRef.current
+      if (!drag) return
+      dragRef.current = null
+      sheet.removeAttribute('data-dragging')
+      if (!drag.dragging) {
+        sheet.style.setProperty('--hd-drag', '0px')
+        return
+      }
+      suppressClickUntilRef.current = performance.now() + 350
+      if (!cancelledEvent) {
+        const height = sheet.offsetHeight || 1
+        const current =
+          Number.parseFloat(sheet.style.getPropertyValue('--hd-drag')) || 0
+        const elapsed = Math.max(1, performance.now() - drag.startTime)
+        const velocity = current / elapsed
+        const threshold = Math.max(60, Math.min(120, height * 0.25))
+        if (current >= threshold || (current >= 24 && velocity >= 0.5)) {
+          onOpenChangeRef.current(false)
+          requestAnimationFrame(() => {
+            if (openRef.current && sheet.isConnected) {
+              sheet.style.setProperty('--hd-drag', '0px')
+            }
+          })
+          return
+        }
+      }
+      sheet.style.setProperty('--hd-drag', '0px')
+    }
+
+    const onTouchStart = (event: TouchEvent): void => {
+      if (event.touches.length !== 1) {
+        const drag = dragRef.current
+        if (drag && drag.touch) finishDrag(true)
+        return
+      }
+      const touch = event.touches[0]
+      if (!touch) return
+      const source = sourceForTarget(event.target)
+      if (!source) return
+      const target = event.target instanceof Element ? event.target : null
+      startDrag(source, target, touch.clientX, touch.clientY, null, true)
+    }
+
+    const onTouchMove = (event: TouchEvent): void => {
+      const drag = dragRef.current
+      if (!drag || !drag.touch) return
+      if (event.touches.length !== 1) {
+        finishDrag(true)
+        return
+      }
+      const touch = event.touches[0] ?? event.changedTouches[0]
+      if (!touch) return
+      if (
+        updateDrag(drag, touch.clientX, touch.clientY) &&
+        event.cancelable
+      ) {
+        event.preventDefault()
+      }
+    }
+
+    const onTouchEnd = (event: TouchEvent): void => {
+      const drag = dragRef.current
+      if (!drag || !drag.touch) return
+      if (event.touches.length > 0) {
+        finishDrag(true)
+        return
+      }
+      finishDrag(false)
+    }
+
+    const onTouchCancel = (): void => {
+      const drag = dragRef.current
+      if (!drag || !drag.touch) return
+      finishDrag(true)
+    }
+
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.pointerType === 'touch') return
+      if (event.button !== 0) return
+      const source = sourceForTarget(event.target)
+      if (!source) return
+      const target = event.target instanceof Element ? event.target : null
+      const editable = target?.closest(
+        'input, textarea, select, [contenteditable="true"]',
+      )
+      if (editable && source === 'body') return
+      startDrag(
+        source,
+        target,
+        event.clientX,
+        event.clientY,
+        event.pointerId,
+        false,
+      )
+      const interactive = target?.closest(
+        'input, textarea, select, button, a, [contenteditable="true"]',
+      )
+      if (source === 'handle' || !interactive) event.preventDefault()
+    }
+
+    const onPointerMove = (event: PointerEvent): void => {
+      const drag = dragRef.current
+      if (!drag || drag.touch || drag.pointerId !== event.pointerId) return
+      updateDrag(drag, event.clientX, event.clientY)
+    }
+
+    const onPointerUp = (event: PointerEvent): void => {
+      const drag = dragRef.current
+      if (!drag || drag.touch || drag.pointerId !== event.pointerId) return
+      finishDrag(event.type === 'pointercancel')
+    }
+
+    const onClickCapture = (event: MouseEvent): void => {
+      if (performance.now() < suppressClickUntilRef.current) {
+        event.preventDefault()
+        event.stopPropagation()
+        suppressClickUntilRef.current = 0
+      }
+    }
+
+    sheet.addEventListener('touchstart', onTouchStart, { passive: true })
+    sheet.addEventListener('touchmove', onTouchMove, { passive: false })
+    sheet.addEventListener('touchend', onTouchEnd, { passive: true })
+    sheet.addEventListener('touchcancel', onTouchCancel, { passive: true })
+    sheet.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerUp)
+    sheet.addEventListener('click', onClickCapture, true)
+
+    return () => {
+      viewport?.removeEventListener('resize', updateKeyboard)
+      viewport?.removeEventListener('scroll', updateKeyboard)
+      window.removeEventListener('resize', updateKeyboard)
+      sheet.removeEventListener('touchstart', onTouchStart)
+      sheet.removeEventListener('touchmove', onTouchMove)
+      sheet.removeEventListener('touchend', onTouchEnd)
+      sheet.removeEventListener('touchcancel', onTouchCancel)
+      sheet.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerUp)
+      sheet.removeEventListener('click', onClickCapture, true)
+      sheet.style.removeProperty('--hd-keyboard')
+      sheet.removeAttribute('data-dragging')
+      dragRef.current = null
+    }
+  }, [open, sheetEl])
+
+  const themeAttrs = {
+    'data-mode': theme?.mode,
+    'data-paper': theme?.paper,
+    'data-marker': theme?.marker,
+  }
+
+  return (
+    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay
+          className="hd-scrim"
+          {...themeAttrs}
+          // 松手才关：按下就关的话，手指还没抬起弹窗已消失，松手会误点到后面的按钮
+          onClick={() => onOpenChange(false)}
+        />
+        <DialogPrimitive.Content
+          ref={setSheetRef}
+          className={['hd-sheet', className].filter(Boolean).join(' ')}
+          {...themeAttrs}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            previousFocusRef.current =
+              document.activeElement instanceof HTMLElement
+                ? document.activeElement
+                : null
+            titleRef.current?.focus({ preventScroll: true })
+          }}
+          onCloseAutoFocus={(event) => {
+            const previous = previousFocusRef.current
+            if (previous && previous.isConnected) {
+              event.preventDefault()
+              previous.focus({ preventScroll: true })
+            }
+          }}
+        >
+          <div className="hd-sheet__grip" />
+          <div className="hd-sheet__head">
+            <DialogPrimitive.Title
+              ref={titleRef}
+              tabIndex={-1}
+              className="hd-text-title outline-none"
+            >
+              {title}
+            </DialogPrimitive.Title>
+          </div>
+          <div ref={bodyRef} className="hd-sheet__body">
+            {children}
+          </div>
+          {footer !== undefined ? (
+            <div className="hd-sheet__foot">{footer}</div>
+          ) : null}
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  )
+}

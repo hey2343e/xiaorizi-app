@@ -1,0 +1,8 @@
+@import "./style.css";
+body{margin:0}
+.raw{display:contents}.raw svg{width:22px;height:22px;flex:none}.hd-btn .raw svg{width:20px;height:20px}
+.foot{display:grid;gap:10px}
+.hd-cover{min-height:calc(100dvh - var(--bar,0px))}
+/* 预览用的切换条，不属于应用 */
+.ctl2{position:sticky;top:0;z-index:9;display:flex;flex-wrap:wrap;gap:6px 14px;padding:8px 12px;background:#2B2A28;font:13px/1 system-ui,sans-serif}
+.ctl2 div{display:flex;flex-wrap:wrap;gap:4px}.ctl2 button{min-height:30px;padding:0 9px;border:0;border-radius:6px;background:#45433f;color:#eee;font:inherit;cursor:pointer}.ctl2 button[aria-pressed=true]{background:#F5D565;color:#1f1e1b;font-weight:600}

@@ -1,0 +1,54 @@
+name: 自动检查
+
+# 只在代码真的变了时才跑：
+# 只改文档、只派任务不跑；合到 main 的提交在分支上已经跑过，不再重复跑。需要时可以手动运行。
+on:
+  push:
+    branches: ['feat/**', 'design/**']
+    paths-ignore: ['docs/**', '**/*.md', '.github/dsh/**', 'prompts/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
+      # 先构建，让 check 里的 CDN 检查能扫到打包产物
+      - run: npm run build
+      - run: npm run check
+      - run: npm run test:worker
+      - run: npm run pack:pages
+
+  # 两个浏览器分开跑，省一半时间
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [android-chromium, iphone-webkit]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
+      - run: npx playwright install-deps chromium webkit
+      - run: npm run e2e:install
+      - run: npm run e2e -- --project=${{ matrix.project }}

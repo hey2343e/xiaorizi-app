@@ -1,0 +1,138 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import circle from '../../xiaorizi/src/design/assets/decor/today-circle.svg?raw'
+import today from '../../xiaorizi/src/design/assets/icons/nav-today.svg?raw'
+import cal from '../../xiaorizi/src/design/assets/icons/calendar.svg?raw'
+import study from '../../xiaorizi/src/design/assets/icons/study.svg?raw'
+import me from '../../xiaorizi/src/design/assets/icons/me.svg?raw'
+import back from '../../xiaorizi/src/design/assets/icons/back.svg?raw'
+import { highlight } from '../../xiaorizi/src/design/assets/highlighter'
+import lunarData from './lunar.json'
+import './cal.css'
+
+/* ---------- 日期 ---------- */
+const WD = '一二三四五六日', YEARS = [[2026, '丙午马年'], [2027, '丁未羊年']] as const
+const now = new Date(), NOW = now.getFullYear() === 2026 || now.getFullYear() === 2027 ? now : new Date(2026, 11, 22)
+const T = { y: NOW.getFullYear(), m: NOW.getMonth() + 1, d: NOW.getDate() }
+const lead = (y: number, m: number) => (new Date(y, m - 1, 1).getDay() + 6) % 7, count = (y: number, m: number) => new Date(y, m, 0).getDate()
+const grid = (y: number, m: number) => { const f = lead(y, m), n = count(y, m); return Array.from({ length: Math.ceil((f + n) / 7) }, (_, w) => Array.from({ length: 7 }, (_, k) => { const d = w * 7 + k - f + 1; return d >= 1 && d <= n ? d : 0 })) }
+const LUNAR = Object.fromEntries(Object.entries(lunarData as Record<string, string>).map(([k, v]) => [k, v.split(' ')]))
+// 2026 年放假安排：[月, 开始, 结束, 名字]
+const OFF: [number, number, number, string][] = [[1, 1, 3, '元旦'], [2, 15, 23, '春节'], [4, 4, 6, '清明'], [5, 1, 5, '劳动节'], [6, 19, 21, '端午'], [9, 25, 27, '中秋'], [10, 1, 7, '国庆']]
+const holiday = (y: number, m: number, d: number) => y === 2026 ? OFF.find((o) => o[0] === m && d >= o[1] && d <= o[2]) : undefined
+const TERM = new Date(2026, 7, 31).getTime()
+const weekNo = (y: number, m: number, w: number) => { const mon = new Date(y, m - 1, 1 - lead(y, m) + w * 7), n = Math.round((mon.getTime() - TERM) / 6048e5) + 1; if (n >= 1 && n <= 20) return n; const th = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 3); return Math.floor((th.getTime() - new Date(th.getFullYear(), 0, 1).getTime()) / 6048e5) + 1 }
+
+/* ---------- 示例安排 ---------- */
+type Ev = [time: string, title: string, cat: string, type: 'event' | 'deadline' | 'class' | 'checkin', tag: string]
+const E = { ev: (t: string, n: string, c: string): Ev => [t, n, c, 'event', '日程'], cl: (t: string, n: string, c: string): Ev => [t, n, c, 'class', '课程'], ck: (t: string, n: string, c: string): Ev => [t, n, c, 'checkin', '打卡'], dl: (t: string, n: string): Ev => [t, n, 'red', 'deadline', '截止'] }
+const TABLE: Ev[][] = [[], [E.cl('08:00', '高数', 'blue')], [E.cl('14:00', '物理', 'indigo')], [E.cl('09:00', '英语', 'teal')], [E.cl('08:00', '高数', 'blue')], [E.ev('18:30', '社团', 'purple')], []]
+const MORE: Record<string, Ev[]> = { '10-3': [E.ev('19:30', '看电影', 'purple')], '10-15': [E.ev('15:00', '体测', 'teal')], '10-30': [E.dl('23:59', '交论文')], '11-7': [E.ev('11:30', '火锅', 'orange')], '11-20': [E.dl('23:59', '实验报告')], '12-5': [E.ev('10:00', '洗衣服', 'gray')], '12-9': [E.ck('20:00', '跑步', 'lime')], '12-12': [E.ev('19:30', '看电影', 'purple')], '12-18': [E.dl('23:59', '交论文')], '12-24': [E.ev('18:00', '聚餐', 'orange')], '12-26': [E.ev('14:00', '剪头发', 'gray')], '12-31': [E.ev('20:00', '跨年', 'red')] }
+const events = (y: number, m: number, d: number): Ev[] => {
+  if (y === T.y && m === T.m && d === T.d) return [E.cl('09:00', '英语', 'teal'), E.ev('11:00', '取快递', 'gray'), E.ev('14:30', '小组讨论', 'purple'), E.ck('16:00', '跑步', 'lime'), E.ck('19:20', '背单词 50 个', 'blue'), E.dl('23:59', '交实验报告')]
+  const t = new Date(y, m - 1, d).getTime(), inTerm = t >= new Date(2026, 8, 1).getTime() && t <= new Date(2027, 0, 15).getTime()
+  return [...(inTerm && !holiday(y, m, d) ? TABLE[new Date(y, m - 1, d).getDay()]! : []), ...(y === 2026 ? MORE[`${m}-${d}`] ?? [] : [])].sort((a, b) => a[0].localeCompare(b[0])) }
+const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches, clamp = (n: number, a = 0, b = 1) => Math.max(a, Math.min(b, n))
+const Svg = ({ s }: { s: string }) => <span style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: s }} />
+
+/* ---------- 年视图里的小月历：画在画布上，放大时才不卡 ---------- */
+const ROW = 14.5
+function Mini({ y, m, width, paper, pick }: { y: number; m: number; width: number; paper: string; pick: (y: number, m: number) => void }) {
+  const ref = useRef<HTMLCanvasElement>(null), here = y === T.y && m === T.m
+  useEffect(() => { const c = ref.current!; if (!width) return; const k = Math.min(4, devicePixelRatio * 1.7), H = ROW * 6 + 4; c.width = width * k; c.height = H * k; const g = c.getContext('2d')!, st = getComputedStyle(c), v = (n: string) => st.getPropertyValue(n).trim(); g.scale(k, k); g.textAlign = 'center'; g.textBaseline = 'middle'
+    const cw = width / 7, f = lead(y, m), at = (d: number) => [((d + f - 1) % 7 + .5) * cw, (Math.floor((d + f - 1) / 7) + .5) * ROW + 1] as const
+    g.lineCap = 'round'; g.lineWidth = ROW * .8; g.strokeStyle = v('--hl-green')
+    for (let d = 1; d <= count(y, m); d++) { if (!holiday(y, m, d)) continue; const [x, yy] = at(d), next = holiday(y, m, d + 1) && (d + f) % 7 !== 0; g.beginPath(); g.moveTo(x - (next ? 1 : .5), yy); g.lineTo(next ? x + cw : x + .5, yy + (next ? .5 : 0)); g.stroke() }
+    for (let d = 1; d <= count(y, m); d++) { const [x, yy] = at(d), t = here && d === T.d, we = (d + f - 1) % 7 > 4; if (t) { g.lineWidth = 1.3; g.strokeStyle = v('--ink'); g.beginPath(); g.ellipse(x, yy, 7.6, 6.9, -.25, .35, Math.PI * 2 + .7); g.stroke() } g.fillStyle = we && !holiday(y, m, d) && !t ? v('--ink-2') : v('--ink'); g.font = `${t ? 800 : 600} 9.5px ${st.fontFamily}`; g.fillText(String(d), x, yy + .5) }
+  }, [y, m, width, paper])
+  return <button className="mini" data-ym={`${y}-${m}`} onClick={() => pick(y, m)} aria-label={`${y}年${m}月${here ? '，本月' : ''}`}><b className={here ? 'hd-marker' : ''}>{m}月</b><canvas ref={ref} style={{ width: '100%', height: ROW * 6 + 4 }} /></button>
+}
+
+function App() {
+  const q = new URLSearchParams(location.search), [ym, setYm] = useState(() => { const [y, m] = (q.get('m') ?? `${T.y}-${T.m}`).split('-').map(Number); return { y: y!, m: m! } }), [sel, setSel] = useState(Number(q.get('s') ?? T.d)), [inYear, setInYear] = useState(q.get('v') === 'year'), [mw, setMw] = useState(0), [open, setOpen] = useState(q.get('o') === '1'), [seen, setSeen] = useState(open), [paper, setP] = useState(q.get('p') ?? 'light')
+  const root = useRef<HTMLDivElement>(null), body = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null)
+  const m = useRef({ o: open ? 1 : 0, v: 0, to: open ? 1 : 0, raf: 0, drag: null as null | { y: number; o: number; on: boolean; ly: number; lt: number; vy: number } }), [h, setH] = useState({ row: 90, push: 500 }), fresh = useRef(false)
+  const { y, m: mo } = ym, WEEKS = grid(y, mo), f0 = lead(y, mo), weekOf = (d: number) => Math.floor((d + f0 - 1) / 7), wd = (d: number) => WD[(d + f0 - 1) % 7], w = weekOf(sel), LU = LUNAR[`${y}-${mo}`]!, isT = (d: number) => y === T.y && mo === T.m && d === T.d
+  useLayoutEffect(() => { document.documentElement.dataset.paper = paper; document.body.style.background = getComputedStyle(root.current!).backgroundColor }, [paper])
+  useLayoutEffect(() => { const fit = () => { const H = body.current!.clientHeight; setH({ row: clamp(H / WEEKS.length, 62, 108), push: H }); setMw((stage.current!.clientWidth - 40 - 36) / 3) }; fit(); addEventListener('resize', fit); return () => removeEventListener('resize', fit) }, [WEEKS.length])
+  /* 年 ⇄ 月：进度 z，0 = 年，1 = 月。年历放大和月历缩小用的是同一个矩形，所以两份始终重合 */
+  const stage = useRef<HTMLDivElement>(null), year = useRef<HTMLDivElement>(null), mh = useRef<HTMLDivElement>(null), bk = useRef<HTMLButtonElement>(null)
+  const zs = useRef({ z: inYear ? 0 : 1, v: 0, to: inYear ? 0 : 1, raf: 0, r: null as null | { x: number; y: number; w: number }, t: null as null | HTMLElement, pts: new Map<number, [number, number]>(), pinch: 0, z0: 0, quiet: 0 })
+  const MH = 76, GX = 42, GR = 14
+  const target = (yy: number, mm: number) => { const c = zs.current, t = year.current!.querySelector<HTMLElement>(`[data-ym="${yy}-${mm}"]`)!, sc = year.current!; const box = () => { let x = 0, yv = 0, e: HTMLElement | null = t.querySelector('canvas'); while (e && e !== sc) { x += e.offsetLeft; yv += e.offsetTop; e = e.offsetParent as HTMLElement | null } return { x, y: yv } }
+    const b = box(); if (b.y - 30 < sc.scrollTop || b.y + 90 > sc.scrollTop + sc.clientHeight) sc.scrollTop = Math.max(0, b.y - sc.clientHeight / 2); c.t = t; c.r = { x: b.x, y: b.y - sc.scrollTop, w: t.clientWidth } }
+  const zoomPaint = () => { const c = zs.current, z = c.z, Y = year.current!, B = body.current!, r = c.r; const rest0 = z <= 0, rest1 = z >= 1 && c.to === 1 && !c.pinch
+    Y.style.visibility = rest1 ? 'hidden' : ''; B.style.visibility = mh.current!.style.visibility = bk.current!.style.visibility = rest0 ? 'hidden' : ''
+    const on = !rest0 && !rest1; Y.style.willChange = B.style.willChange = on ? 'transform, opacity' : ''
+    mh.current!.style.opacity = bk.current!.style.opacity = String(clamp((z - .5) / .45))
+    if (!on || !r) { Y.style.transform = B.style.transform = ''; B.style.opacity = ''; Y.style.removeProperty('--other'); c.t?.style.removeProperty('opacity'); return }
+    const Mw = stage.current!.clientWidth - GX - GR, x = r.x + (GX - r.x) * z, yy = r.y + (MH - r.y) * z, wv = r.w + (Mw - r.w) * z, sy = wv / r.w, sb = wv / Mw
+    Y.style.transform = `translate(${x - r.x * sy}px,${yy - r.y * sy}px) scale(${sy})`; B.style.transform = `translate(${x - GX * sb}px,${yy - MH}px) scale(${sb})`
+    B.style.opacity = String(clamp((z - .18) / .34)); Y.style.setProperty('--other', String(1 - clamp((z - .24) / .3))); c.t!.style.opacity = String(1 - clamp((z - .2) / .3)) }
+  const zoom = (to: number) => { const c = zs.current; c.to = to; cancelAnimationFrame(c.raf); setInYear(to === 0)
+    const end = () => { c.z = to; c.v = 0; zoomPaint() }; if (still()) return end()
+    let t = performance.now(); const f = (n: number) => { const dt = Math.min(.032, (n - t) / 1000); t = n; for (let k = 0; k < 2; k++) { c.v += ((to - c.z) * 150 - c.v * 24.5) * dt / 2; c.z += c.v * dt / 2 } if (Math.abs(to - c.z) < .0012 && Math.abs(c.v) < .02) return end(); zoomPaint(); c.raf = requestAnimationFrame(f) }
+    c.raf = requestAnimationFrame(f) }
+  const show = (yy: number, mm: number, d?: number) => { flushSync(() => { setYm({ y: yy, m: mm }); setSel(d ?? (yy === T.y && mm === T.m ? T.d : 1)) }) }
+  const pick = (yy: number, mm: number) => { const c = zs.current; if (c.z > .15 || performance.now() < c.quiet) return; show(yy, mm); target(yy, mm); zoom(1) }
+  const toYear = () => { if (m.current.to === 1) run(0); if (zs.current.z > .98) target(y, mo); zoom(0) }
+  // 从别的月份回今天：拉远到年历 → 不在同一屏就滚过去 → 放大进本月。比手动走一遍快
+  const fly = () => { const c = zs.current; if (c.z < 1 || c.pinch) return; const land = () => { m.current.o = m.current.to = m.current.v = 0; cancelAnimationFrame(m.current.raf); flushSync(() => { setOpen(false); setSeen(false) }); show(T.y, T.m, T.d) }
+    if (still()) return land()
+    if (m.current.to === 1) run(0); target(y, mo); cancelAnimationFrame(c.raf); c.to = 1; c.v = 0
+    const leg = (ms: number, step: (p: number) => void, then: () => void) => { let t0 = 0; const f = () => { const n = performance.now(); t0 ||= n - 8; const p = Math.min(1, (n - t0) / ms); step(p); if (p < 1) c.raf = requestAnimationFrame(f); else then() }; c.raf = requestAnimationFrame(f) }
+    leg(420, (p) => { c.z = 1 - p ** 2; zoomPaint() }, () => { const sc = year.current!, from = sc.scrollTop; land(); target(T.y, T.m); const to = sc.scrollTop
+      const into = () => leg(600, (p) => { c.z = 1 - (1 - p) ** 2.7; zoomPaint() }, () => { c.z = 1; zoomPaint() })
+      if (to === from) return into()
+      sc.scrollTop = from; leg(360, (p) => { sc.scrollTop = from + (to - from) * (p < .5 ? 2 * p * p : 1 - 2 * (1 - p) ** 2); c.z = 0; zoomPaint() }, () => { sc.scrollTop = to; target(T.y, T.m); into() }) }) }
+  useLayoutEffect(() => { if (mw) { target(y, mo); zoomPaint() } }, [mw])
+  // 两指捏合：月视图捏小回到年，年视图撑开进入那个月
+  const gap = () => { const [a, b] = [...zs.current.pts.values()]; return Math.hypot(a![0] - b![0], a![1] - b![1]) }
+  const pinch = { onPointerDownCapture: (e: React.PointerEvent) => { const c = zs.current; if (e.pointerType === 'mouse') return; c.pts.set(e.pointerId, [e.clientX, e.clientY]); if (c.pts.size !== 2 || m.current.o > .02) return; cancelAnimationFrame(c.raf); m.current.drag = null
+      if (c.z < .15) { const [a, b] = [...c.pts.values()], el = document.elementFromPoint((a![0] + b![0]) / 2, (a![1] + b![1]) / 2)?.closest<HTMLElement>('.mini'); if (!el) return; const [yy, mm] = el.dataset.ym!.split('-').map(Number); show(yy!, mm!); target(yy!, mm!) } else if (c.z > .98) target(y, mo)
+      c.pinch = gap(); c.z0 = c.z },
+    onPointerMoveCapture: (e: React.PointerEvent) => { const c = zs.current; if (!c.pts.has(e.pointerId)) return; c.pts.set(e.pointerId, [e.clientX, e.clientY]); if (!c.pinch || c.pts.size < 2) return; const k = gap() / c.pinch; c.z = clamp(c.z0 + (k < 1 ? (k - 1) * 1.35 : (k - 1) * .6)); c.quiet = performance.now() + 350; zoomPaint() },
+    onPointerUpCapture: (e: React.PointerEvent) => lift(e), onPointerCancelCapture: (e: React.PointerEvent) => lift(e) }
+  const lift = (e: React.PointerEvent) => { const c = zs.current; if (!c.pts.delete(e.pointerId) || !c.pinch) return; c.pinch = 0; c.quiet = performance.now() + 350; c.v = 0; zoom(c.z0 > .5 ? (c.z < .78 ? 0 : 1) : (c.z > .22 ? 1 : 0)) }
+  const paint = () => body.current!.style.setProperty('--o', String(m.current.o))
+  useLayoutEffect(() => { paint(); zoomPaint() })
+  // 一个进度值 0→1 带动所有东西：周、纸片、遮挡，所以手指拖到哪都对得上
+  const run = (to: number) => { const c = m.current; c.to = to; cancelAnimationFrame(c.raf); setOpen(to === 1); if (to === 1) setSeen(true)
+    const end = () => { c.o = to; c.v = 0; paint(); if (!to) setSeen(false) }
+    if (still()) return end()
+    let t = performance.now(); const f = (n: number) => { const dt = Math.min(.032, (n - t) / 1000); t = n; for (let k = 0; k < 2; k++) { c.v += ((to - c.o) * 135 - c.v * 22.5) * dt / 2; c.o += c.v * dt / 2 } if (Math.abs(to - c.o) < .0015 && Math.abs(c.v) < .02) return end(); paint(); c.raf = requestAnimationFrame(f) }
+    c.raf = requestAnimationFrame(f) }
+  const tap = (d: number) => { const c = m.current; if (zs.current.z < .97 || performance.now() < zs.current.quiet) return; if (c.to === 1) { if (d === sel) run(0); else if (weekOf(d) === w) { fresh.current = false; setSel(d) } return } fresh.current = true; setSel(d); run(1) }
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { if (m.current.to === 1) run(0); else toYearRef.current() } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) }, [])
+  const grab = { onPointerDown: (e: React.PointerEvent) => { if (e.button || m.current.to !== 1) return; const l = list.current!; if (l.contains(e.target as Node) && l.scrollHeight > l.clientHeight + 1) return; cancelAnimationFrame(m.current.raf); m.current.drag = { y: e.clientY, o: m.current.o, on: false, ly: e.clientY, lt: performance.now(), vy: 0 } },
+    onPointerMove: (e: React.PointerEvent) => { const c = m.current, g = c.drag; if (!g) return; const dy = e.clientY - g.y; if (!g.on) { if (Math.abs(dy) < 6) return; g.on = true; e.currentTarget.setPointerCapture(e.pointerId) } const n = performance.now(); g.vy = g.vy * .5 + (e.clientY - g.ly) / Math.max(1, n - g.lt) * .5; g.ly = e.clientY; g.lt = n; c.o = Math.max(0, Math.min(1.02, g.o - dy / Math.max(220, w * h.row + 120))); paint() },
+    onPointerUp: () => { const c = m.current, g = c.drag; c.drag = null; if (!g) return; if (!g.on) { if (c.o !== 1) run(1); return } const v = performance.now() - g.lt > 80 ? 0 : g.vy; c.v = 0; run(v > .45 || (c.o < .62 && v > -.3) ? 0 : 1) }, onPointerCancel: () => { if (m.current.drag) { m.current.drag = null; run(1) } } }
+  const toYearRef = useRef(toYear); toYearRef.current = toYear
+  const evs = events(y, mo, sel), hol = holiday(y, mo, sel)
+  const off = hol ? `${hol[3]}放假 第 ${sel - hol[1] + 1} 天` : LU[sel - 1]!.replace('*', '')
+  return <div className="hd-paper app" ref={root}>
+    <header className="calbar"><button ref={bk} className="pp bk" onClick={toYear}><Svg s={back} />{y}年</button><div><button className="pp" onClick={() => setP(paper === 'light' ? 'dark' : 'light')}>{paper === 'light' ? '看夜间' : '看浅色'}</button>
+      <button className="pp" onClick={() => { const c = zs.current; if (c.to === 0) { show(T.y, T.m, T.d); target(T.y, T.m); zoom(1) } else if (y !== T.y || mo !== T.m) fly(); else if (w === weekOf(T.d)) setSel(T.d); else { run(0); setTimeout(() => show(T.y, T.m, T.d), m.current.o > .1 ? 420 : 0) } }}>今天</button></div></header>
+    <div className="stage" ref={stage} {...pinch}>
+    <div className="year" ref={year} inert={!inYear} aria-hidden={!inYear}>{YEARS.map(([yy, name]) => <section key={yy} aria-label={`${yy}年`}><h2 className="hd-text-title"><span className={yy === T.y ? 'hd-marker' : ''}>{yy}年</span><span className="hd-text-sub">{name}</span></h2><div className="ys">{Array.from({ length: 12 }, (_, i) => <Mini key={i} y={yy} m={i + 1} width={mw} paper={paper} pick={pick} />)}</div></section>)}</div>
+    <div className="mh" ref={mh} aria-hidden={inYear}><h1 className="hd-text-display"><span className="hd-marker">{mo}月</span></h1><div className="wh hd-text-small" aria-hidden="true"><i /><div>{[...WD].map((x) => <span key={x}>{x}</span>)}</div></div></div>
+    <div className="body" ref={body} inert={inYear} style={{ '--h': `${h.row}px`, '--push': `${h.push}px`, '--w': w } as React.CSSProperties}>
+      <section className="hd-card day" data-off={!seen || undefined} aria-label={`${mo}月${sel}日的安排`} aria-hidden={!open} {...grab} style={{ touchAction: 'pan-y' }}>
+        <div className="hold"><i /><p><b className="hd-text-headline">{mo}月{sel}日 周{wd(sel)}</b><span className="hd-text-sub">{off}</span></p></div>
+        <div className="list" ref={list} key={`${mo}-${sel}${seen}`} style={{ '--d': fresh.current ? '230ms' : '0ms' } as React.CSSProperties}>
+          {evs.map(([t, n, , ty, tag], i) => <div key={t + n} className="hd-row" data-type={ty} style={{ '--n': i } as React.CSSProperties}><span className="tm hd-num">{t}</span><i className="hd-dot" /><div className="hd-row__main"><div className="hd-row__title">{n}</div></div><span className="hd-tag">{tag}</span></div>)}
+          {!evs.length && <p className="none hd-text-body" style={{ '--n': 0 } as React.CSSProperties}>这一天还没有安排</p>}
+        </div></section>
+      {WEEKS.map((ds, i) => { const hs = ds.map((d, k) => [d, k] as const).filter(([d]) => d && holiday(y, mo, d)), p = hs.length ? highlight({ days: hs.length, seed: y * 10000 + mo * 100 + hs[0]![0], fromPrevious: !!holiday(y, mo, hs[0]![0] - 1), toNext: !!holiday(y, mo, hs[hs.length - 1]![0] + 1) }, 'wide') : null
+        return <div key={`${y}-${mo}-${i}`} className="wk" data-pos={i < w ? 'up' : i > w ? 'down' : 'on'} inert={open && i !== w} style={{ '--i': i, '--below': i > w ? 1 : 0 } as React.CSSProperties} {...(i === w ? grab : {})}><span className="wn">{weekNo(y, mo, i)}周</span><div className="hd-week">
+          {p && <svg className="hd-hl" data-ink="green" viewBox={p.viewBox} preserveAspectRatio="none" aria-hidden="true" style={{ '--hd-from': hs[0]![1], '--hd-days': hs.length } as React.CSSProperties}><path className="hd-hl__ink" d={p.ink} /><path className="hd-hl__again" d={p.again} /></svg>}
+          {ds.map((d, k) => !d ? <span key={k} /> : <button key={k} className="hd-cell" style={{ touchAction: 'none' }} data-holiday={holiday(y, mo, d) ? 'wide' : undefined} data-selected={(d === sel && (open || !isT(d))) || undefined} aria-current={isT(d) ? 'date' : undefined} aria-expanded={d === sel && open} aria-label={`${mo}月${d}日 星期${wd(d)}，${events(y, mo, d).length} 项安排`} onClick={() => tap(d)}>
+            <span className="hd-cell__top"><span className="hd-cell__num">{d}{isT(d) && <span dangerouslySetInnerHTML={{ __html: circle.replace('<svg', '<svg class="hd-cell__circle"') }} />}</span><span className="hd-cell__lunar" data-special={LU[d - 1]![0] === '*' || undefined}>{LU[d - 1]!.replace('*', '')}</span></span>
+            <span className="hd-cell__bars">{events(y, mo, d).slice(0, h.row < 84 ? 1 : 2).map(([, t, c]) => <span key={t} className="hd-bar" data-cat={c}>{t}</span>)}{events(y, mo, d).length > (h.row < 84 ? 1 : 2) && <span className="hd-cell__more">+{events(y, mo, d).length - (h.row < 84 ? 1 : 2)}</span>}</span>
+          </button>)}</div></div> })}
+    </div></div>
+    <nav className="hd-nav" aria-label="底部导航（示意）">{([['今天', today], ['日历', cal], ['学习', study], ['我的', me]] as const).map(([t, s]) => <span key={t} className="hd-nav__item" aria-current={t === '日历' ? 'page' : undefined}><Svg s={s} /><span>{t}</span></span>)}</nav>
+  </div>
+}
+createRoot(document.getElementById('root')!).render(<App />)

@@ -1,0 +1,146 @@
+/* global console, process */
+// E2E 服务器启动脚本。用法：node scripts/e2e-server.mjs <chromium|webkit|recovery-chromium>
+// chromium：空数据库（用于「第一次设置」流程）。
+// webkit：预置管理员 + 普通用户 + 专供忘记密码/改密码的预置用户（含已知恢复码）。
+// recovery-chromium：空数据库，专供 0-09 的 Chromium 完整流程，和 chromium 互不影响。
+// 各自用独立数据目录和随机测试密钥，互不影响，也不碰 .wrangler/state 和 .dev.vars。
+import { execFileSync } from 'node:child_process'
+import { createHmac, pbkdf2Sync, randomBytes } from 'node:crypto'
+import {
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const profile = process.argv[2]
+const PROFILES = {
+  chromium: { port: 5173, seed: 'empty' },
+  webkit: { port: 5174, seed: 'webkit' },
+  'recovery-chromium': { port: 5175, seed: 'empty' },
+}
+const profileConfig = PROFILES[profile]
+if (!profileConfig) {
+  console.error('用法：node scripts/e2e-server.mjs <chromium|webkit|recovery-chromium>')
+  process.exit(1)
+}
+
+const port = profileConfig.port
+const profileDir = join(root, '.wrangler', 'e2e', profile)
+const stateDir = join(profileDir, 'state')
+const envFile = join(profileDir, 'env.json')
+
+const WEBKIT_USERNAME = 'webkituser'
+const WEBKIT_PASSWORD = 'e2e-password-123'
+const RECOVERY_USERNAME = 'recoveryuser'
+const RECOVERY_PASSWORD = 'recovery-password-123'
+const RECOVERY_USER_ID = 'u-recovery'
+const RECOVERY_CODES = [
+  'AAAA-BBBB',
+  'CCCC-DDDD',
+  'EEEE-FFFF',
+  'GGGG-HHHH',
+  'JJJJ-KKKK',
+  'MMMM-NNNN',
+  'PPPP-QQQQ',
+  'RRRR-SSSS',
+]
+const PBKDF2_ITERATIONS = 25000
+
+function generateSecrets() {
+  const pepper = randomBytes(32).toString('base64url')
+  const setupToken = randomBytes(16).toString('base64url')
+  if (pepper.length < 32 || setupToken.length < 16) {
+    throw new Error('生成的测试密钥长度不足')
+  }
+  return { pepper, setupToken }
+}
+
+function hashPassword(password) {
+  const salt = randomBytes(16)
+  const hash = pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, 32, 'sha256')
+  if (salt.length !== 16 || hash.length !== 32) {
+    throw new Error('测试密码哈希格式不正确')
+  }
+  return { hash: hash.toString('hex'), salt: salt.toString('hex') }
+}
+
+function hashRecoveryCode(pepper, userId, code) {
+  const normalized = code.replace(/[\s-]/g, '').toUpperCase()
+  return createHmac('sha256', pepper)
+    .update(`recovery:${userId}:${normalized}`)
+    .digest('hex')
+}
+
+function run(command, args, options = {}) {
+  execFileSync(command, args, { cwd: root, stdio: 'inherit', ...options })
+}
+
+const secrets = generateSecrets()
+rmSync(profileDir, { recursive: true, force: true })
+mkdirSync(stateDir, { recursive: true })
+
+writeFileSync(envFile, JSON.stringify(secrets))
+
+// 应用迁移。
+run('npx', ['wrangler', 'd1', 'migrations', 'apply', 'DB', '--local', '--persist-to', stateDir])
+
+if (profileConfig.seed === 'webkit') {
+  const adminHash = hashPassword('admin-password-not-used')
+  const userHash = hashPassword(WEBKIT_PASSWORD)
+  const recoveryHash = hashPassword(RECOVERY_PASSWORD)
+  const recoveryRows = RECOVERY_CODES.map((code, index) => {
+    const codeHash = hashRecoveryCode(secrets.pepper, RECOVERY_USER_ID, code)
+    return `('rc-${index + 1}', '${RECOVERY_USER_ID}', '${codeHash}')`
+  }).join(',\n      ')
+  const sql =
+    `INSERT INTO users (
+      id, username, nickname, password_hash, password_salt, password_iterations, role
+    ) VALUES
+      ('u-admin', 'admin', '', '${adminHash.hash}', '${adminHash.salt}', ${PBKDF2_ITERATIONS}, 'admin'),
+      ('u-webkit', '${WEBKIT_USERNAME}', '', '${userHash.hash}', '${userHash.salt}', ${PBKDF2_ITERATIONS}, 'user'),
+      ('${RECOVERY_USER_ID}', '${RECOVERY_USERNAME}', '', '${recoveryHash.hash}', '${recoveryHash.salt}', ${PBKDF2_ITERATIONS}, 'user');
+    INSERT INTO recovery_codes (id, user_id, code_hash) VALUES
+      ${recoveryRows};\n`
+  const insertFile = join(profileDir, 'insert-users.sql')
+  writeFileSync(insertFile, sql)
+  run('npx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--persist-to', stateDir, '--file', insertFile])
+}
+
+// 供测试读取的凭据。
+writeFileSync(
+  join(profileDir, 'test-info.json'),
+  JSON.stringify(
+    profileConfig.seed === 'webkit'
+      ? {
+          username: WEBKIT_USERNAME,
+          password: WEBKIT_PASSWORD,
+          recoveryUsername: RECOVERY_USERNAME,
+          recoveryPassword: RECOVERY_PASSWORD,
+          recoveryCodes: RECOVERY_CODES,
+        }
+      : { setupToken: secrets.setupToken },
+  ),
+)
+
+// 启动 vite（E2E 配置读取上面的 env.json 和 state 目录）。
+// --bypass-lock：多个浏览器各起一个 vite 开发服务器，绕过同项目的命令锁。
+run('npx', [
+  'vite',
+  '--config',
+  'vite.e2e.config.ts',
+  '--port',
+  String(port),
+  '--strictPort',
+  '--host',
+  '127.0.0.1',
+  '--bypass-lock',
+], {
+  env: {
+    ...process.env,
+    E2E_ENV_FILE: envFile,
+    E2E_STATE_DIR: stateDir,
+  },
+})

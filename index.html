@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="theme-color"
+      media="(prefers-color-scheme: light)"
+      content="#F4F0E6"
+    />
+    <meta
+      name="theme-color"
+      media="(prefers-color-scheme: dark)"
+      content="#22211E"
+    />
+    <script>
+      ;(function () {
+        var MARKERS = ['yellow', 'pink', 'blue', 'green']
+        var BASES = ['system', 'light', 'dark']
+        var PAPER_COLORS = { light: '#F4F0E6', dark: '#22211E' }
+        var marker = 'yellow'
+        var base = 'system'
+        try {
+          var raw = localStorage.getItem('xiaorizi.theme')
+          if (raw) {
+            var parsed = JSON.parse(raw)
+            if (parsed && typeof parsed === 'object' && parsed.v === 1) {
+              if (MARKERS.indexOf(parsed.marker) !== -1) marker = parsed.marker
+              if (BASES.indexOf(parsed.base) !== -1) base = parsed.base
+            }
+          }
+        } catch (e) {}
+        var systemDark = false
+        try {
+          systemDark =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches
+        } catch (e) {}
+        var dark =
+          base === 'dark' || (base === 'system' && systemDark)
+        var paper = dark ? 'dark' : 'light'
+        var root = document.documentElement
+        root.setAttribute('data-paper', paper)
+        root.setAttribute('data-marker', marker)
+        var metas = document.querySelectorAll('meta[name="theme-color"]')
+        if (metas.length > 0) {
+          for (var i = 0; i < metas.length; i++) {
+            metas[i].setAttribute('content', PAPER_COLORS[paper])
+          }
+        } else {
+          var meta = document.createElement('meta')
+          meta.setAttribute('name', 'theme-color')
+          meta.setAttribute('content', PAPER_COLORS[paper])
+          document.head.appendChild(meta)
+        }
+      })()
+    </script>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/index.css" />
+    <title>小日子</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

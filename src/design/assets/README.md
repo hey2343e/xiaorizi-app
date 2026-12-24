@@ -1,0 +1,181 @@
+# 手绘组件样式 · 接入说明
+
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`flowers/`、`icons/`、`decor/`。
+样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
+
+## 接入
+
+`src/index.css` 里放在 Tailwind 和令牌后面：
+
+```css
+@import "tailwindcss";
+@import "./design/tokens.css";
+@import "./design/assets/handdrawn.css";
+```
+
+需要的令牌：02 §2 全部颜色、02 §5 的 `--text-*`（含新加的 `--text-label`，14px）、`--font-sans`。02 §2.8 的 `--hl-*`（放假荧光笔）。遮罩、间距和时长已写在样式里，不需要令牌。
+
+- `html`：`data-paper="light|dark"`，`data-marker="yellow|pink|blue|green"`。
+- 花期：`data-mode="flower"` 写在页面容器（`.hd-paper`）、底部导航、小标题栏、弹窗**自己身上**。弹窗是挂在 body 下面的，不会继承，容易漏。
+- `body` 的底色要跟当前页面容器一致，否则 iPhone 回弹时会露出别的颜色。
+- 切换花期时不要给底色加过渡。
+
+## 类名和结构
+
+图标一律是内联 SVG，颜色跟随文字。下面省略了图标内容。
+
+| 组件 | 结构 |
+|---|---|
+| 页面 | `.hd-paper`，高度至少 `100dvh` |
+| 文字 | `.hd-text-display / title / headline / strong / body / sub / small`；数字加 `.hd-num`；高亮加 `.hd-marker` |
+| 主要按钮 | `button.hd-btn.hd-btn--primary` |
+| 次要 / 危险 / 文字按钮 | `.hd-btn--secondary` / `.hd-btn--danger`（必须带 alert 图标）/ `.hd-btn--text`；占满一行加 `.hd-btn--block` |
+| 图标按钮 | `.hd-icon-btn`；墨色圆形加 `--ink`，带手绘框加 `--sketch`；必须有 `aria-label` |
+| 选日期、选时间的输入框 | `.hd-field` > `button.hd-input.hd-input--pick`（文字 + 日历或时钟图标） |
+| 快捷按钮 | `.hd-quick` > `.hd-chip`（`data-state="on"` 为选中）；「＋ 自定义」用 `.hd-chip--add`（单独用，不加 `.hd-chip`）；可删的加 `.hd-chip--own`，里面放 `x-small` 图标；刚存好的加 `.hd-chip--new`。编辑那一行是 `.hd-quick__edit` > `p` + `div`（两个按钮） |
+| 选日期 | `.hd-book` > 上个月 `.hd-icon-btn` + `.hd-pages` + 下个月 `.hd-icon-btn`，三页的写法见下面「月历翻页」。每页 `.hd-page` > `b.hd-page__title`（月份）+ `.hd-month` > 7 个 `span`（星期）+ `button.hd-day` > `b`；周末加 `data-weekend`，今天放 `.hd-cell__circle`。`.hd-month__head` 停用 |
+| 自定义日期 | 编辑时用两个滚轮代替月历：`.hd-wheels` > `.hd-wheel`（1 到 30）+ 空的 `b` + `.hd-wheel`（天后、周后、个月后），下面一行居中写出算好的日期。这一块的高度和月历一样 |
+| 选时间 | `.hd-wheels` > `.hd-wheel` + `b`（冒号）+ `.hd-wheel`；每格一个 `div`，高 44px，停在中间的加 `data-on`；鼠标拖动时在 `.hd-wheel` 上加 `data-dragging` |
+| 输入框 | `.hd-field` > `label.hd-field__label` + `input.hd-input` + `.hd-field__error`（alert 图标 + 文字）或 `.hd-field__note` |
+| 卡片 | `.hd-card`；里面是列表时加 `.hd-card--list` |
+| 开关 | Radix `Switch.Root.hd-switch` > `Switch.Thumb.hd-switch__thumb` > `check-small` 图标加 `.hd-switch__on`、`x-small` 图标加 `.hd-switch__off`（两个都放） |
+| 复选框 | Radix `Checkbox.Root.hd-check` > `checkbox-on` 图标。**只放这一个，没勾时样式会藏起勾**，不用 `Indicator` 和 `checkbox-off` |
+| 单选组、分段切换 | Radix `RadioGroup.Root.hd-options` > `RadioGroup.Item.hd-chip` |
+| 多选组 | Radix `ToggleGroup.Root.hd-options`（`type="multiple"`）> `ToggleGroup.Item.hd-chip` |
+| 列表行 | `.hd-row`（设置页加 `--setting`）> `.hd-row__icon` / `.hd-row__time` / `i.hd-dot` + `.hd-row__main`（`.hd-row__title`、`.hd-row__sub`）+ `.hd-tag` 或 `.hd-row__end`。类型写 `data-type="event\|deadline\|class\|checkin"`；完成写 `data-done` |
+| 左滑操作 | `.hd-swipe` > `.hd-swipe__actions`（里面放 `.hd-btn--text`，「删除」加 `text-danger`）+ `.hd-swipe__content`（里面放列表行）。位移写进 `.hd-swipe` 的 `--hd-swipe`（px，负数）；手指拖动期间加 `data-dragging`，松手去掉。过渡、底色、减少动态效果都在样式里 |
+| 分割线 | 列表行之间自动出现；左滑列表里在两个 `.hd-swipe` 之间手动放 `hr.hd-divider`，会自动变淡；单独使用 `.hd-divider` |
+| 页头 | `.hd-topbar` > `.hd-topbar__titles` + `.hd-topbar__tools`；滚动后的小标题 `.hd-topbar-mini`，显示时加 `data-visible` |
+| 底部导航 | `nav.hd-nav` > `.hd-nav__item`（图标 + `span`），选中写 `aria-current="page"`；3–5 项自动等宽 |
+| 底部弹窗 | Radix `Dialog.Overlay.hd-scrim`；`Dialog.Content.hd-sheet` > `.hd-sheet__grip`、`.hd-sheet__head`（标题用 `.hd-text-title`）、`.hd-sheet__body`、`.hd-sheet__foot` |
+| 警告条 | `.hd-alert` > 图标 + `.hd-alert__text` + 文字按钮；`data-tone="warning\|info\|success"`，不写是错误；info 用 info 图标 |
+| 撤销提示 | `.hd-toast[role=status]` > 文字 + `button.hd-btn`；关闭时写 `data-state="closed"` 会淡出 |
+| 离线提示 | `.hd-offline` |
+| 空状态 | `.hd-empty` > 插画加 `.hd-empty__art` + `.hd-text-body` + 次要按钮 |
+| 骨架屏 | `.hd-skeleton`，高度按内容设置；超过 300ms 才显示 |
+| 花 | `span.hd-flower`（40px）：普通是黄，花期自动变粉；固定粉色加 `--pink`；列表里加 `--row`。花按钮外面套 `button.hd-flower-btn` |
+| 日期格 | `button.hd-cell` > `.hd-cell__top`（`.hd-cell__num`、`.hd-cell__lunar`、`.hd-flower.hd-flower--pink.hd-cell__flower`）+ `.hd-cell__bars`（`.hd-bar[data-cat]`、`.hd-cell__more`）。今天写 `aria-current="date"` 并在数字里放 `today-circle`（加 `.hd-cell__circle`）；选中写 `data-selected`；节气节日的农历写 `data-special` |
+| 放假日期格 | `data-holiday="wide\|thin"`（用户选的画法）；调休上班不加标记，只写进 `aria-label` |
+| 花期日期格 | `data-period="recorded\|predicted"`、`data-fertile`；下方 `.hd-cell__marks` > `i`（流量）或 `i[data-ovulation]` |
+
+`data-cat`：blue sky teal green lime amber orange red pink purple indigo gray。
+
+## 荧光笔：放假和经期
+
+每周一行用 `.hd-week`（7 列），笔迹是日期格前面的 `svg.hd-hl`，垫在日期下面。先把这一周里连续的日子合成一段，每段一个 SVG：
+
+```tsx
+const p = highlight({ days: 4, seed: 20261001, toNext: true }, 'wide')
+<svg className="hd-hl" data-ink="green" viewBox={p.viewBox} preserveAspectRatio="none" aria-hidden="true"
+     style={{ '--hd-from': 3, '--hd-days': 4 } as CSSProperties}>
+  <path className="hd-hl__ink" d={p.ink} /><path className="hd-hl__again" d={p.again} />
+</svg>
+```
+
+- 周数用 `.hd-weekno`，放在 `.hd-week` 左边，宽 22px，中间留 10px 空隙；字号和对齐都在样式里。跨周的笔迹会向左冲出约 7px，不留空隙会盖住周数。
+- `--hd-from`：这一段从本周第几列开始（周一是 0）；`--hd-days`：占几天。
+- `seed`：这一段在本行第一天的日期数字，保证每次画出来一样。
+- `fromPrevious` / `toNext`：前一天 / 后一天也属于同一段、但在另一行时写 `true`。
+- 放假：`data-ink` 写颜色名，画法用用户选的 `wide` 或 `thin`。花期模式里不画。
+- 已记录经期：`data-ink="period"`，固定 `wide`。
+- 预计经期：用 `dashedBox()`，里面放一个 `path.hd-hl__dash`，加 `vectorEffect="non-scaling-stroke"`。
+- 上个月、下个月的日期留空，所以月初和月末按当月截断；但假期或经期在上个月就开始时，`fromPrevious` 仍写 `true`。
+
+## 状态
+
+- **禁用**：用原生 `disabled` 或 Radix 的 `disabled`。
+- **加载**：按钮加 `data-loading` 和 `aria-disabled="true"`（不要用 `disabled`，会丢焦点），期间自己拦住重复点击。结构：
+  `<span class="hd-btn__label">保存</span><span class="hd-btn__busy">保存中<span class="hd-dots" aria-hidden="true"><i/><i/><i/></span></span>`
+- **出错**：输入框写 `aria-invalid="true"`，用 `aria-describedby` 指向错误文字。
+- **焦点、按下**：样式已处理，不用写。
+
+## 选项按钮动效
+
+```tsx
+import { attachInkDrop, attachPop } from './assets/optionMotion'
+
+useEffect(() => attachInkDrop(ref.current!), []) // 单选组、分段切换：墨滴滑动
+useEffect(() => attachPop(ref.current!), [])     // 多选组：弹一下
+```
+
+`ref` 是 `.hd-options` 容器。它监听 `data-state`，点击、键盘、程序切换都会播放；「减少动态效果」时不播放；返回值就是清理函数。
+
+## 打卡横线
+
+```tsx
+import { attachStrike } from './assets/strike'
+
+useLayoutEffect(() => attachStrike(titleRef.current!, strikeKind), [strikeKind])
+```
+
+- `titleRef` 是 `.hd-row__title`，外面要有 `.hd-row`。它监听 `data-done`：加上就画，去掉就用橡皮擦掉。换字、换行、放大字号会自动重画。
+- `strikeKind` 是用户的设置：`pen`（细笔，默认）或 `marker`（马克笔）。
+- 它会在标题后面加一个 `span.hd-strike`，对读屏隐藏，React 不用管；返回值就是清理函数。
+- 「减少动态效果」时线直接出现、直接消失，没有橡皮。
+
+## 月历翻页
+
+```tsx
+const pager = attachMonthPager(pagesRef.current!, (dir) => flushSync(() => changeMonth(dir)), () => pagerKindRef.current)
+pager.go(1)      // 下个月；-1 上个月
+pager.settle()   // 正在翻就立刻翻完，会调用 onChange；返回后一定停稳
+pager.destroy()  // 组件卸载、换成编辑滚轮时调用，会自己清干净，不调用 onChange
+```
+
+- `.hd-pages` 里始终放三页 `.hd-page`，`data-at` 是 `prev`、`now`、`next`，**用月份做 key**。不是 `now` 的两页加 `inert` 和 `aria-hidden`。
+- `onChange` 返回时，新的三页必须已经在 DOM 里，所以要用 `flushSync`。
+- 快捷按钮跳月份，按这个顺序，翻到一半时点也不会停错：
+  1. `pager.settle()`。
+  2. 读**最新的**当前月份（`onChange` 刚改过），再算和目标差几个月。相同就不用翻。
+  3. 用 `flushSync` 把那一侧的页换成目标月份，再 `go()`，只翻一次。
+- 键盘方向键跨月时不放动画：先 `settle()`，再直接换月份，焦点才跟得上。不用重新 `attachMonthPager`。
+- 翻的时候点日期一律不选中，按下时在翻、松手时翻完了也一样。组件里不用再拦，也不用自己清 `style` 和 `data-moving`。
+- 手指左右滑、松手后翻或弹回、滑完防误点，都已处理；上下滑仍归弹窗。
+- 三页都有月份标题，对读屏隐藏；另放一个只给读屏的 `aria-live="polite"` 写当前月份。
+- 背景不是 `--paper` 时，在 `.hd-book` 上写 `--hd-page`；左右留白不是 20px 时写 `--hd-side`。
+
+## 登录、第一次设置、恢复码
+
+整页结构（可以直接照 `docs/原型/登录页/login.tsx.txt` 搬）：
+
+```tsx
+<OfflineBar message="网络已断开，暂时不能登录" />
+<main className="hd-cover" data-busy={busy || undefined}>
+  <div className="hd-brand">…</div>
+  <form className="hd-card hd-form" noValidate data-wrong={wrong || undefined}>…</form>
+</main>
+```
+
+| 类名 | 写法 |
+|---|---|
+| `.hd-cover` | 整页容器，放得下就偏上居中，放不下就滚动。正在登录时加 `data-busy`，两朵花会轻轻摇 |
+| `.hd-brand` | `span.hd-flower` + `h1.hd-brand__name`（「小日子」+ 一段马克笔 `svg`，从原型里抄）+ `span.hd-flower.hd-flower--pink`，花对读屏隐藏 |
+| `.hd-form` | 和 `.hd-card` 一起用，卡片上边有一小段纸胶带。输错时加 `data-wrong`，卡片晃一下，`animationend` 时去掉，下次输错才会再晃 |
+| `.hd-secret` | 密码框：`input.hd-input` + `button.hd-icon-btn`（`aria-label="显示密码"`、`aria-pressed`）。没显示用 `eye-off`，显示时用 `eye`。按钮要拦住 `pointerdown` 的默认行为，键盘才不会收起来 |
+| `.hd-codes` | 恢复码：`ol.hd-codes > li`，序号自动加。窄屏或大字号时自动变一列 |
+| `.hd-agree` | `label` 包住勾选框和文字，整行都能点 |
+
+- 新图标三个：`eye`、`eye-off`、`copy`，都在 `icons/`，请加进 `Icon.tsx` 的名单。
+- 提示条没有「知道了」按钮的用法：`.hd-alert` 里不放按钮就行。`AlertBar` 现在一定会带按钮，请让它在没传 `onDismiss` 时不显示。
+- 锁定的倒计时放在 `<time aria-live="off">` 里，免得读屏每秒念一次。写成「还要等 2 分 32 秒」，不到 1 分钟写「还要等 10 秒」，不要写「2:32」，容易看成钟点。
+- 输错只说「用户名或密码不对」。用户名不存在时，文字、锁定和响应快慢都要和密码错一样，否则别人能试出有哪些账号。
+- 浏览器自动填充：登录用 `username` 和 `current-password`，设置新密码用 `new-password`，初始化口令用 `off`。不要禁止粘贴。
+
+## 弹窗里的两个变量
+
+- 键盘弹出：把键盘高度写进 `--hd-keyboard`（用 `visualViewport` 计算），写在 `.hd-sheet` 上。
+- 下滑关闭跟手：把位移写进 `--hd-drag`（px），**拖动期间在 `.hd-sheet` 上加 `data-dragging`**；松手时先去掉它再写回 `0px`，就会平滑弹回。
+
+## 怎么换素材
+
+| 素材 | 怎么换 | 注意 |
+|---|---|---|
+| 图标、装饰（icons/、decor/） | 用同名 SVG 覆盖 | 画布大小（viewBox）不变；线条用 `currentColor`，否则夜间不会变色 |
+| 单朵花（flower-pink / flower-yellow） | 用同名 WebP 覆盖 | 正方形、透明底，花占满画面；边长 192px 以上 |
+| 动画图集（flowers-pink / flowers-yellow） | 用同名 WebP 覆盖 | 一行正方形格子，花在前、花瓣在后。边长会自动识别；格数变了，改 flowerTransition.ts 里的 `FLOWER_CELLS` 和 `PETAL_CELLS` |
+| 颜色 | 改 docs/02 §2 和 tokens.css | 改之前先算对比度（02 §2.7） |
+| 手绘边框、墨滴、荧光笔 | 不是图片，是代码画的 | 找设计窗口改 |
+
+- 粉、黄两张要一起换，格子顺序一致。
+- 文件名不变，就不用改任何组件代码。换完重新部署即可，用户的手机会自动拿到新图。
+- 每朵花的画面里不要有半透明的大片阴影，缩小后会发灰。

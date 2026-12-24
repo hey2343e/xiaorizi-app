@@ -1,0 +1,163 @@
+import { applyD1Migrations, env } from 'cloudflare:test'
+import { newUuidV7 } from './id.ts'
+
+export const testMigrations = env.TEST_MIGRATIONS
+
+export async function applyMigrations(): Promise<void> {
+  await applyD1Migrations(env.DB, testMigrations)
+}
+
+/** 在已迁移的数据库里清空业务数据，保证测试互不影响。 */
+export async function clearData(): Promise<void> {
+  const tables = [
+    'shares',
+    'invites',
+    'alerts',
+    'push_log',
+    'push_channels',
+    'user_prefs',
+    'recovery_codes',
+    'sessions',
+    'login_attempts',
+    'users',
+  ]
+  for (const table of tables) {
+    await env.DB.prepare(`DELETE FROM ${table}`).run()
+  }
+}
+
+export async function prepareDatabase(): Promise<void> {
+  await applyMigrations()
+  await clearData()
+}
+
+export async function execSql(
+  sqlText: string,
+  params: unknown[] = [],
+): Promise<void> {
+  await env.DB.prepare(sqlText).bind(...params).run()
+}
+
+export async function queryAll<T = Record<string, unknown>>(
+  sqlText: string,
+  params: unknown[] = [],
+): Promise<T[]> {
+  const result = await env.DB.prepare(sqlText).bind(...params).all<T>()
+  return result.results
+}
+
+export async function insertUser(
+  id: string,
+  username: string,
+  role: 'admin' | 'user' = 'user',
+): Promise<void> {
+  await execSql(
+    `INSERT INTO users (
+      id, username, nickname, password_hash, password_salt,
+      password_iterations, role
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [id, username, username, 'hash', 'salt', 100000, role],
+  )
+}
+
+/** 插入一条完整的用户相关数据，用来验证删除用户时的级联/置空行为。 */
+export async function seedUserGraph(
+  userIdValue: string,
+  username: string,
+): Promise<void> {
+  await insertUser(userIdValue, username)
+  await execSql(
+    `INSERT INTO sessions (id, user_id, token_hash, expires_at)
+     VALUES (?, ?, ?, ?)`,
+    [
+      newUuidV7(),
+      userIdValue,
+      `token-${username}`,
+      '2030-01-01T00:00:00.000Z',
+    ],
+  )
+  await execSql(
+    `INSERT INTO recovery_codes (id, user_id, code_hash) VALUES (?, ?, ?)`,
+    [newUuidV7(), userIdValue, `code-${username}`],
+  )
+  await execSql(`INSERT INTO user_prefs (user_id) VALUES (?)`, [userIdValue])
+  await execSql(
+    `INSERT INTO push_channels (
+      id, user_id, provider, secret_encrypted
+    ) VALUES (?, ?, 'serverchan', 'encrypted')`,
+    [newUuidV7(), userIdValue],
+  )
+  await execSql(
+    `INSERT INTO push_log (
+      id, user_id, kind, dedupe_key
+    ) VALUES (?, ?, 'summary', ?)`,
+    [newUuidV7(), userIdValue, `summary:${username}`],
+  )
+  await execSql(
+    `INSERT INTO alerts (id, user_id, kind, message)
+     VALUES (?, ?, 'push_failed', 'failed')`,
+    [newUuidV7(), userIdValue],
+  )
+}
+export interface DbOperationCounter {
+  prepare: number
+  bind: number
+  exec: number
+  batch: number
+}
+
+/** 测试用：包一层 D1，统计 prepare/bind/执行/batch 次数，用来比较两条路径的数据库操作数。 */
+export function createCountingDb(counter: DbOperationCounter): Env['DB'] {
+  const wrapStatement = (
+    stmt: D1PreparedStatement,
+  ): D1PreparedStatement =>
+    new Proxy(stmt, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target)
+        if (typeof value !== 'function') return value
+        if (prop === 'bind') {
+          return (...args: unknown[]) => {
+            counter.bind += 1
+            return wrapStatement(value.apply(target, args) as D1PreparedStatement)
+          }
+        }
+        if (
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'first' ||
+          prop === 'raw'
+        ) {
+          return (...args: unknown[]) => {
+            counter.exec += 1
+            return (value as (...a: unknown[]) => unknown).apply(target, args)
+          }
+        }
+        return (value as (...a: unknown[]) => unknown).bind(target)
+      },
+    }) as D1PreparedStatement
+
+  return new Proxy(env.DB, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      if (prop === 'prepare') {
+        return (query: string) => {
+          counter.prepare += 1
+          return wrapStatement(
+            (value as (q: string) => D1PreparedStatement).call(target, query),
+          )
+        }
+      }
+      if (prop === 'batch') {
+        return (statements: D1PreparedStatement[]) => {
+          counter.batch += 1
+          return (value as (s: D1PreparedStatement[]) => Promise<unknown>).call(
+            target,
+            statements,
+          )
+        }
+      }
+      return (value as (...a: unknown[]) => unknown).bind(target)
+    },
+  }) as Env['DB']
+}

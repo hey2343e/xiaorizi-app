@@ -1,0 +1,115 @@
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createRoot } from 'react-dom/client'
+import * as RG from '@radix-ui/react-radio-group'
+import * as D from '@radix-ui/react-dialog'
+import * as C from '@radix-ui/react-checkbox'
+import { attachInkDrop } from '../../xiaorizi/src/design/assets/optionMotion'
+import { attachStrike, type StrikeKind } from '../../xiaorizi/src/design/assets/strike'
+import { attachMonthPager, type MonthPager, type PagerKind } from '../../xiaorizi/src/design/assets/monthPager'
+import { flushSync } from 'react-dom'
+import circle from '../../xiaorizi/src/design/assets/decor/today-circle.svg?raw'
+import cal from '../../xiaorizi/src/design/assets/icons/calendar.svg?raw'
+import back from '../../xiaorizi/src/design/assets/icons/back.svg?raw'
+import next from '../../xiaorizi/src/design/assets/icons/chevron-right.svg?raw'
+import xs from '../../xiaorizi/src/design/assets/icons/x-small.svg?raw'
+import check from '../../xiaorizi/src/design/assets/icons/checkbox-on.svg?raw'
+import './v2.css'
+const Svg = ({ s }: { s: string }) => <span style={{ display: 'contents' }} aria-hidden="true" dangerouslySetInnerHTML={{ __html: s }} />
+const p2 = (n: number) => String(n).padStart(2, '0'), WD = '一二三四五六日'
+const q = new URLSearchParams(location.search)
+
+function One({ label, items, value, set }: { label: string; items: [string, string][]; value: string; set: (v: string) => void }) {
+  const ref = useRef<HTMLDivElement>(null); useEffect(() => attachInkDrop(ref.current!), [])
+  return <RG.Root ref={ref} className="hd-options" aria-label={label} value={value} onValueChange={set}>{items.map(([v, t]) => <RG.Item key={v} value={v} className="hd-chip" style={{ paddingInline: 10 }}>{t}</RG.Item>)}</RG.Root>
+}
+function Sheet({ open, close, title, ok, children }: { open: boolean; close: () => void; title: string; ok: () => void; children: React.ReactNode }) {
+  const h = useRef<HTMLHeadingElement>(null)
+  return <D.Root open={open} onOpenChange={(o) => !o && close()}><D.Portal><D.Overlay className="hd-scrim" /><D.Content className="hd-sheet" aria-describedby={undefined} onOpenAutoFocus={(e) => { e.preventDefault(); h.current?.focus() }}>
+    <div className="hd-sheet__grip" /><div className="hd-sheet__head"><D.Title ref={h} tabIndex={-1} className="hd-text-headline" style={{ margin: 0, outline: 'none' }}>{title}</D.Title></div>
+    <div className="hd-sheet__body">{children}</div>
+    <div className="hd-sheet__foot"><div className="foot2"><button className="hd-btn hd-btn--secondary" onClick={close}>取消</button><button className="hd-btn hd-btn--primary" onClick={ok}>确定</button></div></div>
+  </D.Content></D.Portal></D.Root>
+}
+
+
+/* 日期 */
+const now = new Date(), day0 = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+const plus = (n: number) => new Date(day0.getFullYear(), day0.getMonth(), day0.getDate() + n), same = (a: Date, b: Date) => a.getTime() === b.getTime()
+const say = (d: Date) => `${d.getFullYear() === day0.getFullYear() ? '' : d.getFullYear() + '年'}${d.getMonth() + 1}月${d.getDate()}日 周${WD[(d.getDay() + 6) % 7]}`
+const first = (d: Date, k = 0) => new Date(d.getFullYear(), d.getMonth() + k, 1), mk = (d: Date) => d.getFullYear() * 12 + d.getMonth()
+function Wheel({ n, value, set, label, text }: { n: number; value: number; set: (v: number) => void; label: string; text: (i: number) => string }) {
+  const ref = useRef<HTMLDivElement>(null), mine = useRef(-1), t = useRef(0)
+  useLayoutEffect(() => { if (mine.current !== value) { const first = mine.current === -1; mine.current = value; ref.current!.scrollTo({ top: value * 44, behavior: first ? 'instant' : 'smooth' }) } }, [value])
+  const onScroll = () => { const v = Math.max(0, Math.min(n - 1, Math.round(ref.current!.scrollTop / 44))); clearTimeout(t.current); t.current = window.setTimeout(() => { if (v !== mine.current) { mine.current = v; set(v) } }, 90); ref.current!.querySelectorAll('div').forEach((e, i) => e.toggleAttribute('data-on', i === v)) }
+  // 电脑上用鼠标按住也能拖；手机用系统自带的滑动
+  const drag = useRef<{ y: number; top: number; far: boolean } | null>(null)
+  const drop = () => { const g = drag.current; drag.current = null; if (!g?.far) return; const e = ref.current!; e.scrollTo({ top: Math.round(e.scrollTop / 44) * 44, behavior: 'smooth' }); setTimeout(() => { delete e.dataset.dragging }, 350) }
+  return <div ref={ref} className="hd-wheel" onPointerDown={(e) => { if (e.pointerType === 'mouse' && !e.button) drag.current = { y: e.clientY, top: ref.current!.scrollTop, far: false } }} onPointerMove={(e) => { const g = drag.current; if (!g) return; const dy = e.clientY - g.y; if (!g.far) { if (Math.abs(dy) < 4) return; g.far = true; e.currentTarget.setPointerCapture(e.pointerId); ref.current!.dataset.dragging = '' } ref.current!.scrollTop = g.top - dy }} onPointerUp={drop} onPointerCancel={drop} role="spinbutton" tabIndex={0} aria-label={label} aria-valuemin={0} aria-valuemax={n - 1} aria-valuenow={value} aria-valuetext={text(value)} onScroll={onScroll} onKeyDown={(e) => { const k = { ArrowUp: -1, ArrowDown: 1, PageUp: -5, PageDown: 5 }[e.key]; if (k) { e.preventDefault(); set((value + k + n) % n) } }}>
+    {Array.from({ length: n }, (_, i) => <div key={i} data-on={i === value || undefined} aria-hidden="true" onClick={() => set(i)}>{text(i)}</div>)}</div>
+}
+
+type Rel = [number, 0 | 1 | 2] // 数量，单位：天、周、月
+const UNIT = ['天', '周', '个月'], KEY = 'xrz-own-days'
+const when = ([n, u]: Rel) => { if (u < 2) return plus(n * (u ? 7 : 1)); const y = day0.getFullYear(), m = day0.getMonth() + n; return new Date(y, m, Math.min(day0.getDate(), new Date(y, m + 1, 0).getDate())) }
+const name = ([n, u]: Rel) => `${n} ${UNIT[u]}后`, days = (r: Rel) => r[1] === 2 ? `m${r[0]}` : r[0] * (r[1] ? 7 : 1)
+const store = { own: (() => { try { const v = JSON.parse(localStorage.getItem(KEY) ?? '[]'); return (Array.isArray(v) ? v : []).filter((x) => Array.isArray(x) && x[0] > 0 && x[0] < 31 && [0, 1, 2].includes(x[1])) as Rel[] } catch { return [] as Rel[] } })(), subs: new Set<() => void>(),
+  set(v: Rel[]) { store.own = v; try { localStorage.setItem(KEY, JSON.stringify(v)) } catch { /* 存不了就只在这次有效 */ } store.subs.forEach((f) => f()) } }
+const useOwn = () => useSyncExternalStore((f) => { store.subs.add(f); return () => { store.subs.delete(f) } }, () => store.own)
+
+function Month({ m, at, tmp, set }: { m: Date; at: string; tmp: Date; set: (d: Date) => void }) {
+  const lead = (m.getDay() + 6) % 7, n = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate()
+  return <div className="hd-page" data-at={at} inert={at !== 'now'} aria-hidden={at !== 'now' || undefined}><b className="hd-page__title hd-text-headline" aria-hidden="true">{m.getFullYear()}年{m.getMonth() + 1}月</b><div className="hd-month">{[...WD].map((w) => <span key={w} className="hd-text-small">{w}</span>)}{Array.from({ length: 42 }, (_, i) => { const d = i - lead + 1; if (d < 1 || d > n) return <span key={i} className="hd-day" style={{ pointerEvents: 'none' }} aria-hidden="true" />
+    const t = new Date(m.getFullYear(), m.getMonth(), d), on = same(t, tmp), td = same(t, day0)
+    return <button key={i} className="hd-day" data-weekend={i % 7 > 4 || undefined} aria-pressed={on} aria-current={td ? 'date' : undefined} aria-label={say(t)} onClick={() => set(t)}><b>{d}</b>{td && !on && <span dangerouslySetInnerHTML={{ __html: circle.replace('<svg', '<svg class="hd-cell__circle"') }} />}</button> })}</div></div>
+}
+function DateBody({ tmp, setTmp, kind }: { tmp: Date; setTmp: (d: Date) => void; kind: PagerKind }) {
+  const own = useOwn(), [m, setM] = useState(first(tmp)), [far, setFar] = useState<Date | null>(null), [edit, setEdit] = useState(false), [fresh, setFresh] = useState(''), [r, setR] = useState<Rel>([3, 0])
+  const box = useRef<HTMLDivElement>(null), pager = useRef<MonthPager | null>(null), st = useRef({ m, far, kind }); st.current = { m, far, kind }
+  useLayoutEffect(() => { if (edit) return; const p = attachMonthPager(box.current!, (dir) => flushSync(() => { const { m, far } = st.current; setM(far && Math.sign(mk(far) - mk(m)) === dir ? far : first(m, dir)); setFar(null) }), () => st.current.kind); pager.current = p; return () => p.destroy() }, [edit])
+  const jump = (d: Date) => { pager.current?.settle(); setTmp(d); const g = first(d), k = mk(g) - mk(st.current.m); if (!k) return; if (edit) { setM(g); return } flushSync(() => setFar(g)); pager.current!.go(k > 0 ? 1 : -1) }
+  const prev = far && mk(far) < mk(m) ? far : first(m, -1), next1 = far && mk(far) > mk(m) ? far : first(m, 1)
+  const all: { k: string; d: Date; r?: Rel }[] = [{ k: '今天', d: day0 }, { k: '明天', d: plus(1) }, ...own.map((x) => ({ k: name(x), d: when(x), r: x })).sort((a, b) => +a.d - +b.d)]
+  const has = days(r) === 1 || own.some((x) => days(x) === days(r)), full = own.length >= 8
+  const roll = (x: Rel) => { setR(x); setTmp(when(x)) }
+  const save = () => { store.set([...own, r]); setFresh(name(r)); setM(first(when(r))); setEdit(false) }
+  return <><div className="hd-quick" role="group" aria-label="常用日期">{all.map(({ k, d, r: x }) => edit && x ? <button key={k + 'x'} className="hd-chip hd-chip--own" aria-label={`删除 ${k}`} onClick={() => store.set(own.filter((o) => o !== x))}>{k}<Svg s={xs} /></button>
+      : <button key={k} className={`hd-chip${k === fresh ? ' hd-chip--new' : ''}`} data-state={same(d, tmp) ? 'on' : 'off'} aria-pressed={same(d, tmp)} onClick={() => { setFresh(''); jump(d) }}>{k}</button>)}
+      {!edit && <button className="hd-chip--add" onClick={() => { setFresh(''); setEdit(true); setTmp(when(r)) }}>＋ 自定义</button>}</div>
+    {edit ? <div className="rel"><div className="hd-quick__edit"><p className="hd-text-sub" role="status">{full ? '最多存 8 个，先点 × 删掉一个。' : `从今天往后数，拨好了点「存」。${own.length ? '点 × 可以删掉。' : ''}`}</p><div><button className="hd-btn hd-btn--text" onClick={() => { setM(first(tmp)); setEdit(false) }}>完成</button><button className="hd-btn hd-btn--secondary" disabled={has || full} onClick={save}>{has ? '已经有了' : `存 ${name(r)}`}</button></div></div>
+        <div className="hd-wheels"><Wheel n={30} value={r[0] - 1} set={(v) => roll([v + 1, r[1]])} label="数量" text={(i) => String(i + 1)} /><b /><Wheel n={3} value={r[1]} set={(v) => roll([r[0], v as 0 | 1 | 2])} label="单位" text={(i) => UNIT[i] + '后'} /></div>
+        <p className="hd-text-body-strong res">就是 {say(when(r))}</p></div>
+      : <div className="hd-book"><button className="hd-icon-btn" aria-label="上个月" onClick={() => pager.current!.go(-1)}><Svg s={back} /></button>
+        <div className="hd-pages" ref={box}>{([[prev, 'prev'], [m, 'now'], [next1, 'next']] as const).map(([d, at]) => <Month key={mk(d)} m={d} at={at} tmp={tmp} set={setTmp} />)}</div>
+        <button className="hd-icon-btn" aria-label="下个月" onClick={() => pager.current!.go(1)}><Svg s={next} /></button><span className="sr-only" aria-live="polite">{m.getFullYear()}年{m.getMonth() + 1}月</span></div>}</>
+}
+function DateOpen({ kind }: { kind: PagerKind }) { const [t, setT] = useState(day0); return <div className="hd-card flat"><DateBody tmp={t} setTmp={setT} kind={kind} /></div> }
+function DateField({ kind }: { kind: PagerKind }) {
+  const [val, setVal] = useState(plus(2)), [open, setOpen] = useState(q.get('o') === 'd'), [tmp, setTmp] = useState(val)
+  return <div className="hd-field"><span className="hd-field__label">日期</span><button className="hd-input hd-input--pick" onClick={() => { setTmp(val); setOpen(true) }} aria-label={`日期：${say(val)}`}>{say(val)}<Svg s={cal} /></button>
+    <Sheet open={open} close={() => setOpen(false)} title="选日期" ok={() => { setVal(tmp); setOpen(false) }}><DateBody tmp={tmp} setTmp={setTmp} kind={kind} /></Sheet></div>
+}
+
+/* 打卡 */
+function Row({ t, kind, start }: { t: string; kind: StrikeKind; start: boolean }) {
+  const [on, set] = useState(start), ref = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => attachStrike(ref.current!, kind), [kind])
+  return <div className="hd-row" data-type="checkin" data-done={on ? '' : undefined}><C.Root className="hd-check" aria-label={t} checked={on} onCheckedChange={(v) => set(v === true)} dangerouslySetInnerHTML={{ __html: check }} /><button className="hd-row__main rowb" tabIndex={-1} onClick={() => set(!on)}><span className="hd-row__title" ref={ref}>{t}</span></button><span className="hd-tag">打卡</span></div>
+}
+const TODO = ['晨跑', '背单词 50 个', '把上周借的三本书还给图书馆，顺便问一下能不能续借另外两本']
+function App() {
+  const [paper, setP] = useState(q.get('p') ?? 'light'), [kind, setK] = useState<PagerKind>((q.get('k') as PagerKind) ?? 'turn'), [pen, setPen] = useState<StrikeKind>((q.get('s') as StrikeKind) ?? 'pen')
+  const root = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => { document.documentElement.dataset.paper = paper; document.body.style.background = getComputedStyle(root.current!).backgroundColor }, [paper])
+  return <div className="hd-paper" ref={root} style={{ minHeight: '100dvh' }}><main className="pg">
+    <h1 className="hd-text-title" style={{ margin: '0 0 14px' }}>打卡横线和选日期</h1>
+    <div className="ctl"><b className="hd-text-sub">底色</b><One label="底色" value={paper} set={setP} items={[['light', '浅色纸'], ['dark', '夜间']]} /></div>
+    <section style={{ marginTop: 30 }}><h2 className="hd-text-title">打卡横线</h2><p className="hd-text-sub">点一下划掉，再点一下，橡皮会把它擦掉。</p>
+      <One label="打卡横线" value={pen} set={(v) => setPen(v as StrikeKind)} items={[['pen', '细笔'], ['marker', '马克笔']]} />
+      <div className="hd-card hd-card--list ck" style={{ marginTop: 14 }}>{TODO.map((x, j) => <Row key={x} t={x} kind={pen} start={j === 1} />)}</div></section>
+    <section><h2 className="hd-text-title">换月效果</h2><p className="hd-text-sub">点左右箭头，或者用手指左右滑，都能换月。</p>
+      <One label="换月效果" value={kind} set={(v) => setK(v as PagerKind)} items={[['turn', '翻页'], ['slide', '平移']]} /><div style={{ height: 14 }} />
+      <DateOpen kind={kind} /></section>
+    <section><h2 className="hd-text-headline">放进真正的界面</h2><p className="hd-text-sub">点输入框，面板会从屏幕下面升上来。</p><DateField kind={kind} /></section>
+  </main></div>
+}
+createRoot(document.getElementById('root')!).render(<App />)

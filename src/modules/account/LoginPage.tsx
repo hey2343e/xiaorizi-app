@@ -1,0 +1,233 @@
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import { useLocation, useNavigate } from 'react-router'
+import { api, ApiError, NetworkError } from '../../lib/api'
+import { useBrowserOnline } from '../../lib/useBrowserOnline'
+import { AlertBar } from '../../components/ui/AlertBar'
+import { Button } from '../../components/ui/Button'
+import { Input } from '../../components/ui/Input'
+import { OfflineBar } from '../../components/ui/OfflineBar'
+import { SecretInput } from '../../components/ui/SecretInput'
+import { useAuth } from './auth-context'
+import { Brand } from './Brand'
+import { LockedAlert } from './LockedAlert'
+import { useAccountLock } from './useAccountLock'
+
+type Missing = 'username' | 'password' | null
+
+const SETUP_CLOSED_NOTICE =
+  '管理员账号已经建好了，请直接登录。如果没看到恢复码，登录后去账号设置里重新生成'
+
+interface LoginLocationState {
+  setupClosed?: boolean
+  recoveryRemaining?: number
+  passwordChanged?: boolean
+}
+
+function noticeFromState(state: LoginLocationState | null): string | null {
+  if (!state) return null
+  if (state.setupClosed) return SETUP_CLOSED_NOTICE
+  if (state.recoveryRemaining !== undefined) {
+    const base = `密码改好了，请用新密码登录。恢复码还剩 ${state.recoveryRemaining} 个`
+    return state.recoveryRemaining <= 2
+      ? `${base}。快用完了，登录后记得重新生成`
+      : base
+  }
+  if (state.passwordChanged) return '密码改好了，请用新密码登录'
+  return null
+}
+
+function hasNoticeState(state: LoginLocationState | null): boolean {
+  return Boolean(
+    state &&
+      (state.setupClosed ||
+        state.passwordChanged ||
+        state.recoveryRemaining !== undefined),
+  )
+}
+
+export function LoginPage() {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const { state: authState, setUser, clear } = useAuth()
+  const online = useBrowserOnline()
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [missing, setMissing] = useState<Missing>(null)
+  const [busy, setBusy] = useState(false)
+  const [wrong, setWrong] = useState(false)
+  const [shake, setShake] = useState(false)
+  const [generalError, setGeneralError] = useState<string | null>(null)
+  const [notice] = useState<string | null>(() =>
+    noticeFromState(location.state as LoginLocationState | null),
+  )
+  const usernameRef = useRef<HTMLInputElement>(null)
+  const passwordRef = useRef<HTMLInputElement>(null)
+  const { locked, lockLeft, lockRef, registerLock } =
+    useAccountLock(username)
+
+  // 改密码成功后服务器已经删掉会话：进来先清本地登录态，不把人送回首页。
+  // 其它情况已登录 → 去首页。
+  useEffect(() => {
+    const state = location.state as LoginLocationState | null
+    if (state?.passwordChanged) {
+      clear()
+      return
+    }
+    if (authState.status === 'authenticated') {
+      navigate('/', { replace: true })
+    }
+  }, [authState.status, clear, location.state, navigate])
+
+  // 从设置页或重设密码页跳来时显示一次提示，清掉历史状态，
+  // 平时直接打开 /login 不显示。
+  useEffect(() => {
+    const state = location.state as LoginLocationState | null
+    if (hasNoticeState(state)) {
+      navigate(location.pathname, { replace: true, state: null })
+    }
+  }, [location.state, location.pathname, navigate])
+
+  // 先问 setup/status：needed 就去 /setup。
+  useEffect(() => {
+    let cancelled = false
+    api
+      .setupStatus()
+      .then(({ needed }) => {
+        if (!cancelled && needed) navigate('/setup', { replace: true })
+      })
+      .catch(() => {
+        // 断网或服务器错误：留在登录页，提交时再提示。
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [navigate])
+
+  // 输错晃一下。
+  useEffect(() => {
+    if (wrong) setShake(true)
+  }, [wrong])
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    if (busy || locked || !online) return
+    const name = username.trim()
+    if (!name) {
+      setMissing('username')
+      usernameRef.current?.focus()
+      return
+    }
+    if (!password) {
+      setMissing('password')
+      passwordRef.current?.focus()
+      return
+    }
+    setMissing(null)
+    setGeneralError(null)
+    setBusy(true)
+    setWrong(false)
+    try {
+      const { user } = await api.login({ username: name, password })
+      setUser(user)
+      navigate('/', { replace: true })
+    } catch (error) {
+      if (error instanceof NetworkError) {
+        if (navigator.onLine) {
+          setGeneralError('连不上服务器，请稍后再试')
+        }
+      } else if (error instanceof ApiError && error.code === 'LOCKED') {
+        // 服务器通常会返回实际锁定秒数；缺失时按最短一档 10 秒兜底。
+        registerLock(name, error.retryAfterSeconds ?? 10)
+      } else if (
+        error instanceof ApiError &&
+        error.code === 'INVALID_CREDENTIALS'
+      ) {
+        setWrong(true)
+        setPassword('')
+        passwordRef.current?.focus()
+      } else if (error instanceof ApiError) {
+        setGeneralError(error.message)
+      } else {
+        setGeneralError('登录失败，请稍后再试')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="hd-paper min-h-dvh">
+      <OfflineBar online={online} message="网络已断开，暂时不能登录" />
+      <main className="hd-cover" data-busy={busy || undefined}>
+        <Brand />
+        <form
+          className="hd-card hd-form"
+          noValidate
+          data-wrong={shake || undefined}
+          onAnimationEnd={() => setShake(false)}
+          onSubmit={submit}
+        >
+          {notice ? <AlertBar tone="warning">{notice}</AlertBar> : null}
+          <Input
+            ref={usernameRef}
+            label="用户名"
+            name="username"
+            autoComplete="username"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="next"
+            value={username}
+            onChange={(event) => {
+              setUsername(event.target.value)
+              setMissing(null)
+            }}
+            error={missing === 'username' ? '还没填用户名' : undefined}
+          />
+          <SecretInput
+            ref={passwordRef}
+            label="密码"
+            name="password"
+            autoComplete="current-password"
+            enterKeyHint="go"
+            value={password}
+            onChange={(event) => {
+              setPassword(event.target.value)
+              setMissing(null)
+              if (wrong) setWrong(false)
+            }}
+            error={
+              missing === 'password'
+                ? '还没填密码'
+                : wrong
+                  ? '用户名或密码不对，再试一次'
+                  : undefined
+            }
+          />
+          {locked ? <LockedAlert lockLeft={lockLeft} ref={lockRef} /> : null}
+          {generalError ? (
+            <AlertBar tone="warning">{generalError}</AlertBar>
+          ) : null}
+          <Button
+            type="submit"
+            block
+            loading={busy}
+            loadingLabel="正在登录"
+            disabled={locked || !online}
+          >
+            登录
+          </Button>
+          <Button
+            variant="text"
+            onClick={() =>
+              navigate('/recover', { state: { username } })
+            }
+          >
+            忘记密码
+          </Button>
+        </form>
+      </main>
+    </div>
+  )
+}

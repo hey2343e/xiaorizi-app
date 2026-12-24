@@ -1,0 +1,5 @@
+# 只有提交说明里含 [Pro] 才换用更强的模型；默认是 Flash。用户 2026-12-23 要求 0-08 第一轮之后都用 Flash
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-v4-pro

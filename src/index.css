@@ -1,0 +1,10 @@
+@import "tailwindcss";
+@import "./design/tokens.css";
+@import "./design/assets/handdrawn.css";
+
+html,
+body {
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+}

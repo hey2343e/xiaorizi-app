@@ -1,0 +1,11 @@
+// 密钥只放在 .dev.vars（本地）与 Cloudflare Secrets（线上），类型上允许缺省：
+// 缺省时 /api/ 返回 503。这里的声明与 wrangler 生成的 worker-configuration.d.ts 合并。
+export {}
+
+declare global {
+  interface Env {
+    SESSION_PEPPER?: string
+    SETUP_TOKEN?: string
+    ASSETS?: Fetcher
+  }
+}
