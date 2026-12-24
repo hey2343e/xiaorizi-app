@@ -280,11 +280,21 @@ function specialOldWeekday(params: {
   if (!dateChanged) return false
   const currentWeekdays = optionWeekdays(originalRepeat, eventFirstDate)
   if (currentWeekdays.length !== 1) return false
-  const incomingWeekdays = optionWeekdays(formRepeat, formDate)
-  if (incomingWeekdays.length !== 1) return false
   const oldWeekday = currentWeekdays[0]
-  const requested = incomingWeekdays[0]
-  return requested === oldWeekday && !settingsSame(originalRepeat, formRepeat)
+  const newWeekday = weekdayCode(formDate)
+  const incomingWeekdays = optionWeekdays(formRepeat, formDate)
+  if (incomingWeekdays.length === 1) {
+    const requested = incomingWeekdays[0]
+    if (requested !== oldWeekday) return false
+    if (newWeekday === oldWeekday) return false
+    return !settingsSame(originalRepeat, formRepeat)
+  }
+  // 只选一个星期几的，改了日期，原来的还在、新日期那个不在（还多选了别的），
+  // 也是日期只挪点开的这一次（docs/07 E59）。
+  return (
+    incomingWeekdays.includes(oldWeekday) &&
+    !incomingWeekdays.includes(newWeekday)
+  )
 }
 
 export interface ScopeHintFlagsInput {

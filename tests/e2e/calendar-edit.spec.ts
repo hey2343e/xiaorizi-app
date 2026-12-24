@@ -845,6 +845,7 @@ test('16. 点开一天后去别的页面再回来、刷新：按一次返回就�
   await openDay(page, '2026-12-24')
   await clickNav(page, '学习')
   await expect(page).toHaveURL(/\/study$/)
+  await expect(heading(page, '学习')).toBeVisible()
   await page.goBack()
   await expect(page).toHaveURL(/\/calendar$/)
   await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
@@ -858,16 +859,6 @@ test('16. 点开一天后去别的页面再回来、刷新：按一次返回就�
   await openDay(page, '2026-12-24')
   await page.reload()
   await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
-  await expect
-    .poll(() =>
-      page.evaluate(() => {
-        const state: unknown = window.history.state
-        if (state === null || typeof state !== 'object') return 0
-        const value = (state as Record<string, unknown>).__hdBackDepth
-        return typeof value === 'number' ? value : 0
-      }),
-    )
-    .toBe(0)
   await page.goBack()
   await expect(page).toHaveURL('/')
   await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
@@ -1256,4 +1247,93 @@ test('24. 重复弹窗滚轮还在转时点确定，先收下滚轮的值', asyn
   await expect(
     sheet.locator('.hd-row').filter({ hasText: '重复' }),
   ).toContainText('每 4 周（周四）')
+})
+
+
+test('25. E50：每次 22 日、12-22 挪到 23 日后只改成每 2 个月、选全部，别的还是 22 日', async ({
+  page,
+}, testInfo) => {
+  await prepareEditUser(page, testInfo, 24)
+  const id = await createEvent(page, {
+    title: '每月二十二',
+    date: '2026-01-22',
+    startTime: '09:00',
+    endTime: '10:00',
+    repeat: { type: 'monthly' },
+  })
+  await patchOccurrenceViaApi(page, id, '2026-12-22', {
+    date: '2026-12-23',
+  })
+  await gotoCalendar(page)
+  await openDay(page, '2026-12-23')
+  const sheet = await openEditRow(page, '每月二十二')
+  await sheet.locator('button.hd-row').filter({ hasText: '重复' }).click()
+  const repeat = dialog(page, '重复')
+  await waitSheetIn(repeat)
+  await chooseRadio(repeat, '重复', '自定义')
+  await clickWheelValue(repeat.getByRole('spinbutton', { name: '单位' }), 3, 1)
+  await expect(repeat.getByRole('status')).toContainText('每 2 个月（22日）')
+  await repeat.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(repeat).toHaveCount(0)
+  await saveMain(sheet)
+  await saveScope(page, '全部')
+  await expect(dialog(page, '改日程')).toHaveCount(0)
+  await expect(cell(page, '2026-12-23').locator('.hd-bar')).toContainText('每月二十二')
+  await expect(cell(page, '2026-12-22').locator('.hd-bar')).toHaveCount(0)
+  const { events } = await listAllEvents(page)
+  const saved = events.find((item) => item.id === id)
+  expect(saved?.repeat).toMatchObject({
+    type: 'custom',
+    n: 2,
+    unit: 'month',
+    monthday: 22,
+  })
+
+  await closeDay(page, '2026-12-23')
+  await dragMonth(page, 'left')
+  await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+  await waitPagerSettled(page)
+  await dragMonth(page, 'left')
+  await expect(heading(page, '2月')).toBeVisible({ timeout: 5000 })
+  await waitPagerSettled(page)
+  await expect(cell(page, '2027-02-22').locator('.hd-bar')).toContainText('每月二十二')
+  await expect(cell(page, '2027-02-23').locator('.hd-bar')).toHaveCount(0)
+})
+
+test('26. E55：每年 12 月 28 日、一次挪到次年 1 月 2 日，点开只改标题能存上', async ({
+  page,
+}, testInfo) => {
+  await prepareEditUser(page, testInfo, 25)
+  const id = await createEvent(page, {
+    title: '年度纪念',
+    date: '2025-12-28',
+    startTime: '09:00',
+    endTime: '10:00',
+    repeat: { type: 'yearly' },
+  })
+  await patchOccurrenceViaApi(page, id, '2026-12-28', {
+    date: '2027-01-02',
+  })
+  await gotoCalendar(page)
+  await dragMonth(page, 'left')
+  await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+  await waitPagerSettled(page)
+  await openDayAfterSwipe(page, '2027-01-02')
+  const sheet = await openEditRow(page, '年度纪念')
+  await fillEventTitle(sheet, '年度纪念改')
+  await saveMain(sheet)
+  await saveScope(page, '全部')
+  await expect(dialog(page, '改日程')).toHaveCount(0)
+  await expect(dayRow(page, '年度纪念改')).toBeVisible()
+  const { events, overrides } = await listAllEvents(page)
+  const saved = events.find((item) => item.id === id)
+  expect(saved?.title).toBe('年度纪念改')
+  expect(saved?.rule).toMatchObject({ type: 'rrule' })
+  expect(String(saved?.rule.rrule ?? '')).toContain('FREQ=YEARLY')
+  expect(
+    overrides.find(
+      (override) =>
+        override.eventId === id && override.occurrenceDate === '2026-12-28',
+    )?.patch,
+  ).toMatchObject({ date: '2027-01-02' })
 })

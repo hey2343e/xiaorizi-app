@@ -397,3 +397,100 @@ describe('「改哪几次」小字什么时候写日期只挪这一次', () => {
     })
   })
 })
+
+
+describe('docs/07 E38、E43、E51、E59 的小字', () => {
+  const weeklyTue = event({
+    date: '2026-12-01',
+    repeat: {
+      type: 'custom',
+      n: 1,
+      unit: 'week',
+      weekdays: ['TU'],
+      end: { type: 'never' },
+    },
+  })
+
+  function initialForm(occurrenceDate: string) {
+    return formFrom(weeklyTue, {
+      occurrenceDate,
+      displayDate: occurrenceDate,
+    })
+  }
+
+  it('E38：日期挪到周三、星期几还发周二、加结束日期：写日期只挪这一次', () => {
+    const initial = initialForm('2026-12-15')
+    const current = {
+      ...initial,
+      date: '2026-12-16',
+      repeat: {
+        type: 'custom' as const,
+        n: 1,
+        unit: 'week' as const,
+        weekdays: ['TU' as const],
+        end: { type: 'until' as const, date: '2027-01-31' },
+      },
+    }
+    expect(scopeHintsForForm(initial, current, weeklyTue.date)).toEqual({
+      multiWeekday: true,
+      dateOnly: false,
+    })
+  })
+
+  it('E43：日期挪到周一、星期几还发周二、改成每 2 周：写日期只挪这一次', () => {
+    const initial = initialForm('2026-12-15')
+    const current = {
+      ...initial,
+      date: '2026-12-21',
+      repeat: {
+        type: 'custom' as const,
+        n: 2,
+        unit: 'week' as const,
+        weekdays: ['TU' as const],
+        end: { type: 'never' as const },
+      },
+    }
+    expect(scopeHintsForForm(initial, current, weeklyTue.date)).toEqual({
+      multiWeekday: true,
+      dateOnly: false,
+    })
+  })
+
+  it('E51：日期挪到另一个周二（还是周二）：不写日期只挪这一次', () => {
+    const initial = initialForm('2026-12-15')
+    const current = {
+      ...initial,
+      date: '2026-12-22',
+      repeat: {
+        type: 'custom' as const,
+        n: 3,
+        unit: 'week' as const,
+        weekdays: ['TU' as const],
+        end: { type: 'count' as const, count: 4 },
+      },
+    }
+    expect(scopeHintsForForm(initial, current, weeklyTue.date)).toEqual({
+      multiWeekday: false,
+      dateOnly: false,
+    })
+  })
+
+  it('E59：日期挪到周三，星期几选周二和周五（原来在、新日期不在）：写日期只挪这一次', () => {
+    const initial = initialForm('2026-12-22')
+    const current = {
+      ...initial,
+      date: '2026-12-23',
+      repeat: {
+        type: 'custom' as const,
+        n: 1,
+        unit: 'week' as const,
+        weekdays: ['TU' as const, 'FR' as const],
+        end: { type: 'never' as const },
+      },
+    }
+    expect(scopeHintsForForm(initial, current, weeklyTue.date)).toEqual({
+      multiWeekday: true,
+      dateOnly: false,
+    })
+  })
+})
