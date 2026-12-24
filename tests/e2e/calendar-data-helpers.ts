@@ -96,7 +96,9 @@ export async function logoutViaUi(page: Page): Promise<void> {
     page.getByRole('heading', { name: '账号与安全', level: 1 }),
   ).toBeVisible({ timeout: 15000 })
   await page.getByRole('button', { name: '退出登录' }).click()
-  await expect(page).toHaveURL(/\/login$/)
+  // chromium 的测试库没有管理员，退出后登录页会按设计跳到第一次设置；
+  // webkit 有管理员，留在登录页。两种都算退出成功，不能再被自动跳转打断。
+  await expect(page).toHaveURL(/\/(login|setup)$/)
 }
 
 export async function categoryIds(page: Page): Promise<Record<string, string>> {
