@@ -1,0 +1,832 @@
+/// <reference lib="dom" />
+import { readFileSync } from 'node:fs'
+import { expect, test } from '@playwright/test'
+import type { Browser, BrowserContext, Locator, Page } from '@playwright/test'
+import {
+  DEFAULT_EFFECTS,
+  DEFAULT_NOTIFY,
+  DEFAULT_THEME,
+} from '../../shared/schemas/index.ts'
+
+interface PrefsUser {
+  username: string
+  nickname: string
+  password: string
+}
+
+interface TestInfoFile {
+  prefsUsers: PrefsUser[]
+  migrateUsers: PrefsUser[]
+  otherUser: PrefsUser
+}
+
+function readInfo(browserName: string): TestInfoFile {
+  const dir = browserName === 'chromium' ? 'chromium' : 'webkit'
+  return JSON.parse(
+    readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
+  ) as TestInfoFile
+}
+
+function userFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
+  return info.prefsUsers[repeatIndex % info.prefsUsers.length]
+}
+
+function migrateUserFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
+  return info.migrateUsers[repeatIndex % info.migrateUsers.length]
+}
+
+async function loginWith(
+  page: Page,
+  user: PrefsUser,
+): Promise<void> {
+  const statusRes = await page.request.get('/api/setup/status')
+  const status = (await statusRes.json()) as { needed: boolean }
+  if (status.needed) {
+    const origin = new URL(statusRes.url()).origin
+    const loginRes = await page.request.post('/api/auth/login', {
+      headers: { origin },
+      data: { username: user.username, password: user.password },
+    })
+    expect(loginRes.ok()).toBe(true)
+    await page.goto('/')
+  } else {
+    await page.goto('/login')
+    await page.getByLabel('用户名').fill(user.username)
+    await page.getByLabel('密码', { exact: true }).fill(user.password)
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+  }
+  await expect(
+    page.getByRole('heading', { name: '今天', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+}
+
+async function logoutViaApiAndUi(page: Page): Promise<void> {
+  await page.goto('/settings/account')
+  await expect(
+    page.getByRole('heading', { name: '账号与安全', level: 1 }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+}
+
+const DEFAULTS_PATCH = {
+  theme: DEFAULT_THEME,
+  effects: DEFAULT_EFFECTS,
+  notify: DEFAULT_NOTIFY,
+  calendar: { customTimes: [] },
+}
+
+async function resetPrefs(page: Page, user: PrefsUser): Promise<void> {
+  await loginWith(page, user)
+  const status = await page.evaluate(async (body) => {
+    const res = await fetch('/api/prefs', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return res.status
+  }, DEFAULTS_PATCH)
+  expect(status).toBe(200)
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '今天', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+}
+
+async function readServerPrefs(page: Page): Promise<Record<string, unknown>> {
+  return page.evaluate(async () => {
+    const res = await fetch('/api/prefs')
+    return (await res.json()) as Record<string, unknown>
+  })
+}
+
+async function readAuthPrefs(page: Page): Promise<Record<string, unknown>> {
+  return page.evaluate(async () => {
+    const res = await fetch('/api/auth/me')
+    const body = (await res.json()) as { prefs: Record<string, unknown> }
+    return body.prefs
+  })
+}
+
+async function expectServerPrefs(
+  page: Page,
+  expected: Record<string, unknown>,
+): Promise<void> {
+  await expect
+    .poll(async () => readServerPrefs(page))
+    .toMatchObject(expected)
+}
+
+function notificationRow(page: Page, title: string): Locator {
+  return page.locator('.hd-row').filter({ hasText: title }).first()
+}
+
+async function openNotificationRow(page: Page, title: string): Promise<Locator> {
+  await notificationRow(page, title).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+async function dragSheetDown(page: Page, dialog: Locator): Promise<void> {
+  const head = dialog.locator('.hd-sheet__head')
+  const box = await head.boundingBox()
+  if (!box) throw new Error('missing sheet head')
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x, y + 180, { steps: 8 })
+  await page.mouse.up()
+}
+
+async function expectNoHorizontalOverflow(page: Page): Promise<void> {
+  const metrics = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+    bodyScrollWidth: document.body.scrollWidth,
+  }))
+  expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1)
+  expect(metrics.bodyScrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1)
+}
+
+async function trackThemeTimeline(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const state = window as unknown as {
+      __markerTimeline?: Array<{ marker: string; hasTitle: boolean }>
+    }
+    state.__markerTimeline = []
+    const record = (): void => {
+      const marker = document.documentElement.getAttribute('data-marker') ?? ''
+      const hasTitle = document.querySelector('[data-page-title]') !== null
+      const last = state.__markerTimeline?.[state.__markerTimeline.length - 1]
+      if (!last || last.marker !== marker || last.hasTitle !== hasTitle) {
+        state.__markerTimeline?.push({ marker, hasTitle })
+      }
+    }
+    const start = (): void => {
+      const observer = new MutationObserver(record)
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-marker'],
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+      record()
+    }
+    if (document.body) start()
+    else document.addEventListener('DOMContentLoaded', start)
+  })
+}
+
+function makeContext(browser: Browser, baseURL: string): Promise<BrowserContext> {
+  return browser.newContext({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+  })
+}
+
+test.beforeEach(() => {
+  // 整个文件串行，避免同一重复轮次互相抢同一个测试账号。
+})
+test.describe.configure({ mode: 'serial' })
+
+test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不闪', async ({
+  browser,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const user = userFor(info, testInfo.repeatEachIndex)
+  const baseURL = testInfo.project.use.baseURL ?? ''
+  const contextA = await makeContext(browser, baseURL)
+  const pageA = await contextA.newPage()
+  await resetPrefs(pageA, user)
+  await pageA.goto('/settings/appearance')
+  await expect(
+    pageA.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+  await pageA
+    .getByRole('radiogroup', { name: '底色' })
+    .getByRole('radio', { name: '夜间手账' })
+    .click()
+  await pageA
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '粉' })
+    .click()
+  await pageA
+    .getByRole('radiogroup', { name: '打卡横线' })
+    .getByRole('radio', { name: '马克笔' })
+    .click()
+  await pageA
+    .getByRole('radiogroup', { name: '换月效果' })
+    .getByRole('radio', { name: '平移' })
+    .click()
+  await pageA.getByRole('switch', { name: '粘住便利贴的角' }).click()
+  await expectServerPrefs(pageA, {
+    theme: { v: 1, marker: 'pink', base: 'dark' },
+    effects: { strike: 'marker', monthTurn: 'slide', noteFlat: true },
+  })
+
+  await pageA.goto('/settings/notifications')
+  await expect(
+    pageA.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const summaryDialog = await openNotificationRow(pageA, '每日汇总')
+  await summaryDialog.getByRole('button', { name: '18:00', exact: true }).click()
+  await summaryDialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(summaryDialog).toHaveCount(0)
+  await expectServerPrefs(pageA, {
+    notify: { summary: { enabled: true, time: '18:00' } },
+  })
+
+  const contextB = await makeContext(browser, baseURL)
+  const pageB = await contextB.newPage()
+  await trackThemeTimeline(pageB)
+  await loginWith(pageB, user)
+  await expect(pageB.locator('html')).toHaveAttribute('data-marker', 'pink')
+  await expect(pageB.locator('html')).toHaveAttribute('data-paper', 'dark')
+  const timeline = await pageB.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __markerTimeline?: Array<{ marker: string; hasTitle: boolean }>
+        }
+      ).__markerTimeline ?? [],
+  )
+  const pageEntries = timeline.filter((entry) => entry.hasTitle)
+  expect(pageEntries.length).toBeGreaterThan(0)
+  expect(pageEntries.every((entry) => entry.marker === 'pink')).toBe(true)
+  expect(pageEntries[0].marker).toBe('pink')
+
+  await pageB.goto('/settings/appearance')
+  await expect(
+    pageB.getByRole('radiogroup', { name: '底色' }).getByRole('radio', { name: '夜间手账' }),
+  ).toBeChecked()
+  await expect(
+    pageB.getByRole('radiogroup', { name: '马克笔' }).getByRole('radio', { name: '粉' }),
+  ).toBeChecked()
+  await expect(
+    pageB.getByRole('radiogroup', { name: '打卡横线' }).getByRole('radio', { name: '马克笔' }),
+  ).toBeChecked()
+  await expect(
+    pageB.getByRole('radiogroup', { name: '换月效果' }).getByRole('radio', { name: '平移' }),
+  ).toBeChecked()
+  await expect(pageB.getByRole('switch', { name: '粘住便利贴的角' })).toBeChecked()
+  await pageB.goto('/settings/notifications')
+  await expect(
+    pageB.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  await expect(notificationRow(pageB, '每日汇总')).toContainText('18:00')
+  await contextA.close()
+  await contextB.close()
+})
+
+test('搬一次：浏览器旧颜色搬到服务器；换没存过的人登录是默认颜色', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const fresh = migrateUserFor(info, testInfo.repeatEachIndex)
+  await page.addInitScript(() => {
+    if (!location.protocol.startsWith('http')) return
+    if (sessionStorage.getItem('__oldPrefsSeeded')) return
+    localStorage.setItem(
+      'xiaorizi.theme',
+      JSON.stringify({ v: 1, marker: 'pink', base: 'dark' }),
+    )
+    localStorage.setItem('xiaorizi.noteFlat', '1')
+    localStorage.removeItem('xiaorizi.prefsSynced')
+    sessionStorage.setItem('__oldPrefsSeeded', '1')
+  })
+  await loginWith(page, fresh)
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'pink')
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
+  await expectServerPrefs(page, {
+    theme: { v: 1, marker: 'pink', base: 'dark' },
+    effects: { strike: 'pen', monthTurn: 'turn', noteFlat: true },
+  })
+  const storage = await page.evaluate(() => ({
+    synced: localStorage.getItem('xiaorizi.prefsSynced'),
+    theme: localStorage.getItem('xiaorizi.theme'),
+  }))
+  expect(storage.synced).not.toBeNull()
+  expect(JSON.parse(storage.theme ?? 'null')).toEqual({
+    v: 1,
+    marker: 'pink',
+    base: 'dark',
+  })
+
+  await logoutViaApiAndUi(page)
+  const other = info.otherUser
+  await loginWith(page, other)
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
+  await expect.poll(async () => readAuthPrefs(page)).toEqual({
+    theme: null,
+    effects: null,
+  })
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('radiogroup', { name: '底色' }).getByRole('radio', { name: '跟随系统' }),
+  ).toBeChecked()
+  await expect(
+    page.getByRole('radiogroup', { name: '马克笔' }).getByRole('radio', { name: '黄' }),
+  ).toBeChecked()
+})
+
+test('外观：弹窗里选了两边一起变，换月小样能换月，示例打卡能划掉', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+
+  await page.getByRole('button', { name: '预览打卡横线' }).click()
+  const strikeDialog = page.getByRole('dialog', { name: '打卡横线' })
+  await expect(strikeDialog).toBeVisible()
+  await strikeDialog
+    .getByRole('radiogroup', { name: '打卡横线' })
+    .getByRole('radio', { name: '马克笔' })
+    .click()
+  await expect(
+    page
+      .getByRole('radiogroup', { name: '打卡横线' })
+      .getByRole('radio', { name: '马克笔' }),
+  ).toBeChecked()
+  const sampleRows = strikeDialog.locator('.hd-row')
+  await expect(sampleRows).toHaveCount(3)
+  await expect(sampleRows.nth(0)).toHaveAttribute('data-done', '')
+  await expect(sampleRows.nth(1)).not.toHaveAttribute('data-done')
+  await strikeDialog.getByRole('checkbox', { name: '晨跑' }).click()
+  await expect(sampleRows.nth(1)).toHaveAttribute('data-done', '')
+  await strikeDialog.getByRole('button', { name: '好了', exact: true }).click()
+  await expect(strikeDialog).toHaveCount(0)
+  await expect(
+    page
+      .getByRole('radiogroup', { name: '打卡横线' })
+      .getByRole('radio', { name: '马克笔' }),
+  ).toBeChecked()
+  // 示例打卡的勾选不存：重开后只有第一条是划掉的。
+  await page.getByRole('button', { name: '预览打卡横线' }).click()
+  const strikeDialog2 = page.getByRole('dialog', { name: '打卡横线' })
+  await expect(strikeDialog2.locator('.hd-row').nth(0)).toHaveAttribute(
+    'data-done',
+    '',
+  )
+  await expect(strikeDialog2.locator('.hd-row').nth(1)).not.toHaveAttribute(
+    'data-done',
+  )
+  await strikeDialog2.getByRole('button', { name: '好了', exact: true }).click()
+
+  await page.getByRole('button', { name: '预览换月效果' }).click()
+  const turnDialog = page.getByRole('dialog', { name: '换月效果' })
+  await expect(turnDialog).toBeVisible()
+  await turnDialog
+    .getByRole('radiogroup', { name: '换月效果' })
+    .getByRole('radio', { name: '平移' })
+    .click()
+  await expect(
+    page
+      .getByRole('radiogroup', { name: '换月效果' })
+      .getByRole('radio', { name: '平移' }),
+  ).toBeChecked()
+  const nowTitle = turnDialog.locator('.hd-page[data-at="now"] .hd-page__title')
+  await expect(nowTitle).toHaveText(/^\d{4}年\d{1,2}月$/)
+  const titleBefore = await nowTitle.textContent()
+  const nowPage = turnDialog.locator('.hd-page[data-at="now"]')
+  await expect(nowPage.locator('button.hd-day')).toHaveCount(0)
+  await expect(nowPage.locator('.hd-day')).toHaveCount(42)
+  await expect(nowPage.locator('.hd-cell__circle')).toHaveCount(1)
+  await turnDialog.getByRole('button', { name: '下个月' }).click()
+  await expect(nowTitle).not.toHaveText(titleBefore ?? '')
+  await turnDialog.getByRole('button', { name: '上个月' }).click()
+  await expect(nowTitle).toHaveText(titleBefore ?? '')
+  await turnDialog.getByRole('button', { name: '好了', exact: true }).click()
+  await expect(turnDialog).toHaveCount(0)
+  await expect(
+    page
+      .getByRole('radiogroup', { name: '换月效果' })
+      .getByRole('radio', { name: '平移' }),
+  ).toBeChecked()
+})
+
+test('消息提醒：右边文字、改时间、截止 3 天、取消与下滑不存、开关确认、全部关掉再打开', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await page.goto('/settings/notifications')
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  await expect(
+    page.getByText('现在还不会真的发，可以先设好'),
+  ).toBeVisible()
+
+  await expect(notificationRow(page, '每日汇总')).toContainText('07:30')
+  await expect(notificationRow(page, '打卡')).toContainText('21:00')
+  await expect(notificationRow(page, '截止日期')).toContainText(
+    '提前 1 天 20:00',
+  )
+  await expect(notificationRow(page, '日程和课程')).toContainText('开')
+  await expect(notificationRow(page, '特殊日子')).toContainText('提前 2 天')
+  await expect(notificationRow(page, '节日祝福')).toContainText('关')
+  await expect(page.getByRole('switch', { name: '备份数据' })).toBeChecked()
+  await expect(page.getByRole('switch', { name: '更新放假安排' })).toBeChecked()
+  await expect(page.getByRole('switch', { name: '系统警告' })).toBeChecked()
+
+  // 改每日汇总的时间。
+  const summaryDialog = await openNotificationRow(page, '每日汇总')
+  await summaryDialog.getByRole('button', { name: '18:00', exact: true }).click()
+  await summaryDialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(summaryDialog).toHaveCount(0)
+  await expect(notificationRow(page, '每日汇总')).toContainText('18:00')
+
+  // 截止提前 3 天，示例变成 3 天后截止。
+  const deadlineDialog = await openNotificationRow(page, '截止日期')
+  await deadlineDialog
+    .getByRole('radiogroup', { name: '提前几天' })
+    .getByRole('radio', { name: '3 天' })
+    .click()
+  await expect(deadlineDialog.locator('.hd-card')).toContainText(
+    '【小日子】📌 3 天后截止：高数作业',
+  )
+  await deadlineDialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(notificationRow(page, '截止日期')).toContainText(
+    '提前 3 天 20:00',
+  )
+
+  // 取消不存。
+  const cancelDialog = await openNotificationRow(page, '截止日期')
+  await cancelDialog
+    .getByRole('radiogroup', { name: '提前几天' })
+    .getByRole('radio', { name: '7 天' })
+    .click()
+  await cancelDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(notificationRow(page, '截止日期')).toContainText(
+    '提前 3 天 20:00',
+  )
+  await expectServerPrefs(page, {
+    notify: { summary: { time: '18:00' }, deadline: { daysBefore: 3 } },
+  })
+
+  // 下滑不存。
+  const swipeDialog = await openNotificationRow(page, '每日汇总')
+  await swipeDialog.getByRole('button', { name: '23:59', exact: true }).click()
+  await dragSheetDown(page, swipeDialog)
+  await expect(swipeDialog).toHaveCount(0)
+  await expect(notificationRow(page, '每日汇总')).toContainText('18:00')
+
+  // 系统警告：先留着、关掉；再打开不用确认。
+  const systemSwitch = page.getByRole('switch', { name: '系统警告' })
+  await systemSwitch.click()
+  const alertConfirm = page.getByRole('dialog', { name: '关掉系统警告？' })
+  await expect(alertConfirm).toBeVisible()
+  await expect(alertConfirm).toContainText('「今天」页顶上的警告还是会出现。')
+  await alertConfirm.getByRole('button', { name: '先留着', exact: true }).click()
+  await expect(alertConfirm).toHaveCount(0)
+  await expect(systemSwitch).toBeChecked()
+  await systemSwitch.click()
+  const alertConfirm2 = page.getByRole('dialog', { name: '关掉系统警告？' })
+  await alertConfirm2.getByRole('button', { name: '关掉', exact: true }).click()
+  await expect(alertConfirm2).toHaveCount(0)
+  await expect(systemSwitch).not.toBeChecked()
+  await systemSwitch.click()
+  await expect(systemSwitch).toBeChecked()
+
+  // 全部提醒：下滑等于先留着；关掉后收起；再打开原来的都在。
+  const masterSwitch = page.getByRole('switch', { name: '全部提醒' })
+  await masterSwitch.click()
+  const allConfirm = page.getByRole('dialog', { name: '关掉全部提醒？' })
+  await expect(allConfirm).toBeVisible()
+  await expect(allConfirm).toContainText('系统警告也会一起关掉。')
+  await dragSheetDown(page, allConfirm)
+  await expect(allConfirm).toHaveCount(0)
+  await expect(masterSwitch).toBeChecked()
+  await expect(notificationRow(page, '每日汇总')).toBeVisible()
+
+  await masterSwitch.click()
+  const allConfirm2 = page.getByRole('dialog', { name: '关掉全部提醒？' })
+  await allConfirm2.getByRole('button', { name: '关掉', exact: true }).click()
+  await expect(allConfirm2).toHaveCount(0)
+  await expect(masterSwitch).not.toBeChecked()
+  await expect(page.getByText('关着，一条都不会发')).toBeVisible()
+  await expect(notificationRow(page, '每日汇总')).toHaveCount(0)
+  await masterSwitch.click()
+  await expect(masterSwitch).toBeChecked()
+  await expect(notificationRow(page, '每日汇总')).toContainText('18:00')
+  await expect(notificationRow(page, '截止日期')).toContainText(
+    '提前 3 天 20:00',
+  )
+})
+
+test('自己写：插入、40 字、拦词、用回原来的、清空、写好了以后取消不存', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await page.goto('/settings/notifications')
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+
+  // 插入到光标处、光标停在后面，可以继续打字不吞字。
+  const summaryDialog = await openNotificationRow(page, '每日汇总')
+  await summaryDialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const writeDialog = page.getByRole('dialog', { name: '自己写' })
+  await expect(writeDialog).toBeVisible()
+  const textarea = writeDialog.locator('textarea')
+  await expect(textarea).toHaveAttribute('maxlength', '40')
+  await textarea.fill('')
+  await writeDialog.getByRole('button', { name: '＋ 今天的安排' }).click()
+  await expect(textarea).toHaveValue('{今天的安排}')
+  expect(
+    await textarea.evaluate((element) => {
+      const el = element as HTMLTextAreaElement
+      return { start: el.selectionStart, end: el.selectionEnd }
+    }),
+  ).toEqual({ start: '{今天的安排}'.length, end: '{今天的安排}'.length })
+  await page.keyboard.insertText('！')
+  await expect(textarea).toHaveValue('{今天的安排}！')
+  await expect(writeDialog.locator('.hd-card')).toContainText(
+    '【小日子】2 节课 · 1 个截止 · 3 个习惯待打卡！',
+  )
+
+  // 刚好 40 字可以；会超过 40 就不插。
+  await textarea.fill('a'.repeat(40))
+  await expect(textarea).toHaveValue('a'.repeat(40))
+  const insertButtons = writeDialog.getByRole('group', {
+    name: '插入会变的内容',
+  })
+  await insertButtons.getByRole('button', { name: '＋ 今天的安排' }).click()
+  await expect(textarea).toHaveValue('a'.repeat(40))
+
+  // 用回原来的。
+  await writeDialog.getByRole('button', { name: '用回原来的' }).click()
+  await expect(textarea).toHaveValue('今天：{今天的安排}')
+  await writeDialog.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '自己写' })).toHaveCount(0)
+  await expect(summaryDialog.locator('.hd-card')).toContainText(
+    '【小日子】今天：2 节课 · 1 个截止 · 3 个习惯待打卡',
+  )
+  await summaryDialog.getByRole('button', { name: '取消', exact: true }).click()
+
+  // 清空等于用回原来的。
+  const clearDialog = await openNotificationRow(page, '每日汇总')
+  await clearDialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const writeDialog2 = page.getByRole('dialog', { name: '自己写' })
+  const textarea2 = writeDialog2.locator('textarea')
+  await textarea2.fill('')
+  await expect(writeDialog2.locator('.hd-card')).toContainText(
+    '【小日子】今天：2 节课 · 1 个截止 · 3 个习惯待打卡',
+  )
+  await writeDialog2.getByRole('button', { name: '写好了', exact: true }).click()
+  await clearDialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expectServerPrefs(page, {
+    notify: { summary: { enabled: true, time: '07:30' } },
+  })
+
+  // 特殊日子拦词。
+  const periodDialog = await openNotificationRow(page, '特殊日子')
+  await periodDialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const periodWrite = page.getByRole('dialog', { name: '自己写' })
+  const periodTextarea = periodWrite.locator('textarea')
+  await periodTextarea.fill('月 经')
+  await expect(periodTextarea).toHaveAttribute('aria-invalid', 'true')
+  await expect(periodWrite.locator('.hd-field__error')).toContainText(
+    '微信通知别人也看得到，换个说法吧，比如「特殊日子」',
+  )
+  await periodWrite.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '自己写' })).toBeVisible()
+  await periodWrite.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(periodWrite).toHaveCount(0)
+  await periodDialog.getByRole('button', { name: '取消', exact: true }).click()
+
+  // 打卡拦词。
+  const habitDialog = await openNotificationRow(page, '打卡')
+  await habitDialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const habitWrite = page.getByRole('dialog', { name: '自己写' })
+  const habitTextarea = habitWrite.locator('textarea')
+  await habitTextarea.fill('姨妈')
+  await expect(habitTextarea).toHaveAttribute('aria-invalid', 'true')
+  await habitWrite.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '自己写' })).toBeVisible()
+  await habitWrite.locator('textarea').fill('新的打卡文字')
+  await expect(habitWrite.locator('textarea')).not.toHaveAttribute(
+    'aria-invalid',
+  )
+  await habitWrite.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(habitDialog.locator('.hd-card')).toContainText(
+    '【小日子】新的打卡文字',
+  )
+  // 「写好了」以后再「取消」不存。
+  await habitDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(habitDialog).toHaveCount(0)
+  const habitReopen = await openNotificationRow(page, '打卡')
+  await expect(habitReopen.locator('.hd-card')).toContainText(
+    '【小日子】🌙 还有 2 个习惯未打卡：背单词、刷题',
+  )
+  await habitReopen.getByRole('button', { name: '取消', exact: true }).click()
+  await expectServerPrefs(page, {
+    notify: { habit: { enabled: true, time: '21:00' } },
+  })
+
+  // 自己写里切走再回来，时间、天数、开关都还在。
+  const deadlineDialog = await openNotificationRow(page, '截止日期')
+  await deadlineDialog
+    .getByRole('radiogroup', { name: '提前几天' })
+    .getByRole('radio', { name: '3 天' })
+    .click()
+  await deadlineDialog
+    .getByRole('spinbutton', { name: '小时' })
+    .locator('> div')
+    .nth(9)
+    .evaluate((element) => {
+      ;(element as HTMLElement).click()
+    })
+  await expect(
+    deadlineDialog.getByRole('spinbutton', { name: '小时' }),
+  ).toHaveAttribute('aria-valuenow', '9')
+  await deadlineDialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const deadlineWrite = page.getByRole('dialog', { name: '自己写' })
+  await deadlineWrite.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(
+    deadlineDialog
+      .getByRole('radiogroup', { name: '提前几天' })
+      .getByRole('radio', { name: '3 天' }),
+  ).toBeChecked()
+  await expect(
+    deadlineDialog.getByRole('spinbutton', { name: '小时' }),
+  ).toHaveAttribute('aria-valuenow', '9')
+})
+
+test('存失败：颜色、开关、文字都弹回来并提示；断网时禁用、箭头收起', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.continue()
+      return
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+    })
+  })
+
+  await page.goto('/settings/appearance')
+  await page
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '粉' })
+    .click()
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'pink')
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
+  const toast = page.locator('.hd-toast')
+  await expect(toast).toContainText('没存上，已经改回来了')
+  await expect(
+    page
+      .getByRole('radiogroup', { name: '马克笔' })
+      .getByRole('radio', { name: '黄' }),
+  ).toBeChecked()
+  await toast.getByRole('button', { name: '知道了' }).click()
+  await expect(toast).toHaveCount(0)
+
+  const flatSwitch = page.getByRole('switch', { name: '粘住便利贴的角' })
+  await flatSwitch.click()
+  await expect(flatSwitch).toBeChecked()
+  await expect(flatSwitch).not.toBeChecked()
+  await expect(page.locator('.hd-toast')).toContainText('没存上，已经改回来了')
+  await page.locator('.hd-toast').getByRole('button', { name: '知道了' }).click()
+
+  await page.goto('/settings/notifications')
+  const summaryDialog = await openNotificationRow(page, '每日汇总')
+  await summaryDialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const writeDialog = page.getByRole('dialog', { name: '自己写' })
+  await writeDialog.locator('textarea').fill('测试文字')
+  await writeDialog.getByRole('button', { name: '写好了', exact: true }).click()
+  await summaryDialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(page.locator('.hd-toast')).toContainText('没存上，已经改回来了')
+  await page.locator('.hd-toast').getByRole('button', { name: '知道了' }).click()
+  const reopened = await openNotificationRow(page, '每日汇总')
+  await expect(reopened.locator('.hd-card')).toContainText(
+    '【小日子】今天：2 节课 · 1 个截止 · 3 个习惯待打卡',
+  )
+  await expect(reopened.locator('.hd-card')).not.toContainText('测试文字')
+  await reopened.getByRole('button', { name: '取消', exact: true }).click()
+
+  await page.unroute('**/api/prefs')
+
+  // 断网时禁用、箭头收起。
+  await page.context().setOffline(true)
+  await expect(page.locator('.hd-offline')).toContainText(
+    '网络已断开，暂时不能修改',
+  )
+  await expect(page.getByRole('switch', { name: '全部提醒' })).toBeDisabled()
+  await expect(page.getByRole('switch', { name: '备份数据' })).toBeDisabled()
+  const summaryRow = notificationRow(page, '每日汇总')
+  await expect(summaryRow.locator('.hd-row__end svg')).toHaveCount(0)
+  await summaryRow.click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.context().setOffline(false)
+
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+  await page.context().setOffline(true)
+  await expect(
+    page.getByRole('radiogroup', { name: '马克笔' }).getByRole('radio', {
+      name: '粉',
+    }),
+  ).toBeDisabled()
+  await expect(
+    page.getByRole('switch', { name: '粘住便利贴的角' }),
+  ).toBeDisabled()
+  await page.context().setOffline(false)
+})
+
+test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向溢出', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+
+  let failGet = true
+  let holdNext = false
+  let releaseHeld: () => void = () => undefined
+  let heldArrivedResolve: (() => void) | null = null
+  const heldArrived = new Promise<void>((resolve) => {
+    heldArrivedResolve = resolve
+  })
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue()
+      return
+    }
+    if (failGet) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+      })
+      return
+    }
+    if (holdNext) {
+      holdNext = false
+      heldArrivedResolve?.()
+      await new Promise<void>((resolve) => {
+        releaseHeld = resolve
+      })
+    }
+    await route.continue()
+  })
+  await page.goto('/settings/notifications')
+  await expect(page.getByText('加载失败，请稍后重试')).toBeVisible()
+  failGet = false
+  holdNext = true
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await heldArrived
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  releaseHeld()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  await expect(notificationRow(page, '每日汇总')).toContainText('07:30')
+  await page.unroute('**/api/prefs')
+
+  await page.setViewportSize({ width: 360, height: 780 })
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '125%'
+  })
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await page.goto('/settings/notifications')
+  await expect(notificationRow(page, '每日汇总')).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+
+  await page.goto('/settings/appearance')
+  await page
+    .getByRole('radiogroup', { name: '底色' })
+    .getByRole('radio', { name: '夜间手账' })
+    .click()
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
+  await expectNoHorizontalOverflow(page)
+  await page.goto('/settings/notifications')
+  await expect(notificationRow(page, '每日汇总')).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+})

@@ -148,6 +148,7 @@ export function createPrefsStore(
   let confirmedCustomTimes: string[] | null = null
   let generation = 0
   let authActive = false
+  let currentUserKey: string | null = null
   let queue: QueueItem[] = []
   let inFlight: QueueItem | null = null
   let toastSeq = 0
@@ -379,9 +380,13 @@ export function createPrefsStore(
   }
 
   const setAuth = (
-    _userKey: string,
+    userKey: string,
     prefs: AuthPrefsValue | null | undefined,
   ): void => {
+    // 同一个已登录用户的重复检查（如 StrictMode 跑两遍）不再重新同步，
+    // 避免迟到的旧响应把刚迁移好的值冲回默认值。
+    if (authActive && currentUserKey === userKey) return
+    currentUserKey = userKey
     generation += 1
     queue = []
     inFlight = null
@@ -483,6 +488,7 @@ export function createPrefsStore(
   const signOut = (): void => {
     generation += 1
     authActive = false
+    currentUserKey = null
     queue = []
     inFlight = null
     toastSeq = 0

@@ -1,6 +1,6 @@
-import { useId, useLayoutEffect, useRef } from 'react'
+import { cloneElement, isValidElement, useId, useLayoutEffect, useRef } from 'react'
 import { Link } from 'react-router'
-import type { HTMLAttributes, ReactNode } from 'react'
+import type { HTMLAttributes, ReactElement, ReactNode } from 'react'
 import { attachStrike } from '../../design/assets/strike'
 import type { StrikeKind } from '../../design/assets/strike'
 import { Card } from './Card'
@@ -36,7 +36,7 @@ export function List({ title, children, className, ...rest }: ListProps) {
 }
 
 export interface ListRowProps {
-  icon?: IconName
+  icon?: IconName | ReactNode
   time?: ReactNode
   dot?: boolean
   type?: ListRowType
@@ -84,6 +84,19 @@ export function ListRow({
     .filter(Boolean)
     .join(' ')
   const titleRef = useRef<HTMLSpanElement>(null)
+  let iconNode: ReactNode = null
+  if (icon !== undefined) {
+    if (typeof icon === 'string') {
+      iconNode = <Icon name={icon as IconName} className="hd-row__icon" />
+    } else if (isValidElement<{ className?: string }>(icon)) {
+      const existing = icon.props.className
+      iconNode = cloneElement(icon as ReactElement<{ className?: string }>, {
+        className: ['hd-row__icon', existing].filter(Boolean).join(' '),
+      })
+    } else {
+      iconNode = <span className="hd-row__icon">{icon}</span>
+    }
+  }
 
   useLayoutEffect(() => {
     const titleElement = titleRef.current
@@ -93,7 +106,7 @@ export function ListRow({
 
   const content = (
     <>
-      {icon ? <Icon name={icon} className="hd-row__icon" /> : null}
+      {iconNode}
       {time !== undefined ? (
         <span className="hd-row__time hd-num">{time}</span>
       ) : null}

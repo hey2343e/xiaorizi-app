@@ -3,7 +3,6 @@ import {
   DEFAULT_EFFECTS,
   DEFAULT_NOTIFY,
   DEFAULT_THEME,
-  type Effects,
   type Notify,
   type Theme,
 } from '../../../shared/schemas/index.ts'
@@ -227,6 +226,7 @@ describe('搬一次（浏览器旧值搬到服务器）', () => {
     expect(h.store.getSnapshot().theme).toEqual(PINK_DARK)
     expect(h.store.getSnapshot().effects.noteFlat).toBe(true)
 
+    h.store.signOut()
     h.store.setAuth('alice', NULL_PREFS)
     expect(h.backend.calls).toHaveLength(2)
   })

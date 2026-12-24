@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
-import { mockLoginOnly } from './helpers.ts'
+import { createFakePrefs, mockLoginOnly, mockPrefsApi } from './helpers.ts'
 
 interface TestUser {
   username: string
@@ -20,11 +20,13 @@ async function mockSignedIn(
   page: Page,
   user: TestUser = USER,
 ): Promise<void> {
+  const fakePrefs = createFakePrefs()
+  await mockPrefsApi(page, fakePrefs)
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ user }),
+      body: JSON.stringify({ user, prefs: fakePrefs.authPrefs() }),
     }),
   )
   await page.route('**/api/auth/recovery-codes', (route) =>

@@ -36,6 +36,15 @@ const WEBKIT_USERNAME = 'webkituser'
 const WEBKIT_PASSWORD = 'e2e-password-123'
 const RECOVERY_USERNAME = 'recoveryuser'
 const RECOVERY_PASSWORD = 'recovery-password-123'
+const PREFS_USERNAMES = ['prefs0', 'prefs1', 'prefs2', 'prefs3', 'prefs4']
+const MIGRATE_USERNAMES = ['migrate0', 'migrate1', 'migrate2', 'migrate3', 'migrate4']
+const OTHER_USERNAME = 'otheruser'
+const PREFS_PASSWORD = 'prefs-password-123'
+const PREFS_USERS = [
+  ...PREFS_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...MIGRATE_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  { username: OTHER_USERNAME, nickname: '爱丽丝' },
+]
 const RECOVERY_USER_ID = 'u-recovery'
 const RECOVERY_CODES = [
   'AAAA-BBBB',
@@ -87,6 +96,11 @@ writeFileSync(envFile, JSON.stringify(secrets))
 // 应用迁移。
 run('npx', ['wrangler', 'd1', 'migrations', 'apply', 'DB', '--local', '--persist-to', stateDir])
 
+const prefsHash = hashPassword(PREFS_PASSWORD)
+const prefsRows = PREFS_USERS.map(
+  (user) =>
+    `('u-${user.username}', '${user.username}', '${user.nickname}', '${prefsHash.hash}', '${prefsHash.salt}', ${PBKDF2_ITERATIONS}, 'user')`,
+).join(',\n      ')
 if (profileConfig.seed === 'webkit') {
   const adminHash = hashPassword('admin-password-not-used')
   const userHash = hashPassword(WEBKIT_PASSWORD)
@@ -101,19 +115,46 @@ if (profileConfig.seed === 'webkit') {
     ) VALUES
       ('u-admin', 'admin', '', '${adminHash.hash}', '${adminHash.salt}', ${PBKDF2_ITERATIONS}, 'admin'),
       ('u-webkit', '${WEBKIT_USERNAME}', '', '${userHash.hash}', '${userHash.salt}', ${PBKDF2_ITERATIONS}, 'user'),
-      ('${RECOVERY_USER_ID}', '${RECOVERY_USERNAME}', '', '${recoveryHash.hash}', '${recoveryHash.salt}', ${PBKDF2_ITERATIONS}, 'user');
+      ('${RECOVERY_USER_ID}', '${RECOVERY_USERNAME}', '', '${recoveryHash.hash}', '${recoveryHash.salt}', ${PBKDF2_ITERATIONS}, 'user'),
+      ${prefsRows};
     INSERT INTO recovery_codes (id, user_id, code_hash) VALUES
       ${recoveryRows};\n`
+  const insertFile = join(profileDir, 'insert-users.sql')
+  writeFileSync(insertFile, sql)
+  run('npx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--persist-to', stateDir, '--file', insertFile])
+} else {
+  const sql =
+    `INSERT INTO users (
+      id, username, nickname, password_hash, password_salt, password_iterations, role
+    ) VALUES
+      ${prefsRows};\n`
   const insertFile = join(profileDir, 'insert-users.sql')
   writeFileSync(insertFile, sql)
   run('npx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--persist-to', stateDir, '--file', insertFile])
 }
 
 // 供测试读取的凭据。
+const prefsInfo = {
+  prefsUsers: PREFS_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  migrateUsers: MIGRATE_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  otherUser: {
+    username: OTHER_USERNAME,
+    nickname: '爱丽丝',
+    password: PREFS_PASSWORD,
+  },
+}
 writeFileSync(
   join(profileDir, 'test-info.json'),
-  JSON.stringify(
-    profileConfig.seed === 'webkit'
+  JSON.stringify({
+    ...(profileConfig.seed === 'webkit'
       ? {
           username: WEBKIT_USERNAME,
           password: WEBKIT_PASSWORD,
@@ -121,8 +162,9 @@ writeFileSync(
           recoveryPassword: RECOVERY_PASSWORD,
           recoveryCodes: RECOVERY_CODES,
         }
-      : { setupToken: secrets.setupToken },
-  ),
+      : { setupToken: secrets.setupToken }),
+    ...prefsInfo,
+  }),
 )
 
 // 启动 vite（E2E 配置读取上面的 env.json 和 state 目录）。
