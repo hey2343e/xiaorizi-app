@@ -88,7 +88,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '分类',
     parent: 'me',
     icon: 'tag',
-    soon: true,
   },
   appearance: {
     id: 'appearance',
@@ -274,7 +273,7 @@ const CATEGORY_FEATURE: NavLinkItem = {
   path: PAGES.categories.path,
   label: PAGES.categories.title,
   icon: PAGES.categories.icon,
-  soon: true,
+  soon: PAGES.categories.soon === true,
 }
 
 /**

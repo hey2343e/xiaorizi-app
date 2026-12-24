@@ -47,6 +47,11 @@ const CALENDAR_USERNAMES = Array.from(
 )
 const EXPIRE_B_USERNAMES = ['expireb0', 'expireb1', 'expireb2']
 const RELOGIN_USERNAMES = ['relogin0', 'relogin1', 'relogin2']
+// 分类页测试用的普通用户：两套服务器都预置，不是管理员。
+const CATEGORY_USERNAMES = Array.from(
+  { length: 180 },
+  (_, index) => `category${index}`,
+)
 const MIGRATE_USERNAMES = Array.from(
   { length: 40 },
   (_, index) => `migrate${index}`,
@@ -62,6 +67,7 @@ const PREFS_USERS = [
   ...CALENDAR_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...EXPIRE_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...RELOGIN_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...CATEGORY_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...MIGRATE_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   { username: OTHER_USERNAME, nickname: '爱丽丝' },
 ]
@@ -191,6 +197,11 @@ const prefsInfo = {
     password: PREFS_PASSWORD,
   })),
   reloginUsers: RELOGIN_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  categoryUsers: CATEGORY_USERNAMES.map((username) => ({
     username,
     nickname: '小满',
     password: PREFS_PASSWORD,
