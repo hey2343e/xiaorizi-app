@@ -337,7 +337,7 @@ describe('课表解析：课程栏数与 ?', () => {
 })
 
 describe('课表解析：星期、节次、周次', () => {
-  it('星期认周一到周日、周天、星期一到星期日、星期天、1 到 7、全角数字', () => {
+  it('星期认周一到周日、周天、星期一到星期日、星期天、礼拜一到礼拜日、礼拜天、1 到 7、全角数字', () => {
     const cases: Array<[string, number]> = [
       ['周一', 1],
       ['周二', 2],
@@ -355,6 +355,14 @@ describe('课表解析：星期、节次、周次', () => {
       ['星期六', 6],
       ['星期日', 7],
       ['星期天', 7],
+      ['礼拜一', 1],
+      ['礼拜二', 2],
+      ['礼拜三', 3],
+      ['礼拜四', 4],
+      ['礼拜五', 5],
+      ['礼拜六', 6],
+      ['礼拜日', 7],
+      ['礼拜天', 7],
       ['1', 1],
       ['2', 2],
       ['3', 3],
@@ -373,7 +381,7 @@ describe('课表解析：星期、节次、周次', () => {
   })
 
   it('认不出来的星期原样写进提示', () => {
-    for (const raw of ['8', '0', '星期八', '礼拜一', '周八']) {
+    for (const raw of ['8', '0', '星期八', '礼拜八', '周八']) {
       const parsed = parseTimetable(`课程|数学|${raw}|1-2|A101||1-4`)
       expect(parsed.courses[0]?.problems).toContainEqual({
         field: 'weekday',
@@ -455,6 +463,151 @@ describe('课表解析：星期、节次、周次', () => {
     ])
     expect(course.name).toBe('线代')
     expect(course.location).toBe('A101')
+  })
+})
+
+describe('课表解析：返工新增写法与空格', () => {
+  const range = (from: number, to: number): number[] => {
+    const result: number[] = []
+    for (let value = from; value <= to; value += 1) result.push(value)
+    return result
+  }
+
+  it('周次带周、第…周、单双周都能通过整行识别', () => {
+    const odds = [1, 3, 5, 7, 9, 11, 13, 15]
+    const cases: Array<[string, number[]]> = [
+      ['1-16周(单)', odds],
+      ['1-15周（单）', odds],
+      ['1-15周单', odds],
+      ['1-15周单周', odds],
+      ['第1周-第16周', range(1, 16)],
+      ['1周-16周', range(1, 16)],
+    ]
+    for (const [text, weeks] of cases) {
+      const parsed = parseTimetable(`课程|数学|周一|1-2|A101||${text}`)
+      expect(parsed.courses[0]?.problems).toEqual([])
+      expect(parsed.courses[0]?.weeks).toEqual(weeks)
+    }
+  })
+
+  it('节次认 第1节-第2节、逗号顿号连写、新横线', () => {
+    const cases: Array<[string, number, number]> = [
+      ['第1节-第2节', 1, 2],
+      ['1、2节', 1, 2],
+      ['1,2,3', 1, 3],
+      ['1，2，3', 1, 3],
+      ['1、2、3节', 1, 3],
+      ['第1节\u2010第2节', 1, 2],
+      ['1\u22122', 1, 2],
+      ['1\u20112', 1, 2],
+    ]
+    for (const [text, start, end] of cases) {
+      const parsed = parseTimetable(`课程|数学|周一|${text}|A101||1-4`)
+      const course = parsed.courses[0]
+      expect(course?.problems).toEqual([])
+      expect(course?.slotStart).toBe(start)
+      expect(course?.slotEnd).toBe(end)
+    }
+  })
+
+  it('节次 1,3 不是连着的，报错并提示分成两行', () => {
+    const parsed = parseTimetable('课程|数学|周一|1,3|A101||1-4')
+    const course = parsed.courses[0]
+    expect(course?.problems).toContainEqual({
+      field: 'slots',
+      message: '节次「1,3」不是连着的，请分成两行',
+    })
+    expect(course?.slotStart).toBeNull()
+    expect(course?.slotEnd).toBeNull()
+    for (const raw of ['1、3', '1,2,4', '2,1']) {
+      const row = parseTimetable(`课程|数学|周一|${raw}|A101||1-4`)
+      expect(row.courses[0]?.problems).toContainEqual({
+        field: 'slots',
+        message: `节次「${raw}」不是连着的，请分成两行`,
+      })
+      expect(row.courses[0]?.slotStart).toBeNull()
+      expect(row.courses[0]?.slotEnd).toBeNull()
+    }
+  })
+
+  it('隔着空格的数字不再拼成一个数：节次、作息节次、总周数、时间', () => {
+    for (const gap of ['  ', ' ', '\t', '\u3000']) {
+      const slot = parseTimetable(`课程|数学|周一|1${gap}2|A101||1-4`)
+      expect(
+        slot.courses[0]?.problems.some((p) => p.field === 'slots'),
+      ).toBe(true)
+      expect(slot.courses[0]?.slotStart).toBeNull()
+      expect(slot.courses[0]?.slotEnd).toBeNull()
+
+      const slotNo = parseTimetable(`作息|1${gap}2|08:00|08:45`)
+      expect(
+        slotNo.slots[0]?.problems.some((p) => p.field === 'slotNo'),
+      ).toBe(true)
+      expect(slotNo.slots[0]?.slotNo).toBeNull()
+
+      const weekCount = parseTimetable(`学期|2026秋|2026-09-07|1${gap}8`)
+      expect(
+        weekCount.semester?.problems.some((p) => p.field === 'weekCount'),
+      ).toBe(true)
+      expect(weekCount.semester?.weeks).toBeNull()
+
+      const time = parseTimetable(`作息|1|0${gap}8:00|08:45`)
+      expect(
+        time.slots[0]?.problems.some((p) => p.field === 'startTime'),
+      ).toBe(true)
+      expect(time.slots[0]?.start).toBeNull()
+    }
+
+    const weeks = parseTimetable('课程|数学|周一|1-2|A101||1   6-18')
+    expect(weeks.courses[0]?.weeks).toBeNull()
+    expect(
+      weeks.courses[0]?.problems.some((p) => p.field === 'weeks'),
+    ).toBe(true)
+  })
+
+  it('作息节次认 第1节、1节、第 1 节', () => {
+    for (const raw of ['第1节', '1节', '第 1 节']) {
+      const parsed = parseTimetable(`作息|${raw}|08:00|08:45`)
+      expect(parsed.slots[0]?.problems).toEqual([])
+      expect(parsed.slots[0]?.slotNo).toBe(1)
+    }
+  })
+
+  it('整行两头带竖线的表格写法去掉最前面的竖线再读', () => {
+    const parsed = parseTimetable(
+      [
+        '| 学期 | 2026秋 | 2026-09-07 | 18 |',
+        '| 作息 | 第1节 | 08:00 | 08:45 |',
+        '| 课程 | 体育 | 周三 | 1-2 | 操场 |  | 1-16 |',
+        '| 备注 | 体育课地点待定 |',
+      ].join('\n'),
+    )
+    expect(parsed.semester?.problems).toEqual([])
+    expect(parsed.semester?.name).toBe('2026秋')
+    expect(parsed.semester?.startDate).toBe('2026-09-07')
+    expect(parsed.semester?.weeks).toBe(18)
+    expect(parsed.slots).toHaveLength(1)
+    expect(parsed.slots[0]?.problems).toEqual([])
+    expect(parsed.slots[0]?.slotNo).toBe(1)
+    expect(parsed.courses).toHaveLength(1)
+    const course = parsed.courses[0]
+    expect(course?.problems).toEqual([])
+    expect(course?.name).toBe('体育')
+    expect(course?.weekday).toBe(3)
+    expect(course?.slotStart).toBe(1)
+    expect(course?.slotEnd).toBe(2)
+    expect(course?.location).toBe('操场')
+    expect(course?.teacher).toBe('')
+    expect(course?.weeks).toEqual(range(1, 16))
+    expect(parsed.notes).toHaveLength(1)
+    expect(parsed.notes[0]?.text).toContain('体育课地点待定')
+    expect(parsed.unknown).toEqual([])
+
+    const fullWidth = parseTimetable(
+      '｜ 课程 ｜ 语文 ｜ 周一 ｜ 1-2 ｜ 教室 ｜  ｜ 1-4 ｜',
+    )
+    expect(fullWidth.courses[0]?.problems).toEqual([])
+    expect(fullWidth.courses[0]?.name).toBe('语文')
   })
 })
 
@@ -632,6 +785,35 @@ describe('课表解析：性能', () => {
     expect(parsed.notes[0]?.text.length).toBe(100000)
     expect(elapsed).toBeLessThan(2000)
   }, 20000)
+
+  it('格式行 10 万个空格再加别的字、井号加空格都很快', () => {
+    const lines = [
+      `#课表格式${' '.repeat(100000)}1x`,
+      `#${' '.repeat(100000)}`,
+      `#${' '.repeat(100000)}x`,
+    ]
+    for (const line of lines) {
+      const startedAt = Date.now()
+      parseTimetable(line)
+      expect(Date.now() - startedAt).toBeLessThan(1000)
+    }
+  }, 20000)
+
+  it('数字、空格、横线、括号、逗号各重复 10 万次都很快', () => {
+    for (const char of ['1', ' ', '-', '(', ',']) {
+      const repeated = char.repeat(100000)
+      const lines = [
+        repeated,
+        `课程|数学|周一|${repeated}|A101||1-4`,
+        `课程|数学|周一|1-2|A101||${repeated}`,
+      ]
+      for (const line of lines) {
+        const startedAt = Date.now()
+        parseTimetable(line)
+        expect(Date.now() - startedAt).toBeLessThan(1000)
+      }
+    }
+  }, 30000)
 })
 
 describe('随机测试：不抛错，周次合法', () => {

@@ -2,7 +2,7 @@
  * 教学周与周次解析的纯函数。
  *
  * 周次写法宽容：中文/阿拉伯数字、全角数字、各种横线和逗号、
- * 「第…周」「…单」「…双」「（单）」「(双)」等。
+ * 「第…周」「…单」「…双」「（单）」「(双)」「1-16周(单)」「1周-16周」等。
  * 任何错误都返回 ok: false 和一句给用户看的提示，不抛错。
  */
 
@@ -25,36 +25,69 @@ function toHalfWidthDigits(value: string): string {
   )
 }
 
-/** 只保留不是夹在两个数字之间的空格，避免把「1 2」拼成 12。 */
+function isDigitChar(char: string | undefined): boolean {
+  return char !== undefined && char >= '0' && char <= '9'
+}
+
+/**
+ * 去掉不是夹在两个数字之间的空白；夹在两个数字之间的空白原样保留，
+ * 这样「1  2」「1\t2」「1\u30002」都不会被拼成 12。
+ * 用单次扫描的空白段匹配，不回头反复试。
+ */
 function cleanSpaces(value: string): string {
-  return value.replace(/(?<!\d)\s+|\s+(?!\d)/g, '')
+  return value.replace(
+    /\s+/g,
+    (match: string, offset: number, source: string): string => {
+      const before = source[offset - 1]
+      const after = source[offset + match.length]
+      if (isDigitChar(before) && isDigitChar(after)) return match
+      return ''
+    },
+  )
 }
 
 function normalizeSegment(value: string): string {
   let normalized = toHalfWidthDigits(value)
-  normalized = normalized.replace(/[－–—~～]/g, '-')
+  normalized = normalized.replace(/[－–—~～‐−‑]/g, '-')
   normalized = cleanSpaces(normalized)
-  if (normalized.startsWith('第')) normalized = normalized.slice(1)
   return normalized
 }
 
+/** 取出段尾的「单」「双」「单周」「双周」或带括号的写法。 */
 function extractMode(segment: string): { body: string; mode: WeekMode } {
-  let body = segment
-  let mode: WeekMode = null
-  if (body.endsWith('周')) body = body.slice(0, -1)
-  const paren = /[（(](单周|双周|单|双)[)）]$/.exec(body)
-  if (paren) {
-    const token = paren[1] ?? ''
-    mode = token.startsWith('单') ? 'single' : 'double'
-    body = body.slice(0, paren.index)
-  } else {
-    const plain = /(单|双)周?$/.exec(body)
-    if (plain) {
-      mode = plain[1] === '单' ? 'single' : 'double'
-      body = body.slice(0, plain.index)
+  const last = segment[segment.length - 1]
+  if (last === ')' || last === '）') {
+    const head = segment.slice(0, -1)
+    let token = ''
+    if (head.endsWith('单周') || head.endsWith('双周')) {
+      token = head.slice(-2)
+    } else if (head.endsWith('单') || head.endsWith('双')) {
+      token = head.slice(-1)
+    }
+    if (token !== '') {
+      const tokenStart = head.length - token.length
+      const open = segment[tokenStart - 1]
+      if (open === '(' || open === '（') {
+        return {
+          body: segment.slice(0, tokenStart - 1),
+          mode: token.startsWith('单') ? 'single' : 'double',
+        }
+      }
     }
   }
-  return { body, mode }
+
+  const plainModes: Array<[string, WeekMode]> = [
+    ['单周', 'single'],
+    ['双周', 'double'],
+    ['单', 'single'],
+    ['双', 'double'],
+  ]
+  for (const [suffix, mode] of plainModes) {
+    if (segment.endsWith(suffix)) {
+      return { body: segment.slice(0, -suffix.length), mode }
+    }
+  }
+  return { body: segment, mode: null }
 }
 
 function rangeError(raw: string, start: number, end: number): string | null {
@@ -98,19 +131,12 @@ export function parseWeeks(text: string): ParseWeeksResult {
       return { ok: false, message: `周次「${raw}」不是整数` }
     }
 
-    let start: number
-    let end: number
-    const singleMatch = /^\d+$/.exec(body)
-    const rangeMatch = /^(\d+)-(\d+)$/.exec(body)
-    if (singleMatch) {
-      start = Number(body)
-      end = start
-    } else if (rangeMatch) {
-      start = Number(rangeMatch[1])
-      end = Number(rangeMatch[2])
-    } else {
+    const numberMatch = /^第?(\d+)周?(?:-第?(\d+)周?)?$/.exec(body)
+    if (!numberMatch) {
       return { ok: false, message: `周次「${raw}」无法识别` }
     }
+    const start = Number(numberMatch[1])
+    const end = numberMatch[2] === undefined ? start : Number(numberMatch[2])
 
     const error = rangeError(raw, start, end)
     if (error) return { ok: false, message: error }

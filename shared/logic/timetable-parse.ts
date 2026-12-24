@@ -72,25 +72,33 @@ export interface ParsedTimetable {
   warnings: string[]
 }
 
-const FORMAT_LINE_PATTERN = /^[#＃]\s*课\s*表\s*格\s*式\s*[vV]?\s*(\d+)\s*$/
 const SEPARATOR_PATTERN = /[|｜]/
+const WHITESPACE_CHAR_PATTERN = /\s/
 const WEEKDAY_BY_TEXT: Record<string, number> = {
   周一: 1,
   星期一: 1,
+  礼拜一: 1,
   周二: 2,
   星期二: 2,
+  礼拜二: 2,
   周三: 3,
   星期三: 3,
+  礼拜三: 3,
   周四: 4,
   星期四: 4,
+  礼拜四: 4,
   周五: 5,
   星期五: 5,
+  礼拜五: 5,
   周六: 6,
   星期六: 6,
+  礼拜六: 6,
   周日: 7,
   周天: 7,
   星期日: 7,
   星期天: 7,
+  礼拜日: 7,
+  礼拜天: 7,
 }
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日']
 
@@ -108,9 +116,77 @@ function toHalfWidthDigits(value: string): string {
   )
 }
 
-/** 去掉不是夹在两个数字之间的空格；全角空格也算空白。 */
+function isWhitespaceChar(char: string | undefined): boolean {
+  return char !== undefined && WHITESPACE_CHAR_PATTERN.test(char)
+}
+
+function isDigitChar(char: string | undefined): boolean {
+  return char !== undefined && char >= '0' && char <= '9'
+}
+
+/**
+ * 去掉不是夹在两个数字之间的空白；夹在两个数字之间的空白原样保留，
+ * 这样「1  2」「1\t2」「1\u30002」都不会被拼成 12。
+ * 用单次扫描的空白段匹配，不回头反复试。
+ */
 function cleanSpaces(value: string): string {
-  return value.replace(/(?<!\d)\s+|\s+(?!\d)/g, '')
+  return value.replace(
+    /\s+/g,
+    (match: string, offset: number, source: string): string => {
+      const before = source[offset - 1]
+      const after = source[offset + match.length]
+      if (isDigitChar(before) && isDigitChar(after)) return match
+      return ''
+    },
+  )
+}
+
+/** 手动逐字扫描格式行，避免一串 \s* 在失败时反复回头尝试。 */
+function parseFormatVersion(line: string): string | null {
+  let index = 0
+  const first = line[index]
+  if (first !== '#' && first !== '＃') return null
+  index += 1
+
+  const skipWhitespace = (start: number): number => {
+    let cursor = start
+    while (cursor < line.length && isWhitespaceChar(line[cursor])) {
+      cursor += 1
+    }
+    return cursor
+  }
+
+  for (const expected of ['课', '表', '格', '式']) {
+    index = skipWhitespace(index)
+    if (line[index] !== expected) return null
+    index += 1
+  }
+
+  index = skipWhitespace(index)
+  if (line[index] === 'v' || line[index] === 'V') index += 1
+  index = skipWhitespace(index)
+
+  const digitStart = index
+  while (index < line.length) {
+    const code = line.charCodeAt(index)
+    if (code < 48 || code > 57) break
+    index += 1
+  }
+  if (index === digitStart) return null
+  const version = line.slice(digitStart, index)
+  index = skipWhitespace(index)
+  return index === line.length ? version : null
+}
+
+/** 去掉整行最前面的一个竖线（表格写法），保留其余原文。 */
+function stripLeadingPipe(line: string): string {
+  let index = 0
+  while (index < line.length && isWhitespaceChar(line[index])) {
+    index += 1
+  }
+  const char = line[index]
+  if (char !== '|' && char !== '｜') return line
+  return `${line.slice(0, index)}${line.slice(index + 1)}`
 }
 
 function pad2(value: number): string {
@@ -153,7 +229,7 @@ function parseWeekday(raw: string): FieldResult<number | null> {
       problem: { field: 'weekday', message: `星期「${raw}」无法识别` },
     }
   }
-  const normalized = toHalfWidthDigits(raw).replace(/\s+/g, '')
+  const normalized = cleanSpaces(toHalfWidthDigits(raw))
   const byText = WEEKDAY_BY_TEXT[normalized]
   if (typeof byText === 'number') return { value: byText, problem: null }
   if (/^[1-7]$/.test(normalized)) {
@@ -182,17 +258,8 @@ function parseSlotRange(raw: string): FieldResult<{
     }
   }
   let normalized = toHalfWidthDigits(raw)
-  normalized = normalized.replace(/[－–—~～]/g, '-')
+  normalized = normalized.replace(/[－–—~～‐−‑]/g, '-')
   normalized = cleanSpaces(normalized)
-  if (normalized.startsWith('第')) normalized = normalized.slice(1)
-  if (normalized.endsWith('节')) normalized = normalized.slice(0, -1)
-
-  if (normalized === '') {
-    return {
-      value: { start: null, end: null },
-      problem: { field: 'slots', message: `节次「${raw}」无法识别` },
-    }
-  }
   if (normalized.includes('.')) {
     return {
       value: { start: null, end: null },
@@ -200,22 +267,58 @@ function parseSlotRange(raw: string): FieldResult<{
     }
   }
 
-  let start: number
-  let end: number
-  if (/^\d+$/.test(normalized)) {
-    start = Number(normalized)
-    end = start
-  } else {
-    const rangeMatch = /^(\d+)-(\d+)$/.exec(normalized)
-    if (!rangeMatch) {
-      return {
-        value: { start: null, end: null },
-        problem: { field: 'slots', message: `节次「${raw}」无法识别` },
+  if (/[,，、]/.test(normalized)) {
+    const segments = normalized.split(/[,，、]/)
+    const values: number[] = []
+    for (const segment of segments) {
+      let token = segment
+      if (token.startsWith('第')) token = token.slice(1)
+      if (token.endsWith('节')) token = token.slice(0, -1)
+      if (!/^\d+$/.test(token)) {
+        return {
+          value: { start: null, end: null },
+          problem: { field: 'slots', message: `节次「${raw}」无法识别` },
+        }
+      }
+      values.push(Number(token))
+    }
+    for (const value of values) {
+      if (value < 1 || value > 30) {
+        return {
+          value: { start: null, end: null },
+          problem: {
+            field: 'slots',
+            message: `节次「${raw}」超出范围，只能是 1 到 30`,
+          },
+        }
       }
     }
-    start = Number(rangeMatch[1])
-    end = Number(rangeMatch[2])
+    for (let index = 1; index < values.length; index += 1) {
+      if (values[index] !== (values[index - 1] ?? 0) + 1) {
+        return {
+          value: { start: null, end: null },
+          problem: {
+            field: 'slots',
+            message: `节次「${raw}」不是连着的，请分成两行`,
+          },
+        }
+      }
+    }
+    const start = values[0] ?? 0
+    const end = values[values.length - 1] ?? start
+    return { value: { start, end }, problem: null }
   }
+
+  const match = /^第?(\d+)节?(?:-第?(\d+)节?)?$/.exec(normalized)
+  if (!match) {
+    return {
+      value: { start: null, end: null },
+      problem: { field: 'slots', message: `节次「${raw}」无法识别` },
+    }
+  }
+
+  const start = Number(match[1])
+  const end = match[2] === undefined ? start : Number(match[2])
   if (start < 1 || start > 30 || end < 1 || end > 30) {
     return {
       value: { start: null, end: null },
@@ -265,13 +368,16 @@ function parseSlotNo(raw: string): FieldResult<number | null> {
       problem: { field: 'slotNo', message: `节次「${raw}」无法识别` },
     }
   }
-  const normalized = cleanSpaces(toHalfWidthDigits(raw))
-  if (normalized.includes('.')) {
+  const normalizedFull = cleanSpaces(toHalfWidthDigits(raw))
+  if (normalizedFull.includes('.')) {
     return {
       value: null,
       problem: { field: 'slotNo', message: `节次「${raw}」不是整数` },
     }
   }
+  let normalized = normalizedFull
+  if (normalized.startsWith('第')) normalized = normalized.slice(1)
+  if (normalized.endsWith('节')) normalized = normalized.slice(0, -1)
   if (!/^-?\d+$/.test(normalized)) {
     return {
       value: null,
@@ -428,25 +534,30 @@ export function parseTimetable(text: string): ParsedTimetable {
     if (trimmedLine === '') continue
     if (trimmedLine.startsWith('```')) continue
 
-    const formatMatch = FORMAT_LINE_PATTERN.exec(trimmedLine)
-    if (formatMatch) {
+    const formatVersion = parseFormatVersion(trimmedLine)
+    if (formatVersion !== null) {
       if (!versionFound) {
         versionFound = true
-        formatVersionText = formatMatch[1] ?? '1'
+        formatVersionText = formatVersion
       }
       continue
     }
 
-    const firstSeparator = SEPARATOR_PATTERN.exec(line)
+    const contentLine = stripLeadingPipe(line)
+    const firstSeparator = SEPARATOR_PATTERN.exec(contentLine)
     const head = trimField(
-      firstSeparator ? line.slice(0, firstSeparator.index) : line,
+      firstSeparator
+        ? contentLine.slice(0, firstSeparator.index)
+        : contentLine,
     )
     const raw = line
 
     if (head === '备注') {
       const content = firstSeparator
         ? trimField(
-            line.slice(firstSeparator.index + firstSeparator[0].length),
+            contentLine.slice(
+              firstSeparator.index + firstSeparator[0].length,
+            ),
           )
         : ''
       if (content !== '') notes.push({ lineNo, text: content })
@@ -462,7 +573,7 @@ export function parseTimetable(text: string): ParsedTimetable {
       continue
     }
 
-    const parts = line.split(/[|｜]/)
+    const parts = contentLine.split(/[|｜]/)
     const fields = parts.map(trimField)
     const get = (fieldIndex: number): string => fields[fieldIndex] ?? ''
 

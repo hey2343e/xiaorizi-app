@@ -176,6 +176,78 @@ describe('周次解析：更多写法', () => {
   })
 })
 
+describe('周次解析：返工新增写法与空格', () => {
+  const range = (from: number, to: number): number[] => {
+    const result: number[] = []
+    for (let value = from; value <= to; value += 1) result.push(value)
+    return result
+  }
+  const odds = [1, 3, 5, 7, 9, 11, 13, 15]
+  const evens = [2, 4, 6, 8, 10, 12, 14, 16]
+
+  it('隔着空格的数字一律认不出来（多个空格、全角空格、Tab）', () => {
+    for (const input of [
+      '1  2',
+      '1 2',
+      '1   6-18',
+      '1\t2',
+      '1\u30002',
+      '1 2-3',
+      '1-2  3',
+    ]) {
+      const result = parseWeeks(input)
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.message).toContain(input)
+    }
+  })
+
+  it('周后面带单双周、第…周、1周-16周都能认', () => {
+    expect(parseWeeks('1-16周(单)')).toEqual({ ok: true, weeks: odds })
+    expect(parseWeeks('1-15周（单）')).toEqual({ ok: true, weeks: odds })
+    expect(parseWeeks('1-15周单')).toEqual({ ok: true, weeks: odds })
+    expect(parseWeeks('1-15周单周')).toEqual({ ok: true, weeks: odds })
+    expect(parseWeeks('1-16周(双)')).toEqual({ ok: true, weeks: evens })
+    expect(parseWeeks('第1周-第16周')).toEqual({
+      ok: true,
+      weeks: range(1, 16),
+    })
+    expect(parseWeeks('1周-16周')).toEqual({
+      ok: true,
+      weeks: range(1, 16),
+    })
+  })
+
+  it('横线再加 U+2010、U+2212、U+2011', () => {
+    for (const dash of ['\u2010', '\u2212', '\u2011']) {
+      expect(parseWeeks(`1${dash}3`)).toEqual({
+        ok: true,
+        weeks: [1, 2, 3],
+      })
+    }
+  })
+
+  it('`1-8 10-16`、`1-8;10`、`一`、`1e1`、`(1-8)` 照旧是错误', () => {
+    for (const input of ['1-8 10-16', '1-8;10', '一', '1e1', '(1-8)']) {
+      const result = parseWeeks(input)
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.message).toContain(input)
+    }
+  })
+})
+
+describe('周次解析：超长重复字符性能', () => {
+  it('数字、空格、横线、括号、逗号各 10 万个字都很快', () => {
+    for (const char of ['1', ' ', '-', '(', ',']) {
+      const text = char.repeat(100000)
+      const startedAt = Date.now()
+      const result = parseWeeks(text)
+      const elapsed = Date.now() - startedAt
+      expect(result.ok).toBe(false)
+      expect(elapsed).toBeLessThan(1000)
+    }
+  }, 10000)
+})
+
 describe('周次解析：错误写法', () => {
   it('空的、只有空格的 → 错误', () => {
     for (const input of ['', '   ', '\u3000']) {
