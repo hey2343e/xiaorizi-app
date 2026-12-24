@@ -15,6 +15,7 @@ import { resetClock, setClock } from './platform/clock.ts'
 import { newUuidV7 } from './platform/id.ts'
 import {
   createGatedBatchDb,
+  createHeldSecondReadDb,
   execSql,
   insertUser,
   prepareDatabase,
@@ -2417,5 +2418,254 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
       '2026-04-30',
       '2026-05-31',
     ])
+  })
+})
+
+describe('第 3 次返工：newId 冲突、删除和 E31–E36', () => {
+  async function snapshotTables(): Promise<{
+    events: unknown[]
+    overrides: unknown[]
+    categories: unknown[]
+  }> {
+    return {
+      events: await queryAll(`SELECT * FROM events ORDER BY id`),
+      overrides: await queryAll(
+        `SELECT * FROM event_overrides ORDER BY id`,
+      ),
+      categories: await queryAll(`SELECT * FROM categories ORDER BY id`),
+    }
+  }
+
+  it('newId 是别人的日程：409，不泄露标题和编号，两边数据库一个字不变', async () => {
+    const tokenA = await createSession('u1')
+    const tokenB = await createSession('u2')
+    const secretTitle = '乙的私密标题'
+    const other = await createEvent(tokenB, {
+      title: secretTitle,
+      date: '2026-12-15',
+    })
+    expect(other.res.status).toBe(201)
+    const own = await createEvent(tokenA, {
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    expect(own.res.status).toBe(201)
+    const before = await snapshotTables()
+    const res = await request(
+      'PATCH',
+      `/api/events/${own.id}`,
+      tokenA,
+      {
+        scope: 'after',
+        occurrenceDate: '2026-12-15',
+        updatedAt: own.updatedAt,
+        newId: other.id,
+        input: input({
+          date: '2026-12-15',
+          title: '新标题',
+          repeat: WEEKLY_TUE,
+        }),
+      },
+    )
+    expect(res.status).toBe(409)
+    const bodyText = await res.text()
+    expect(bodyText).not.toContain(secretTitle)
+    expect(bodyText).not.toContain(other.id)
+    const after = await snapshotTables()
+    expect(after).toEqual(before)
+  })
+
+  it('newId 已经删掉：409，数据库不变', async () => {
+    const token = await createSession('u1')
+    const own = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    expect(own.res.status).toBe(201)
+    const removedEvent = await createEvent(token, {
+      title: '将被删掉',
+      date: '2026-12-15',
+    })
+    expect(removedEvent.res.status).toBe(201)
+    const removed = await request(
+      'DELETE',
+      `/api/events/${removedEvent.id}?scope=all`,
+      token,
+    )
+    expect(removed.status).toBe(200)
+    const before = await snapshotTables()
+    const res = await request(
+      'PATCH',
+      `/api/events/${own.id}`,
+      token,
+      {
+        scope: 'after',
+        occurrenceDate: '2026-12-15',
+        updatedAt: own.updatedAt,
+        newId: removedEvent.id,
+        input: input({
+          date: '2026-12-15',
+          title: '新标题',
+          repeat: WEEKLY_TUE,
+        }),
+      },
+    )
+    expect(res.status).toBe(409)
+    const after = await snapshotTables()
+    expect(after).toEqual(before)
+  })
+
+  it('E31 接口走一遍：表单日期不在选中的星期几里又改重复，点开那次留在 12-23', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: ['TU'],
+        end: { type: 'never' },
+      },
+    })
+    expect(created.res.status).toBe(201)
+    const moved = await patchEvent(token, created.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-22',
+      input: input({
+        date: '2026-12-23',
+        repeat: {
+          type: 'custom',
+          n: 1,
+          unit: 'week',
+          weekdays: ['TU'],
+          end: { type: 'never' },
+        },
+      }),
+    })
+    expect(moved.status).toBe(200)
+    const newId = newUuidV7()
+    const split = await patchEvent(token, created.id, {
+      scope: 'after',
+      occurrenceDate: '2026-12-22',
+      newId,
+      input: input({
+        date: '2026-12-23',
+        repeat: {
+          type: 'custom',
+          n: 1,
+          unit: 'week',
+          weekdays: ['TU'],
+          end: { type: 'until', date: '2027-01-31' },
+        },
+      }),
+    })
+    expect(split.status).toBe(200)
+    const splitBody = await json<{
+      event: EventDtoLike & { updatedAt?: string }
+      newEvent: EventDtoLike & { updatedAt?: string }
+    }>(split)
+    expect(splitBody.newEvent.date).toBe('2026-12-22')
+    const { items } = await expandFromApi(
+      token,
+      '2026-12-01',
+      '2027-02-01',
+    )
+    expect(
+      items
+        .filter(
+          (item) =>
+            item.eventId === created.id || item.eventId === newId,
+        )
+        .map((item) => item.date),
+    ).toEqual([
+      '2026-12-01',
+      '2026-12-08',
+      '2026-12-15',
+      '2026-12-23',
+      '2026-12-29',
+      '2027-01-05',
+      '2027-01-12',
+      '2027-01-19',
+      '2027-01-26',
+    ])
+  })
+
+  it('两个一样的「这次和以后」几乎同时到：后到的那条也返回拆开后的原日程', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: ['TU'],
+        end: { type: 'count', count: 5 },
+      },
+    })
+    expect(created.res.status).toBe(201)
+    const newId = newUuidV7()
+    const body = {
+      scope: 'after',
+      occurrenceDate: '2026-12-15',
+      updatedAt: created.updatedAt,
+      newId,
+      input: input({
+        date: '2026-12-15',
+        title: '同时发',
+        repeat: {
+          type: 'custom',
+          n: 1,
+          unit: 'week',
+          weekdays: ['TU'],
+          end: { type: 'count', count: 5 },
+        },
+      }),
+    }
+
+    const heldDb = createHeldSecondReadDb(
+      'SELECT * FROM events WHERE id = ? AND user_id = ?',
+    )
+    const customEnv = testEnv({ DB: heldDb })
+    const send = () =>
+      app.request(
+        `${BASE}/api/events/${created.id}`,
+        {
+          method: 'PATCH',
+          headers: {
+            cookie: cookie(token),
+            origin: BASE,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        },
+        customEnv,
+      )
+    const [one, two] = await Promise.all([send(), send()])
+    expect([one.status, two.status]).toEqual([200, 200])
+    const bodies = [
+      await json<{
+        event: EventDtoLike & {
+          rule?: { type: string; rrule?: string }
+          updatedAt?: string
+        }
+        newEvent: EventDtoLike
+      }>(one),
+      await json<{
+        event: EventDtoLike & {
+          rule?: { type: string; rrule?: string }
+          updatedAt?: string
+        }
+        newEvent: EventDtoLike
+      }>(two),
+    ]
+    expect(bodies[1].event).toEqual(bodies[0].event)
+    expect(bodies[1].newEvent).toEqual(bodies[0].newEvent)
+    expect(bodies[0].event.rule).toEqual({
+      type: 'rrule',
+      rrule:
+        'FREQ=WEEKLY;INTERVAL=1;BYDAY=TU;WKST=MO;UNTIL=20261214',
+    })
+    expect(bodies[0].event.updatedAt).not.toBe(created.updatedAt)
+    expect(bodies[1].event.updatedAt).not.toBe(created.updatedAt)
   })
 })

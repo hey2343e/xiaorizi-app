@@ -622,6 +622,30 @@ function formDateWeekdayAllowed(
   return weekdays.includes(weekdayCode(formDate))
 }
 
+function selectedWeekdaySet(
+  option: RecurrenceOption,
+  referenceDate: string,
+): string | null {
+  const weekdays = selectedWeekdays(option, referenceDate)
+  if (weekdays === null) return null
+  return sortedWeekdays(weekdays)
+}
+
+/**
+ * 选中的星期几和原来一样：每周与「自定义每 N 周选同一天」算一样，
+ * 工作日与「自定义周一到周五」算一样。只比星期几，不比间隔和结束条件。
+ */
+function sameSelectedWeekdays(
+  event: SeriesEvent,
+  input: EventInput,
+): boolean {
+  if (event.rule.type !== 'rrule') return false
+  const current = parseRuleWithMonthday(event.date, event.rule.rrule)
+  const currentSet = selectedWeekdaySet(current, event.date)
+  const incomingSet = selectedWeekdaySet(input.repeat, input.date)
+  return currentSet !== null && currentSet === incomingSet
+}
+
 function ruleOccursOn(
   firstDate: string,
   rule: RecurrenceRule,
@@ -1149,6 +1173,10 @@ function remapRepeatOverrides(params: {
   fullChanged: ChangedGroups
   clickedDate: string
   inputDate: string
+  /** 点开的那次落在哪一天，默认是表单日期。 */
+  clickedLandingDate?: string
+  /** 点开的那次留在原日期，但要把 patch.date 写成这一天。 */
+  clickedPatchDate?: string
   isolateRemind: boolean
   input: EventInput
   splitDate?: string
@@ -1166,6 +1194,8 @@ function remapRepeatOverrides(params: {
     input,
     splitDate,
   } = params
+  const clickedLandingDate = params.clickedLandingDate ?? inputDate
+  const clickedPatchDate = params.clickedPatchDate
   const keys = changedPatchKeys(changed)
   const clickedKeys = changedPatchKeys(fullChanged)
   const before: SeriesOverride[] = []
@@ -1197,6 +1227,12 @@ function remapRepeatOverrides(params: {
   if (clickedIsModify && isolateRemind) {
     clickedPatch = applyClickedReminder(clickedPatch, event, input)
   }
+  if (
+    clickedPatchDate !== undefined &&
+    clickedPatchDate !== clickedDate
+  ) {
+    clickedPatch = { ...clickedPatch, date: clickedPatchDate }
+  }
   const clickedHasAny =
     Object.keys(clickedPatch).length > 0 || clickedCompletion !== null
 
@@ -1221,11 +1257,11 @@ function remapRepeatOverrides(params: {
     if (kept) result.push(kept)
   }
 
-  const landingAllowed = hasNew(inputDate)
+  const landingAllowed = hasNew(clickedLandingDate)
   if (landingAllowed) {
     for (let index = result.length - 1; index >= 0; index -= 1) {
       const item = result[index]
-      if (item.occurrenceDate !== inputDate) continue
+      if (item.occurrenceDate !== clickedLandingDate) continue
       if (item.action === 'cancel') {
         result.splice(index, 1)
         continue
@@ -1246,7 +1282,7 @@ function remapRepeatOverrides(params: {
     if (landingAllowed) {
       if (clickedHasAny) {
         const existingIndex = result.findIndex(
-          (item) => item.occurrenceDate === inputDate,
+          (item) => item.occurrenceDate === clickedLandingDate,
         )
         if (existingIndex >= 0) {
           const existing = result[existingIndex]
@@ -1254,13 +1290,13 @@ function remapRepeatOverrides(params: {
             existing.action === 'modify'
               ? { ...existing.patch, ...clickedPatch }
               : clickedPatch
-          delete mergedPatch.date
+          if (clickedPatchDate === undefined) delete mergedPatch.date
           if (isolateRemind) {
             mergedPatch = applyClickedReminder(mergedPatch, event, input)
           }
           const kept = keepOverride(
             {
-              occurrenceDate: inputDate,
+              occurrenceDate: clickedLandingDate,
               action: 'modify',
               patch: mergedPatch,
               completedAt: clickedCompletion,
@@ -1272,7 +1308,7 @@ function remapRepeatOverrides(params: {
         } else {
           const kept = keepOverride(
             {
-              occurrenceDate: inputDate,
+              occurrenceDate: clickedLandingDate,
               action: 'modify',
               patch: clickedPatch,
               completedAt: clickedCompletion,
@@ -1628,6 +1664,27 @@ export function planEventSeriesChange(
     })
   }
 
+  // 表单日期不在选中的星期几里、又改了重复：星期几没变时，把点开的那次
+  // 当作表单日期算新的重复，再把它挪到表单日期；换了星期几的照旧。
+  const repeatMovesFromOccurrence =
+    changed.repeat &&
+    input.repeat.type !== 'none' &&
+    !formDateWeekdayAllowed(input.repeat, input.date) &&
+    sameSelectedWeekdays(event, input)
+  if (repeatMovesFromOccurrence) {
+    const untilDate =
+      input.repeat.type === 'custom' &&
+      input.repeat.end.type === 'until'
+        ? input.repeat.end.date
+        : null
+    if (untilDate !== null && untilDate < occurrenceDate) {
+      throw new RangeError(STALE_MESSAGE)
+    }
+  }
+  const effectiveFormDate = repeatMovesFromOccurrence
+    ? occurrenceDate
+    : input.date
+
   // 点开的是第一次：after 等于 all。
   if (scope === 'after') {
     if (event.rule.type === 'none') {
@@ -1708,12 +1765,16 @@ export function planEventSeriesChange(
         // 选了好几个星期几的，挪一次不动结束日期。
         newRule = split.after.rule
       } else if (changed.repeat) {
-        newFirst = input.date
+        newFirst = effectiveFormDate
         newRule = buildRuleAt(
           newFirst,
           withExtendedEnd(
-            optionForRepeatChangeAt(input.repeat, newFirst, input.date),
-            input.date,
+            optionForRepeatChangeAt(
+              input.repeat,
+              newFirst,
+              effectiveFormDate,
+            ),
+            effectiveFormDate,
           ),
         )
       } else if (changed.date) {
@@ -1763,6 +1824,12 @@ export function planEventSeriesChange(
               fullChanged: changed,
               clickedDate: occurrenceDate,
               inputDate: input.date,
+              clickedLandingDate: repeatMovesFromOccurrence
+                ? occurrenceDate
+                : undefined,
+              clickedPatchDate: repeatMovesFromOccurrence
+                ? input.date
+                : undefined,
               isolateRemind,
               input,
               splitDate: occurrenceDate,
@@ -1827,37 +1894,49 @@ export function planEventSeriesChange(
     let newFirst: string
     let newRule: RecurrenceRule
     if (optionHasCount(input.repeat)) {
-      newFirst = input.date
+      newFirst = effectiveFormDate
       newRule = buildRuleAt(
         newFirst,
         withExtendedEnd(
-          optionForRepeatChangeAt(input.repeat, newFirst, input.date),
-          input.date,
+          optionForRepeatChangeAt(
+            input.repeat,
+            newFirst,
+            effectiveFormDate,
+          ),
+          effectiveFormDate,
         ),
       )
     } else {
       newFirst = backtrackRepeatChange(
         input.repeat,
-        input.date,
+        effectiveFormDate,
         event.date,
       )
       newRule = buildRuleAt(
         newFirst,
         withExtendedEnd(
-          optionForRepeatChangeAt(input.repeat, newFirst, input.date),
-          input.date,
+          optionForRepeatChangeAt(
+            input.repeat,
+            newFirst,
+            effectiveFormDate,
+          ),
+          effectiveFormDate,
         ),
       )
       if (
-        formDateWeekdayAllowed(input.repeat, input.date) &&
-        !ruleOccursOn(newFirst, newRule, input.date)
+        formDateWeekdayAllowed(input.repeat, effectiveFormDate) &&
+        !ruleOccursOn(newFirst, newRule, effectiveFormDate)
       ) {
-        newFirst = input.date
+        newFirst = effectiveFormDate
         newRule = buildRuleAt(
           newFirst,
           withExtendedEnd(
-            optionForRepeatChangeAt(input.repeat, newFirst, input.date),
-            input.date,
+            optionForRepeatChangeAt(
+              input.repeat,
+              newFirst,
+              effectiveFormDate,
+            ),
+            effectiveFormDate,
           ),
         )
       }
@@ -1876,6 +1955,12 @@ export function planEventSeriesChange(
       fullChanged: changed,
       clickedDate: occurrenceDate,
       inputDate: input.date,
+      clickedLandingDate: repeatMovesFromOccurrence
+        ? occurrenceDate
+        : undefined,
+      clickedPatchDate: repeatMovesFromOccurrence
+        ? input.date
+        : undefined,
       isolateRemind,
       input,
     }).after
