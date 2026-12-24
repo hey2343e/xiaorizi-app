@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { getHoliday } from '../../../shared/logic/holidays'
@@ -10,6 +10,7 @@ import {
   fitBarCount,
   firstDateOfMonth,
   holidaySegments,
+  groupItemsByDate,
   itemKey,
   yearMonthOf,
 } from './calendarMath'
@@ -29,13 +30,13 @@ export interface MonthPageProps {
   selected: string
   open: boolean
   today: string
-  itemsByDate: ReadonlyMap<string, readonly CalendarItem[]>
+  items: readonly CalendarItem[]
   onPick: (date: string, week: number) => void
   children?: ReactNode
 }
 
 /** 月历里的一页（上个月、本月、下个月三页叠着翻）。 */
-export function MonthPage({
+export const MonthPage = memo(function MonthPage({
   month,
   at,
   height,
@@ -43,10 +44,11 @@ export function MonthPage({
   selected,
   open,
   today,
-  itemsByDate,
+  items,
   onPick,
   children,
 }: MonthPageProps) {
+  const itemsByDate = useMemo(() => groupItemsByDate(items), [items])
   const { year, month: monthNumber } = yearMonthOf(month)
   const weeks = useMemo(
     () => buildMonthWeeks(year, monthNumber),
@@ -209,4 +211,4 @@ export function MonthPage({
       </div>
     </div>
   )
-}
+})

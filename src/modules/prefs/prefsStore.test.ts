@@ -36,6 +36,8 @@ function mergeResponse(base: PrefsResponse, patch: PrefsPatch): PrefsResponse {
     calendar: {
       customTimes:
         patch.calendar?.customTimes ?? base.calendar.customTimes,
+      customDates:
+        patch.calendar?.customDates ?? base.calendar.customDates,
     },
   }
 }
@@ -51,7 +53,7 @@ function createHarness() {
       theme: DEFAULT_THEME,
       effects: DEFAULT_EFFECTS,
       notify: DEFAULT_NOTIFY,
-      calendar: { customTimes: [] },
+      calendar: { customTimes: [], customDates: [] },
     },
     calls: [],
     pending: [],
@@ -322,7 +324,7 @@ describe('搬一次（浏览器旧值搬到服务器）', () => {
       theme: DEFAULT_THEME,
       effects: DEFAULT_EFFECTS,
       notify: DEFAULT_NOTIFY,
-      calendar: { customTimes: [] },
+      calendar: { customTimes: [], customDates: [] },
     })
     h.store.updateNotify('backup', { enabled: false })
     expect(h.backend.calls).toHaveLength(2)
@@ -577,7 +579,7 @@ describe('保存队列', () => {
       theme: PINK_DARK,
       effects: DEFAULT_EFFECTS,
       notify: DEFAULT_NOTIFY,
-      calendar: { customTimes: [] },
+      calendar: { customTimes: [], customDates: [] },
     }
     oldPending?.resolve(h.backend.response)
     await flushAsync()
@@ -648,7 +650,7 @@ describe('保存队列', () => {
       theme: DEFAULT_THEME,
       effects: DEFAULT_EFFECTS,
       notify: DEFAULT_NOTIFY,
-      calendar: { customTimes: ['08:25'] },
+      calendar: { customTimes: ['08:25'], customDates: [] },
     }
     h.store.setLoadedPrefs(loaded)
     const nextNotify: Notify = {
@@ -685,7 +687,7 @@ describe('保存队列', () => {
       theme: DEFAULT_THEME,
       effects: DEFAULT_EFFECTS,
       notify: DEFAULT_NOTIFY,
-      calendar: { customTimes: [] },
+      calendar: { customTimes: [], customDates: [] },
     }
     h.store.setLoadedPrefs(loaded)
     let sheetOpen = true

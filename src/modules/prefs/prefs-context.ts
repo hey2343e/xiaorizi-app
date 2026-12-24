@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { Effects, Notify, Theme } from '../../../shared/schemas/index.ts'
+import type { CustomDate } from '../../../shared/logic/dateTime.ts'
 import type { AuthPrefs, ClientPrefs } from '../../lib/api.ts'
 import type { CustomTimesUpdateOptions } from './prefsStore.ts'
 
@@ -8,6 +9,7 @@ export interface PrefsContextValue {
   effects: Effects
   notify: Notify | null
   customTimes: string[] | null
+  customDates: CustomDate[] | null
   setTheme: (theme: Theme) => void
   updateEffects: (patch: Partial<Effects>) => void
   loadRemote: () => Promise<ClientPrefs>
@@ -15,6 +17,10 @@ export interface PrefsContextValue {
   updateNotify: <K extends keyof Notify>(key: K, value: Notify[K]) => void
   updateCustomTimes: (
     times: string[],
+    options?: CustomTimesUpdateOptions,
+  ) => void
+  updateCustomDates: (
+    dates: CustomDate[],
     options?: CustomTimesUpdateOptions,
   ) => void
 }

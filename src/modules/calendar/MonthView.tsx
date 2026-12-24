@@ -15,11 +15,11 @@ import {
   clampMonthSerial,
   dateMonthSerial,
   firstDateOfMonth,
-  groupItemsByDate,
   isMonthSerialInRange,
   yearMonthOf,
 } from './calendarMath'
 import { CALENDAR_VIEW_OPTIONS, NO_CALENDAR_ITEMS } from './calendarView'
+import type { CalendarItem } from './types'
 import type { CalendarView, MonthCalendarProps } from './calendarView'
 import { DayView } from './DayView'
 import { MonthPage } from './MonthPage'
@@ -31,6 +31,7 @@ import { useTodayRollover } from './useTodayRollover'
 /** 日历页的内容：标题、今天、+、分段切换、月视图、点开一天。不发请求，数据由外面传。 */
 export function MonthCalendar({
   items,
+  monthItems,
   status,
   onRetry,
   onRangesChange,
@@ -74,6 +75,10 @@ export function MonthCalendar({
   const clock = useDeadlineClock(
     status === 'error' ? NO_CALENDAR_ITEMS : items,
   )
+  const isPaging = useCallback(
+    () => pagesRef.current?.dataset.moving !== undefined,
+    [],
+  )
   useTodayRollover({
     today,
     openRef,
@@ -82,6 +87,7 @@ export function MonthCalendar({
     setSelected,
     setYm,
     setSide,
+    isPaging,
   })
 
   const onDayChange = useCalendarDayHistory(openRef, dayRef)
@@ -191,7 +197,7 @@ export function MonthCalendar({
     onAdd(selRef.current)
   }
 
-  const pick = (date: string, week: number): void => {
+  const pick = useCallback((date: string, week: number): void => {
     if (openRef.current) {
       if (date === selRef.current) dayRef.current?.close()
       else setSelected(date)
@@ -199,7 +205,7 @@ export function MonthCalendar({
     }
     setSelected(date)
     dayRef.current?.open(week)
-  }
+  }, [])
 
   const changeView = (next: string): void => {
     if (next === view) return
@@ -211,10 +217,28 @@ export function MonthCalendar({
   }
 
   const shown = status === 'error' ? NO_CALENDAR_ITEMS : items
-  const itemsByDate = useMemo(() => groupItemsByDate(shown), [shown])
   const { year, month } = yearMonthOf(ym)
   const prevMonth = side.prev ?? ym - 1
   const nextMonth = side.next ?? ym + 1
+  const fallbackLists = useMemo(() => {
+    if (monthItems) return null
+    const map = new Map<number, CalendarItem[]>()
+    for (const serial of [prevMonth, ym, nextMonth]) map.set(serial, [])
+    for (const item of shown) {
+      map.get(dateMonthSerial(item.date))?.push(item)
+    }
+    return map
+  }, [monthItems, shown, prevMonth, ym, nextMonth])
+  const listFor = (serial: number): readonly CalendarItem[] => {
+    if (status === 'error') return NO_CALENDAR_ITEMS
+    if (monthItems) return monthItems(serial)
+    return fallbackLists?.get(serial) ?? NO_CALENDAR_ITEMS
+  }
+  const nowItems = listFor(ym)
+  const dayItems = useMemo(
+    () => nowItems.filter((item) => item.date === selected),
+    [nowItems, selected],
+  )
   const actions: ReactNode[] = [
     <Button key="today" variant="text" onClick={() => goTo(today)}>
       今天
@@ -232,7 +256,6 @@ export function MonthCalendar({
       />,
     )
   }
-  const dayItems = itemsByDate.get(selected) ?? NO_CALENDAR_ITEMS
 
   return (
     <>
@@ -275,10 +298,10 @@ export function MonthCalendar({
                 at={at}
                 height={height}
                 rem={rem}
-                selected={selected}
+                selected={at === 'now' ? selected : ''}
                 open={at === 'now' && open}
                 today={today}
-                itemsByDate={itemsByDate}
+                items={listFor(monthSerial)}
                 onPick={pick}
               >
                 {at === 'now' ? (

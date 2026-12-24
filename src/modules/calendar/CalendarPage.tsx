@@ -1,15 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
   parseDateParts,
   shanghaiClock,
   todayShanghai,
 } from '../../../shared/logic/dateTime'
+import { UndoToast } from '../../components/ui/UndoToast'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { usePrefs } from '../prefs/prefs-context'
-import { MonthCalendar } from './MonthView'
+import { NO_CALENDAR_ITEMS } from './calendarView'
+import { calendarStore } from './calendarStore'
 import type { CalendarItem } from './types'
-
-const EMPTY_ITEMS: readonly CalendarItem[] = []
+import { MonthCalendar } from './MonthView'
+import { ScopeSheet } from './ScopeSheet'
 
 /** 按北京时间算的今天；过了半夜或从后台切回来都会更新。 */
 function useShanghaiToday(): string {
@@ -49,24 +51,93 @@ function useShanghaiToday(): string {
   return today
 }
 
-/** 日历页路由：从设置和浏览器拿换月效果、打卡横线、联网状态。 */
+/** 日历页：从设置和浏览器拿换月效果、打卡横线、联网状态，日程来自仓库。 */
 export function CalendarPage() {
   const { effects } = usePrefs()
   const online = useBrowserOnline()
   const today = useShanghaiToday()
+  const snapshot = useSyncExternalStore(
+    calendarStore.subscribe,
+    calendarStore.getSnapshot,
+  )
+  const [deleting, setDeleting] = useState<CalendarItem | null>(null)
 
-  // 1a-04 会接上日程数据，这里先固定传空的。
+  useEffect(() => {
+    void calendarStore.refresh()
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') {
+        void calendarStore.refresh()
+      }
+    }
+    const onOnline = (): void => {
+      void calendarStore.refresh()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('online', onOnline)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('online', onOnline)
+    }
+  }, [])
+
+  const requestDelete = (item: CalendarItem): void => {
+    if (!online) return
+    if (item.recurring) {
+      setDeleting(item)
+      return
+    }
+    calendarStore.deleteItem(item, 'all')
+  }
+
+  const toast = snapshot.toast
   return (
-    <MonthCalendar
-      items={EMPTY_ITEMS}
-      status="ready"
-      onRetry={() => undefined}
-      onRangesChange={() => undefined}
-      onToggle={() => undefined}
-      online={online}
-      today={today}
-      monthTurn={effects.monthTurn}
-      strike={effects.strike}
-    />
+    <>
+      <MonthCalendar
+        items={NO_CALENDAR_ITEMS}
+        monthItems={calendarStore.getMonthItems}
+        status={snapshot.status}
+        onRetry={() => {
+          void calendarStore.retry()
+        }}
+        onRangesChange={(ranges) => calendarStore.setRanges(ranges)}
+        onToggle={(item) => calendarStore.toggleItem(item)}
+        onDelete={requestDelete}
+        online={online}
+        today={today}
+        monthTurn={effects.monthTurn}
+        strike={effects.strike}
+      />
+      {deleting ? (
+        <ScopeSheet
+          open
+          mode="delete"
+          date={deleting.originalDate}
+          onClose={() => setDeleting(null)}
+          onConfirm={(scope) => {
+            if (online) calendarStore.deleteItem(deleting, scope)
+            setDeleting(null)
+          }}
+        />
+      ) : null}
+      <UndoToast
+        open={toast !== null}
+        toastKey={toast?.key ?? 'calendar'}
+        message={toast?.message}
+        actionLabel={toast?.actionLabel}
+        actionDisabled={!online && toast?.action === 'undo'}
+        duration={5000}
+        onUndo={() => calendarStore.undoToast()}
+        onDismiss={(key) =>
+          calendarStore.dismissToast(
+            typeof key === 'number' ? key : undefined,
+          )
+        }
+        onConfirm={(key) =>
+          calendarStore.dismissToast(
+            typeof key === 'number' ? key : undefined,
+          )
+        }
+      />
+    </>
   )
 }

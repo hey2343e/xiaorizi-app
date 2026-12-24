@@ -97,7 +97,7 @@ const DEFAULT_CLIENT_PREFS = {
   theme: DEFAULT_THEME,
   effects: DEFAULT_EFFECTS,
   notify: DEFAULT_NOTIFY,
-  calendar: { customTimes: [] },
+  calendar: { customTimes: [], customDates: [] },
 }
 
 beforeEach(async () => {
@@ -302,7 +302,10 @@ describe('只改带了的内容', () => {
       monthTurn: 'slide',
       noteFlat: true,
     })
-    expect(body.calendar).toEqual({ customTimes: ['07:00', '09:30'] })
+    expect(body.calendar).toEqual({
+      customTimes: ['07:00', '09:30'],
+      customDates: [{ n: 3, unit: 'week' }],
+    })
     expect(body.notify.master).toBe(false)
     expect(body.notify.summary).toEqual({ enabled: true, time: '08:15' })
     expect(body.notify.habit).toEqual({ enabled: false, time: '22:00' })
@@ -401,7 +404,10 @@ describe('只改带了的内容', () => {
       ...DEFAULT_NOTIFY,
       summary: { enabled: true, time: '09:00' },
     })
-    expect(body.calendar).toEqual({ customTimes: ['08:25'] })
+    expect(body.calendar).toEqual({
+      customTimes: ['08:25'],
+      customDates: [],
+    })
     expect(body.theme).toEqual(DEFAULT_THEME)
 
     const rows = await queryAll<{ calendar: string }>(
@@ -409,6 +415,48 @@ describe('只改带了的内容', () => {
     )
     const stored = JSON.parse(rows[0].calendar) as typeof DEFAULT_CALENDAR
     expect(stored).toEqual({ ...DEFAULT_CALENDAR, customTimes: ['08:25'] })
+  })
+})
+
+describe('customDates 偏好', () => {
+  it('customTimes 和 customDates 只带一个时另一个原样保留；两个都不带 400', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const first = await request(
+      'PATCH',
+      '/api/prefs',
+      { calendar: { customDates: [{ n: 2, unit: 'week' }] } },
+      ck,
+    )
+    expect(first.status).toBe(200)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(first)).calendar).toEqual({
+      customTimes: [],
+      customDates: [{ n: 2, unit: 'week' }],
+    })
+    const second = await request(
+      'PATCH',
+      '/api/prefs',
+      { calendar: { customTimes: ['09:30'] } },
+      ck,
+    )
+    expect(second.status).toBe(200)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(second)).calendar).toEqual({
+      customTimes: ['09:30'],
+      customDates: [{ n: 2, unit: 'week' }],
+    })
+    expect(
+      (await request('PATCH', '/api/prefs', { calendar: {} }, ck)).status,
+    ).toBe(400)
+    expect(
+      (
+        await request(
+          'PATCH',
+          '/api/prefs',
+          { calendar: { customDates: [{ n: 1, unit: 'day' }] } },
+          ck,
+        )
+      ).status,
+    ).toBe(400)
   })
 })
 

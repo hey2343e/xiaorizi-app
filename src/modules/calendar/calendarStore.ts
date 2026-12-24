@@ -1,0 +1,372 @@
+/**
+ * 日历数据仓库：不依赖 React。按范围取日程和分类，按 id 合并原始数据，
+ * 只展开要看的月份；勾完成、删除、撤销分别在同目录的模块里。
+ */
+import type { CalendarDateRange } from './calendarMath.ts'
+import {
+  applyLocalCompletionTo,
+  computeMonthItems,
+  mergeRangeResponse,
+  restoreDeleteSnapshotIn,
+  sameCalendarItems,
+  setOverride,
+} from './calendarData.ts'
+import type { CalendarItem } from './types.ts'
+import {
+  deleteEvent as apiDeleteEvent,
+  listCategories as apiListCategories,
+  listEvents as apiListEvents,
+  restoreEvent as apiRestoreEvent,
+  setEventCompletion as apiSetEventCompletion,
+  type CategoryDto,
+  type EventDto,
+  type EventListResult,
+  type EventOverrideDto,
+} from './calendarApi.ts'
+import { createToggleActions } from './calendarToggle.ts'
+import { createDeleteActions } from './calendarDelete.ts'
+import {
+  isAborted,
+  isUnauthorized,
+  type Batch,
+  type CalendarSnapshot,
+  type CalendarStoreContext,
+  type CalendarStoreDeps,
+  type CalendarStoreType,
+  type DeleteOp,
+  type ToastAction,
+  type ToggleState,
+} from './calendarStoreTypes.ts'
+
+export type {
+  CalendarSnapshot,
+  CalendarStatus,
+  CalendarToast,
+  CalendarStoreDeps,
+  CalendarStoreType,
+} from './calendarStoreTypes.ts'
+
+const defaultDeps: CalendarStoreDeps = {
+  listEvents: apiListEvents,
+  listCategories: apiListCategories,
+  setCompletion: apiSetEventCompletion,
+  deleteEvent: apiDeleteEvent,
+  restoreEvent: apiRestoreEvent,
+}
+
+export function createCalendarStore(
+  overrides: Partial<CalendarStoreDeps> = {},
+): CalendarStoreType {
+  const deps: CalendarStoreDeps = { ...defaultDeps, ...overrides }
+  const listeners = new Set<() => void>()
+  const events = new Map<string, EventDto>()
+  const eventOverrides = new Map<string, EventOverrideDto>()
+  const completionOverlay = new Map<string, boolean>()
+  const toggles = new Map<string, ToggleState>()
+  const deleteOps: DeleteOp[] = []
+  const monthCache = new Map<number, { revision: number; items: CalendarItem[] }>()
+  const eventQueues = new Map<string, Promise<unknown>>()
+  const activeRanges: CalendarDateRange[] = []
+  let categories: CategoryDto[] = []
+  let snapshot: CalendarSnapshot = {
+    status: 'loading', version: 0, categories: [], toast: null,
+  }
+  let authActive = false
+  let currentUserKey: string | null = null
+  let session = 0
+  let dataRevision = 0
+  let batchSeq = 0
+  let currentBatch: Batch | null = null
+  let activeKey = ''
+  let opSeq = 0
+  let toastSeq = 0
+
+  const emit = (): void => {
+    snapshot = { ...snapshot, version: snapshot.version + 1 }
+    for (const listener of listeners) listener()
+  }
+  const setDataChanged = (): void => {
+    dataRevision += 1
+  }
+  const cleanupDeleteOps = (): void => {
+    for (let index = deleteOps.length - 1; index >= 0; index -= 1) {
+      const op = deleteOps[index]
+      if (!op) continue
+      const isToastOp =
+        snapshot.toast?.action === 'undo' && snapshot.toast.opId === op.id
+      if (op.status === 'deleted' && !op.hide && !isToastOp) {
+        deleteOps.splice(index, 1)
+      }
+    }
+  }
+  const setToast = (
+    message: string, actionLabel: string, action: ToastAction, opId?: number,
+  ): void => {
+    toastSeq += 1
+    snapshot = { ...snapshot, toast: { key: toastSeq, message, actionLabel, action, opId } }
+    cleanupDeleteOps()
+    emit()
+  }
+  const applyEvent = (event: EventDto): void => {
+    events.set(event.id, event)
+    setDataChanged()
+  }
+  const applyLocalCompletion = (
+    item: CalendarItem, completed: boolean, resultEvent: EventDto,
+  ): void => {
+    applyLocalCompletionTo(events, eventOverrides, item, completed, resultEvent)
+    setDataChanged()
+  }
+  const restoreDeleteSnapshot = (op: DeleteOp): void => {
+    restoreDeleteSnapshotIn(events, eventOverrides, op)
+    setDataChanged()
+  }
+  const enqueueEvent = <T>(eventId: string, task: () => Promise<T>): Promise<T> => {
+    const previous = eventQueues.get(eventId) ?? Promise.resolve()
+    const next = previous.catch(() => undefined).then(task)
+    eventQueues.set(eventId, next.catch(() => undefined))
+    void next.finally(() => {
+      if (eventQueues.get(eventId) === next) eventQueues.delete(eventId)
+    })
+    return next
+  }
+
+  const finalizeBatch = (batch: Batch): void => {
+    if (batch.done) return
+    batch.done = true
+    let changedDeletes = false
+    if (!batch.failed) {
+      for (const op of deleteOps) {
+        if (
+          op.status === 'deleted' && op.hide && op.confirmBatch !== null &&
+          batch.id >= op.confirmBatch &&
+          batch.ranges.some((range) =>
+            (op.occurrenceDate >= range.from && op.occurrenceDate <= range.to) ||
+            (op.displayDate >= range.from && op.displayDate <= range.to))
+        ) {
+          op.hide = false
+          changedDeletes = true
+        }
+      }
+      if (changedDeletes) cleanupDeleteOps()
+    }
+    if (batch.failed) {
+      if (!batch.silent) snapshot = { ...snapshot, status: 'error' }
+    } else if (snapshot.status !== 'ready') {
+      snapshot = { ...snapshot, status: 'ready' }
+    }
+    batch.resolve(!batch.failed)
+    emit()
+  }
+
+  const startBatch = (
+    ranges: readonly CalendarDateRange[],
+    options: { silent: boolean; includeCategories: boolean },
+  ): Promise<boolean> => {
+    if (currentBatch && !currentBatch.done) currentBatch.resolve(false)
+    batchSeq += 1
+    let resolveDone: (ok: boolean) => void = () => undefined
+    const done = new Promise<boolean>((resolve) => {
+      resolveDone = resolve
+    })
+    const copiedRanges = ranges.map((range) => ({ ...range }))
+    const batch: Batch = {
+      id: batchSeq,
+      silent: options.silent,
+      ranges: copiedRanges,
+      pending: copiedRanges.length + (options.includeCategories ? 1 : 0),
+      failed: false,
+      done: false,
+      resolve: resolveDone,
+    }
+    currentBatch = batch
+    if (batch.pending === 0) {
+      finalizeBatch(batch)
+      return done
+    }
+    const settle = (failed: boolean): void => {
+      if (batch.done) return
+      if (failed) batch.failed = true
+      batch.pending -= 1
+      if (batch.pending === 0) finalizeBatch(batch)
+    }
+    const startedSession = session
+    const stale = (): boolean =>
+      startedSession !== session || !authActive ||
+      batch.done || batch.id !== currentBatch?.id
+    for (const range of copiedRanges) {
+      void deps.listEvents(range.from, range.to).then(
+        (result) => {
+          if (stale()) return
+          mergeRangeResponse(events, eventOverrides, range.from, range.to, result)
+          setDataChanged()
+          emit()
+          settle(false)
+        },
+        (error: unknown) => {
+          if (stale()) return
+          if (isUnauthorized(error) || isAborted(error)) return
+          settle(true)
+        },
+      )
+    }
+    if (options.includeCategories) {
+      void deps.listCategories().then(
+        (result) => {
+          if (stale()) return
+          categories = result.categories
+          snapshot = { ...snapshot, categories: result.categories }
+          setDataChanged()
+          emit()
+          settle(false)
+        },
+        (error: unknown) => {
+          if (stale()) return
+          if (isUnauthorized(error) || isAborted(error)) return
+          settle(true)
+        },
+      )
+    }
+    return done
+  }
+
+  const clearAll = (): void => {
+    session += 1
+    if (currentBatch && !currentBatch.done) currentBatch.resolve(false)
+    currentBatch = null
+    events.clear()
+    eventOverrides.clear()
+    categories = []
+    monthCache.clear()
+    completionOverlay.clear()
+    toggles.clear()
+    deleteOps.length = 0
+    eventQueues.clear()
+    activeRanges.length = 0
+    activeKey = ''
+    setDataChanged()
+  }
+
+  const setAuth = (userKey: string): void => {
+    if (authActive && currentUserKey === userKey) return
+    clearAll()
+    authActive = true
+    currentUserKey = userKey
+    snapshot = { ...snapshot, status: 'loading', categories: [], toast: null }
+    emit()
+  }
+
+  const signOut = (): void => {
+    clearAll()
+    authActive = false
+    currentUserKey = null
+    snapshot = { ...snapshot, status: 'loading', categories: [], toast: null }
+    emit()
+  }
+
+  const setRanges = (ranges: readonly CalendarDateRange[]): void => {
+    if (!authActive) return
+    const key = ranges.map((range) => `${range.from}..${range.to}`).join(',')
+    if (key === activeKey) return
+    activeRanges.length = 0
+    for (const range of ranges) activeRanges.push({ ...range })
+    activeKey = key
+    if (activeRanges.length === 0) return
+    void startBatch(activeRanges, {
+      silent: false,
+      includeCategories: categories.length === 0,
+    })
+  }
+
+  const refresh = (): Promise<boolean> => {
+    if (!authActive || activeRanges.length === 0) return Promise.resolve(false)
+    return startBatch(activeRanges, { silent: true, includeCategories: true })
+  }
+
+  const retry = (): Promise<boolean> => {
+    if (!authActive || activeRanges.length === 0) return Promise.resolve(false)
+    snapshot = { ...snapshot, status: 'loading' }
+    emit()
+    return startBatch(activeRanges, { silent: false, includeCategories: true })
+  }
+
+  const getMonthItems = (serial: number): readonly CalendarItem[] => {
+    const cached = monthCache.get(serial)
+    if (cached && cached.revision === dataRevision) return cached.items
+    const fresh = computeMonthItems({
+      events,
+      overrides: eventOverrides,
+      categories,
+      completionOverlay,
+      deletes: deleteOps.filter((op) => op.hide),
+      serial,
+    })
+    if (cached && sameCalendarItems(cached.items, fresh)) {
+      cached.revision = dataRevision
+      return cached.items
+    }
+    monthCache.set(serial, { revision: dataRevision, items: fresh })
+    return fresh
+  }
+
+  const scheduleConfirmRefresh = (): number | null => {
+    if (activeRanges.length === 0) return null
+    void startBatch(activeRanges, { silent: true, includeCategories: false })
+    return currentBatch?.id ?? null
+  }
+
+  const ctx: CalendarStoreContext = {
+    deps, events, eventOverrides, completionOverlay, toggles, deleteOps,
+    activeRanges,
+    getCategories: () => categories,
+    getSession: () => session,
+    isAuthActive: () => authActive,
+    emit, setDataChanged, setToast, cleanupDeleteOps, applyEvent,
+    applyLocalCompletion, restoreDeleteSnapshot, enqueueEvent, startBatch,
+    scheduleConfirmRefresh, refresh,
+    getToast: () => snapshot.toast,
+    nextOpId: () => {
+      opSeq += 1
+      return opSeq
+    },
+  }
+  const toggleActions = createToggleActions(ctx, deps)
+  const deleteActions = createDeleteActions(ctx, deps)
+
+  const dismissToast = (key?: number): void => {
+    if (!snapshot.toast) return
+    if (key !== undefined && snapshot.toast.key !== key) return
+    snapshot = { ...snapshot, toast: null }
+    cleanupDeleteOps()
+    emit()
+  }
+  const putEvent = (event: EventDto): void => {
+    if (!authActive) return
+    applyEvent(event)
+    emit()
+  }
+  const putServerData = (data: EventListResult): void => {
+    if (!authActive) return
+    for (const event of data.events) events.set(event.id, event)
+    for (const override of data.overrides) setOverride(eventOverrides, override)
+    setDataChanged()
+    emit()
+  }
+
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    setAuth, signOut, setRanges, refresh, retry, getMonthItems,
+    toggleItem: toggleActions.toggleItem,
+    deleteItem: deleteActions.deleteItem,
+    undoToast: deleteActions.undoToast,
+    dismissToast, putEvent, putServerData,
+  }
+}
+
+export const calendarStore = createCalendarStore()

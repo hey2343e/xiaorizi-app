@@ -14,6 +14,7 @@ import type { AuthStatus } from './auth-context'
 import type { AuthPrefs, MeUser } from '../../lib/api'
 import { setPendingLoginNotice } from './login-notice'
 import { prefsStore } from '../prefs/prefsStore'
+import { calendarStore } from '../calendar/calendarStore'
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate()
@@ -33,6 +34,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 再切偏好状态和登录态显示界面，保证中断不晚于新界面显示。
       beginAuthSession(user.username)
       prefsStore.setAuth(user.username, prefs)
+      calendarStore.setAuth(user.username)
       setState({ status: 'authenticated', user, prefs })
     } catch (error) {
       if (seq !== checkSeqRef.current) return
@@ -63,6 +65,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 保证中断不晚于界面显示，新用户看不到旧用户的新恢复码。
       beginAuthSession(user.username)
       prefsStore.setAuth(user.username, prefs)
+      calendarStore.setAuth(user.username)
       setState({ status: 'authenticated', user, prefs })
     },
     [],
@@ -71,6 +74,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const clear = useCallback(() => {
     endAuthSession()
     prefsStore.signOut()
+    calendarStore.signOut()
     setState((prev) =>
       prev.status === 'unauthenticated' ? prev : { status: 'unauthenticated' },
     )
@@ -81,6 +85,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (stateRef.current.status !== 'authenticated') return
       endAuthSession()
       prefsStore.signOut()
+      calendarStore.signOut()
       setPendingLoginNotice({
         tone: 'info',
         text: '登录已过期，请重新登录',

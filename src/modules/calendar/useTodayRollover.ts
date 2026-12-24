@@ -13,6 +13,8 @@ interface TodayRolloverOptions {
   setSelected: (date: string) => void
   setYm: (serial: number) => void
   setSide: (side: Partial<Record<'prev' | 'next', number>>) => void
+  /** 正在翻页/拖动时只换选中的日子，不换月份，免得翻完再多翻一个月。 */
+  isPaging?: () => boolean
 }
 
 /**
@@ -27,6 +29,7 @@ export function useTodayRollover({
   setSelected,
   setYm,
   setSide,
+  isPaging,
 }: TodayRolloverOptions): void {
   const previousRef = useRef(today)
 
@@ -36,6 +39,7 @@ export function useTodayRollover({
     if (previous === today) return
     if (openRef.current || selectedRef.current !== previous) return
     setSelected(today)
+    if (isPaging?.() === true) return
     const nextMonth = clampMonthSerial(dateMonthSerial(today))
     if (
       ymRef.current === dateMonthSerial(previous) &&
@@ -44,5 +48,5 @@ export function useTodayRollover({
       setSide({})
       setYm(nextMonth)
     }
-  }, [today, openRef, selectedRef, ymRef, setSelected, setYm, setSide])
+  }, [today, openRef, selectedRef, ymRef, setSelected, setYm, setSide, isPaging])
 }

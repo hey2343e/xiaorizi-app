@@ -47,8 +47,7 @@ export function DayView({
   const month = parts?.month ?? 1
   const day = parts?.day ?? 1
   const canEdit = online && onEdit !== undefined
-  const canSwipe =
-    online && onEdit !== undefined && onDelete !== undefined
+  const canSwipe = online && onDelete !== undefined
   const canAdd = online && onAdd !== undefined
 
   const renderRow = (item: CalendarItem) => {
@@ -133,8 +132,8 @@ export function DayView({
               {canSwipe ? (
                 <SwipeRow
                   title={item.title}
-                  onEdit={() => onEdit(item)}
-                  onDelete={() => onDelete(item)}
+                  onEdit={canEdit ? () => onEdit?.(item) : undefined}
+                  onDelete={() => onDelete?.(item)}
                 >
                   {row}
                 </SwipeRow>

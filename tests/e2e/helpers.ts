@@ -15,13 +15,17 @@ export interface FakePrefs {
     effects: Effects | null
     notify: Notify
     customTimes: string[]
+    customDates: Array<{ n: number; unit: 'day' | 'week' | 'month' }>
   }
   authPrefs: () => { theme: Theme | null; effects: Effects | null }
   fullPrefs: () => {
     theme: Theme
     effects: Effects
     notify: Notify
-    calendar: { customTimes: string[] }
+    calendar: {
+      customTimes: string[]
+      customDates: Array<{ n: number; unit: 'day' | 'week' | 'month' }>
+    }
   }
   applyPatch: (body: unknown) => void
 }
@@ -32,6 +36,7 @@ export function createFakePrefs(
     effects: Effects | null
     notify: Notify
     customTimes: string[]
+    customDates: Array<{ n: number; unit: 'day' | 'week' | 'month' }>
   }> = {},
 ): FakePrefs {
   const state = {
@@ -39,6 +44,7 @@ export function createFakePrefs(
     effects: initial.effects ?? null,
     notify: initial.notify ? structuredClone(initial.notify) : structuredClone(DEFAULT_NOTIFY),
     customTimes: initial.customTimes ? [...initial.customTimes] : [],
+    customDates: initial.customDates ? [...initial.customDates] : [],
   }
   const fake: FakePrefs = {
     state,
@@ -47,7 +53,10 @@ export function createFakePrefs(
       theme: state.theme ?? DEFAULT_THEME,
       effects: state.effects ?? DEFAULT_EFFECTS,
       notify: state.notify,
-      calendar: { customTimes: state.customTimes },
+      calendar: {
+        customTimes: state.customTimes,
+        customDates: state.customDates,
+      },
     }),
     applyPatch: (body: unknown) => {
       if (typeof body !== 'object' || body === null) return
@@ -55,7 +64,10 @@ export function createFakePrefs(
         theme?: Theme
         effects?: Partial<Effects>
         notify?: Partial<Notify>
-        calendar?: { customTimes?: string[] }
+        calendar?: {
+          customTimes?: string[]
+          customDates?: Array<{ n: number; unit: 'day' | 'week' | 'month' }>
+        }
       }
       if (patch.theme) state.theme = patch.theme
       if (patch.effects) {
@@ -66,6 +78,9 @@ export function createFakePrefs(
       }
       if (patch.calendar?.customTimes) {
         state.customTimes = [...patch.calendar.customTimes].sort()
+      }
+      if (patch.calendar?.customDates) {
+        state.customDates = [...patch.calendar.customDates]
       }
     },
   }

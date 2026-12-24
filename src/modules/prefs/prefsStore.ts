@@ -14,7 +14,10 @@ import {
   type Notify,
   type Theme,
 } from '../../../shared/schemas/index.ts'
-import { normalizeCustomTimes } from '../../../shared/logic/dateTime.ts'
+import {
+  normalizeCustomTimes,
+  type CustomDate,
+} from '../../../shared/logic/dateTime.ts'
 import { STORAGE_KEY } from '../../../shared/logic/theme.ts'
 import { ApiError, api } from '../../lib/api.ts'
 import { applyUserTheme, loadTheme, saveTheme } from '../../design/themes.ts'
@@ -36,14 +39,14 @@ export interface PrefsResponse {
   theme: Theme
   effects: Effects
   notify: Notify
-  calendar: { customTimes: string[] }
+  calendar: { customTimes: string[]; customDates: CustomDate[] }
 }
 
 export interface PrefsPatch {
   theme?: Theme
   effects?: Partial<Effects>
   notify?: Partial<Notify>
-  calendar?: { customTimes: string[] }
+  calendar?: { customTimes?: string[]; customDates?: CustomDate[] }
 }
 
 export interface PrefsToast {
@@ -55,6 +58,7 @@ export interface PrefsSnapshot {
   effects: Effects
   notify: Notify | null
   customTimes: string[] | null
+  customDates: CustomDate[] | null
   toast: PrefsToast | null
   toastBlocked: boolean
 }
@@ -135,6 +139,10 @@ export interface PrefsStore {
     times: string[],
     options?: CustomTimesUpdateOptions,
   ) => void
+  updateCustomDates: (
+    dates: CustomDate[],
+    options?: CustomTimesUpdateOptions,
+  ) => void
   setToastBlocked: (blocked: boolean) => void
   dismissToast: (key?: number) => void
 }
@@ -153,6 +161,7 @@ export function createPrefsStore(
     effects: { ...DEFAULT_EFFECTS, noteFlat: cachedFlat },
     notify: null,
     customTimes: null,
+    customDates: null,
     toast: null,
     toastBlocked: false,
   }
@@ -160,6 +169,7 @@ export function createPrefsStore(
   let confirmedEffects: Effects = snapshot.effects
   let confirmedNotify: Notify | null = null
   let confirmedCustomTimes: string[] | null = null
+  let confirmedCustomDates: CustomDate[] | null = null
   let generation = 0
   let authActive = false
   // 旧版本服务器没有 prefs 字段；只有这次登录服务器返回过 prefs 才写标记。
@@ -219,6 +229,7 @@ export function createPrefsStore(
     confirmedEffects = response.effects
     confirmedNotify = response.notify
     confirmedCustomTimes = response.calendar.customTimes
+    confirmedCustomDates = response.calendar.customDates ?? []
   }
 
   const updateUiFromResponseItem = (
@@ -281,6 +292,14 @@ export function createPrefsStore(
         ...snapshot,
         customTimes: response.calendar.customTimes,
       }
+      return
+    }
+    if (item.key === 'calendar.customDates') {
+      if (hasPending(item.key)) return
+      snapshot = {
+        ...snapshot,
+        customDates: response.calendar.customDates ?? [],
+      }
     }
   }
 
@@ -316,6 +335,13 @@ export function createPrefsStore(
       snapshot = {
         ...snapshot,
         customTimes: [...(confirmedCustomTimes ?? [])],
+      }
+      return
+    }
+    if (item.key === 'calendar.customDates') {
+      snapshot = {
+        ...snapshot,
+        customDates: [...(confirmedCustomDates ?? [])],
       }
     }
   }
@@ -357,7 +383,11 @@ export function createPrefsStore(
       return
     }
     revertItem(item)
-    if (item.key === 'calendar.customTimes' && item.inlineFailure?.() === true) {
+    if (
+      (item.key === 'calendar.customTimes' ||
+        item.key === 'calendar.customDates') &&
+      item.inlineFailure?.() === true
+    ) {
       item.onInlineFailure?.()
       emit()
       return
@@ -444,12 +474,14 @@ export function createPrefsStore(
       confirmedEffects = effects
       confirmedNotify = null
       confirmedCustomTimes = null
+      confirmedCustomDates = null
       snapshot = {
         ...snapshot,
         theme,
         effects,
         notify: null,
         customTimes: null,
+        customDates: null,
         toast: null,
         toastBlocked: false,
       }
@@ -505,12 +537,14 @@ export function createPrefsStore(
     confirmedEffects = effects
     confirmedNotify = null
     confirmedCustomTimes = null
+    confirmedCustomDates = null
     snapshot = {
       ...snapshot,
       theme,
       effects,
       notify: null,
       customTimes: null,
+      customDates: null,
       toast: null,
       toastBlocked: false,
     }
@@ -540,10 +574,12 @@ export function createPrefsStore(
     toastBlocked = false
     confirmedNotify = null
     confirmedCustomTimes = null
+    confirmedCustomDates = null
     snapshot = {
       ...snapshot,
       notify: null,
       customTimes: null,
+      customDates: null,
       toast: null,
       toastBlocked: false,
     }
@@ -577,10 +613,12 @@ export function createPrefsStore(
   const setLoadedPrefs = (response: PrefsResponse): void => {
     confirmedNotify = response.notify
     confirmedCustomTimes = response.calendar.customTimes
+    confirmedCustomDates = response.calendar.customDates ?? []
     snapshot = {
       ...snapshot,
       notify: response.notify,
       customTimes: response.calendar.customTimes,
+      customDates: response.calendar.customDates ?? [],
     }
     emit()
   }
@@ -609,6 +647,23 @@ export function createPrefsStore(
       inlineFailure: options.inlineFailure,
       onInlineFailure: options.onInlineFailure,
     })
+  }
+
+  const updateCustomDates = (
+    dates: CustomDate[],
+    options: CustomTimesUpdateOptions = {},
+  ): void => {
+    const next = [...dates]
+    snapshot = { ...snapshot, customDates: next }
+    emit()
+    enqueue(
+      'calendar.customDates',
+      { calendar: { customDates: next } },
+      {
+        inlineFailure: options.inlineFailure,
+        onInlineFailure: options.onInlineFailure,
+      },
+    )
   }
 
   const dismissToast = (key?: number): void => {
@@ -641,6 +696,7 @@ export function createPrefsStore(
     setLoadedPrefs,
     updateNotify,
     updateCustomTimes,
+    updateCustomDates,
     setToastBlocked,
     dismissToast,
   }

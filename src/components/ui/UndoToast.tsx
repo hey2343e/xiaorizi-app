@@ -6,6 +6,7 @@ export interface UndoToastProps {
   toastKey?: string | number
   message?: ReactNode
   actionLabel?: ReactNode
+  actionDisabled?: boolean
   duration?: number
   onUndo?: () => void
   onDismiss?: (key: string | number) => void
@@ -24,6 +25,7 @@ export function UndoToast({
   toastKey = 'default',
   message = '已删除',
   actionLabel = '撤销',
+  actionDisabled = false,
   duration = 5000,
   onUndo,
   onDismiss,
@@ -162,6 +164,7 @@ export function UndoToast({
       <button
         type="button"
         className="hd-btn"
+        disabled={actionDisabled}
         onClick={handleUndo}
       >
         {actionLabel}

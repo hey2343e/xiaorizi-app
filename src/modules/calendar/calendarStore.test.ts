@@ -1,0 +1,370 @@
+import { describe, expect, it } from 'vitest'
+import { ApiError, NetworkError } from '../../lib/api.ts'
+import type { EventDto, EventListResult, EventOverrideDto } from './calendarApi.ts'
+import {
+  DEC,
+  JAN,
+  RANGE_DEC,
+  createHarness,
+  deferred,
+  event,
+  findItem,
+  flush,
+  weekly,
+} from './calendarStoreTestUtils.ts'
+
+describe('取数的范围和缓存', () => {
+  it('相同范围按内容去重；不同段各取一次；只展开要看的月份，颜色按分类或「其他」', async () => {
+    const h = createHarness({
+      listEvents: async () => ({
+        events: [
+          event({ id: 'dec', date: '2026-12-24', categoryId: 'study' }),
+          event({ id: 'jan', date: '2027-01-05', categoryId: 'deleted' }),
+        ],
+        overrides: [],
+      }),
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    expect(h.calls.list).toEqual([{ from: '2026-11-01', to: '2027-01-31' }])
+    h.store.setRanges([{ from: '2026-11-01', to: '2027-01-31' }])
+    await flush()
+    expect(h.calls.list).toHaveLength(1)
+    h.store.setRanges([
+      { from: '2026-11-01', to: '2027-01-31' },
+      { from: '2028-01-01', to: '2028-01-31' },
+    ])
+    await flush()
+    expect(h.calls.list).toHaveLength(3)
+    const dec = h.store.getMonthItems(DEC)
+    const jan = h.store.getMonthItems(JAN)
+    expect(dec.map((item) => item.eventId)).toEqual(['dec'])
+    expect(dec[0]?.color).toBe('blue')
+    expect(jan.map((item) => item.eventId)).toEqual(['jan'])
+    expect(jan[0]?.color).toBe('amber')
+    expect(h.store.getMonthItems(DEC)).toBe(dec)
+  })
+
+  it('重取后去掉范围内已经没有的日程，单次改动挪进来的也出现', async () => {
+    let response: EventListResult = {
+      events: [
+        event({ id: 'gone', date: '2026-12-05' }),
+        event({ id: 'stay', date: '2026-12-06' }),
+        weekly('series', '2026-12-01'),
+      ],
+      overrides: [],
+    }
+    const h = createHarness({ listEvents: async () => response })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    expect(findItem(h.store, 'gone', '2026-12-05')).toBeDefined()
+    const decBefore = h.store.getMonthItems(DEC)
+    const moved: EventOverrideDto = {
+      id: 'o1',
+      eventId: 'series',
+      occurrenceDate: '2026-12-22',
+      action: 'modify',
+      patch: { date: '2027-01-05' },
+      completedAt: null,
+    }
+    response = {
+      events: [
+        event({ id: 'stay', date: '2026-12-06' }),
+        weekly('series', '2026-12-01'),
+      ],
+      overrides: [moved],
+    }
+    await h.store.refresh()
+    await flush()
+    expect(findItem(h.store, 'gone', '2026-12-05')).toBeUndefined()
+    expect(findItem(h.store, 'stay', '2026-12-06')).toBeDefined()
+    expect(findItem(h.store, 'series', '2027-01-05')?.originalDate).toBe(
+      '2026-12-22',
+    )
+    expect(findItem(h.store, 'series', '2026-12-22')).toBeUndefined()
+    expect(h.store.getMonthItems(DEC)).not.toBe(decBefore)
+  })
+
+  it('悄悄重取失败不提示，留着原来的；第一次取不到显示 error，重试后恢复', async () => {
+    let fail = true
+    const h = createHarness({
+      listEvents: async () => {
+        if (fail) throw new NetworkError()
+        return { events: [event({ id: 'e1', date: '2026-12-24' })], overrides: [] }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    expect(h.store.getSnapshot().status).toBe('error')
+    fail = false
+    await h.store.retry()
+    await flush()
+    expect(h.store.getSnapshot().status).toBe('ready')
+    expect(findItem(h.store, 'e1', '2026-12-24')).toBeDefined()
+    fail = true
+    await h.store.refresh()
+    await flush()
+    expect(h.store.getSnapshot().status).toBe('ready')
+    expect(findItem(h.store, 'e1', '2026-12-24')).toBeDefined()
+    expect(h.store.getSnapshot().toast).toBeNull()
+  })
+
+  it('旧的回应晚到不能盖掉新的', async () => {
+    const oldList = deferred<EventListResult>()
+    const newList = deferred<EventListResult>()
+    let count = 0
+    const h = createHarness({
+      listEvents: () => {
+        count += 1
+        return count === 1 ? oldList.promise : newList.promise
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    h.store.setRanges([{ from: '2026-12-01', to: '2027-02-28' }])
+    newList.resolve({
+      events: [event({ id: 'e1', date: '2026-12-24', title: '新标题' })],
+      overrides: [],
+    })
+    await flush()
+    expect(findItem(h.store, 'e1', '2026-12-24')?.title).toBe('新标题')
+    oldList.resolve({
+      events: [event({ id: 'e1', date: '2026-12-24', title: '旧标题' })],
+      overrides: [],
+    })
+    await flush()
+    expect(findItem(h.store, 'e1', '2026-12-24')?.title).toBe('新标题')
+  })
+})
+
+describe('换人和退出', () => {
+  it('换人后清空数据，前一个人的迟到回应不能放进来', async () => {
+    const oldList = deferred<EventListResult>()
+    const h = createHarness({ listEvents: () => oldList.promise })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    h.store.signOut()
+    h.store.setAuth('bob')
+    expect(h.store.getMonthItems(DEC)).toEqual([])
+    expect(h.store.getSnapshot().categories).toEqual([])
+    oldList.resolve({
+      events: [event({ id: 'a1', date: '2026-12-24' })],
+      overrides: [],
+    })
+    await flush()
+    expect(h.store.getMonthItems(DEC)).toEqual([])
+    expect(h.store.getSnapshot().categories).toEqual([])
+  })
+})
+
+describe('勾完成', () => {
+  it('先改界面再发请求；连点按顺序、中间可省；重取不冲掉没存完的勾', async () => {
+    const completion = deferred<{ event: EventDto }>()
+    let active = 0
+    let maxActive = 0
+    const h = createHarness({
+      listEvents: async () => ({
+        events: [event({ id: 'e1', date: '2026-12-24' })],
+        overrides: [],
+      }),
+      setCompletion: () => {
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        return completion.promise.finally(() => {
+          active -= 1
+        })
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')
+    if (!item) return
+    h.store.toggleItem(item)
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
+    await flush()
+    expect(h.calls.completion).toHaveLength(1)
+    h.store.toggleItem(item)
+    h.store.toggleItem(item)
+    expect(h.calls.completion).toHaveLength(1)
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
+    await h.store.refresh()
+    await flush()
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
+    completion.resolve({
+      event: event({
+        id: 'e1',
+        date: '2026-12-24',
+        completedAt: '2026-12-24T01:00:00.000Z',
+        updatedAt: '2026-12-24T01:00:00.000Z',
+      }),
+    })
+    await flush()
+    expect(maxActive).toBe(1)
+    expect(h.calls.completion).toHaveLength(1)
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
+  })
+
+  it('请求在路上时点回去：第一个回来后再按顺序发第二个', async () => {
+    const first = deferred<{ event: EventDto }>()
+    const second = deferred<{ event: EventDto }>()
+    const h = createHarness({
+      listEvents: async () => ({
+        events: [event({ id: 'e1', date: '2026-12-24' })],
+        overrides: [],
+      }),
+      setCompletion: () =>
+        h.calls.completion.length === 1 ? first.promise : second.promise,
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')
+    if (!item) return
+    h.store.toggleItem(item)
+    await flush()
+    expect(h.calls.completion).toEqual([
+      { eventId: 'e1', occurrenceDate: '2026-12-24', completed: true },
+    ])
+    h.store.toggleItem(item)
+    expect(h.calls.completion).toHaveLength(1)
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(false)
+    first.resolve({
+      event: event({
+        id: 'e1',
+        date: '2026-12-24',
+        completedAt: '2026-12-24T01:00:00.000Z',
+      }),
+    })
+    await flush()
+    expect(h.calls.completion).toEqual([
+      { eventId: 'e1', occurrenceDate: '2026-12-24', completed: true },
+      { eventId: 'e1', occurrenceDate: '2026-12-24', completed: false },
+    ])
+    second.resolve({ event: event({ id: 'e1', date: '2026-12-24' }) })
+    await flush()
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(false)
+  })
+
+  it('409 悄悄重取后服务器已经改了：直接按最新状态，不重复发', async () => {
+    let refreshed = false
+    let completionCalls = 0
+    const h = createHarness({
+      listEvents: async () => ({
+        events: [
+          event({
+            id: 'e1',
+            date: '2026-12-24',
+            completedAt: refreshed ? '2026-12-24T02:00:00.000Z' : null,
+          }),
+        ],
+        overrides: [],
+      }),
+      setCompletion: async () => {
+        completionCalls += 1
+        if (completionCalls === 1) {
+          refreshed = true
+          throw new ApiError(409, 'INVALID_INPUT', '这条安排已经变了')
+        }
+        return { event: event({ id: 'e1', date: '2026-12-24' }) }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')
+    if (!item) return
+    h.store.toggleItem(item)
+    await flush()
+    expect(h.calls.completion).toHaveLength(1)
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
+    expect(h.store.getSnapshot().toast).toBeNull()
+  })
+
+  it('409 重取后再试一次；重试也失败就弹回来并提示', async () => {
+    let completionCalls = 0
+    const h = createHarness({
+      listEvents: async () => ({
+        events: [event({ id: 'e1', date: '2026-12-24' })],
+        overrides: [],
+      }),
+      setCompletion: async () => {
+        completionCalls += 1
+        if (completionCalls === 1) {
+          throw new ApiError(409, 'INVALID_INPUT', '这条安排已经变了')
+        }
+        if (completionCalls === 2) {
+          return {
+            event: event({
+              id: 'e1',
+              date: '2026-12-24',
+              completedAt: '2026-12-24T03:00:00.000Z',
+            }),
+          }
+        }
+        throw new ApiError(409, 'INVALID_INPUT', '这条安排已经变了')
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const retryOk = findItem(h.store, 'e1', '2026-12-24')
+    if (!retryOk) return
+    h.store.toggleItem(retryOk)
+    await flush()
+    expect(h.calls.completion).toHaveLength(2)
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
+    expect(h.store.getSnapshot().toast).toBeNull()
+
+    const again = createHarness({
+      listEvents: async () => ({
+        events: [event({ id: 'e1', date: '2026-12-24' })],
+        overrides: [],
+      }),
+      setCompletion: async () => {
+        throw new ApiError(409, 'INVALID_INPUT', '这条安排已经变了')
+      },
+    })
+    again.store.setAuth('alice')
+    again.store.setRanges(RANGE_DEC)
+    await flush()
+    const second = findItem(again.store, 'e1', '2026-12-24')
+    if (!second) return
+    again.store.toggleItem(second)
+    await flush()
+    expect(again.calls.completion).toHaveLength(2)
+    expect(again.store.getSnapshot().toast).toMatchObject({
+      message: '没存上，已经改回来了',
+      actionLabel: '知道了',
+    })
+  })
+
+  it('失败弹回并提示「没存上，已经改回来了」', async () => {
+    const h = createHarness({
+      listEvents: async () => ({
+        events: [event({ id: 'e1', date: '2026-12-24' })],
+        overrides: [],
+      }),
+      setCompletion: async () => {
+        throw new Error('server down')
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')
+    if (!item) return
+    h.store.toggleItem(item)
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
+    await flush()
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(false)
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '没存上，已经改回来了',
+      actionLabel: '知道了',
+      action: 'none',
+    })
+  })
+})

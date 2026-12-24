@@ -1,0 +1,159 @@
+/**
+ * 日历接口：取日程、分类、勾完成、删除、撤销，以及第 2 份要用的新建和修改。
+ * 请求统一走 apiFetch；返回里 shared/schemas 没有的 DTO 类型定义在这里。
+ */
+import { v7 as uuidv7 } from 'uuid'
+import type {
+  CategoryColor,
+  EventInput,
+  EventKind,
+  EventPatch,
+} from '../../../shared/schemas/index.ts'
+import { apiFetch } from '../../lib/api.ts'
+
+export type CalendarRule = { type: 'none' } | { type: 'rrule'; rrule: string }
+
+export interface EventDto {
+  id: string
+  kind: EventKind
+  title: string
+  note: string
+  categoryId: string | null
+  date: string
+  allDay: boolean
+  startTime: string | null
+  endTime: string | null
+  tz: string
+  remindMinutes: number | null
+  completedAt: string | null
+  repeat: EventInput['repeat']
+  rule: CalendarRule
+  createdAt: string
+  updatedAt: string
+}
+
+export interface EventOverrideDto {
+  id: string
+  eventId: string
+  occurrenceDate: string
+  action: 'cancel' | 'modify'
+  patch: EventPatch
+  completedAt: string | null
+}
+
+export interface EventListResult {
+  events: EventDto[]
+  overrides: EventOverrideDto[]
+}
+
+export interface CategoryDto {
+  id: string
+  name: string
+  color: CategoryColor
+  isDefault: boolean
+  eventCount: number
+}
+
+export type DeleteScope = 'one' | 'after' | 'all'
+
+export interface DeleteResult {
+  scope: DeleteScope
+  previousRrule?: string
+}
+
+export interface EventMutationResult {
+  event: EventDto
+  newEvent?: EventDto
+  alreadySaved?: true
+}
+
+export interface RestoreRequest {
+  scope: DeleteScope
+  occurrenceDate?: string
+  rrule?: string
+}
+
+export interface UpdateEventRequest {
+  scope: DeleteScope
+  occurrenceDate: string
+  updatedAt: string
+  input: EventInput
+  newId?: string
+}
+
+function jsonInit(body: unknown, method: string): RequestInit {
+  return {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }
+}
+
+export function listEvents(
+  from: string,
+  to: string,
+): Promise<EventListResult> {
+  const query = new URLSearchParams({ from, to }).toString()
+  return apiFetch<EventListResult>(`/api/events?${query}`)
+}
+
+export function listCategories(): Promise<{ categories: CategoryDto[] }> {
+  return apiFetch<{ categories: CategoryDto[] }>('/api/categories')
+}
+
+export function setEventCompletion(
+  eventId: string,
+  occurrenceDate: string,
+  completed: boolean,
+): Promise<EventMutationResult> {
+  return apiFetch<EventMutationResult>(
+    `/api/events/${encodeURIComponent(eventId)}/completion`,
+    jsonInit({ occurrenceDate, completed }, 'PUT'),
+  )
+}
+
+export function deleteEvent(
+  eventId: string,
+  scope: DeleteScope,
+  occurrenceDate?: string,
+): Promise<DeleteResult> {
+  const params = new URLSearchParams({ scope })
+  if (scope !== 'all' && occurrenceDate !== undefined) {
+    params.set('occurrenceDate', occurrenceDate)
+  }
+  return apiFetch<DeleteResult>(
+    `/api/events/${encodeURIComponent(eventId)}?${params.toString()}`,
+    { method: 'DELETE' },
+  )
+}
+
+export function restoreEvent(
+  eventId: string,
+  body: RestoreRequest,
+): Promise<EventMutationResult> {
+  return apiFetch<EventMutationResult>(
+    `/api/events/${encodeURIComponent(eventId)}/restore`,
+    jsonInit(body, 'POST'),
+  )
+}
+
+/** 新建日程；不传 id 时生成一个 UUIDv7。 */
+export function createEvent(
+  input: EventInput,
+  id: string = uuidv7(),
+): Promise<EventMutationResult> {
+  return apiFetch<EventMutationResult>(
+    '/api/events',
+    jsonInit({ id, ...input }, 'POST'),
+  )
+}
+
+export function updateEvent(
+  eventId: string,
+  body: UpdateEventRequest,
+): Promise<EventMutationResult> {
+  return apiFetch<EventMutationResult>(
+    `/api/events/${encodeURIComponent(eventId)}`,
+    jsonInit(body, 'PATCH'),
+  )
+}

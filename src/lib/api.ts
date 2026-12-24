@@ -195,14 +195,14 @@ export interface ClientPrefs {
   theme: Theme
   effects: Effects
   notify: Notify
-  calendar: { customTimes: string[] }
+  calendar: { customTimes: string[]; customDates: Array<{ n: number; unit: 'day' | 'week' | 'month' }> }
 }
 
 export interface PrefsPatch {
   theme?: Theme
   effects?: Partial<Effects>
   notify?: Partial<Notify>
-  calendar?: { customTimes: string[] }
+  calendar?: { customTimes?: string[]; customDates?: Array<{ n: number; unit: 'day' | 'week' | 'month' }> }
 }
 
 export interface SetupResult {
