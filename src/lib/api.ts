@@ -65,6 +65,7 @@ async function parseApiError(res: Response): Promise<ApiError> {
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
+  options: { handleUnauthorized?: boolean } = {},
 ): Promise<T> {
   let res: Response
   try {
@@ -74,7 +75,7 @@ export async function apiFetch<T>(
   }
   if (!res.ok) {
     const error = await parseApiError(res)
-    if (error.code === 'UNAUTHORIZED') {
+    if (error.code === 'UNAUTHORIZED' && options.handleUnauthorized !== false) {
       unauthorizedHandler?.()
     }
     throw error
@@ -147,7 +148,10 @@ export const api = {
       jsonInit(body, 'POST'),
     ),
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-  me: () => apiFetch<MeResult>('/api/auth/me'),
+  me: () =>
+    apiFetch<MeResult>('/api/auth/me', undefined, {
+      handleUnauthorized: false,
+    }),
   prefs: () => apiFetch<ClientPrefs>('/api/prefs'),
   patchPrefs: (body: PrefsPatch) =>
     apiFetch<ClientPrefs>('/api/prefs', jsonInit(body, 'PATCH')),

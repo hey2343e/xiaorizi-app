@@ -17,15 +17,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate()
   const [state, setState] = useState<AuthStatus>({ status: 'loading' })
   const stateRef = useRef(state)
+  const checkSeqRef = useRef(0)
   stateRef.current = state
 
   const check = useCallback(async () => {
+    checkSeqRef.current += 1
+    const seq = checkSeqRef.current
     setState({ status: 'loading' })
     try {
       const { user, prefs } = await api.me()
+      if (seq !== checkSeqRef.current) return
       prefsStore.setAuth(user.username, prefs)
       setState({ status: 'authenticated', user, prefs })
     } catch (error) {
+      if (seq !== checkSeqRef.current) return
       if (error instanceof ApiError && error.code === 'NOT_CONFIGURED') {
         setState({ status: 'not-configured', message: error.message })
       } else if (error instanceof ApiError && error.status === 401) {
