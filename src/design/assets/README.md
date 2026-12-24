@@ -256,6 +256,14 @@ day.destroy()           // 换月后 .hd-days 换了一个，要先 destroy 再�
 - 星期几：`ToggleOptions` 加 `.hd-options--week`。分类颜色块：`span.hd-swatch[data-cat]`，对读屏隐藏。
 - 放假和调休现在写在原型里，正式的数据由规划另给。
 
+## 分类页
+
+样子和文字见 02 第 9.5 节，可以照 `docs/原型/分类页/category.tsx.txt` 搬。没有新图标。
+
+- 列表行：`ListRow` 的 `icon` 传 `span.hd-swatch[data-cat]`，要接住传进来的 `className`（会加上 `.hd-row__icon`，变成大方块）。
+- 选颜色：Radix `RadioGroup.Root.hd-colors` > `RadioGroup.Item.hd-color[data-cat]` > `i`（对读屏隐藏，里面放 `check-small`）+ 颜色名。`check-small` 一直放着，没选中时样式会藏起来。不要用 `RadioOptions`，也不要加墨滴动效。
+- 「新分类」弹窗在分类页和添加日程里是同一个组件。
+
 ## 滚动条
 
 电脑上的样子已经写在样式里，全站自动生效，组件里不要另写。手机用系统自己的。
