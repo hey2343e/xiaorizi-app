@@ -150,14 +150,17 @@ async function assertQuickTimeResult(
   time: string,
 ): Promise<void> {
   const [hour, minute] = time.split(':').map(Number)
-  await waitBothWheelsSettled(dialog)
-  const state = await readWheelState(dialog)
   const expected = [hour, minute].map((value) => ({
     center: value,
     activeText: String(value).padStart(2, '0'),
     activeIsCenter: true,
     valueNow: value,
   }))
+  await expect
+    .poll(() => readWheelState(dialog), { timeout: 5000 })
+    .toEqual(expected)
+  await waitBothWheelsSettled(dialog)
+  const state = await readWheelState(dialog)
   expect(state).toEqual(expected)
   await closeDialog(dialog, '确定')
   await expect(trigger).toHaveAccessibleName(`${label}：${time}`)
@@ -1142,6 +1145,25 @@ test.describe('选时间', () => {
     await dragMouse(page, hourWheel, ITEM_HEIGHT * 3, async () => {
       await expect(hourWheel).toHaveAttribute('data-dragging', '')
     })
+    await expect
+      .poll(
+        async () => {
+          const wheels = await readWheelState(dialog)
+          return (
+            wheels.length === 2 &&
+            wheels[0].center !== 23 &&
+            wheels.every(
+              (wheel) =>
+                wheel.activeIsCenter &&
+                wheel.activeText ===
+                  String(wheel.center).padStart(2, '0') &&
+                wheel.valueNow === wheel.center,
+            )
+          )
+        },
+        { timeout: 5000 },
+      )
+      .toBe(true)
     await waitBothWheelsSettled(dialog)
     const state = await readWheelState(dialog)
     expect(state[0].center).not.toBe(23)
