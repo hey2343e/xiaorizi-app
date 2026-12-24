@@ -552,7 +552,9 @@ test.describe('反馈组件', () => {
     })
     await expectHomeAfterLeavingDesign(page)
     await expect(page.locator('canvas')).toHaveCount(0)
-    expect(await read()).toEqual({ online: 0, offline: 0 })
+    // 离开后只剩布局外框的 OfflineBar（今天页也有断网条）；展示页的没清理会变成 2 对
+    expect(await read()).toEqual({ online: 1, offline: 1 })
+    await expect(page.locator('.hd-offline')).toHaveCount(0)
   })
 
   test('展示页不显示测试用的计数文字', async ({ page }) => {

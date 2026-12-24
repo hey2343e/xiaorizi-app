@@ -13,11 +13,11 @@ import { BottomSheet } from '../../components/ui/BottomSheet'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { ErrorState } from '../../components/ui/ErrorState'
-import { IconButton } from '../../components/ui/IconButton'
 import { OfflineBar } from '../../components/ui/OfflineBar'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { SecretInput } from '../../components/ui/SecretInput'
 import { Skeleton } from '../../components/ui/Skeleton'
+import { BackButton } from '../../app/BackButton'
 import { useAuth } from './auth-context'
 import { LockedAlert } from './LockedAlert'
 import { setPendingLoginNotice } from './login-notice'
@@ -297,17 +297,9 @@ export function AccountSettingsPage() {
         }}
       >
         <PageHeader
-          title="账号设置"
+          title="账号与安全"
           titleTabIndex={-1}
-          actions={[
-            <IconButton
-              key="back"
-              icon="back"
-              variant="sketch"
-              aria-label="返回首页"
-              onClick={() => navigate('/')}
-            />,
-          ]}
+          actions={[<BackButton key="back" parent="accountData" />]}
         />
 
         <section

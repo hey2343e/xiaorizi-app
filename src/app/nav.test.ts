@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest'
+import { DEFAULT_NAV } from '../../shared/schemas/nav'
+import type { Nav } from '../../shared/schemas/nav'
+import { PAGES, computeNavigation, pageHasBottomNav } from './nav'
+
+describe('导航清单与「功能」计算', () => {
+  it('默认 5 项时，导航栏是 5 项，「功能」只有分类', () => {
+    const result = computeNavigation(DEFAULT_NAV)
+    expect(result.nav.map((item) => item.label)).toEqual([
+      '今天',
+      '日历',
+      '学习',
+      '社交',
+      '我的',
+    ])
+    expect(result.nav.map((item) => item.path)).toEqual([
+      '/',
+      '/calendar',
+      '/study',
+      '/social',
+      '/me',
+    ])
+    expect(result.features.map((item) => item.label)).toEqual(['分类'])
+    expect(result.features[0]?.path).toBe('/settings/categories')
+  })
+
+  it('去掉社交后，「功能」是社交、分类，社交页收起底部导航', () => {
+    const nav: Nav = ['today', 'calendar', 'study', 'me']
+    const result = computeNavigation(nav)
+    expect(result.nav.map((item) => item.label)).toEqual([
+      '今天',
+      '日历',
+      '学习',
+      '我的',
+    ])
+    expect(result.features.map((item) => item.label)).toEqual(['社交', '分类'])
+    expect(result.features.map((item) => item.path)).toEqual([
+      '/social',
+      '/settings/categories',
+    ])
+    expect(pageHasBottomNav(PAGES.social, nav)).toBe(false)
+    expect(pageHasBottomNav(PAGES.calendar, nav)).toBe(true)
+    expect(pageHasBottomNav(PAGES.categories, nav)).toBe(false)
+  })
+
+  it('含 period 时导航栏和「功能」都忽略它', () => {
+    const result = computeNavigation([
+      'today',
+      'calendar',
+      'study',
+      'period',
+      'friends',
+      'me',
+    ])
+    expect(result.nav.map((item) => item.id)).toEqual([
+      'today',
+      'calendar',
+      'study',
+      'friends',
+      'me',
+    ])
+    expect(result.features.map((item) => item.label)).toEqual(['分类'])
+  })
+
+  it('「我的」永远最后，即使设置里写在前面', () => {
+    const result = computeNavigation(['me', 'today', 'calendar', 'study'])
+    expect(result.nav.map((item) => item.id)).toEqual([
+      'today',
+      'calendar',
+      'study',
+      'me',
+    ])
+  })
+
+  it('每个页面都有路径、名字和图标，上级页面存在', () => {
+    for (const page of Object.values(PAGES)) {
+      expect(page.path.startsWith('/')).toBe(true)
+      expect(page.title.length).toBeGreaterThan(0)
+      expect(page.icon.length).toBeGreaterThan(0)
+      if (page.parent) expect(PAGES[page.parent]).toBeDefined()
+    }
+  })
+})

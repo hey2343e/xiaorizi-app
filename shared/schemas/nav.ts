@@ -13,8 +13,14 @@ export type NavModuleId = (typeof NAV_MODULE_IDS)[number]
 
 export type Nav = NavModuleId[]
 
-/** 默认 4 项：今天 / 日历 / 学习 / 我的（docs/01 第 0.2 节）。 */
-export const DEFAULT_NAV: Nav = ['today', 'calendar', 'study', 'me']
+/** 默认 5 项：今天 / 日历 / 学习 / 社交 / 我的（docs/02 第 8 节）。 */
+export const DEFAULT_NAV: Nav = [
+  'today',
+  'calendar',
+  'study',
+  'friends',
+  'me',
+]
 
 const moduleIdSchema = z.enum(NAV_MODULE_IDS)
 

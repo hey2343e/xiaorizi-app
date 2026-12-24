@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
+import { expectLoggedInAs, gotoAccountSettingsViaMe, logoutViaMe } from './helpers.ts'
 
 interface WebkitInfo {
   recoveryUsername: string
@@ -36,11 +37,9 @@ test.describe('0-09 WebKit 忘记密码与改密码（预先插入的用户）',
     await page.getByLabel('用户名').fill(info.recoveryUsername)
     await page.getByLabel('密码', { exact: true }).fill(newPassword)
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${info.recoveryUsername}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, info.recoveryUsername)
 
-    await page.getByRole('button', { name: '账号设置' }).click()
+    await gotoAccountSettingsViaMe(page)
     await expect(page).toHaveURL(/\/settings\/account$/)
     await expect(page.getByText('还剩 7 个没用过')).toBeVisible()
 
@@ -60,24 +59,20 @@ test.describe('0-09 WebKit 忘记密码与改密码（预先插入的用户）',
     await page.getByLabel('用户名').fill(info.recoveryUsername)
     await page.getByLabel('密码', { exact: true }).fill(finalPassword)
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${info.recoveryUsername}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, info.recoveryUsername)
     expect(
       await page.evaluate(
         () => (window as unknown as { __noReload?: boolean }).__noReload,
       ),
     ).toBe(true)
 
-    await page.getByRole('button', { name: '退出登录' }).click()
+    await logoutViaMe(page)
     await expect(page).toHaveURL(/\/login$/)
     await page.goto('/settings/account')
     await expect(page).toHaveURL(/\/login$/)
     await page.getByLabel('用户名').fill(info.recoveryUsername)
     await page.getByLabel('密码', { exact: true }).fill(finalPassword)
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${info.recoveryUsername}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, info.recoveryUsername)
   })
 })

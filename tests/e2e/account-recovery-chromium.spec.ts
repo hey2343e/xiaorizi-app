@@ -2,7 +2,13 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
-import { mockLoginOnly } from './helpers.ts'
+import {
+  expectLoggedInAs,
+  expectTodayAndMeName,
+  gotoAccountSettingsViaMe,
+  logoutViaMe,
+  mockLoginOnly,
+} from './helpers.ts'
 
 interface ChromiumInfo {
   setupToken: string
@@ -152,12 +158,10 @@ test.describe('0-09 Chromium 完整流程（独立空数据库）', () => {
     expect(new Set(codes).size).toBe(8)
     await page.getByRole('checkbox', { name: '我已经存好了' }).check()
     await page.getByRole('button', { name: '继续' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${username}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, username)
 
     // 退出
-    await page.getByRole('button', { name: '退出登录' }).click()
+    await logoutViaMe(page)
     await expect(page).toHaveURL(/\/login$/)
 
     // 忘记密码：带着已填用户名去 /recover，网址里没有用户名
@@ -208,22 +212,18 @@ test.describe('0-09 Chromium 完整流程（独立空数据库）', () => {
     await page.getByLabel('密码', { exact: true }).fill(resetPassword)
     await expect(page.getByLabel('用户名')).toHaveValue(username)
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${username}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, username)
 
     // 退出后再登录，不刷新也直接看到首页
     await page.evaluate(() => {
       ;(window as unknown as { __noReload?: boolean }).__noReload = true
     })
-    await page.getByRole('button', { name: '退出登录' }).click()
+    await logoutViaMe(page)
     await expect(page).toHaveURL(/\/login$/)
     await page.getByLabel('用户名').fill(username)
     await page.getByLabel('密码', { exact: true }).fill(resetPassword)
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${username}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, username)
     expect(
       await page.evaluate(
         () => (window as unknown as { __noReload?: boolean }).__noReload,
@@ -231,8 +231,7 @@ test.describe('0-09 Chromium 完整流程（独立空数据库）', () => {
     ).toBe(true)
 
     // 账号设置里看到还剩 7 个
-    await page.getByRole('button', { name: '账号设置' }).click()
-    await expect(page).toHaveURL(/\/settings\/account$/)
+    await gotoAccountSettingsViaMe(page)
     await expect(page.getByText('还剩 7 个没用过')).toBeVisible()
 
     // 重新生成恢复码
@@ -284,11 +283,8 @@ test.describe('0-09 Chromium 完整流程（独立空数据库）', () => {
     await page.getByLabel('用户名').fill(username)
     await page.getByLabel('密码', { exact: true }).fill(resetPassword2)
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${username}` }),
-    ).toBeVisible()
-    await page.getByRole('button', { name: '账号设置' }).click()
-    await expect(page).toHaveURL(/\/settings\/account$/)
+    await expectLoggedInAs(page, username)
+    await gotoAccountSettingsViaMe(page)
     await page.getByLabel('当前密码', { exact: true }).fill(resetPassword2)
     await page.getByLabel('新密码', { exact: true }).fill(finalPassword)
     await page.getByLabel('再输一遍新密码').fill(finalPassword)
@@ -308,9 +304,7 @@ test.describe('0-09 Chromium 完整流程（独立空数据库）', () => {
     await expect(page.getByText('用户名或密码不对，再试一次')).toBeVisible()
     await page.getByLabel('密码', { exact: true }).fill(finalPassword)
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${username}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, username)
     expect(
       await page.evaluate(
         () => (window as unknown as { __noReload?: boolean }).__noReload,
@@ -318,16 +312,14 @@ test.describe('0-09 Chromium 完整流程（独立空数据库）', () => {
     ).toBe(true)
 
     // 退出后直接访问账号设置回登录页；新密码可以登录
-    await page.getByRole('button', { name: '退出登录' }).click()
+    await logoutViaMe(page)
     await expect(page).toHaveURL(/\/login$/)
     await page.goto('/settings/account')
     await expect(page).toHaveURL(/\/login$/)
     await page.getByLabel('用户名').fill(username)
     await page.getByLabel('密码', { exact: true }).fill(finalPassword)
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${username}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, username)
   })
 })
 
@@ -386,7 +378,7 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 740 })
       await page.goto('/settings/account')
-      await expect(page.getByRole('heading', { name: '账号设置' })).toBeVisible()
+      await expect(page.getByRole('heading', { name: '账号与安全' })).toBeVisible()
       await expect(page.getByText('还剩 7 个没用过')).toBeVisible()
       await expectNoHorizontalOverflow(page)
       await page.getByRole('button', { name: '重新生成' }).click()
@@ -554,7 +546,7 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
     await expect(current).toBeFocused()
     await expect(page.getByText('当前密码不对')).toBeVisible()
     await expect(page).toHaveURL(/\/settings\/account$/)
-    await expect(page.getByRole('heading', { name: '账号设置' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '账号与安全' })).toBeVisible()
 
     await current.fill('old-password-123')
     await newPassword.fill('new-password-456')
@@ -627,7 +619,7 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
     await expect(page).toHaveURL(/\/settings\/account$/)
     await expect(page.getByText('还剩 8 个没用过')).toBeVisible()
     await expect(
-      page.getByRole('heading', { name: '账号设置' }),
+      page.getByRole('heading', { name: '账号与安全' }),
     ).toBeFocused()
   })
 
@@ -681,13 +673,11 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
       await page.getByLabel('用户名').fill('alice')
       await page.getByLabel('密码', { exact: true }).fill(password)
       await page.getByRole('button', { name: '登录' }).click()
-      await expect(
-        page.getByRole('heading', { name: '你好，爱丽丝' }),
-      ).toBeVisible()
+      await expectLoggedInAs(page, '爱丽丝')
     }
 
     await page.goto('/settings/account')
-    await expect(page.getByRole('heading', { name: '账号设置' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '账号与安全' })).toBeVisible()
     expect(await loads()).toBe(1)
 
     await page.getByLabel('当前密码', { exact: true }).fill('old-password-123')
@@ -719,13 +709,13 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
     expect(await loads()).toBe(1)
 
     // 退出后再登录
-    await page.getByRole('button', { name: '退出登录' }).click()
+    await logoutViaMe(page)
     await expect(page).toHaveURL(/\/login$/)
     await login('new-password-123')
     expect(await loads()).toBe(1)
 
     // 重设密码后登录
-    await page.getByRole('button', { name: '退出登录' }).click()
+    await logoutViaMe(page)
     await expect(page).toHaveURL(/\/login$/)
     await page.getByLabel('用户名').fill('alice')
     await page.getByRole('button', { name: '忘记密码' }).click()
@@ -756,10 +746,10 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
         }),
     })
     await page.goto('/')
-    await expect(
-      page.getByRole('heading', { name: '你好，爱丽丝' }),
-    ).toBeVisible()
-    await page.getByRole('button', { name: '账号设置' }).click()
+    await expectTodayAndMeName(page, '爱丽丝')
+    await page.getByRole('link', { name: '账号和数据' }).click()
+    await expect(page).toHaveURL('/settings/account-data')
+    await page.getByRole('link', { name: '账号与安全' }).click()
     await expect(page).toHaveURL(/\/settings\/account$/)
     await page.getByRole('button', { name: '重新生成' }).click()
     const dialog = page.getByRole('dialog', { name: '重新生成恢复码' })
@@ -769,7 +759,7 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
     await expect(heading).toBeVisible()
 
     await page.goBack()
-    await expect(page).toHaveURL('/')
+    await expect(page).toHaveURL('/settings/account-data')
     await expect(heading).toBeVisible()
     await expect(page.locator('.hd-codes li')).toHaveCount(8)
 
@@ -783,18 +773,18 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
     await expect(page).toHaveURL(/\/settings\/account$/)
     await expect(heading).toHaveCount(0)
     await expect(
-      page.getByRole('heading', { name: '账号设置' }),
+      page.getByRole('heading', { name: '账号与安全' }),
     ).toBeFocused()
 
     await page.goBack()
-    await expect(page).toHaveURL('/')
+    await expect(page).toHaveURL('/settings/account-data')
     await expect(heading).toHaveCount(0)
     await expect(
-      page.getByRole('heading', { name: '你好，爱丽丝' }),
+      page.getByRole('heading', { name: '账号和数据' }),
     ).toBeVisible()
   })
 
-  test('生成途中关弹窗回首页：响应回来后仍显示恢复码，继续后聚焦首页标题', async ({
+  test('生成途中关弹窗回上一级：响应回来后仍显示恢复码，继续后聚焦页面标题', async ({
     page,
   }) => {
     const started = deferred()
@@ -812,7 +802,12 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
         })
       },
     })
-    await page.goto('/settings/account')
+    await page.goto('/')
+    await expectTodayAndMeName(page, '爱丽丝')
+    await page.getByRole('link', { name: '账号和数据' }).click()
+    await expect(page).toHaveURL('/settings/account-data')
+    await page.getByRole('link', { name: '账号与安全' }).click()
+    await expect(page).toHaveURL(/\/settings\/account$/)
     await expect(page.getByText('还剩 7 个没用过')).toBeVisible()
     await page.getByRole('button', { name: '重新生成' }).click()
     const dialog = page.getByRole('dialog', { name: '重新生成恢复码' })
@@ -822,10 +817,10 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
 
     await dialog.getByRole('button', { name: '取消' }).click()
     await expect(dialog).toHaveCount(0)
-    await page.getByRole('button', { name: '返回首页' }).click()
-    await expect(page).toHaveURL('/')
+    await page.getByRole('button', { name: '返回账号和数据' }).click()
+    await expect(page).toHaveURL('/settings/account-data')
     await expect(
-      page.getByRole('heading', { name: '你好，爱丽丝' }),
+      page.getByRole('heading', { name: '账号和数据' }),
     ).toBeVisible()
 
     release.resolve()
@@ -834,13 +829,13 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
     await expect(page.locator('.hd-codes li')).toHaveCount(8)
     await page.getByRole('checkbox', { name: '我已经存好了' }).check()
     await page.getByRole('button', { name: '继续' }).click()
-    await expect(page).toHaveURL('/')
+    await expect(page).toHaveURL('/settings/account-data')
     await expect(heading).toHaveCount(0)
     await expect(
-      page.getByRole('heading', { name: '你好，爱丽丝' }),
+      page.getByRole('heading', { name: '账号和数据' }),
     ).toBeFocused()
 
-    await page.goBack()
+    await page.goForward()
     await expect(page).toHaveURL(/\/settings\/account$/)
     await expect(heading).toHaveCount(0)
   })
@@ -875,7 +870,7 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
     })
     await expect(page).toHaveURL(/\/login$/)
     await expect(
-      page.getByRole('heading', { name: '你好，爱丽丝' }),
+      page.getByRole('heading', { name: '今天' }),
     ).toHaveCount(0)
 
     await page.unroute('**/api/auth/recovery-codes')
@@ -889,10 +884,8 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
       }),
     )
     await page.goto('/')
-    await expect(
-      page.getByRole('heading', { name: '你好，爱丽丝' }),
-    ).toBeVisible()
-    await page.getByRole('button', { name: '退出登录' }).click()
+    await expectTodayAndMeName(page, '爱丽丝')
+    await logoutViaMe(page)
     await expect(page).toHaveURL(/\/login$/)
     await expect(
       page.locator('.hd-alert[data-tone="info"]'),
@@ -903,7 +896,7 @@ test.describe('0-09 界面状态（Chromium，模拟接口）', () => {
     })
     await expect(page).toHaveURL(/\/login$/)
     await expect(
-      page.getByRole('heading', { name: '你好，爱丽丝' }),
+      page.getByRole('heading', { name: '今天' }),
     ).toHaveCount(0)
   })
 

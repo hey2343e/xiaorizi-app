@@ -193,6 +193,12 @@ export function todayShanghai(instant: number | Date): string {
   return shanghaiClock(instant).date
 }
 
+/** 今天页副标题：按北京时间写成「12月24日 周四」，不看设备时区。 */
+export function formatTodayLabel(instant: number | Date): string {
+  const today = todayShanghai(instant)
+  return formatDateLabel(today, today)
+}
+
 /** 上海时区当前整点（HH:00），用于空的时间输入框打开时的初始值。 */
 export function currentHourTimeShanghai(instant: number | Date): string {
   return `${pad2(shanghaiClock(instant).hour)}:00`

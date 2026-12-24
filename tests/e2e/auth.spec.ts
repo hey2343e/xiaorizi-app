@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
+import { expectLoggedInAs, logoutViaMe } from './helpers.ts'
 
 interface ChromiumInfo {
   setupToken: string
@@ -44,26 +45,25 @@ test.describe('第一次设置（仅 Chromium）', () => {
     await page.getByRole('checkbox', { name: '我已经存好了' }).check()
     await page.getByRole('button', { name: '继续' }).click()
 
-    // 首页（昵称为空显示用户名，已转小写）
-    await expect(page).toHaveURL('/')
-    await expect(page.getByRole('heading', { name: '你好，testuser' })).toBeVisible()
+    // 今天页（昵称为空显示用户名，已转小写）
+    await expectLoggedInAs(page, 'testuser')
 
     // 刷新仍登录
     await page.reload()
-    await expect(page.getByRole('heading', { name: '你好，testuser' })).toBeVisible()
+    await expectLoggedInAs(page, 'testuser')
 
     // 退出
-    await page.getByRole('button', { name: '退出登录' }).click()
+    await logoutViaMe(page)
     await expect(page).toHaveURL(/\/login$/)
 
     // 登录（正确密码）
     await page.getByLabel('用户名').fill('testuser')
     await page.getByLabel('密码', { exact: true }).fill(SETUP_PASSWORD)
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(page.getByRole('heading', { name: '你好，testuser' })).toBeVisible()
+    await expectLoggedInAs(page, 'testuser')
 
     // 退出后连错 5 次
-    await page.getByRole('button', { name: '退出登录' }).click()
+    await logoutViaMe(page)
     await expect(page).toHaveURL(/\/login$/)
     await page.getByLabel('用户名').fill('testuser')
     for (let i = 1; i <= 5; i++) {
@@ -92,26 +92,20 @@ test.describe('登录（仅 WebKit，预先插入普通用户）', () => {
     await page.getByLabel('用户名').fill(info.username)
     await page.getByLabel('密码', { exact: true }).fill(info.password)
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${info.username}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, info.username)
 
     // 刷新仍登录
     await page.reload()
-    await expect(
-      page.getByRole('heading', { name: `你好，${info.username}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, info.username)
 
     // 普通用户看不了 /design
     await page.goto('/design')
     await expect(page.getByRole('heading', { name: '没有权限' })).toBeVisible()
     await page.getByRole('button', { name: '回首页' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${info.username}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, info.username)
 
     // 退出
-    await page.getByRole('button', { name: '退出登录' }).click()
+    await logoutViaMe(page)
     await expect(page).toHaveURL(/\/login$/)
 
     // 连错 5 次
@@ -131,8 +125,6 @@ test.describe('登录（仅 WebKit，预先插入普通用户）', () => {
     await expect(page.getByRole('button', { name: '登录' })).toBeEnabled()
     await page.getByLabel('密码', { exact: true }).fill(info.password)
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(
-      page.getByRole('heading', { name: `你好，${info.username}` }),
-    ).toBeVisible()
+    await expectLoggedInAs(page, info.username)
   })
 })
