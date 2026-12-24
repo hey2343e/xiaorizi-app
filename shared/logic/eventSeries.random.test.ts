@@ -21,6 +21,7 @@ import {
   WEEKDAYS,
   buildRule,
   expandOccurrences,
+  firstOccurrence,
   parseRuleWithMonthday,
   splitRecurrence,
 } from './recurrence.ts'
@@ -374,6 +375,18 @@ function weekdayOfDate(date: string): Weekday {
   return WEEKDAYS[index]
 }
 
+function selectedWeekdayKey(
+  option: RecurrenceOption,
+  referenceDate: string,
+): string | null {
+  if (option.type === 'weekly') return weekdayOfDate(referenceDate)
+  if (option.type === 'workday') return 'MO,TU,WE,TH,FR'
+  if (option.type === 'custom' && option.unit === 'week') {
+    return [...(option.weekdays ?? [])].sort().join(',')
+  }
+  return null
+}
+
 function singleWeekdayOf(
   option: RecurrenceOption,
   firstDate: string,
@@ -426,21 +439,6 @@ function validSeriesReminder(event: SeriesEvent): boolean {
   return validReminderFor(event.kind, event.allDay, event.remindMinutes)
 }
 
-function seriesProjection(event: SeriesEvent): string {
-  return JSON.stringify({
-    kind: event.kind,
-    title: event.title,
-    note: event.note,
-    categoryId: event.categoryId,
-    date: event.date,
-    allDay: event.allDay,
-    startTime: event.startTime,
-    endTime: event.endTime,
-    remindMinutes: event.remindMinutes,
-    rule: event.rule,
-  })
-}
-
 function multisetWithout(
   dates: readonly string[],
   removed: readonly string[],
@@ -479,7 +477,6 @@ describe('改重复日程：固定种子随机场景', () => {
         dateRepeat: 0,
       }
       let weekdayVariantChecks = 0
-      let afterResendChecks = 0
       let specialRemindChecks = 0
       let multiWeekdayDateChecks = 0
       while (scenarios < SCENARIO_COUNT) {
@@ -757,33 +754,8 @@ describe('改重复日程：固定种子随机场景', () => {
           ).toBe(true)
         }
 
-        // 「这次和以后」存好再发一次：已经存好的两条和展开结果都原样不变。
-        if (scope === 'after' && plan.newEvent) {
-          afterResendChecks += 1
-          const savedEvent = seriesProjection(plan.event)
-          const savedNewEvent = seriesProjection(plan.newEvent)
-          const savedOverrides = JSON.stringify(plan.overrides)
-          const savedNewOverrides = JSON.stringify(plan.newOverrides ?? [])
-          const savedExpanded = after.map(projection).sort()
-          const resent: SeriesChangePlan & { alreadySaved: boolean } = {
-            ...plan,
-            overrides: plan.overrides,
-            newOverrides: plan.newOverrides ?? [],
-            alreadySaved: true,
-          }
-          expect(
-            expandAfter(resent, RANDOM_FROM, RANDOM_TO)
-              .map(projection)
-              .sort(),
-            `场景 ${scenarios} 存好再发一次展开结果不变`,
-          ).toEqual(savedExpanded)
-          expect(seriesProjection(plan.event)).toBe(savedEvent)
-          expect(seriesProjection(plan.newEvent)).toBe(savedNewEvent)
-          expect(JSON.stringify(plan.overrides)).toBe(savedOverrides)
-          expect(JSON.stringify(plan.newOverrides ?? [])).toBe(
-            savedNewOverrides,
-          )
-        }
+        // 「这次和以后」存好再发一次不在这里比较：同一份结果和自己比没有意义，
+        // 由 worker/events.test.ts 的 E29 覆盖。
 
         if (action === 'none') {
           expect(
@@ -1017,31 +989,55 @@ describe('改重复日程：固定种子随机场景', () => {
         }
 
         // action === 'repeat' || action === 'dateRepeat'
-        const weekdays = (() => {
-          const repeat = input.repeat
-          if (repeat.type === 'weekly') {
-            return [WEEKDAYS[(parseDateParts(input.date)?.day ?? 1) * 0 + ((new Date(`${input.date}T00:00:00Z`).getUTCDay() + 6) % 7)]]
-          }
-          if (repeat.type === 'workday') {
-            return ['MO', 'TU', 'WE', 'TH', 'FR']
-          }
-          if (repeat.type === 'custom' && repeat.unit === 'week') {
-            return [...(repeat.weekdays ?? [])]
-          }
-          return null
-        })()
-        const formDay = parseDateParts(input.date)
-        const weekdayIndex =
-          formDay === null
-            ? 0
-            : (new Date(`${input.date}T00:00:00Z`).getUTCDay() + 6) % 7
-        const weekdayAllowed =
-          weekdays === null || weekdays.includes(WEEKDAYS[weekdayIndex])
-        if (weekdayAllowed) {
+        const baseWeekdayKey = selectedWeekdayKey(
+          currentOption(baseEvent),
+          baseEvent.date,
+        )
+        const inputWeekdayKey = selectedWeekdayKey(
+          input.repeat,
+          input.date,
+        )
+        const targetEvent = plan.newEvent ?? plan.event
+        const targetId = plan.newEvent ? 'e2' : 'e'
+        const targetOverrides = plan.newEvent
+          ? (plan.newOverrides ?? [])
+          : plan.overrides
+        const targetItems = expandCalendar(
+          [eventSource(targetId, targetEvent)],
+          targetOverrides.map((item) => overrideSource(targetId, item)),
+          RANDOM_FROM,
+          RANDOM_TO,
+        )
+        if (baseWeekdayKey === inputWeekdayKey) {
+          const clickedVisible = targetItems.some(
+            (item) =>
+              item.date === input.date &&
+              (item.originalDate === clickedDate ||
+                item.originalDate === input.date),
+          )
           expect(
-            sortedDates(after),
-            `场景 ${scenarios} 改重复后表单日期要看得到`,
-          ).toContain(input.date)
+            clickedVisible,
+            `场景 ${scenarios} 星期几没变：表单日期要看得到点开的那次`,
+          ).toBe(true)
+        } else {
+          const expectedFirst =
+            input.repeat.type === 'none'
+              ? input.date
+              : firstOccurrence(
+                  input.date,
+                  buildRule(input.date, input.repeat),
+                )
+          const actualFirst = expandOccurrences(
+            targetEvent.date,
+            targetEvent.rule,
+            [],
+            input.date,
+            RANDOM_TO,
+          )[0]?.date
+          expect(
+            actualFirst,
+            `场景 ${scenarios} 星期几变了：第一次是表单日期当天或以后第一个轮得到的日子`,
+          ).toBe(expectedFirst)
         }
         const beforeCompleted = new Set(completedDates(before))
         for (const item of after) {
@@ -1074,7 +1070,6 @@ describe('改重复日程：固定种子随机场景', () => {
       expect(actionCounts.remind).toBeGreaterThan(0)
       expect(actionCounts.dateRepeat).toBeGreaterThan(0)
       expect(weekdayVariantChecks).toBeGreaterThan(0)
-      expect(afterResendChecks).toBeGreaterThan(0)
       expect(specialRemindChecks).toBeGreaterThan(0)
       expect(multiWeekdayDateChecks).toBeGreaterThan(0)
     },

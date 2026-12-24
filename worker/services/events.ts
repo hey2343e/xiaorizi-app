@@ -945,9 +945,15 @@ export async function updateEvent(
     if (existingNew) {
       if (existingNew.user_id !== userId) throw conflictError()
       if (existingNew.deleted_at !== null) throw staleError()
+      // 两个一样的请求几乎同时到：刚读到的原日程可能还是拆开前的样子，
+      // 发现 newId 已经存好以后，把原来那条再读一次再返回。
+      const freshRow = await loadEventRowById(db, eventId, userId)
+      if (!freshRow || freshRow.deleted_at !== null) {
+        throw notFoundError()
+      }
       const ctx = await loadCategoryContext(db, userId)
       return {
-        event: toEventDto(requestedRow, ctx),
+        event: toEventDto(freshRow, ctx),
         newEvent: toEventDto(existingNew, ctx),
         alreadySaved: true,
       }

@@ -1640,3 +1640,605 @@ describe('docs/07 第 2.1 节 E26–E30 与第 2 次返工', () => {
     ])
   })
 })
+
+describe('docs/07 第 2.1 节 E31–E36 与第 3 次返工', () => {
+  it('E31 自定义每周二，12-22 早先挪到 12-23；点开 12-23 加结束日期，这次和以后：点开那次留在 12-23', () => {
+    const event = makeEvent({
+      date: '2026-12-01',
+      rule: buildRule('2026-12-01', customWeek(['TU'])),
+    })
+    const overrides: SeriesOverride[] = [
+      {
+        occurrenceDate: '2026-12-22',
+        action: 'modify',
+        patch: { date: '2026-12-23' },
+        completedAt: null,
+      },
+    ]
+    const repeat = customWeek(['TU'], 1, {
+      type: 'until',
+      date: '2027-01-31',
+    })
+    const input = makeInput(event, {
+      date: '2026-12-23',
+      repeat,
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides,
+      scope: 'after',
+      occurrenceDate: '2026-12-22',
+      input,
+    })
+    expect(plan.scope).toBe('after')
+    expect(plan.newEvent?.date).toBe('2026-12-22')
+    expect(plan.newEvent?.rule).toEqual({
+      type: 'rrule',
+      rrule:
+        'FREQ=WEEKLY;INTERVAL=1;BYDAY=TU;WKST=MO;UNTIL=20270131',
+    })
+    expect(plan.newOverrides).toEqual([
+      {
+        occurrenceDate: '2026-12-22',
+        action: 'modify',
+        patch: { date: '2026-12-23' },
+        completedAt: null,
+      },
+    ])
+    expect(expandPlan(plan, '2026-12-01', '2027-02-01')).toEqual([
+      '2026-12-01',
+      '2026-12-08',
+      '2026-12-15',
+      '2026-12-23',
+      '2026-12-29',
+      '2027-01-05',
+      '2027-01-12',
+      '2027-01-19',
+      '2027-01-26',
+    ])
+  })
+
+  it('E32 同 E31，范围改成全部：点开那次也留在 12-23，规则加结束日期', () => {
+    const event = makeEvent({
+      date: '2026-12-01',
+      rule: buildRule('2026-12-01', customWeek(['TU'])),
+    })
+    const overrides: SeriesOverride[] = [
+      {
+        occurrenceDate: '2026-12-22',
+        action: 'modify',
+        patch: { date: '2026-12-23' },
+        completedAt: null,
+      },
+    ]
+    const repeat = customWeek(['TU'], 1, {
+      type: 'until',
+      date: '2027-01-31',
+    })
+    const input = makeInput(event, {
+      date: '2026-12-23',
+      repeat,
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides,
+      scope: 'all',
+      occurrenceDate: '2026-12-22',
+      input,
+    })
+    expect(plan.event.date).toBe('2026-12-01')
+    expect(plan.event.rule).toEqual({
+      type: 'rrule',
+      rrule:
+        'FREQ=WEEKLY;INTERVAL=1;BYDAY=TU;WKST=MO;UNTIL=20270131',
+    })
+    expect(plan.overrides).toEqual([
+      {
+        occurrenceDate: '2026-12-22',
+        action: 'modify',
+        patch: { date: '2026-12-23' },
+        completedAt: null,
+      },
+    ])
+    expect(expandPlan(plan, '2026-12-01', '2027-02-01')).toEqual([
+      '2026-12-01',
+      '2026-12-08',
+      '2026-12-15',
+      '2026-12-23',
+      '2026-12-29',
+      '2027-01-05',
+      '2027-01-12',
+      '2027-01-19',
+      '2027-01-26',
+    ])
+  })
+
+  it('E33 工作日到 12-18；点开 12-18 改到周六 12-19、结束日期 12-25，这次和以后：12-19 留着，后面按工作日', () => {
+    const event = makeEvent({
+      date: '2026-12-14',
+      rule: buildRule('2026-12-14', { type: 'workday' }),
+    })
+    const repeat: EventInput['repeat'] = {
+      type: 'custom',
+      n: 1,
+      unit: 'week',
+      weekdays: ['MO', 'TU', 'WE', 'TH', 'FR'],
+      end: { type: 'until', date: '2026-12-25' },
+    }
+    const input = makeInput(event, {
+      date: '2026-12-19',
+      repeat,
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides: [],
+      scope: 'after',
+      occurrenceDate: '2026-12-18',
+      input,
+    })
+    expect(plan.scope).toBe('after')
+    expect(plan.newEvent?.date).toBe('2026-12-18')
+    expect(plan.newEvent?.rule).toEqual({
+      type: 'rrule',
+      rrule:
+        'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR;WKST=MO;UNTIL=20261225',
+    })
+    expect(plan.newOverrides).toEqual([
+      {
+        occurrenceDate: '2026-12-18',
+        action: 'modify',
+        patch: { date: '2026-12-19' },
+        completedAt: null,
+      },
+    ])
+    expect(expandPlan(plan, '2026-12-01', '2026-12-31')).toEqual([
+      '2026-12-14',
+      '2026-12-15',
+      '2026-12-16',
+      '2026-12-17',
+      '2026-12-19',
+      '2026-12-21',
+      '2026-12-22',
+      '2026-12-23',
+      '2026-12-24',
+      '2026-12-25',
+    ])
+  })
+
+  it('E34 同 E33，范围改成全部：结束日期 12-25，12-18 挪到 12-19', () => {
+    const event = makeEvent({
+      date: '2026-12-14',
+      rule: buildRule('2026-12-14', { type: 'workday' }),
+    })
+    const repeat: EventInput['repeat'] = {
+      type: 'custom',
+      n: 1,
+      unit: 'week',
+      weekdays: ['MO', 'TU', 'WE', 'TH', 'FR'],
+      end: { type: 'until', date: '2026-12-25' },
+    }
+    const input = makeInput(event, {
+      date: '2026-12-19',
+      repeat,
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides: [],
+      scope: 'all',
+      occurrenceDate: '2026-12-18',
+      input,
+    })
+    expect(plan.event.date).toBe('2026-12-14')
+    expect(plan.event.rule).toEqual({
+      type: 'rrule',
+      rrule:
+        'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR;WKST=MO;UNTIL=20261225',
+    })
+    expect(plan.overrides).toEqual([
+      {
+        occurrenceDate: '2026-12-18',
+        action: 'modify',
+        patch: { date: '2026-12-19' },
+        completedAt: null,
+      },
+    ])
+    expect(expandPlan(plan, '2026-12-01', '2026-12-31')).toEqual([
+      '2026-12-14',
+      '2026-12-15',
+      '2026-12-16',
+      '2026-12-17',
+      '2026-12-19',
+      '2026-12-21',
+      '2026-12-22',
+      '2026-12-23',
+      '2026-12-24',
+      '2026-12-25',
+    ])
+  })
+
+  it('E35 每周三、周日，点开 12-06 改到 12-08 并改成共 6 次：次数从点开那次数起，点开那次留在 12-08', () => {
+    const event = makeEvent({
+      date: '2026-12-02',
+      rule: buildRule('2026-12-02', customWeek(['WE', 'SU'])),
+    })
+    const input = makeInput(event, {
+      date: '2026-12-08',
+      repeat: customWeek(['WE', 'SU'], 1, { type: 'count', count: 6 }),
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides: [],
+      scope: 'all',
+      occurrenceDate: '2026-12-06',
+      input,
+    })
+    expect(plan.event.date).toBe('2026-12-06')
+    expect(plan.event.rule).toEqual({
+      type: 'rrule',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=WE,SU;WKST=MO;COUNT=6',
+    })
+    expect(plan.overrides).toEqual([
+      {
+        occurrenceDate: '2026-12-06',
+        action: 'modify',
+        patch: { date: '2026-12-08' },
+        completedAt: null,
+      },
+    ])
+    expect(expandPlan(plan, '2026-12-01', '2027-01-15')).toEqual([
+      '2026-12-08',
+      '2026-12-09',
+      '2026-12-13',
+      '2026-12-16',
+      '2026-12-20',
+      '2026-12-23',
+    ])
+  })
+
+  it('E36 每天，点开周三 12-16 改成每周二，这次和以后：原来的到 12-15，新的从 12-22 开始', () => {
+    const event = makeEvent({
+      date: '2026-12-01',
+      rule: buildRule('2026-12-01', { type: 'daily' }),
+    })
+    const input = makeInput(event, {
+      date: '2026-12-16',
+      repeat: customWeek(['TU']),
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides: [],
+      scope: 'after',
+      occurrenceDate: '2026-12-16',
+      input,
+    })
+    expect(plan.scope).toBe('after')
+    expect(plan.newEvent?.date).toBe('2026-12-16')
+    expect(plan.newEvent?.rule).toEqual({
+      type: 'rrule',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=TU;WKST=MO',
+    })
+    expect(expandPlan(plan, '2026-12-01', '2027-01-15')).toEqual([
+      '2026-12-01',
+      '2026-12-02',
+      '2026-12-03',
+      '2026-12-04',
+      '2026-12-05',
+      '2026-12-06',
+      '2026-12-07',
+      '2026-12-08',
+      '2026-12-09',
+      '2026-12-10',
+      '2026-12-11',
+      '2026-12-12',
+      '2026-12-13',
+      '2026-12-14',
+      '2026-12-15',
+      '2026-12-22',
+      '2026-12-29',
+      '2027-01-05',
+      '2027-01-12',
+    ])
+  })
+
+  it('星期几和原来不一样、表单日期又不在新的星期几里：从表单日期后面第一个轮得到的日子开始', () => {
+    const event = makeEvent({
+      date: '2026-12-01',
+      rule: buildRule('2026-12-01', customWeek(['TU'])),
+    })
+    const input = makeInput(event, {
+      date: '2026-12-23',
+      repeat: customWeek(['TU', 'FR']),
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides: [],
+      scope: 'after',
+      occurrenceDate: '2026-12-22',
+      input,
+    })
+    expect(plan.scope).toBe('after')
+    expect(plan.newEvent?.date).toBe('2026-12-23')
+    expect(expandPlan(plan, '2026-12-01', '2027-01-10')).toEqual([
+      '2026-12-01',
+      '2026-12-08',
+      '2026-12-15',
+      '2026-12-25',
+      '2026-12-29',
+      '2027-01-01',
+      '2027-01-05',
+      '2027-01-08',
+    ])
+  })
+
+  it('改重复时表单日期不在选中的星期几里：点开那次的完成状态跟着到表单日期', () => {
+    const event = makeEvent({
+      date: '2026-12-01',
+      rule: buildRule('2026-12-01', customWeek(['TU'])),
+    })
+    const overrides: SeriesOverride[] = [
+      {
+        occurrenceDate: '2026-12-22',
+        action: 'modify',
+        patch: {},
+        completedAt: '2026-12-22T01:00:00.000Z',
+      },
+    ]
+    const input = makeInput(event, {
+      date: '2026-12-23',
+      repeat: customWeek(['TU'], 1, {
+        type: 'until',
+        date: '2027-01-31',
+      }),
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides,
+      scope: 'all',
+      occurrenceDate: '2026-12-22',
+      input,
+    })
+    expect(plan.overrides).toEqual([
+      {
+        occurrenceDate: '2026-12-22',
+        action: 'modify',
+        patch: { date: '2026-12-23' },
+        completedAt: '2026-12-22T01:00:00.000Z',
+      },
+    ])
+    expect(expandPlan(plan, '2026-12-01', '2026-12-31')).toContain(
+      '2026-12-23',
+    )
+  })
+
+  it('按周重复只改结束日期、只改次数，算改了重复', () => {
+    const endEvent = makeEvent({
+      date: '2026-12-01',
+      rule: buildRule('2026-12-01', customWeek(['TU'])),
+    })
+    const endPlan = planEventSeriesChange({
+      event: endEvent,
+      overrides: [],
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: makeInput(endEvent, {
+        date: '2026-12-15',
+        repeat: customWeek(['TU'], 1, {
+          type: 'until',
+          date: '2026-12-29',
+        }),
+      }),
+    })
+    expect(endPlan.event.rule).toEqual({
+      type: 'rrule',
+      rrule:
+        'FREQ=WEEKLY;INTERVAL=1;BYDAY=TU;WKST=MO;UNTIL=20261229',
+    })
+    expect(expandPlan(endPlan, '2026-12-01', '2027-01-15')).toEqual([
+      '2026-12-01',
+      '2026-12-08',
+      '2026-12-15',
+      '2026-12-22',
+      '2026-12-29',
+    ])
+
+    const countEvent = makeEvent({
+      date: '2026-12-01',
+      rule: buildRule(
+        '2026-12-01',
+        customWeek(['TU'], 1, { type: 'count', count: 5 }),
+      ),
+    })
+    const countPlan = planEventSeriesChange({
+      event: countEvent,
+      overrides: [],
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: makeInput(countEvent, {
+        date: '2026-12-15',
+        repeat: customWeek(['TU'], 1, { type: 'count', count: 8 }),
+      }),
+    })
+    expect(countPlan.event.rule).toEqual({
+      type: 'rrule',
+      rrule:
+        'FREQ=WEEKLY;INTERVAL=1;BYDAY=TU;WKST=MO;COUNT=8',
+    })
+    expect(expandPlan(countPlan, '2026-12-01', '2027-03-01')).toEqual([
+      '2026-12-15',
+      '2026-12-22',
+      '2026-12-29',
+      '2027-01-05',
+      '2027-01-12',
+      '2027-01-19',
+      '2027-01-26',
+      '2027-02-02',
+    ])
+  })
+
+  it('选了好几个星期几、有结束日期：「这次和以后」挪一次，不延长结束日期', () => {
+    const repeat: EventInput['repeat'] = {
+      type: 'custom',
+      n: 1,
+      unit: 'week',
+      weekdays: ['MO', 'TU', 'WE', 'TH', 'FR'],
+      end: { type: 'until', date: '2026-12-18' },
+    }
+    const event = makeEvent({
+      date: '2026-12-14',
+      rule: buildRule('2026-12-14', repeat),
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides: [],
+      scope: 'after',
+      occurrenceDate: '2026-12-18',
+      input: makeInput(event, {
+        date: '2026-12-28',
+        repeat,
+      }),
+    })
+    expect(plan.scope).toBe('after')
+    expect(plan.newEvent?.date).toBe('2026-12-18')
+    expect(plan.newEvent?.rule).toEqual({
+      type: 'rrule',
+      rrule:
+        'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR;WKST=MO;UNTIL=20261218',
+    })
+    expect(plan.newOverrides).toEqual([
+      {
+        occurrenceDate: '2026-12-18',
+        action: 'modify',
+        patch: { date: '2026-12-28' },
+        completedAt: null,
+      },
+    ])
+    expect(expandPlan(plan, '2026-12-01', '2026-12-31')).toEqual([
+      '2026-12-14',
+      '2026-12-15',
+      '2026-12-16',
+      '2026-12-17',
+      '2026-12-28',
+    ])
+  })
+
+  it('从单独改成全天的那次点开：同时改提醒、日期和重复，整条不改提醒，点开那次留着全天和新提醒', () => {
+    const event = makeEvent({
+      date: '2026-12-01',
+      rule: buildRule('2026-12-01', { type: 'weekly' }),
+    })
+    const overrides: SeriesOverride[] = [
+      {
+        occurrenceDate: '2026-12-15',
+        action: 'modify',
+        patch: {
+          allDay: true,
+          startTime: null,
+          endTime: null,
+          remindMinutes: null,
+        },
+        completedAt: null,
+      },
+    ]
+    const input = makeInput(event, {
+      date: '2026-12-17',
+      allDay: true,
+      startTime: null,
+      endTime: null,
+      remindMinutes: 240,
+      repeat: { type: 'workday' },
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides,
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input,
+    })
+    expect(plan.event.allDay).toBe(false)
+    expect(plan.event.remindMinutes).toBeNull()
+    expect(plan.event.rule).toEqual({
+      type: 'rrule',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;WKST=MO',
+    })
+    expect(plan.overrides).toEqual([
+      {
+        occurrenceDate: '2026-12-17',
+        action: 'modify',
+        patch: {
+          allDay: true,
+          startTime: null,
+          endTime: null,
+          remindMinutes: 240,
+        },
+        completedAt: null,
+      },
+    ])
+    expect(expandPlan(plan, '2026-12-14', '2026-12-19')).toEqual([
+      '2026-12-14',
+      '2026-12-15',
+      '2026-12-16',
+      '2026-12-17',
+      '2026-12-18',
+    ])
+  })
+
+  it('点开早先挪过的那次，没动日期、只换星期几：算改了重复，规则换到新的星期几', () => {
+    const event = makeEvent({
+      date: '2026-12-01',
+      rule: buildRule('2026-12-01', customWeek(['TU'])),
+    })
+    const overrides: SeriesOverride[] = [
+      {
+        occurrenceDate: '2026-12-22',
+        action: 'modify',
+        patch: { date: '2026-12-23' },
+        completedAt: null,
+      },
+    ]
+    const input = makeInput(event, {
+      date: '2026-12-23',
+      repeat: customWeek(['WE']),
+    })
+    const plan = planEventSeriesChange({
+      event,
+      overrides,
+      scope: 'all',
+      occurrenceDate: '2026-12-22',
+      input,
+    })
+    expect(plan.event.date).toBe('2026-12-02')
+    expect(plan.event.rule).toEqual({
+      type: 'rrule',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=WE;WKST=MO',
+    })
+    expect(expandPlan(plan, '2026-12-01', '2026-12-31')).toEqual([
+      '2026-12-02',
+      '2026-12-09',
+      '2026-12-16',
+      '2026-12-23',
+      '2026-12-30',
+    ])
+  })
+
+  it('改重复时结束日期早于点开的那天：报固定提示', () => {
+    const event = makeEvent({
+      date: '2026-12-01',
+      rule: buildRule('2026-12-01', customWeek(['TU'])),
+    })
+    expect(() =>
+      planEventSeriesChange({
+        event,
+        overrides: [],
+        scope: 'after',
+        occurrenceDate: '2026-12-22',
+        input: makeInput(event, {
+          date: '2026-12-23',
+          repeat: customWeek(['TU'], 1, {
+            type: 'until',
+            date: '2026-12-20',
+          }),
+        }),
+      }),
+    ).toThrow('这样一次都轮不到，换个星期或者晚一点结束')
+  })
+})

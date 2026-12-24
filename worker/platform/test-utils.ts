@@ -244,3 +244,90 @@ export function createGatedBatchDb(
     },
   }) as Env['DB']
 }
+
+/**
+ * 测试用：拦住指定只读 SQL 的前两次 .all()，让两个请求都先读到旧数据。
+ * 第一次等第二次也读到旧数据后再继续，第二次等第一次的第一个 batch 写完再继续。
+ * 用来验证「几乎同时到的两个相同请求」里后到者发现 newId 已有后重读原记录。
+ */
+export function createHeldSecondReadDb(sqlText: string): Env['DB'] {
+  let readCalls = 0
+  let resolveSecondArrived = () => {}
+  const secondArrived = new Promise<void>((resolve) => {
+    resolveSecondArrived = resolve
+  })
+  let resolveFirstBatchDone = () => {}
+  const firstBatchDone = new Promise<void>((resolve) => {
+    resolveFirstBatchDone = resolve
+  })
+  let batchCalls = 0
+  const wrapStatement = (
+    stmt: D1PreparedStatement,
+    sql: string,
+  ): D1PreparedStatement =>
+    new Proxy(stmt, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target)
+        if (typeof value !== 'function') return value
+        if (prop === 'bind') {
+          return (...args: unknown[]) =>
+            wrapStatement(
+              (
+                value as (
+                  ...a: unknown[]
+                ) => D1PreparedStatement
+              ).apply(target, args),
+              sql,
+            )
+        }
+        if (prop === 'all' && sql.trim() === sqlText.trim()) {
+          return async (...args: unknown[]) => {
+            readCalls += 1
+            const call = readCalls
+            const result = await (
+              value as (...a: unknown[]) => Promise<unknown>
+            ).apply(target, args)
+            if (call === 1) {
+              await secondArrived
+            } else if (call === 2) {
+              resolveSecondArrived()
+              await firstBatchDone
+            }
+            return result
+          }
+        }
+        return (...args: unknown[]) =>
+          (value as (...a: unknown[]) => unknown).apply(target, args)
+      },
+    })
+  return new Proxy(env.DB, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      if (prop === 'prepare') {
+        return (sql: string) =>
+          wrapStatement(
+            (value as (q: string) => D1PreparedStatement).call(
+              target,
+              sql,
+            ),
+            sql,
+          )
+      }
+      if (prop === 'batch') {
+        return async (statements: D1PreparedStatement[]) => {
+          const result = await (
+            value as (
+              s: D1PreparedStatement[],
+            ) => Promise<unknown>
+          ).call(target, statements)
+          batchCalls += 1
+          if (batchCalls === 1) resolveFirstBatchDone()
+          return result
+        }
+      }
+      return (...args: unknown[]) =>
+        (value as (...a: unknown[]) => unknown).apply(target, args)
+    },
+  }) as Env['DB']
+}
