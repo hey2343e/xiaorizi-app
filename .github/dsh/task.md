@@ -1,71 +1,69 @@
-# 任务 1a-01 返工：分类页的小毛病，和「系统返回键关弹窗」
+# 任务 1a-01 第 2 次返工：不碰屏幕连按返回，不能退出小日子
 
 你是执行工程师，一次做完这一个任务。计划已经批准，不用再等确认。全程用中文写注释和报告。
 
 ## 一、环境
 
 - 你在一次性的云端机器上，仓库已经装好依赖和浏览器（Chromium、WebKit）。不要部署，不要推送，不要连线上环境。
-- 在当前分支上直接提交，提交说明写 `[1a-01] …`。**提交说明里不要写「[派发DSH]」。** 每做完一块就提交一次。
-- 总时间 110 分钟。**不要跑全套 e2e**，只跑第六节列出的文件。
+- 在当前分支上直接提交，提交说明写 `[1a-01] …`。**提交说明里不要写「[派发DSH]」。** 做完一块就提交一次。
+- 总时间 70 分钟。**不要跑全套 e2e**，只跑第六节列出的文件。
 - 仓库是公开的：代码、测试、提交说明、报告里不写任何真实姓名、网址、密钥。
-- **另一个人正在同时改** `worker/`、`shared/logic/`、`shared/schemas/event.ts`，你不要碰。日历页（`src/modules/calendar/`）在别的分支上，这里没有是正常的。
+- 另一个人正在同时改 `src/modules/calendar/`，你不要碰。
 
 ## 二、先读
 
-`AGENTS.md`（第 2、3 节的派子代理和等用户确认，这次不适用）、`docs/02-设计规范.md` 第 7.2 节「弹窗和系统返回键」、第 9.4 节「保存、关闭、删除」、第 9.5 节、`src/modules/categories/`、`src/components/ui/BottomSheet.tsx` 和所有用到它的地方、`src/lib/api.ts`、`src/App.tsx`、`tests/e2e/categories.spec.ts`。
+`AGENTS.md`（第 2、3 节这次不适用）、`docs/02-设计规范.md` 第 7.2 节「弹窗和系统返回键」那一行（刚改过）、`src/lib/backLayers.ts`、`src/components/ui/BottomSheet.tsx`、`src/modules/categories/`、`tests/e2e/back-key.spec.ts`。
 
 ## 三、不能改
 
-`docs/`、`AGENTS.md`、`CLAUDE.md`、`.github/`、`prompts/`、`src/design/assets/`、`src/design/tokens.css`、`worker/`、`migrations/`、`shared/logic/`、**`src/modules/account/`**（登录、密码、恢复码）。不加依赖，不删文件。
+`docs/`、`AGENTS.md`、`CLAUDE.md`、`.github/`、`prompts/`、`src/design/`、`src/modules/calendar/`、`src/modules/account/`、`worker/`、`shared/`、`migrations/`。不加依赖，不删文件。
 
-## 四、分类页要修的
+## 四、要修的
 
-先写会失败的测试，再改。
+1. **安卓上按返回关掉弹窗后，不碰屏幕再按一次返回，会直接退出整个小日子**；写了字的，字也没了。
+   - **原因**：Chrome 防网页困住人：用户没碰过页面时，网页自己 `pushState` 加历史记录，浏览器的返回键会把这个网页的记录全部跳过。现在 `handlePopState` 一收到返回就马上补一条，正好碰上。
+   - **改法（我在真的 Chromium 里试过，有效）**：换成「先备好，用一条少一条」。
+     - 第一层打开时（用户刚点过屏幕），一次备好 6 条记录。每按一次返回用掉一条，让最上面那层请求关闭，**当场不补**。
+     - 有层开着、记录不满 6 条时，等用户下次真的碰屏幕或键盘（`click`、`keydown`），再补满到 6 条。上面再叠一层时，还有记录就不补，只有一条都不剩才补。
+     - 所有层都关掉以后，用 `history.go(-剩下几条)` 一次退掉（脚本退记录不受那条规矩影响），之后按一次返回就正常离开这一页。
+     - 记录条数和层数不再一样了，要自己记住当前在第几条，用它分清「用户按了返回」「用户按了前进」和「我们自己退记录」。按前进不能重开弹窗，也不能关弹窗。
+     - 层不肯关（问「写的不要了？」、正在保存、正在删除）照旧不关，也不离开。6 条都用完、一直没碰屏幕，再按才离开，这是浏览器的限制。
+   - `registerBackLayer`、`useBackLayer` 的用法不变，别的地方已经在用。
+   - 刷新时多出来的记录要退干净；开着弹窗时退出登录、改密码、登录过期、换页面，不能被带回来，也不用多按返回；React 严格模式、很快地开关、关了马上再开都要对。
+2. **改名、删除没收到回应，然后不改了**（取消、不要了、先留着）：关掉弹窗时也叫一次 `onStale()`，列表悄悄重取。
+3. **网络慢时，新建要等「打开弹窗时先取一次列表」回来才开始存**，最坏多等 20 秒。那次取列表最多等 2 秒，过时就用页面上已有的列表。
 
-1. **删除其实成功了、只是回应丢了**，再点「删掉」永远说「没删掉」。删除收到 404 就当作删好了，照常走 `onDeleted`。
-2. **改一个已经在别的手机上删掉的分类**：保存收到 404，提示条写「这个分类已经删掉了，不能再改」，「保存」不能点；关掉弹窗后列表重新取。这时关弹窗不用再问「改的不要了？」。
-3. **满 30 个**：提示条直接写服务器回的「分类最多 30 个」，不要写「没存上，再点一次」。
-4. **新建时回应丢了**，之后取消、换颜色、改名，列表和实际对不上。给 `CategorySheet` 加一个可选的 `onStale()`：出过「不知道存没存上」的错以后，关掉弹窗或显示重名时调用一次，页面悄悄重新取列表。多出来的不要自动删。
-5. **「刚才存进去的」只在真的出过「没收到回应」以后才认**：第一次就被说重名的，不算出过错，再点一次还是说重名。三个条件都要有测试看着：打开弹窗前就有的不认、颜色不同的不认、没出过错的不认。
-6. **名字有错但滚到了看不见的地方**，点「保存」要滚到那句红字，并把焦点放到输入框（手机上这时可以弹键盘）。
-7. **断网时**「保存」「删掉」不能点，写的内容留着，恢复后能接着存。
-8. **网络卡住**：`apiFetch` 加一个可选的 `timeoutMs`，到时间就当作 `NetworkError`。分类的四个接口用 20 秒。**别的接口不传，行为一点都不能变**（重新生成恢复码不能被中断）。
+## 五、测试
 
-## 五、系统返回键关弹窗
+1. `page.goBack()` 不走 Chrome 那条规矩，测不出第 1 条。另写 `tests/e2e/back-key-browser.spec.ts`，**只在 android-chromium 跑**，按下面做：
+   - 用 `chromium.launchPersistentContext('', { headless: false, args: ['--headless=new', '--no-sandbox', '--disable-extensions-except=<目录>', '--load-extension=<目录>'] })` 打开完整的 Chromium，装一个只有 `manifest.json`（`manifest_version` 3、`permissions: ["tabs"]`、后台脚本）和空的后台脚本的小扩展，放 `tests/e2e/fixtures/back-extension/`。
+   - 从 `context.serviceWorkers()` 或 `waitForEvent('serviceworker')` 拿到后台脚本，在里面用 `chrome.tabs.goBack(tabId)` 按返回，用 `chrome.tabs.get` 看网址。
+   - **两次返回之间不能在页面里执行任何命令**（`evaluate`、`locator`、`expect(locator)` 都会被当成用户碰过页面）。只隔固定的半秒，按完以后才去看页面。为了看清每一步，每一步各跑一遍：按 1 次后看、按 2 次后看……
+   - 路线「今天 → 我的 → 分类 → 新分类」，要测：没写字按 2 次回到「我的」；写了字按 1 次出询问、按 2 次询问关掉字还在、按 6 次还在分类页而且字还在；正在保存时按 3 次弹窗还在；按返回关掉后点一下屏幕再按，回到「我的」；用「取消」关掉后按 1 次，回到「我的」。
+   - 先在改代码之前跑，确认「没写字按 2 次」「写了字按 2 次」会失败，写进报告。
+   - 起不来就写明原因和报错，不要改成 `page.goBack()` 充数。
+2. `back-key.spec.ts` 里跟记录条数有关的断言可以跟着新做法改，每处写进报告；页面行为的断言不能删，不能放宽，不能加 `skip`。
+3. `categories.spec.ts` 补：改名、删除的回应丢了再取消，列表变成服务器上的样子；取列表卡 6 秒时点「保存」，3 秒内新建请求已经发出去。
 
-现在开着弹窗按手机返回键会直接离开这一页，写的内容就没了。做成全站通用的：
+**改坏试验**，逐条改坏、确认有测试失败、再还原：①收到返回当场补记录；②只备 1 条；③全关掉后不退剩下的记录；④点屏幕后不补满；⑤按前进当成返回；⑥改名回应丢了不叫 `onStale()`；⑦取列表不设 2 秒。
 
-1. 新文件 `src/lib/backLayers.ts`（或者类似的名字）：一叠「返回时先关我」的层。打开一层加一条历史记录；按返回时，只叫最上面那一层「请求关闭」；用按钮、下滑、Esc 关掉的，把那条记录退掉，不能越积越多。下一个任务里，日历页「点开一天」也要用它，所以不要写死在弹窗里。
-2. `BottomSheet` 默认用它：按返回等于 `onOpenChange(false)`。外面可以不关（比如先问「写的不要了？」，或者正在存），这时那条记录要补回去，再按一次返回还是一样先问，不能离开这一页。
-3. 特别小心这几种，每种都要有测试：
-   - 弹窗上再开弹窗（改分类 → 删掉？、改的不要了？）：一次只关一层，下面的内容和滚动位置都在
-   - 关弹窗的同时跳到别的页面（「我的账号」里退出登录、改密码后回登录页；登录过期）：要到该去的页面，不能被「退掉那条记录」又带回来
-   - 很快地开、关、再开；连按两次返回
-   - 开着弹窗时按浏览器「前进」、刷新页面：不能出错，刷新后按返回能正常离开，不会要按好几次
-   - 用按钮正常开关五次以后，按一次返回就回到上一页
-   - React 严格模式下 effect 会跑两次
-4. `src/modules/account/` 里的弹窗也会跟着有这个行为，这是要的，但那里的文件不要改；接不上就写进报告。
-
-## 六、测试和命令
-
-在 `tests/e2e/categories.spec.ts` 加上面各条，新建 `tests/e2e/back-key.spec.ts` 放第五节的，两个浏览器都跑。旧测试不能删断言，不能放宽，不能加 `skip`。
-
-**改坏试验**，逐条改坏、确认有测试失败、再还原，结果写进报告：①删除收到 404 当失败；②「刚才存进去的」不看打开前就有的；③不看颜色；④没出过错也认；⑤没存上时不滚到提示条；⑥正在存的时候也能关掉；⑦存好以后不悄悄取数量；⑧按返回直接离开；⑨外面不关时不补回记录；⑩用按钮关掉时不退掉记录。哪条改坏了测试还通过，就补测试。
+## 六、完成后运行
 
 ```
 npm run build
 npm run check
-npm run e2e -- tests/e2e/categories.spec.ts tests/e2e/back-key.spec.ts --trace off
-npm run e2e -- tests/e2e/layout.spec.ts tests/e2e/prefs.spec.ts tests/e2e/datetime-pickers.spec.ts tests/e2e/sheet-tap-through.spec.ts tests/e2e/step5-components.spec.ts tests/e2e/step5-review-fixes.spec.ts tests/e2e/design-checklist.spec.ts tests/e2e/account-recovery-chromium.spec.ts --trace off
-npm run e2e -- tests/e2e/back-key.spec.ts --repeat-each=3 --trace off
+npm run e2e -- tests/e2e/back-key-browser.spec.ts tests/e2e/back-key.spec.ts tests/e2e/categories.spec.ts --trace off
+npm run e2e -- tests/e2e/back-key-browser.spec.ts tests/e2e/back-key.spec.ts --repeat-each=3 --trace off
+npm run e2e -- tests/e2e/prefs.spec.ts tests/e2e/datetime-pickers.spec.ts tests/e2e/layout.spec.ts --trace off
 ```
 
-测试时过时不过，先查原因，不要只重跑，也不要靠加长等待时间解决。同一个问题改 2 轮还不行，停下来写进报告。
+时过时不过的，先查原因，不要只重跑，也不要靠加长等待时间解决。
 
 ## 七、报告格式
 
-1. 改了和新建了哪些文件，各一句话；`backLayers` 怎么用，给一小段例子
-2. 每条命令的结果：通过、失败、跳过各几个，失败的贴摘要
-3. 改坏试验 10 条，各自是哪条测试抓到的
-4. 旧测试改了哪些地方，为什么没有变弱
-5. 没做完、没把握的，接不上的。没有就写「无」
+1. 改了和新建了哪些文件，各一句话
+2. 每条命令的结果：通过、失败、跳过各几个
+3. 新的浏览器返回测试：改之前、改之后各是什么结果
+4. 改坏试验 7 条，各自是哪条测试抓到的
+5. 旧测试改了哪里，为什么没有变弱
+6. 没做完、没把握的。没有就写「无」
