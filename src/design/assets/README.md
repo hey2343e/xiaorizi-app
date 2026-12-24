@@ -262,8 +262,8 @@ day.destroy()           // 换月后 .hd-days 换了一个，要先 destroy 再�
 
 ```
 main.hd-zoom（日历页原来的 main）
-  PageHeader：标题和小字都放两份，写 data-when="month" 和 data-when="year"，显示哪份由样式管
-    小字的月份那份是 button.hd-back > back 图标 + 「2026年」
+  PageHeader：标题放两份，写 data-when="month" 和 data-when="year"，显示哪份由样式管
+    小字只有 button.hd-back > back 图标 + 「2026年」，在年历里样式会把它藏起来，不要自己拿掉
   .hd-zoom__stage
     .hd-zoom__month（月、周、日那一排，和「没加载出来」的提示条）
     .hd-cal（原来的月历，不变）

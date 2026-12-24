@@ -1100,6 +1100,7 @@
   .hd-zoom__stage { position: relative; flex: 1 0 auto; display: flex; flex-direction: column; gap: 14px; margin-inline: -20px; padding-inline: 20px; overflow: clip; }
   .hd-zoom__stage > .hd-cal { flex: 1 0 auto; }
   .hd-zoom:not([data-near="year"]) [data-when="year"], .hd-zoom[data-near="year"] [data-when="month"] { display: none; }
+  .hd-zoom[data-near="year"] .hd-back { visibility: hidden; } /* 只藏起来，位置留着，下面的内容不会跳 */
   .hd-zoom .hd-topbar__titles { opacity: var(--hd-title, 1); }
   .hd-zoom__month { display: flex; flex-direction: column; gap: 14px; }
   :is(.hd-zoom__month, .hd-zoom .hd-weekhead) { opacity: var(--hd-month, 1); }
