@@ -15,6 +15,12 @@ import {
 } from './routes/auth.ts'
 import { setup, setupStatus } from './routes/setup.ts'
 import { getPrefsHandler, patchPrefsHandler } from './routes/prefs.ts'
+import {
+  createCategoryHandler,
+  deleteCategoryHandler,
+  listCategoriesHandler,
+  updateCategoryHandler,
+} from './routes/categories.ts'
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>()
 
@@ -43,6 +49,10 @@ app.post('/api/auth/recovery-codes', regenerateRecoveryCodesHandler)
 app.get('/api/auth/me', meHandler)
 app.get('/api/prefs', getPrefsHandler)
 app.patch('/api/prefs', patchPrefsHandler)
+app.get('/api/categories', listCategoriesHandler)
+app.post('/api/categories', createCategoryHandler)
+app.patch('/api/categories/:id', updateCategoryHandler)
+app.delete('/api/categories/:id', deleteCategoryHandler)
 
 // 未匹配的路径：/api/ 走 404（鉴权中间件已跑过）；其余交给 ASSETS 或 404。
 app.notFound((c) => {
