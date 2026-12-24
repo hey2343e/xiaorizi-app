@@ -1,6 +1,6 @@
 /**
  * 「改重复的日程会变成什么」的纯函数（不碰数据库）。
- * 规则见 docs/07 第 2.1 节 E1–E14 与任务说明。
+ * 规则见 docs/07 第 2.1 节 E1–E25 与任务说明。
  */
 
 import {
@@ -55,6 +55,8 @@ export interface SeriesChangeParams {
   scope: 'one' | 'after' | 'all'
   occurrenceDate: string
   input: EventInput
+  /** 比较分类时把已删除的分类归一成「其他」；不传时按原值比较。 */
+  normalizeCategory?: (value: string | null) => string | null
 }
 
 export interface SeriesChangePlan {
@@ -318,8 +320,9 @@ function changedGroups(params: {
   visible: SeriesEvent
   visibleDate: string
   input: EventInput
+  normalizeCategory: (value: string | null) => string | null
 }): ChangedGroups {
-  const { event, visible, visibleDate, input } = params
+  const { event, visible, visibleDate, input, normalizeCategory } = params
   const time =
     visible.kind !== input.kind ||
     visible.allDay !== input.allDay ||
@@ -331,8 +334,8 @@ function changedGroups(params: {
     title: visible.title !== input.title,
     note: visible.note !== input.note,
     categoryId:
-      normalizedCategoryId(visible.categoryId) !==
-      normalizedCategoryId(input.categoryId),
+      normalizeCategory(normalizedCategoryId(visible.categoryId)) !==
+      normalizeCategory(normalizedCategoryId(input.categoryId)),
     date: dateChanged,
     remind,
     time,
@@ -388,6 +391,103 @@ function stripPatch(
   return result
 }
 
+type TimeKind = 'all-day' | 'deadline' | 'timed'
+
+function timeKindOf(kind: EventKind, allDay: boolean): TimeKind {
+  if (kind === 'deadline') return 'deadline'
+  return allDay ? 'all-day' : 'timed'
+}
+
+function stripPatchForOverride(params: {
+  override: SeriesOverride
+  changed: ChangedGroups
+  keys: ReadonlySet<PatchKey>
+  event: SeriesEvent
+}): EventPatch {
+  const { override, changed, keys, event } = params
+  const patch = stripPatch(override.patch, keys)
+  if (
+    override.action === 'modify' &&
+    changed.remind &&
+    !changed.time
+  ) {
+    const visible = visibleState(
+      event,
+      override,
+      override.occurrenceDate,
+    ).fields
+    if (
+      timeKindOf(visible.kind, visible.allDay) !==
+      timeKindOf(event.kind, event.allDay)
+    ) {
+      patch.remindMinutes = visible.remindMinutes
+    }
+  }
+  return patch
+}
+
+function optionHasCount(option: RecurrenceOption): boolean {
+  return option.type === 'custom' && option.end.type === 'count'
+}
+
+function withExtendedEnd(
+  option: RecurrenceOption,
+  formDate: string,
+): RecurrenceOption {
+  if (
+    option.type === 'custom' &&
+    option.end.type === 'until' &&
+    formDate > option.end.date
+  ) {
+    return {
+      ...option,
+      end: { type: 'until', date: formDate },
+    }
+  }
+  return option
+}
+
+function selectedWeekdays(
+  option: RecurrenceOption,
+  referenceDate: string,
+): readonly Weekday[] | null {
+  if (option.type === 'weekly') return [weekdayCode(referenceDate)]
+  if (option.type === 'workday') return ['MO', 'TU', 'WE', 'TH', 'FR']
+  if (option.type === 'custom' && option.unit === 'week') {
+    return option.weekdays ?? []
+  }
+  return null
+}
+
+function isMultiWeekdayOption(
+  option: RecurrenceOption,
+  referenceDate: string,
+): boolean {
+  const weekdays = selectedWeekdays(option, referenceDate)
+  return weekdays !== null && weekdays.length > 1
+}
+
+function formDateWeekdayAllowed(
+  option: RecurrenceOption,
+  formDate: string,
+): boolean {
+  const weekdays = selectedWeekdays(option, formDate)
+  if (weekdays === null) return true
+  return weekdays.includes(weekdayCode(formDate))
+}
+
+function ruleOccursOn(
+  firstDate: string,
+  rule: RecurrenceRule,
+  date: string,
+): boolean {
+  try {
+    return occurrenceNumber(firstDate, rule, date) !== null
+  } catch {
+    return false
+  }
+}
+
 function normalizeMonthdayOption(
   option: RecurrenceOption,
   firstDate: string,
@@ -432,7 +532,6 @@ function buildRuleAt(firstDate: string, option: RecurrenceOption): RecurrenceRul
 
 function shiftOptionDate(
   option: RecurrenceOption,
-  newFirst: string,
   formDate: string,
 ): RecurrenceOption {
   const day = partsOf(formDate).day
@@ -444,12 +543,12 @@ function shiftOptionDate(
   if (option.type === 'yearly') return { type: 'yearly', monthday: day }
   if (option.unit === 'week') {
     const weekdays = [...(option.weekdays ?? [])]
-    if (option.n === 1 && weekdays.length === 1) {
+    if (weekdays.length === 1) {
       return {
         type: 'custom',
         n: option.n,
         unit: option.unit,
-        weekdays: [weekdayCode(newFirst)],
+        weekdays: [weekdayCode(formDate)],
         end: option.end,
       }
     }
@@ -714,13 +813,15 @@ function keepOverride(
 
 function remapAllOverrides(params: {
   overrides: readonly SeriesOverride[]
+  event: SeriesEvent
   oldFirst: string
   oldRule: RecurrenceRule
   newFirst: string
   newRule: RecurrenceRule
   changed: ChangedGroups
 }): SeriesOverride[] {
-  const { overrides, oldFirst, oldRule, newFirst, newRule, changed } = params
+  const { overrides, event, oldFirst, oldRule, newFirst, newRule, changed } =
+    params
   const keys = changedPatchKeys(changed)
   const result: SeriesOverride[] = []
   for (const override of overrides) {
@@ -732,21 +833,12 @@ function remapAllOverrides(params: {
     if (ordinal === null) continue
     const newDate = occurrenceAt(newFirst, newRule, ordinal)
     if (newDate === null) continue
-    let patch = stripPatch(override.patch, keys)
-    if (
-      changed.repeat &&
-      !changed.date &&
-      patch.date !== undefined &&
-      patch.date !== null
-    ) {
-      patch = {
-        ...patch,
-        date: addDays(
-          patch.date,
-          diffDays(newDate, override.occurrenceDate),
-        ),
-      }
-    }
+    const patch = stripPatchForOverride({
+      override,
+      changed,
+      keys,
+      event,
+    })
     const moved = {
       ...override,
       occurrenceDate: newDate,
@@ -760,6 +852,7 @@ function remapAllOverrides(params: {
 
 function remapAfterOverrides(params: {
   overrides: readonly SeriesOverride[]
+  event: SeriesEvent
   oldFirst: string
   oldRule: RecurrenceRule
   splitDate: string
@@ -769,6 +862,7 @@ function remapAfterOverrides(params: {
 }): { before: SeriesOverride[]; after: SeriesOverride[] } {
   const {
     overrides,
+    event,
     oldFirst,
     oldRule,
     splitDate,
@@ -802,21 +896,12 @@ function remapAfterOverrides(params: {
     const relative = ordinal - splitOrdinal + 1
     const newDate = occurrenceAt(newFirst, newRule, relative)
     if (newDate === null) continue
-    let patch = stripPatch(override.patch, keys)
-    if (
-      changed.repeat &&
-      !changed.date &&
-      patch.date !== undefined &&
-      patch.date !== null
-    ) {
-      patch = {
-        ...patch,
-        date: addDays(
-          patch.date,
-          diffDays(newDate, override.occurrenceDate),
-        ),
-      }
-    }
+    const patch = stripPatchForOverride({
+      override,
+      changed,
+      keys,
+      event,
+    })
     const moved = {
       ...override,
       occurrenceDate: newDate,
@@ -831,18 +916,262 @@ function remapAfterOverrides(params: {
   }
 }
 
-function stripAllOverrides(
-  overrides: readonly SeriesOverride[],
-  changed: ChangedGroups,
-): SeriesOverride[] {
+function stripAllOverrides(params: {
+  overrides: readonly SeriesOverride[]
+  event: SeriesEvent
+  changed: ChangedGroups
+}): SeriesOverride[] {
+  const { overrides, event, changed } = params
   const keys = changedPatchKeys(changed)
   const result: SeriesOverride[] = []
   for (const override of overrides) {
-    const patch = stripPatch(override.patch, keys)
+    const patch = stripPatchForOverride({
+      override,
+      changed,
+      keys,
+      event,
+    })
     const kept = keepOverride(cloneOverride(override), patch)
     if (kept) result.push(kept)
   }
   return sortOverrides(result)
+}
+
+/**
+ * 改了重复时，单次改动按「同一天」保留：原来的 occurrenceDate 在新的重复里
+ * 还会发生就留着，不会发生就去掉；点开的那一次跟到表单日期。
+ */
+function remapRepeatOverrides(params: {
+  overrides: readonly SeriesOverride[]
+  event: SeriesEvent
+  newFirst: string
+  newRule: RecurrenceRule
+  changed: ChangedGroups
+  clickedDate: string
+  inputDate: string
+  splitDate?: string
+}): { before: SeriesOverride[]; after: SeriesOverride[] } {
+  const {
+    overrides,
+    event,
+    newFirst,
+    newRule,
+    changed,
+    clickedDate,
+    inputDate,
+    splitDate,
+  } = params
+  const keys = changedPatchKeys(changed)
+  const before: SeriesOverride[] = []
+  const candidates: SeriesOverride[] = []
+  for (const override of overrides) {
+    if (splitDate !== undefined && override.occurrenceDate < splitDate) {
+      before.push(cloneOverride(override))
+    } else {
+      candidates.push(override)
+    }
+  }
+  const hasNew = (date: string): boolean =>
+    ruleOccursOn(newFirst, newRule, date)
+  const result: SeriesOverride[] = []
+  const clicked = getOverride(candidates, clickedDate)
+  const clickedIsModify = clicked?.action === 'modify'
+  const clickedCompletion =
+    clickedIsModify ? (clicked.completedAt ?? null) : null
+  const clickedPatch = clickedIsModify
+    ? stripPatchForOverride({ override: clicked, changed, keys, event })
+    : {}
+  delete clickedPatch.date
+  const clickedHasAny =
+    Object.keys(clickedPatch).length > 0 || clickedCompletion !== null
+
+  for (const override of candidates) {
+    if (override.occurrenceDate === clickedDate) continue
+    if (!hasNew(override.occurrenceDate)) continue
+    const patch = stripPatchForOverride({
+      override,
+      changed,
+      keys,
+      event,
+    })
+    const kept = keepOverride(
+      {
+        occurrenceDate: override.occurrenceDate,
+        action: override.action,
+        patch,
+        completedAt: override.completedAt ?? null,
+      },
+      patch,
+    )
+    if (kept) result.push(kept)
+  }
+
+  const landingAllowed = hasNew(inputDate)
+  if (landingAllowed) {
+    for (let index = result.length - 1; index >= 0; index -= 1) {
+      if (
+        result[index].occurrenceDate === inputDate &&
+        result[index].action === 'cancel'
+      ) {
+        result.splice(index, 1)
+      }
+    }
+  }
+
+  if (clickedIsModify || clickedHasAny) {
+    if (landingAllowed) {
+      if (clickedHasAny) {
+        const existingIndex = result.findIndex(
+          (item) => item.occurrenceDate === inputDate,
+        )
+        if (existingIndex >= 0) {
+          const existing = result[existingIndex]
+          const mergedPatch: EventPatch =
+            existing.action === 'modify'
+              ? { ...existing.patch, ...clickedPatch }
+              : clickedPatch
+          delete mergedPatch.date
+          const kept = keepOverride(
+            {
+              occurrenceDate: inputDate,
+              action: 'modify',
+              patch: mergedPatch,
+              completedAt: clickedCompletion,
+            },
+            mergedPatch,
+          )
+          if (kept) result[existingIndex] = kept
+          else result.splice(existingIndex, 1)
+        } else {
+          const kept = keepOverride(
+            {
+              occurrenceDate: inputDate,
+              action: 'modify',
+              patch: clickedPatch,
+              completedAt: clickedCompletion,
+            },
+            clickedPatch,
+          )
+          if (kept) result.push(kept)
+        }
+      }
+    } else if (hasNew(clickedDate) && clickedHasAny) {
+      const kept = keepOverride(
+        {
+          occurrenceDate: clickedDate,
+          action: 'modify',
+          patch: clickedPatch,
+          completedAt: clickedCompletion,
+        },
+        clickedPatch,
+      )
+      if (kept) result.push(kept)
+    }
+  }
+  return {
+    before: sortOverrides(before),
+    after: sortOverrides(result),
+  }
+}
+
+function applyAllMultiDateOverrides(params: {
+  overrides: readonly SeriesOverride[]
+  event: SeriesEvent
+  changed: ChangedGroups
+  clickedDate: string
+  inputDate: string
+}): SeriesOverride[] {
+  const { overrides, event, changed, clickedDate, inputDate } = params
+  const keys = changedPatchKeys(changed)
+  keys.delete('date')
+  const result: SeriesOverride[] = []
+  for (const override of overrides) {
+    if (override.occurrenceDate === clickedDate) continue
+    const patch = stripPatchForOverride({
+      override,
+      changed,
+      keys,
+      event,
+    })
+    const kept = keepOverride(cloneOverride(override), patch)
+    if (kept) result.push(kept)
+  }
+  const clicked = getOverride(overrides, clickedDate)
+  const clickedIsModify = clicked?.action === 'modify'
+  const completedAt = clickedIsModify ? (clicked.completedAt ?? null) : null
+  let patch: EventPatch = clickedIsModify
+    ? stripPatchForOverride({ override: clicked, changed, keys, event })
+    : {}
+  if (inputDate === clickedDate) {
+    delete patch.date
+  } else {
+    patch = { ...patch, date: inputDate }
+  }
+  const kept = keepOverride(
+    {
+      occurrenceDate: clickedDate,
+      action: 'modify',
+      patch,
+      completedAt,
+    },
+    patch,
+  )
+  if (kept) result.push(kept)
+  return sortOverrides(result)
+}
+
+function applyAfterMultiDateOverrides(params: {
+  overrides: readonly SeriesOverride[]
+  event: SeriesEvent
+  changed: ChangedGroups
+  clickedDate: string
+  inputDate: string
+}): { before: SeriesOverride[]; after: SeriesOverride[] } {
+  const { overrides, event, changed, clickedDate, inputDate } = params
+  const keys = changedPatchKeys(changed)
+  keys.delete('date')
+  const before: SeriesOverride[] = []
+  const after: SeriesOverride[] = []
+  for (const override of overrides) {
+    if (override.occurrenceDate < clickedDate) {
+      before.push(cloneOverride(override))
+      continue
+    }
+    if (override.occurrenceDate === clickedDate) continue
+    const patch = stripPatchForOverride({
+      override,
+      changed,
+      keys,
+      event,
+    })
+    const kept = keepOverride(cloneOverride(override), patch)
+    if (kept) after.push(kept)
+  }
+  const clicked = getOverride(overrides, clickedDate)
+  const clickedIsModify = clicked?.action === 'modify'
+  const completedAt = clickedIsModify ? (clicked.completedAt ?? null) : null
+  let patch: EventPatch = clickedIsModify
+    ? stripPatchForOverride({ override: clicked, changed, keys, event })
+    : {}
+  if (inputDate === clickedDate) {
+    delete patch.date
+  } else {
+    patch = { ...patch, date: inputDate }
+  }
+  const kept = keepOverride(
+    {
+      occurrenceDate: clickedDate,
+      action: 'modify',
+      patch,
+      completedAt,
+    },
+    patch,
+  )
+  if (kept) after.push(kept)
+  return {
+    before: sortOverrides(before),
+    after: sortOverrides(after),
+  }
 }
 
 function clickedCompletion(
@@ -973,6 +1302,9 @@ export function planEventSeriesChange(
   params: SeriesChangeParams,
 ): SeriesChangePlan {
   const { event, occurrenceDate, input } = params
+  const normalizeCategory =
+    params.normalizeCategory ??
+    ((value: string | null): string | null => normalizedCategoryId(value))
   const overrides = params.overrides.map(cloneOverride)
   let scope = params.scope
 
@@ -991,6 +1323,7 @@ export function planEventSeriesChange(
     visible,
     visibleDate,
     input,
+    normalizeCategory,
   })
 
   if (scope === 'one') {
@@ -1071,14 +1404,34 @@ export function planEventSeriesChange(
       oldEvent.rule = split.before.rule
       oldEvent.date = split.before.firstDate
 
+      const option = currentOption(event)
+      const multiDate =
+        !changed.repeat &&
+        changed.date &&
+        isMultiWeekdayOption(option, event.date)
       let newContent = applyChangedContent(event, input, changed)
       let newRule: RecurrenceRule
       let newFirst: string
-      if (changed.repeat) {
+      if (multiDate) {
+        newFirst = split.after.firstDate
+        const afterOption = currentOption({
+          ...event,
+          date: newFirst,
+          rule: split.after.rule,
+        })
+        const extended = withExtendedEnd(afterOption, input.date)
+        newRule =
+          extended === afterOption
+            ? split.after.rule
+            : buildRuleAt(newFirst, extended)
+      } else if (changed.repeat) {
         newFirst = input.date
         newRule = buildRuleAt(
           newFirst,
-          optionForRepeatChangeAt(input.repeat, newFirst, input.date),
+          withExtendedEnd(
+            optionForRepeatChangeAt(input.repeat, newFirst, input.date),
+            input.date,
+          ),
         )
       } else if (changed.date) {
         newFirst = input.date
@@ -1089,7 +1442,10 @@ export function planEventSeriesChange(
         })
         newRule = buildRuleAt(
           newFirst,
-          shiftOptionDate(afterOption, newFirst, input.date),
+          withExtendedEnd(
+            shiftOptionDate(afterOption, input.date),
+            input.date,
+          ),
         )
       } else {
         newFirst = split.after.firstDate
@@ -1103,15 +1459,35 @@ export function planEventSeriesChange(
         rule: newRule,
         completedAt: null,
       }
-      const remapped = remapAfterOverrides({
-        overrides,
-        oldFirst: event.date,
-        oldRule: event.rule,
-        splitDate: occurrenceDate,
-        newFirst,
-        newRule,
-        changed,
-      })
+      const remapped = multiDate
+        ? applyAfterMultiDateOverrides({
+            overrides,
+            event,
+            changed,
+            clickedDate: occurrenceDate,
+            inputDate: input.date,
+          })
+        : changed.repeat
+          ? remapRepeatOverrides({
+              overrides,
+              event,
+              newFirst,
+              newRule,
+              changed,
+              clickedDate: occurrenceDate,
+              inputDate: input.date,
+              splitDate: occurrenceDate,
+            })
+          : remapAfterOverrides({
+              overrides,
+              event,
+              oldFirst: event.date,
+              oldRule: event.rule,
+              splitDate: occurrenceDate,
+              newFirst,
+              newRule,
+              changed,
+            })
       return {
         scope: 'after',
         event: oldEvent,
@@ -1125,7 +1501,10 @@ export function planEventSeriesChange(
   // 下面都是 scope === 'all'。
   if (changed.repeat && event.rule.type === 'none') {
     const newFirst = input.date
-    const newOption = normalizeMonthdayOption(input.repeat, newFirst)
+    const newOption = withExtendedEnd(
+      normalizeMonthdayOption(input.repeat, newFirst),
+      input.date,
+    )
     const newRule = buildRuleAt(newFirst, newOption)
     assertRuleOccurs(newFirst, newRule)
     const next = applyChangedContent(baseState, input, changed)
@@ -1152,29 +1531,58 @@ export function planEventSeriesChange(
   }
 
   if (changed.repeat) {
-    const newFirst = backtrackRepeatChange(
-      input.repeat,
-      input.date,
-      event.date,
-    )
-    const newRule = buildRuleAt(
-      newFirst,
-      optionForRepeatChangeAt(input.repeat, newFirst, input.date),
-    )
+    let newFirst: string
+    let newRule: RecurrenceRule
+    if (optionHasCount(input.repeat)) {
+      newFirst = input.date
+      newRule = buildRuleAt(
+        newFirst,
+        withExtendedEnd(
+          optionForRepeatChangeAt(input.repeat, newFirst, input.date),
+          input.date,
+        ),
+      )
+    } else {
+      newFirst = backtrackRepeatChange(
+        input.repeat,
+        input.date,
+        event.date,
+      )
+      newRule = buildRuleAt(
+        newFirst,
+        withExtendedEnd(
+          optionForRepeatChangeAt(input.repeat, newFirst, input.date),
+          input.date,
+        ),
+      )
+      if (
+        formDateWeekdayAllowed(input.repeat, input.date) &&
+        !ruleOccursOn(newFirst, newRule, input.date)
+      ) {
+        newFirst = input.date
+        newRule = buildRuleAt(
+          newFirst,
+          withExtendedEnd(
+            optionForRepeatChangeAt(input.repeat, newFirst, input.date),
+            input.date,
+          ),
+        )
+      }
+    }
     assertRuleOccurs(newFirst, newRule)
     const next = applyChangedContent(baseState, input, changed)
     next.date = newFirst
     next.rule = newRule
     next.completedAt = null
-    const nextOverrides = remapAllOverrides({
+    const nextOverrides = remapRepeatOverrides({
       overrides,
-      oldFirst: event.date,
-      oldRule:
-        event.rule.type === 'rrule' ? event.rule : { type: 'none' },
+      event,
       newFirst,
       newRule,
       changed,
-    })
+      clickedDate: occurrenceDate,
+      inputDate: input.date,
+    }).after
     return {
       scope: 'all',
       event: next,
@@ -1189,15 +1597,41 @@ export function planEventSeriesChange(
       return { scope: 'all', event: next, overrides: [] }
     }
     const option = currentOption(event)
+    if (isMultiWeekdayOption(option, event.date)) {
+      const extended = withExtendedEnd(option, input.date)
+      const newRule =
+        extended === option
+          ? event.rule
+          : buildRuleAt(event.date, extended)
+      const next = applyChangedContent(baseState, input, changed)
+      next.date = event.date
+      next.rule = newRule
+      next.completedAt = null
+      return {
+        scope: 'all',
+        event: next,
+        overrides: applyAllMultiDateOverrides({
+          overrides,
+          event,
+          changed,
+          clickedDate: occurrenceDate,
+          inputDate: input.date,
+        }),
+      }
+    }
     const newFirst = shiftDateFirst(
       option,
+      event.rule,
       event.date,
       occurrenceDate,
       input.date,
     )
     const newRule = buildRuleAt(
       newFirst,
-      shiftOptionDate(option, newFirst, input.date),
+      withExtendedEnd(
+        shiftOptionDate(option, input.date),
+        input.date,
+      ),
     )
     assertRuleOccurs(newFirst, newRule)
     const next = applyChangedContent(baseState, input, changed)
@@ -1206,6 +1640,7 @@ export function planEventSeriesChange(
     next.completedAt = null
     const nextOverrides = remapAllOverrides({
       overrides,
+      event,
       oldFirst: event.date,
       oldRule: event.rule,
       newFirst,
@@ -1225,12 +1660,13 @@ export function planEventSeriesChange(
   return {
     scope: 'all',
     event: next,
-    overrides: stripAllOverrides(overrides, changed),
+    overrides: stripAllOverrides({ overrides, event, changed }),
   }
 }
 
 function shiftDateFirst(
   option: RecurrenceOption,
+  oldRule: RecurrenceRule,
   oldFirst: string,
   occurrenceDate: string,
   formDate: string,
@@ -1254,6 +1690,7 @@ function shiftDateFirst(
       -monthDiff(occurrenceDate, oldFirst),
     )
   }
+  const actualFirst = firstOccurrence(oldFirst, oldRule) ?? oldFirst
   const delta = diffDays(formDate, occurrenceDate)
-  return addDays(oldFirst, delta)
+  return addDays(actualFirst, delta)
 }

@@ -332,14 +332,24 @@ export async function listEvents(
   const ctx = await loadCategoryContext(db, userId)
   const eventRows = await queryRaw<EventRow>(
     db,
-    `SELECT * FROM events
-     WHERE user_id = ? AND deleted_at IS NULL
+    `SELECT e.* FROM events e
+     WHERE e.user_id = ? AND e.deleted_at IS NULL
        AND (
-         (rule_type = 'none' AND date >= ? AND date <= ?)
-         OR (rule_type <> 'none' AND date <= ?)
+         (e.rule_type = 'none' AND e.date >= ? AND e.date <= ?)
+         OR (e.rule_type <> 'none' AND e.date <= ?)
+         OR (
+           e.rule_type <> 'none' AND EXISTS (
+             SELECT 1 FROM event_overrides o
+             WHERE o.event_id = e.id AND o.user_id = ?
+               AND o.action = 'modify'
+               AND json_valid(o.patch)
+               AND json_extract(o.patch, '$.date') >= ?
+               AND json_extract(o.patch, '$.date') <= ?
+           )
+         )
        )
-     ORDER BY date ASC, id ASC`,
-    [userId, from, to, to],
+     ORDER BY e.date ASC, e.id ASC`,
+    [userId, from, to, to, userId, from, to],
   )
   const overrideRows = await queryRaw<OverrideRow>(
     db,
@@ -347,8 +357,17 @@ export async function listEvents(
      JOIN events e ON e.id = o.event_id
      WHERE o.user_id = ? AND e.user_id = ?
        AND e.deleted_at IS NULL
-       AND e.rule_type <> 'none' AND e.date <= ?`,
-    [userId, userId, to],
+       AND e.rule_type <> 'none'
+       AND (
+         (o.occurrence_date >= ? AND o.occurrence_date <= ?)
+         OR (
+           o.action = 'modify'
+           AND json_valid(o.patch)
+           AND json_extract(o.patch, '$.date') >= ?
+           AND json_extract(o.patch, '$.date') <= ?
+         )
+       )`,
+    [userId, userId, from, to, from, to],
   )
   const filteredOverrides = overrideRows.filter((row) => {
     if (row.occurrence_date >= from && row.occurrence_date <= to) return true
@@ -378,6 +397,9 @@ const patchEventBodySchema = z
       message: '范围只能是只这一次、这次和以后或全部',
     }),
     occurrenceDate: eventDateSchema,
+    updatedAt: z
+      .string({ message: '缺少更新时间' })
+      .min(1, { message: '缺少更新时间' }),
     input: eventInputSchema,
     newId: eventIdSchema.optional(),
   })
@@ -599,6 +621,37 @@ interface OverrideRecord {
   completedAt: string | null
 }
 
+function canonicalValue(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalValue(item)).join(',')}]`
+  }
+  if (typeof value === 'object' && value !== null) {
+    const entries = Object.entries(value as Record<string, unknown>).sort(
+      ([first], [second]) => (first < second ? -1 : first > second ? 1 : 0),
+    )
+    return `{${entries
+      .map(
+        ([key, item]) =>
+          `${JSON.stringify(key)}:${canonicalValue(item)}`,
+      )
+      .join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+function overrideEquals(
+  row: OverrideRow,
+  desired: SeriesOverride,
+): boolean {
+  const action = row.action === 'cancel' ? 'cancel' : 'modify'
+  if (action !== desired.action) return false
+  if ((row.completed_at ?? null) !== (desired.completedAt ?? null)) {
+    return false
+  }
+  const oldPatch = parsePatchForPlan(row.patch)
+  return canonicalValue(oldPatch) === canonicalValue(desired.patch)
+}
+
 function overrideRecords(
   overrides: readonly SeriesOverride[],
   oldRows: OverrideRow[],
@@ -623,15 +676,45 @@ function rewriteOverridesStatements(params: {
   oldRows: OverrideRow[]
 }): RawBatchStatement[] {
   const { eventId, userId, guardUpdatedAt, overrides, oldRows } = params
-  const statements: RawBatchStatement[] = [
-    {
+  const oldByDate = new Map(
+    oldRows.map((row) => [row.occurrence_date, row]),
+  )
+  const desiredByDate = new Map(
+    overrides.map((override) => [override.occurrenceDate, override]),
+  )
+  const datesToRemove: string[] = []
+  for (const oldRow of oldRows) {
+    const desired = desiredByDate.get(oldRow.occurrence_date)
+    if (!desired || !overrideEquals(oldRow, desired)) {
+      datesToRemove.push(oldRow.occurrence_date)
+    }
+  }
+  const rowsToInsert: SeriesOverride[] = []
+  for (const desired of overrides) {
+    const oldRow = oldByDate.get(desired.occurrenceDate)
+    if (!oldRow || !overrideEquals(oldRow, desired)) {
+      rowsToInsert.push(desired)
+    }
+  }
+  const statements: RawBatchStatement[] = []
+  if (datesToRemove.length > 0) {
+    statements.push({
       sql: `DELETE FROM event_overrides
-        WHERE event_id = ? AND user_id = ? AND ${guardEventSql()}`,
-      params: [eventId, userId, eventId, userId, guardUpdatedAt],
-    },
-  ]
-  if (overrides.length > 0) {
-    const records = overrideRecords(overrides, oldRows)
+        WHERE event_id = ? AND user_id = ?
+          AND occurrence_date IN (SELECT value FROM json_each(?))
+          AND ${guardEventSql()}`,
+      params: [
+        eventId,
+        userId,
+        JSON.stringify(datesToRemove),
+        eventId,
+        userId,
+        guardUpdatedAt,
+      ],
+    })
+  }
+  if (rowsToInsert.length > 0) {
+    const records = overrideRecords(rowsToInsert, oldRows)
     statements.push({
       sql: `INSERT INTO event_overrides (
           id, event_id, user_id, occurrence_date, action, patch, completed_at
@@ -871,6 +954,10 @@ export async function updateEvent(
     }
   }
 
+  if (!retryAll && requestedRow.updated_at !== body.updatedAt) {
+    throw staleError()
+  }
+
   const targetRuleInfo = parseStoredRule(targetRow)
   if (effectiveScope !== 'all' && targetRuleInfo.rule.type === 'none') {
     throw invalidInput('不重复的日程只能用全部')
@@ -879,23 +966,19 @@ export async function updateEvent(
 
   let occurrenceDate = body.occurrenceDate
   if (retryAll) {
-    if (
-      !isActualOccurrence(targetRow, targetRuleInfo.rule, occurrenceDate) ||
-      hasCancelOverride(overridesRows, occurrenceDate)
-    ) {
-      if (targetRuleInfo.rule.type === 'none') {
-        occurrenceDate = targetRow.date
-      } else {
-        const first = (() => {
-          try {
-            return firstOccurrence(targetRow.date, targetRuleInfo.rule)
-          } catch {
-            return null
-          }
-        })()
-        if (first === null) throw staleError()
-        occurrenceDate = first
-      }
+    // 上次其实已经拆好了：点开的那一次固定用新一段的第一次，不能再用请求里的日期。
+    if (targetRuleInfo.rule.type === 'none') {
+      occurrenceDate = targetRow.date
+    } else {
+      const first = (() => {
+        try {
+          return firstOccurrence(targetRow.date, targetRuleInfo.rule)
+        } catch {
+          return null
+        }
+      })()
+      if (first === null) throw staleError()
+      occurrenceDate = first
     }
   }
   if (
@@ -929,6 +1012,8 @@ export async function updateEvent(
       scope: effectiveScope,
       occurrenceDate,
       input: inputWithCategory,
+      normalizeCategory: (value) =>
+        normalizeCategoryForRead(value, ctx),
     })
   } catch (error) {
     mapPlanRangeError(error)
@@ -1234,7 +1319,7 @@ export async function deleteEvent(
         }
       })()
       if (ordinal === null) throw staleError()
-      if (ordinal === 1) {
+      if (ordinal === 1 && scope === 'after') {
         actualScope = 'all'
       } else {
         actualScope = scope

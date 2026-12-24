@@ -3504,3 +3504,14 @@ describe('对照测试（固定种子随机）', () => {
     expect(checked).toBe(total)
   })
 })
+
+describe('几号和日期对不上时的新提示', () => {
+  it('按月指定的几号不合法时提示重新选重复', () => {
+    expect(() =>
+      buildRule('2026-01-30', { type: 'monthly', monthday: 31 }),
+    ).toThrow('几号和日期对不上，重新选一下重复')
+    expect(() =>
+      buildRule('2025-02-28', { type: 'yearly', monthday: 30 }),
+    ).toThrow('几号和日期对不上，重新选一下重复')
+  })
+})

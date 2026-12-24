@@ -597,7 +597,6 @@ function parseRuleInput(rule: RuleInput): ParsedRule {
 // ---------- 对外：选项生成规则 / 读回选项 / 选项文字 ----------
 
 function resolveOptionMonthday(
-  firstDate: string,
   first: { year: number; month: number; day: number },
   mode: 'month' | 'year',
   raw: unknown,
@@ -613,9 +612,7 @@ function resolveOptionMonthday(
   }
   if (mode === 'month') {
     if (first.day !== daysInMonth(first.year, first.month) || raw <= first.day) {
-      throw new RangeError(
-        `指定的几号不合法：只有首次日期（${firstDate}）是当月最后一天且几号比它大时才能指定`,
-      )
+      throw new RangeError('几号和日期对不上，重新选一下重复')
     }
     return raw
   }
@@ -624,9 +621,7 @@ function resolveOptionMonthday(
     first.day === 28 &&
     daysInMonth(first.year, 2) === 28
   if (!nonLeapFeb28 || raw !== 29) {
-    throw new RangeError(
-      `指定的几号不合法：按年重复只有首次日期（${firstDate}）是平年 2 月 28 日且几号为 29 时才能指定`,
-    )
+    throw new RangeError('几号和日期对不上，重新选一下重复')
   }
   return raw
 }
@@ -667,7 +662,6 @@ export function buildRule(
   const parts = requireParts(firstDate)
   if (type === 'monthly') {
     const monthday = resolveOptionMonthday(
-      firstDate,
       parts,
       'month',
       (option as { monthday?: unknown }).monthday,
@@ -688,7 +682,6 @@ export function buildRule(
   }
   if (type === 'yearly') {
     const monthday = resolveOptionMonthday(
-      firstDate,
       parts,
       'year',
       (option as { monthday?: unknown }).monthday,
@@ -815,11 +808,11 @@ function buildCustomRule(
     freq = 'WEEKLY'
   } else if (unit === 'month') {
     freq = 'MONTHLY'
-    monthday = resolveOptionMonthday(firstDate, firstParts, 'month', rawMonthday)
+    monthday = resolveOptionMonthday(firstParts, 'month', rawMonthday)
   } else {
     freq = 'YEARLY'
     month = firstParts.month
-    monthday = resolveOptionMonthday(firstDate, firstParts, 'year', rawMonthday)
+    monthday = resolveOptionMonthday(firstParts, 'year', rawMonthday)
   }
 
   return {
@@ -915,7 +908,6 @@ export function describeRule(
   }
   if (type === 'monthly') {
     const monthday = resolveOptionMonthday(
-      firstDate,
       first,
       'month',
       (option as { monthday?: unknown }).monthday,
@@ -924,7 +916,6 @@ export function describeRule(
   }
   if (type === 'yearly') {
     const monthday = resolveOptionMonthday(
-      firstDate,
       first,
       'year',
       (option as { monthday?: unknown }).monthday,
