@@ -23,6 +23,7 @@ import {
   recoverAccount,
   regenerateRecoveryCodes,
 } from '../services/auth.ts'
+import { getAuthPrefs } from '../services/prefs.ts'
 
 function publicUser(user: {
   username: string
@@ -64,7 +65,8 @@ export async function loginHandler(c: Context): Promise<Response> {
   )
 
   setSessionCookie(c.res.headers, url, result.sessionToken)
-  return c.json({ user: publicUser(result.user) })
+  const prefs = await getAuthPrefs(db, result.user.id)
+  return c.json({ user: publicUser(result.user), prefs })
 }
 
 export async function logoutHandler(c: Context): Promise<Response> {
@@ -81,7 +83,9 @@ export async function logoutHandler(c: Context): Promise<Response> {
 
 export async function meHandler(c: Context): Promise<Response> {
   const user = c.get('authUser')
-  return c.json({ user: publicUser(user) })
+  const db = createDb(c.env)
+  const prefs = await getAuthPrefs(db, user.id)
+  return c.json({ user: publicUser(user), prefs })
 }
 export async function recoverHandler(c: Context): Promise<Response> {
   const db = createDb(c.env)

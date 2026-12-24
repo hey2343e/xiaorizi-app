@@ -55,6 +55,7 @@ describe('默认值', () => {
       backup: { enabled: true },
       holiday: { enabled: true },
       system: { enabled: true },
+      wish: { enabled: false, kinds: ['traditional', 'modern'] },
     })
     expect(parseNotify(undefined)).toEqual(DEFAULT_NOTIFY)
     expect(notifySchema.parse(DEFAULT_NOTIFY)).toEqual(DEFAULT_NOTIFY)
@@ -84,8 +85,12 @@ describe('默认值', () => {
     expect(parseCalendar(undefined)).toEqual(DEFAULT_CALENDAR)
   })
 
-  it('effects 默认细笔 + 翻页', () => {
-    expect(DEFAULT_EFFECTS).toEqual({ strike: 'pen', monthTurn: 'turn' })
+  it('effects 默认细笔 + 翻页 + 不粘角', () => {
+    expect(DEFAULT_EFFECTS).toEqual({
+      strike: 'pen',
+      monthTurn: 'turn',
+      noteFlat: false,
+    })
     expect(parseEffects(undefined)).toEqual(DEFAULT_EFFECTS)
   })
 })
@@ -136,6 +141,7 @@ describe('读取容错', () => {
       backup: { enabled: false },
       holiday: { enabled: true },
       system: { enabled: true },
+      wish: { enabled: false, kinds: ['traditional', 'modern'] },
     })
   })
 
@@ -182,15 +188,69 @@ describe('读取容错', () => {
     expect(parseCalendar('{bad')).toEqual(DEFAULT_CALENDAR)
   })
 
-  it('effects 单项坏只退回该项', () => {
-    expect(parseEffects({ strike: 'marker', monthTurn: 'bad' })).toEqual({
+  it('effects 单项坏只退回该项，缺 noteFlat 用默认 false', () => {
+    expect(
+      parseEffects({ strike: 'marker', monthTurn: 'bad', noteFlat: 'yes' }),
+    ).toEqual({
       strike: 'marker',
       monthTurn: 'turn',
+      noteFlat: false,
     })
     expect(parseEffects({ strike: 'bad', monthTurn: 'slide' })).toEqual({
       strike: 'pen',
       monthTurn: 'slide',
+      noteFlat: false,
     })
+    expect(parseEffects({ strike: 'pen', monthTurn: 'turn', noteFlat: true })).toEqual({
+      strike: 'pen',
+      monthTurn: 'turn',
+      noteFlat: true,
+    })
+  })
+
+  it('notify 的 text 不合格/空/等于默认文字时当作没写过，合格的保留', () => {
+    const parsed = parseNotify({
+      summary: { enabled: true, time: '07:30', text: '  今天：{今天的安排}  ' },
+      habit: { enabled: true, time: '21:00', text: '  你好  ' },
+      deadline: { enabled: true, daysBefore: 1, time: '20:00', text: '月 经' },
+      itemReminder: { enabled: true, text: '先{名字}\n后' },
+      period: { enabled: true, daysBefore: 2, text: 'a'.repeat(41) },
+    })
+    expect(parsed.summary).toEqual({ enabled: true, time: '07:30' })
+    expect(parsed.habit).toEqual({
+      enabled: true,
+      time: '21:00',
+      text: '你好',
+    })
+    expect(parsed.deadline).toEqual({
+      enabled: true,
+      daysBefore: 1,
+      time: '20:00',
+    })
+    expect(parsed.itemReminder).toEqual({ enabled: true })
+    expect(parsed.period).toEqual({ enabled: true, daysBefore: 2 })
+  })
+
+  it('notify 的 wish 读取容错：缺省、坏了退回默认，合格保留', () => {
+    expect(
+      parseNotify({
+        wish: { enabled: true, kinds: ['modern'] },
+      }).wish,
+    ).toEqual({ enabled: true, kinds: ['modern'] })
+    for (const bad of [
+      undefined,
+      null,
+      'bad',
+      { enabled: 'yes', kinds: ['modern'] },
+      { enabled: true, kinds: [] },
+      { enabled: true, kinds: ['traditional', 'traditional'] },
+      { enabled: true, kinds: ['modern', 'other'] },
+    ]) {
+      expect(parseNotify({ wish: bad }).wish).toEqual({
+        enabled: false,
+        kinds: ['traditional', 'modern'],
+      })
+    }
   })
 })
 
@@ -213,6 +273,39 @@ describe('写入严格校验', () => {
     ).toThrow()
     expect(() =>
       effectsSchema.parse({ ...DEFAULT_EFFECTS, extra: true }),
+    ).toThrow()
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, noteFlat: 'yes' }),
+    ).toThrow()
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        summary: { ...DEFAULT_NOTIFY.summary, text: '月 经' },
+      }),
+    ).toThrow()
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        summary: { ...DEFAULT_NOTIFY.summary, text: 'a'.repeat(41) },
+      }),
+    ).toThrow()
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        summary: { ...DEFAULT_NOTIFY.summary, text: 'a\nb' },
+      }),
+    ).toThrow()
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        wish: { enabled: true, kinds: [] },
+      }),
+    ).toThrow()
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        wish: { enabled: true, kinds: ['traditional', 'traditional'] },
+      }),
     ).toThrow()
     expect(() =>
       calendarSchema.parse({ ...DEFAULT_CALENDAR, extra: true }),

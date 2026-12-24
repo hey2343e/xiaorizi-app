@@ -1,5 +1,12 @@
 import { z } from 'zod'
 import { isValidTimeString } from '../logic/dateTime.ts'
+import {
+  NOTIFY_TEXT_MAX_LENGTH,
+  NOTIFY_TEXT_META,
+  parseNotifyTextValue,
+  validateNotifyText,
+} from '../logic/notifyText.ts'
+import type { NotifyTextKey } from '../logic/notifyText.ts'
 import { asRecord } from './parse.ts'
 
 /** 提醒设置中表示时间的字段，格式复用 dateTime 的 HH:mm 规则。 */
@@ -9,46 +16,114 @@ export const notifyTimeSchema = z
 
 const daysBeforeSchema = z.number().int().min(1).max(30)
 
-const switchOnlySchema = z.object({ enabled: z.boolean() }).strict()
+export const WISH_KINDS = ['traditional', 'modern'] as const
+export type WishKind = (typeof WISH_KINDS)[number]
+
+export const notifyTextSchema = z.string().superRefine((value, ctx) => {
+  const error = validateNotifyText(value)
+  if (error) {
+    ctx.addIssue({ code: 'custom', message: error })
+  }
+})
+
+export const switchOnlySchema = z.object({ enabled: z.boolean() }).strict()
+
+export const notifySummarySchema = z
+  .object({
+    enabled: z.boolean(),
+    time: notifyTimeSchema,
+    text: notifyTextSchema.optional(),
+  })
+  .strict()
+
+export const notifyDeadlineSchema = z
+  .object({
+    enabled: z.boolean(),
+    daysBefore: daysBeforeSchema,
+    time: notifyTimeSchema,
+    text: notifyTextSchema.optional(),
+  })
+  .strict()
+
+export const notifyHabitSchema = z
+  .object({
+    enabled: z.boolean(),
+    time: notifyTimeSchema,
+    text: notifyTextSchema.optional(),
+  })
+  .strict()
+
+export const notifyItemReminderSchema = z
+  .object({
+    enabled: z.boolean(),
+    text: notifyTextSchema.optional(),
+  })
+  .strict()
+
+export const notifyPeriodSchema = z
+  .object({
+    enabled: z.boolean(),
+    daysBefore: daysBeforeSchema,
+    text: notifyTextSchema.optional(),
+  })
+  .strict()
+
+export const notifyWishSchema = z
+  .object({
+    enabled: z.boolean(),
+    kinds: z
+      .array(z.enum(WISH_KINDS))
+      .min(1, { message: '至少选一类节日' })
+      .refine((kinds) => new Set(kinds).size === kinds.length, {
+        message: '节日类别不能重复',
+      }),
+  })
+  .strict()
 
 export const notifySchema = z
   .object({
     master: z.boolean(),
-    summary: z
-      .object({
-        enabled: z.boolean(),
-        time: notifyTimeSchema,
-      })
-      .strict(),
-    deadline: z
-      .object({
-        enabled: z.boolean(),
-        daysBefore: daysBeforeSchema,
-        time: notifyTimeSchema,
-      })
-      .strict(),
-    itemReminder: switchOnlySchema,
-    habit: z
-      .object({
-        enabled: z.boolean(),
-        time: notifyTimeSchema,
-      })
-      .strict(),
-    period: z
-      .object({
-        enabled: z.boolean(),
-        daysBefore: daysBeforeSchema,
-      })
-      .strict(),
+    summary: notifySummarySchema,
+    deadline: notifyDeadlineSchema,
+    itemReminder: notifyItemReminderSchema,
+    habit: notifyHabitSchema,
+    period: notifyPeriodSchema,
     backup: switchOnlySchema,
     holiday: switchOnlySchema,
     system: switchOnlySchema,
+    wish: notifyWishSchema,
   })
   .strict()
 
-export type Notify = z.infer<typeof notifySchema>
+/** PATCH 时 notify 可以只带其中几条，带了的整条替换，没带的不动。 */
+export const notifyPatchSchema = z
+  .object({
+    master: z.boolean().optional(),
+    summary: notifySummarySchema.optional(),
+    deadline: notifyDeadlineSchema.optional(),
+    itemReminder: notifyItemReminderSchema.optional(),
+    habit: notifyHabitSchema.optional(),
+    period: notifyPeriodSchema.optional(),
+    backup: switchOnlySchema.optional(),
+    holiday: switchOnlySchema.optional(),
+    system: switchOnlySchema.optional(),
+    wish: notifyWishSchema.optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, {
+    message: '至少带一样设置',
+  })
 
-/** 默认值取自 docs/01 第 0.6 节与 docs/07 第 5.5 节。 */
+export type Notify = z.infer<typeof notifySchema>
+export type NotifyPatch = z.infer<typeof notifyPatchSchema>
+export type NotifyWish = z.infer<typeof notifyWishSchema>
+
+export const DEFAULT_NOTIFY_WISH: NotifyWish = {
+  enabled: false,
+  kinds: ['traditional', 'modern'],
+}
+
+/** 默认值取自 docs/01 第 0.6 节、docs/07 第 5.5 节与 docs/02 第 8.3 节。 */
 export const DEFAULT_NOTIFY: Notify = {
   master: true,
   summary: { enabled: true, time: '07:30' },
@@ -59,6 +134,7 @@ export const DEFAULT_NOTIFY: Notify = {
   backup: { enabled: true },
   holiday: { enabled: true },
   system: { enabled: true },
+  wish: { enabled: false, kinds: ['traditional', 'modern'] },
 }
 
 function boolOr(value: unknown, fallback: boolean): boolean {
@@ -83,6 +159,48 @@ function parseSwitch(raw: Record<string, unknown> | null, enabled: boolean) {
   return { enabled: boolOr(raw.enabled, enabled) }
 }
 
+function parseText(
+  key: NotifyTextKey,
+  raw: Record<string, unknown> | null,
+): { text?: string } {
+  if (!raw) return {}
+  const text = parseNotifyTextValue(key, raw.text)
+  return text === undefined ? {} : { text }
+}
+
+function parseWish(raw: unknown): NotifyWish {
+  const record = asRecord(raw)
+  if (!record) {
+    return {
+      enabled: DEFAULT_NOTIFY_WISH.enabled,
+      kinds: [...DEFAULT_NOTIFY_WISH.kinds],
+    }
+  }
+  if (typeof record.enabled !== 'boolean' || !Array.isArray(record.kinds)) {
+    return {
+      enabled: DEFAULT_NOTIFY_WISH.enabled,
+      kinds: [...DEFAULT_NOTIFY_WISH.kinds],
+    }
+  }
+  const kinds = record.kinds
+  const valid =
+    kinds.length >= 1 &&
+    kinds.length <= WISH_KINDS.length &&
+    kinds.every(
+      (kind) =>
+        typeof kind === 'string' &&
+        (WISH_KINDS as readonly string[]).includes(kind),
+    ) &&
+    new Set(kinds).size === kinds.length
+  if (!valid) {
+    return {
+      enabled: DEFAULT_NOTIFY_WISH.enabled,
+      kinds: [...DEFAULT_NOTIFY_WISH.kinds],
+    }
+  }
+  return { enabled: record.enabled, kinds: kinds as WishKind[] }
+}
+
 /** 读取容错：缺失字段用默认值补上，某一项损坏只退回该项的默认值。 */
 export function parseNotify(raw: unknown): Notify {
   const record = asRecord(raw)
@@ -93,11 +211,13 @@ export function parseNotify(raw: unknown): Notify {
   const deadline = asRecord(record.deadline)
   const habit = asRecord(record.habit)
   const period = asRecord(record.period)
+  const itemReminder = asRecord(record.itemReminder)
   return {
     master: boolOr(record.master, DEFAULT_NOTIFY.master),
     summary: {
       enabled: boolOr(summary?.enabled, DEFAULT_NOTIFY.summary.enabled),
       time: timeOr(summary?.time, DEFAULT_NOTIFY.summary.time),
+      ...parseText('summary', summary),
     },
     deadline: {
       enabled: boolOr(deadline?.enabled, DEFAULT_NOTIFY.deadline.enabled),
@@ -106,14 +226,16 @@ export function parseNotify(raw: unknown): Notify {
         DEFAULT_NOTIFY.deadline.daysBefore,
       ),
       time: timeOr(deadline?.time, DEFAULT_NOTIFY.deadline.time),
+      ...parseText('deadline', deadline),
     },
-    itemReminder: parseSwitch(
-      asRecord(record.itemReminder),
-      DEFAULT_NOTIFY.itemReminder.enabled,
-    ),
+    itemReminder: {
+      ...parseSwitch(itemReminder, DEFAULT_NOTIFY.itemReminder.enabled),
+      ...parseText('itemReminder', itemReminder),
+    },
     habit: {
       enabled: boolOr(habit?.enabled, DEFAULT_NOTIFY.habit.enabled),
       time: timeOr(habit?.time, DEFAULT_NOTIFY.habit.time),
+      ...parseText('habit', habit),
     },
     period: {
       enabled: boolOr(period?.enabled, DEFAULT_NOTIFY.period.enabled),
@@ -121,6 +243,7 @@ export function parseNotify(raw: unknown): Notify {
         period?.daysBefore,
         DEFAULT_NOTIFY.period.daysBefore,
       ),
+      ...parseText('period', period),
     },
     backup: parseSwitch(asRecord(record.backup), DEFAULT_NOTIFY.backup.enabled),
     holiday: parseSwitch(
@@ -128,5 +251,34 @@ export function parseNotify(raw: unknown): Notify {
       DEFAULT_NOTIFY.holiday.enabled,
     ),
     system: parseSwitch(asRecord(record.system), DEFAULT_NOTIFY.system.enabled),
+    wish: parseWish(record.wish),
   }
 }
+
+/** 文本默认值表的导出，方便 UI 和测试引用。 */
+export const NOTIFY_DEFAULT_TEXTS: Record<NotifyTextKey, string> = {
+  summary: NOTIFY_TEXT_META.summary.defaultText,
+  habit: NOTIFY_TEXT_META.habit.defaultText,
+  deadline: NOTIFY_TEXT_META.deadline.defaultText,
+  itemReminder: NOTIFY_TEXT_META.itemReminder.defaultText,
+  period: NOTIFY_TEXT_META.period.defaultText,
+}
+
+export { NOTIFY_TEXT_MAX_LENGTH }
+
+export {
+  NOTIFY_BANNED_MESSAGE,
+  NOTIFY_BANNED_WORDS,
+  NOTIFY_TEXT_KEYS,
+  NOTIFY_TEXT_META,
+  NOTIFY_TEXT_PREFIX,
+  findBannedWord,
+  normalizeNotifyText,
+  notifyMessageSample,
+  notifyTextSample,
+  parseNotifyTextValue,
+  renderNotifyText,
+  resolveNotifyText,
+  validateNotifyText,
+} from '../logic/notifyText.ts'
+export type { NotifyTextKey, NotifyTextMeta } from '../logic/notifyText.ts'
