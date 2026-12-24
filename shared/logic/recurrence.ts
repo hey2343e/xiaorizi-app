@@ -876,6 +876,30 @@ export function parseRule(firstDate: string, rrule: string): RecurrenceOption {
   return specToOption(spec, firstDate, first)
 }
 
+/**
+ * 给前端显示用的选项：每月、每年的选项总是带上 monthday（原来的几号），
+ * 这样在 2 月 28 日点开「每月 31 日」也能显示对。其余行为和 parseRule 一样。
+ */
+export function parseRuleWithMonthday(
+  firstDate: string,
+  rrule: string,
+): RecurrenceOption {
+  const option = parseRule(firstDate, rrule)
+  const spec = parseRuleString(rrule)
+  if (spec.monthday === null) return option
+  if (
+    option.type === 'monthly' ||
+    option.type === 'yearly' ||
+    (option.type === 'custom' &&
+      (option.unit === 'month' || option.unit === 'year'))
+  ) {
+    if (option.monthday === undefined) {
+      return { ...option, monthday: spec.monthday }
+    }
+  }
+  return option
+}
+
 /** 选项文字，和 docs/07 第 2 节一字不差；自定义只显示「自定义」。 */
 export function describeRule(
   firstDate: string,
@@ -1383,4 +1407,98 @@ export function splitRecurrence(
     before: { firstDate, rule: beforeRule },
     after: { firstDate: splitDate, rule: afterRule },
   }
+}
+
+// ---------- 第几次 / 第 n 次发生在哪天（给改重复时挪单次改动用） ----------
+
+/** date 是真的会发生的那一天时返回第几次（从 1 开始），否则返回 null。 */
+export function occurrenceNumber(
+  firstDate: string,
+  rule: RuleInput,
+  date: string,
+): number | null {
+  requireParts(firstDate)
+  if (!isValidDateString(date)) return null
+  const parsed = parseRuleInput(rule)
+  if (parsed.kind === 'none') return date === firstDate ? 1 : null
+  if (!isActualOccurrence(parsed.spec, firstDate, date)) return null
+  return occurrenceOrdinal(parsed.spec, firstDate, date)
+}
+
+/** 第 n 次（从 1 开始）真正发生的日期；超出次数、结束日期或不存在返回 null。 */
+export function occurrenceAt(
+  firstDate: string,
+  rule: RuleInput,
+  ordinal: number,
+): string | null {
+  const first = requireParts(firstDate)
+  if (!Number.isInteger(ordinal) || ordinal < 1) return null
+  const parsed = parseRuleInput(rule)
+  if (parsed.kind === 'none') return ordinal === 1 ? firstDate : null
+  const spec = parsed.spec
+  if (spec.count !== null && ordinal > spec.count) return null
+
+  let candidate: string | null = null
+  if (spec.freq === 'DAILY') {
+    candidate = addDays(firstDate, (ordinal - 1) * spec.interval)
+  } else if (spec.freq === 'WEEKLY') {
+    const firstDay = dateToDayNumber(firstDate)
+    const weekStartDay = firstDay - weekdayIndexMonday(firstDate)
+    const firstWeekCandidates: string[] = []
+    for (const weekday of spec.weekdays) {
+      const day = weekStartDay + weekday
+      if (day >= firstDay) firstWeekCandidates.push(dayNumberToDate(day))
+    }
+    if (ordinal <= firstWeekCandidates.length) {
+      candidate = firstWeekCandidates[ordinal - 1]
+    } else {
+      const remaining = ordinal - firstWeekCandidates.length
+      const perPeriod = spec.weekdays.length
+      const periodNumber = Math.floor((remaining - 1) / perPeriod) + 1
+      const within = (remaining - 1) % perPeriod
+      const targetWeekStart =
+        weekStartDay + periodNumber * spec.interval * 7
+      candidate = dayNumberToDate(targetWeekStart + spec.weekdays[within])
+    }
+  } else if (spec.freq === 'MONTHLY') {
+    if (spec.monthday === null) return null
+    const firstMonthIndex = first.year * 12 + (first.month - 1)
+    const firstCandidate = formatDate(
+      first.year,
+      first.month,
+      effectiveMonthday(spec.monthday, first.year, first.month),
+    )
+    const startOffset = firstCandidate < firstDate ? spec.interval : 0
+    const totalMonth =
+      firstMonthIndex +
+      startOffset +
+      (ordinal - 1) * spec.interval
+    const year = Math.floor(totalMonth / 12)
+    const month = (totalMonth % 12) + 1
+    if (year > 9999) return null
+    candidate = formatDate(
+      year,
+      month,
+      effectiveMonthday(spec.monthday, year, month),
+    )
+  } else {
+    if (spec.month === null || spec.monthday === null) return null
+    const firstCandidate = formatDate(
+      first.year,
+      spec.month,
+      effectiveMonthday(spec.monthday, first.year, spec.month),
+    )
+    const startOffset = firstCandidate < firstDate ? spec.interval : 0
+    const year =
+      first.year + startOffset + (ordinal - 1) * spec.interval
+    if (year > 9999) return null
+    candidate = formatDate(
+      year,
+      spec.month,
+      effectiveMonthday(spec.monthday, year, spec.month),
+    )
+  }
+  if (candidate === null || candidate < firstDate) return null
+  if (spec.until !== null && candidate > spec.until) return null
+  return candidate
 }
