@@ -36,6 +36,12 @@ const DesignPage = lazy(() =>
   })),
 )
 
+const CalendarPage = lazy(() =>
+  import('./modules/calendar/CalendarPage').then((module) => ({
+    default: module.CalendarPage,
+  })),
+)
+
 function AccountPaper({ children }: { children: ReactNode }) {
   return <div className="hd-paper min-h-dvh">{children}</div>
 }
@@ -47,6 +53,14 @@ function LoadingView() {
         <Skeleton rows={4} label="正在加载" />
       </main>
     </AccountPaper>
+  )
+}
+
+function CalendarLoading() {
+  return (
+    <div className="flex flex-1 flex-col justify-center">
+      <Skeleton rows={4} label="正在加载" />
+    </div>
   )
 }
 
@@ -153,6 +167,14 @@ function AppRoutes() {
         <Route element={<RequireAuth />}>
           <Route element={<TabLayout />}>
             <Route path={PAGES.today.path} element={<TodayPage />} />
+            <Route
+              path={PAGES.calendar.path}
+              element={
+                <Suspense fallback={<CalendarLoading />}>
+                  <CalendarPage />
+                </Suspense>
+              }
+            />
             <Route path={PAGES.me.path} element={<MePage />} />
             {tabSoonPages.map((page) => (
               <Route

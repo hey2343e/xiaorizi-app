@@ -20,22 +20,31 @@ interface PageFrameProps {
   hasNav: boolean
   nav?: ReactNode
   children: ReactNode
+  /** 日历页占满剩下的高度：间距 14px、上边 12px、底部给导航留 84px。 */
+  calendar?: boolean
 }
 
 /** 布局外框：整页用窗口滚动，内容最宽 480px 居中，左右 20px、上下 20px。 */
-function PageFrame({ hasNav, nav, children }: PageFrameProps) {
+function PageFrame({ hasNav, nav, children, calendar = false }: PageFrameProps) {
   const online = useBrowserOnline()
   return (
     <div className="hd-paper flex min-h-dvh flex-col overflow-clip">
       <OfflineBar online={online} />
       <main
-        className="mx-auto flex w-full max-w-[480px] flex-1 flex-col gap-5 px-5"
+        className={[
+          'mx-auto flex w-full max-w-[480px] flex-1 flex-col px-5',
+          calendar ? 'gap-[14px]' : 'gap-5',
+        ].join(' ')}
         style={{
           paddingTop: online
-            ? 'calc(env(safe-area-inset-top) + 1.5rem)'
+            ? calendar
+              ? 'calc(env(safe-area-inset-top) + 12px)'
+              : 'calc(env(safe-area-inset-top) + 1.5rem)'
             : '1.5rem',
           paddingBottom: hasNav
-            ? 'calc(env(safe-area-inset-bottom) + 84px + 1rem)'
+            ? calendar
+              ? 'calc(env(safe-area-inset-bottom) + 84px)'
+              : 'calc(env(safe-area-inset-bottom) + 84px + 1rem)'
             : 'calc(env(safe-area-inset-bottom) + 2rem)',
         }}
       >
@@ -91,6 +100,7 @@ export function TabLayout() {
   return (
     <PageFrame
       hasNav={showNav}
+      calendar={page?.id === 'calendar'}
       nav={
         showNav ? (
           <BottomNav

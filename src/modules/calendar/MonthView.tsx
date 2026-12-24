@@ -1,0 +1,313 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { flushSync } from 'react-dom'
+import { AlertBar } from '../../components/ui/AlertBar'
+import { Button } from '../../components/ui/Button'
+import { IconButton } from '../../components/ui/IconButton'
+import { PageHeader } from '../../components/ui/PageHeader'
+import { RadioOptions } from '../../components/ui/RadioOptions'
+import { attachDayOpen } from '../../design/assets/dayOpen'
+import type { DayOpen } from '../../design/assets/dayOpen'
+import { attachMonthPager } from '../../design/assets/monthPager'
+import type { MonthPager, PagerKind } from '../../design/assets/monthPager'
+import type { StrikeKind } from '../../design/assets/strike'
+import {
+  calendarRange,
+  clampMonthSerial,
+  dateMonthSerial,
+  firstDateOfMonth,
+  groupItemsByDate,
+  isMonthSerialInRange,
+  yearMonthOf,
+} from './calendarMath'
+import { DayView } from './DayView'
+import { MonthPage } from './MonthPage'
+import type { CalendarItem } from './types'
+import { useCalendarDayHistory } from './useCalendarDayHistory'
+import { useCalendarLayout } from './useCalendarLayout'
+
+const NO_ITEMS: readonly CalendarItem[] = []
+const VIEW_OPTIONS = [
+  { value: 'month', label: '月' },
+  { value: 'week', label: '周' },
+  { value: 'day', label: '日' },
+  { value: 'list', label: '列表' },
+  { value: 'class', label: '课表' },
+] as const
+
+type CalendarView = (typeof VIEW_OPTIONS)[number]['value']
+
+export interface MonthCalendarProps {
+  items: readonly CalendarItem[]
+  status: 'loading' | 'ready' | 'error'
+  onRetry: () => void
+  onRangeChange: (from: string, to: string) => void
+  onToggle: (item: CalendarItem) => void
+  onEdit?: (item: CalendarItem) => void
+  onDelete?: (item: CalendarItem) => void
+  onAdd?: (date: string) => void
+  online: boolean
+  today: string
+  monthTurn: PagerKind
+  strike: StrikeKind
+}
+
+/** 日历页的内容：标题、今天、+、分段切换、月视图、点开一天。不发请求，数据由外面传。 */
+export function MonthCalendar({
+  items,
+  status,
+  onRetry,
+  onRangeChange,
+  onToggle,
+  onEdit,
+  onDelete,
+  onAdd,
+  online,
+  today,
+  monthTurn,
+  strike,
+}: MonthCalendarProps) {
+  const [ym, setYm] = useState(() => clampMonthSerial(dateMonthSerial(today)))
+  const [side, setSide] = useState<Partial<Record<'prev' | 'next', number>>>(
+    {},
+  )
+  const [selected, setSelected] = useState(today)
+  const [open, setOpen] = useState(false)
+  const [view, setView] = useState<CalendarView>('month')
+  const [height, setHeight] = useState(0)
+  const [rem, setRem] = useState(16)
+  const pagesRef = useRef<HTMLDivElement>(null)
+  const pagerRef = useRef<MonthPager | null>(null)
+  const dayRef = useRef<DayOpen | null>(null)
+  const ymRef = useRef(ym)
+  const sideRef = useRef(side)
+  const selRef = useRef(selected)
+  const openRef = useRef(open)
+  const todayRef = useRef(today)
+  const kindRef = useRef<PagerKind>(monthTurn)
+  const wantRef = useRef<string | undefined>(undefined)
+  const onRangeChangeRef = useRef(onRangeChange)
+  ymRef.current = ym
+  sideRef.current = side
+  selRef.current = selected
+  openRef.current = open
+  todayRef.current = today
+  kindRef.current = monthTurn
+  onRangeChangeRef.current = onRangeChange
+
+  const onDayChange = useCalendarDayHistory(openRef, dayRef)
+  const handleDayChange = useCallback(
+    (nextOpen: boolean) => {
+      setOpen(nextOpen)
+      onDayChange(nextOpen)
+    },
+    [onDayChange],
+  )
+
+  const land = useCallback((nextMonth: number, date?: string) => {
+    const clamped = clampMonthSerial(nextMonth)
+    setSide({})
+    setYm(clamped)
+    setSelected(
+      date ??
+        (clamped === dateMonthSerial(todayRef.current)
+          ? todayRef.current
+          : firstDateOfMonth(clamped)),
+    )
+  }, [])
+
+  useLayoutEffect(() => {
+    if (view !== 'month') return
+    const pages = pagesRef.current
+    if (!pages) return
+    const pager = attachMonthPager(
+      pages,
+      (direction) => {
+        const current = ymRef.current
+        const target =
+          sideRef.current[direction > 0 ? 'next' : 'prev'] ??
+          current + direction
+        if (!isMonthSerialInRange(target)) {
+          flushSync(() => setSide({}))
+          return
+        }
+        const date = wantRef.current
+        wantRef.current = undefined
+        flushSync(() => land(target, date))
+      },
+      () => kindRef.current,
+    )
+    pagerRef.current = pager
+    return () => {
+      pager.destroy()
+      if (pagerRef.current === pager) pagerRef.current = null
+    }
+  }, [view, land])
+
+  useLayoutEffect(() => {
+    if (view !== 'month') return
+    const el = pagesRef.current?.querySelector<HTMLElement>(
+      '.hd-page[data-at="now"] .hd-days',
+    )
+    if (!el) return
+    const day = attachDayOpen(el, handleDayChange)
+    dayRef.current = day
+    setOpen(false)
+    openRef.current = false
+    return () => {
+      day.destroy()
+      if (dayRef.current === day) dayRef.current = null
+    }
+  }, [view, ym, handleDayChange])
+
+  useCalendarLayout(view, ym, pagesRef, setHeight, setRem)
+
+  useEffect(() => {
+    const extra = Object.values(side).filter(
+      (value): value is number => typeof value === 'number',
+    )
+    const range = calendarRange(ym, extra)
+    onRangeChangeRef.current(range.from, range.to)
+  }, [ym, side])
+
+  const goTo = (date: string): void => {
+    const target = clampMonthSerial(dateMonthSerial(date))
+    const current = ymRef.current
+    const pager = pagerRef.current
+    pager?.settle()
+    if (target === current) {
+      if (date !== selRef.current) {
+        if (openRef.current) dayRef.current?.snap(false)
+        setSelected(date)
+      } else if (openRef.current) {
+        dayRef.current?.close()
+      }
+      return
+    }
+    if (openRef.current) dayRef.current?.snap(false)
+    if (!pager) {
+      flushSync(() => land(target, date))
+      return
+    }
+    wantRef.current = date
+    const direction: 1 | -1 = target > current ? 1 : -1
+    flushSync(() =>
+      setSide({ [direction > 0 ? 'next' : 'prev']: target }),
+    )
+    pager.go(direction)
+  }
+
+  const pick = (date: string, week: number): void => {
+    if (openRef.current) {
+      if (date === selRef.current) dayRef.current?.close()
+      else setSelected(date)
+      return
+    }
+    setSelected(date)
+    dayRef.current?.open(week)
+  }
+
+  const changeView = (next: string): void => {
+    if (next === view) return
+    if (next !== 'month') {
+      pagerRef.current?.settle()
+      if (openRef.current) dayRef.current?.snap(false)
+    }
+    setView(next as CalendarView)
+  }
+
+  const shown = status === 'error' ? NO_ITEMS : items
+  const itemsByDate = useMemo(() => groupItemsByDate(shown), [shown])
+  const { year, month } = yearMonthOf(ym)
+  const prevMonth = side.prev ?? ym - 1
+  const nextMonth = side.next ?? ym + 1
+  const actions: ReactNode[] = [
+    <Button key="today" variant="text" onClick={() => goTo(today)}>
+      今天
+    </Button>,
+  ]
+  if (onAdd) {
+    actions.push(
+      <IconButton
+        key="add"
+        icon="plus"
+        variant="ink"
+        aria-label="添加日程"
+        disabled={!online}
+        onClick={() => onAdd(selected)}
+      />,
+    )
+  }
+  const dayItems = itemsByDate.get(selected) ?? NO_ITEMS
+
+  return (
+    <>
+      <PageHeader
+        title={view === 'month' ? `${month}月` : '日历'}
+        subtitle={
+          view === 'month' ? <span className="hd-num">{year}年</span> : undefined
+        }
+        actions={actions}
+      />
+      <RadioOptions
+        label="看哪种"
+        value={view}
+        onValueChange={changeView}
+        options={VIEW_OPTIONS}
+      />
+      {status === 'error' ? (
+        <AlertBar tone="warning" dismissLabel="重试" onDismiss={onRetry}>
+          安排没加载出来
+        </AlertBar>
+      ) : null}
+      {view !== 'month' ? (
+        <div className="hd-empty flex-1 justify-center">
+          <span className="hd-flower hd-empty__art" aria-hidden="true" />
+          <p className="hd-text-strong">即将推出</p>
+        </div>
+      ) : (
+        <div className="hd-cal">
+          <div className="hd-pages" ref={pagesRef}>
+            {(
+              [
+                [prevMonth, 'prev'],
+                [ym, 'now'],
+                [nextMonth, 'next'],
+              ] as const
+            ).map(([monthSerial, at]) => (
+              <MonthPage
+                key={monthSerial}
+                month={monthSerial}
+                at={at}
+                height={height}
+                rem={rem}
+                selected={selected}
+                open={at === 'now' && open}
+                today={today}
+                itemsByDate={itemsByDate}
+                onPick={pick}
+              >
+                {at === 'now' ? (
+                  <DayView
+                    date={selected}
+                    items={dayItems}
+                    today={today}
+                    online={online}
+                    strike={strike}
+                    onToggle={onToggle}
+                    onEdit={onEdit}
+                    onDelete={onDelete}
+                    onAdd={onAdd}
+                  />
+                ) : null}
+              </MonthPage>
+            ))}
+            <span className="sr-only" aria-live="polite">
+              {year}年{month}月
+            </span>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
