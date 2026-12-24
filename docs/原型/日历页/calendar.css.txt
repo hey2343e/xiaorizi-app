@@ -1,6 +1,6 @@
 @import "tailwindcss" source(none);
 @source "../../xiaorizi/src/components";
-@source "./cal.tsx";
+@source "./calendar.tsx";
 @import "../../xiaorizi/src/design/tokens.css";
 @import "../../xiaorizi/src/design/assets/handdrawn.css";
 .scroll>.hd-paper{overflow:clip}
