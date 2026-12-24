@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { readFileSync } from 'node:fs'
-import { expect, test } from '@playwright/test'
+import { expect, request, test } from '@playwright/test'
 import type { Browser, BrowserContext, Locator, Page } from '@playwright/test'
 import {
   DEFAULT_EFFECTS,
@@ -31,8 +31,13 @@ function userFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
   return info.prefsUsers[repeatIndex % info.prefsUsers.length]
 }
 
-function migrateUserFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
-  return info.migrateUsers[repeatIndex % info.migrateUsers.length]
+function migrateUserFor(
+  info: TestInfoFile,
+  repeatIndex: number,
+  slot = 0,
+): PrefsUser {
+  const index = slot * 5 + repeatIndex
+  return info.migrateUsers[index % info.migrateUsers.length]
 }
 
 async function loginWith(
@@ -154,7 +159,15 @@ async function waitSheetStable(dialog: Locator): Promise<void> {
 }
 
 async function logoutViaUiWithoutReload(page: Page): Promise<void> {
-  await page.getByRole('button', { name: '返回我的' }).click()
+  const backToMe = page.getByRole('button', { name: '返回我的' })
+  if ((await backToMe.count()) > 0) {
+    await backToMe.click()
+  } else {
+    await page
+      .getByRole('navigation', { name: '主导航' })
+      .getByRole('link', { name: '我的' })
+      .click()
+  }
   await expect(page).toHaveURL(/\/me$/)
   await page.getByRole('link', { name: '账号和数据' }).click()
   await expect(page).toHaveURL(/\/settings\/account-data$/)
@@ -162,6 +175,83 @@ async function logoutViaUiWithoutReload(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/settings\/account$/)
   await page.getByRole('button', { name: '退出登录' }).click()
   await expect(page).toHaveURL(/\/login$/)
+}
+
+async function mockSetupNotNeeded(page: Page): Promise<void> {
+  await page.route('**/api/setup/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"needed":false}',
+    }),
+  )
+}
+
+async function loginInPlace(page: Page, user: PrefsUser): Promise<void> {
+  await expect(page).toHaveURL(/\/login$/)
+  await page.getByLabel('用户名').fill(user.username)
+  await page.getByLabel('密码', { exact: true }).fill(user.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: '今天', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+}
+
+async function openAppearanceInApp(page: Page): Promise<void> {
+  await page
+    .getByRole('navigation', { name: '主导航' })
+    .getByRole('link', { name: '我的' })
+    .click()
+  await expect(page).toHaveURL(/\/me$/)
+  await page.getByRole('link', { name: '外观' }).click()
+  await expect(page).toHaveURL(/\/settings\/appearance$/)
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+}
+
+async function seedOldPrefs(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    if (!location.protocol.startsWith('http')) return
+    if (sessionStorage.getItem('__oldPrefsSeeded')) return
+    localStorage.setItem(
+      'xiaorizi.theme',
+      JSON.stringify({ v: 1, marker: 'pink', base: 'dark' }),
+    )
+    localStorage.setItem('xiaorizi.noteFlat', '1')
+    localStorage.removeItem('xiaorizi.prefsSynced')
+    sessionStorage.setItem('__oldPrefsSeeded', '1')
+  })
+}
+
+async function waitUiTurn(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            window.setTimeout(resolve, 0)
+          })
+        })
+      }),
+  )
+}
+
+async function expectToastVisibleInScreen(page: Page): Promise<Locator> {
+  const toast = page.locator('.hd-toast')
+  await expect(toast).toContainText('没存上，已经改回来了')
+  await expect(toast).toBeInViewport()
+  expect(
+    await toast.evaluate((element) => {
+      const rect = element.getBoundingClientRect()
+      const top = document.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+      )
+      return top === null || !(element === top || element.contains(top))
+    }),
+  ).toBe(false)
+  return toast
 }
 
 async function dragSheetDown(page: Page, dialog: Locator): Promise<void> {
@@ -448,6 +538,157 @@ test('搬一次：浏览器旧颜色搬到服务器；换没存过的人登录�
   await expect(
     page.getByRole('radiogroup', { name: '马克笔' }).getByRole('radio', { name: '黄' }),
   ).toBeChecked()
+})
+
+test('重现一：搬一次失败后甲不刷新退出，乙登录不会拿到旧颜色也不替乙保存', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const fresh = migrateUserFor(info, testInfo.repeatEachIndex, 1)
+  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 4)
+  await seedOldPrefs(page)
+
+  let failMigration = true
+  let checkingB = false
+  const patchesForB: string[] = []
+  const migrationResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/prefs') &&
+      response.request().method() === 'PATCH',
+  )
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.continue()
+      return
+    }
+    if (failMigration) {
+      failMigration = false
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+      })
+      return
+    }
+    if (checkingB) patchesForB.push(route.request().postData() ?? '')
+    await route.continue()
+  })
+
+  await loginWith(page, fresh)
+  await migrationResponse
+  await waitUiTurn(page)
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'pink')
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
+  await expect(page.locator('.hd-toast')).toHaveCount(0)
+
+  await mockSetupNotNeeded(page)
+  await logoutViaUiWithoutReload(page)
+  checkingB = true
+  await loginInPlace(page, userB)
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
+  await waitUiTurn(page)
+  expect(patchesForB).toEqual([])
+  await expect.poll(async () => readAuthPrefs(page)).toEqual({
+    theme: null,
+    effects: null,
+  })
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+  await expect(
+    page
+      .getByRole('radiogroup', { name: '底色' })
+      .getByRole('radio', { name: '跟随系统' }),
+  ).toBeChecked()
+  await expect(
+    page
+      .getByRole('radiogroup', { name: '马克笔' })
+      .getByRole('radio', { name: '黄' }),
+  ).toBeChecked()
+  await page.unroute('**/api/prefs')
+})
+
+test('重现二：搬一次失败后甲改绿存成功再退出，乙登录仍是默认值也不替乙保存', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const fresh = migrateUserFor(info, testInfo.repeatEachIndex, 2)
+  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 5)
+  await seedOldPrefs(page)
+
+  let failMigration = true
+  let checkingB = false
+  const patchesForB: string[] = []
+  const migrationResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/prefs') &&
+      response.request().method() === 'PATCH',
+  )
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.continue()
+      return
+    }
+    if (failMigration) {
+      failMigration = false
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+      })
+      return
+    }
+    if (checkingB) patchesForB.push(route.request().postData() ?? '')
+    await route.continue()
+  })
+
+  await loginWith(page, fresh)
+  await migrationResponse
+  await waitUiTurn(page)
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'pink')
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
+  await expect(page.locator('.hd-toast')).toHaveCount(0)
+
+  await openAppearanceInApp(page)
+  await page
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '绿' })
+    .click()
+  await expectServerPrefs(page, {
+    theme: { v: 1, marker: 'green', base: 'dark' },
+  })
+
+  await mockSetupNotNeeded(page)
+  await logoutViaUiWithoutReload(page)
+  checkingB = true
+  await loginInPlace(page, userB)
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
+  await waitUiTurn(page)
+  expect(patchesForB).toEqual([])
+  await expect.poll(async () => readAuthPrefs(page)).toEqual({
+    theme: null,
+    effects: null,
+  })
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+  await expect(
+    page
+      .getByRole('radiogroup', { name: '底色' })
+      .getByRole('radio', { name: '跟随系统' }),
+  ).toBeChecked()
+  await expect(
+    page
+      .getByRole('radiogroup', { name: '马克笔' })
+      .getByRole('radio', { name: '黄' }),
+  ).toBeChecked()
+  await page.unroute('**/api/prefs')
 })
 
 test('外观：弹窗里选了两边一起变，换月小样能换月，示例打卡能划掉', async ({
@@ -988,7 +1229,7 @@ test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
 }, testInfo) => {
   const info = readInfo(browserName)
   const userA = userFor(info, testInfo.repeatEachIndex)
-  const userB = info.otherUser
+  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 6)
   await loginWith(page, userA)
   await page.goto('/settings/appearance')
   await expect(
@@ -997,6 +1238,7 @@ test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
 
   let releasePatch: (() => void) | null = null
   let seenPatch: (() => void) | null = null
+  let holdPatch = true
   const patchSeen = new Promise<void>((resolve) => {
     seenPatch = resolve
   })
@@ -1005,13 +1247,22 @@ test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
       await route.continue()
       return
     }
+    if (!holdPatch) {
+      await route.continue()
+      return
+    }
+    holdPatch = false
     seenPatch?.()
     await new Promise<void>((resolve) => {
       releasePatch = resolve
     })
     await route.fulfill({
       status: 401,
-      contentType: 'application/json',
+      headers: {
+        'content-type': 'application/json',
+        // 和 worker/middleware.ts 里 clearSessionCookie 清 Cookie 的那一行一致。
+        'set-cookie': 'xrz_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0',
+      },
       body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
     })
   })
@@ -1021,39 +1272,46 @@ test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
     .getByRole('radio', { name: '粉' })
     .click()
   await patchSeen
-  await page.route('**/api/setup/status', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: '{"needed":false}',
-    }),
-  )
+  await mockSetupNotNeeded(page)
   await logoutViaUiWithoutReload(page)
-  await page.getByLabel('用户名').fill(userB.username)
-  await page.getByLabel('密码', { exact: true }).fill(userB.password)
-  await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect(
-    page.getByRole('heading', { name: '今天', level: 1 }),
-  ).toBeVisible({ timeout: 15000 })
+  await loginInPlace(page, userB)
+  await openAppearanceInApp(page)
+  const cookiesB = await page.context().cookies()
+  const cookieB = cookiesB.find((cookie) => cookie.name === 'xrz_session')
+  expect(cookieB?.value).toBeTruthy()
+  const cookieBValue = cookieB?.value ?? ''
+
   expect(releasePatch).not.toBeNull()
   const lateResponse = page.waitForResponse(
     (response) =>
       response.url().includes('/api/prefs') &&
       response.request().method() === 'PATCH',
+    { timeout: 800 },
   )
   ;(releasePatch as unknown as () => void)()
-  await lateResponse
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => resolve())
-        })
-      }),
-  )
+  await lateResponse.catch(() => null)
+  await waitUiTurn(page)
 
-  await expect(page).toHaveURL('/')
+  const bPatchResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/prefs') &&
+      response.request().method() === 'PATCH',
+  )
+  await page
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '绿' })
+    .click()
+  expect((await bPatchResponse).status()).toBe(200)
+  await expect(page).toHaveURL(/\/settings\/appearance$/)
   await expect(page.getByText('登录已过期，请重新登录')).toHaveCount(0)
+  await expectServerPrefs(page, {
+    theme: { v: 1, marker: 'green', base: 'system' },
+  })
+  const cookiesAfter = await page.context().cookies()
+  expect(
+    cookiesAfter.find((cookie) => cookie.name === 'xrz_session')?.value,
+  ).toBe(cookieBValue)
+  await page.unroute('**/api/prefs')
 })
 
 test('同一次登录里的请求返回 401 仍然回登录页并提示登录已过期', async ({
@@ -1085,6 +1343,41 @@ test('同一次登录里的请求返回 401 仍然回登录页并提示登录已
   await expect(page.locator('.hd-alert[data-tone="info"]')).toContainText(
     '登录已过期，请重新登录',
   )
+})
+
+test('退出登录的请求不会被自己中断：退出后 Cookie 清掉，旧会话失效', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const user = userFor(info, testInfo.repeatEachIndex)
+  await loginWith(page, user)
+  const cookies = await page.context().cookies()
+  const oldToken = cookies.find((cookie) => cookie.name === 'xrz_session')?.value
+  expect(oldToken).toBeTruthy()
+
+  let logoutStatus = 0
+  page.on('response', (response) => {
+    if (response.url().endsWith('/api/auth/logout')) {
+      logoutStatus = response.status()
+    }
+  })
+  await mockSetupNotNeeded(page)
+  await logoutViaUiWithoutReload(page)
+
+  await expect
+    .poll(async () => logoutStatus)
+    .toBe(200)
+  const after = await page.context().cookies()
+  expect(after.find((cookie) => cookie.name === 'xrz_session')).toBeUndefined()
+
+  const baseURL = testInfo.project.use.baseURL ?? ''
+  const apiContext = await request.newContext({ baseURL })
+  const meRes = await apiContext.get('/api/auth/me', {
+    headers: { cookie: `xrz_session=${oldToken ?? ''}` },
+  })
+  expect(meRes.status()).toBe(401)
+  await apiContext.dispose()
 })
 
 test('弹窗里存常用时间失败：弹窗开着显示行内提示，关掉弹窗后才弹提示条', async ({
@@ -1196,4 +1489,245 @@ test('弹窗里存常用时间失败：弹窗开着显示行内提示，关掉�
   secondFailure.release()
   await expect(page.locator('.hd-toast')).toContainText('没存上，已经改回来了')
   await expect(page.locator('.hd-field__error')).toHaveCount(0)
+})
+
+test('弹窗里存常用时间失败：换了或重开弹窗都不显示红字，关掉弹窗后提示条才出现并留在屏幕里', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await page.goto('/settings/notifications')
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+
+  let failNext = false
+  let releaseFailure: (() => void) | null = null
+  let seenPatch: (() => void) | null = null
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() !== 'PATCH' || !failNext) {
+      await route.continue()
+      return
+    }
+    failNext = false
+    seenPatch?.()
+    await new Promise<void>((resolve) => {
+      releaseFailure = resolve
+    })
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+    })
+  })
+  const primeFailure = (): {
+    seen: Promise<void>
+    response: Promise<unknown>
+    release: () => void
+  } => {
+    failNext = true
+    releaseFailure = null
+    const seen = new Promise<void>((resolve) => {
+      seenPatch = resolve
+    })
+    const response = page.waitForResponse(
+      (candidate) =>
+        candidate.url().includes('/api/prefs') &&
+        candidate.request().method() === 'PATCH' &&
+        candidate.status() === 500,
+    )
+    return {
+      seen,
+      response,
+      release: () => {
+        expect(releaseFailure).not.toBeNull()
+        releaseFailure?.()
+      },
+    }
+  }
+  const dismissToast = async (): Promise<void> => {
+    await page.locator('.hd-toast').getByRole('button', { name: '知道了' }).click()
+    await expect(page.locator('.hd-toast')).toHaveCount(0)
+  }
+
+  // 换开特殊日子。
+  const summary = await openNotificationRow(page, '每日汇总')
+  const firstFailure = primeFailure()
+  await summary.getByRole('button', { name: '＋ 自定义', exact: true }).click()
+  await summary
+    .getByRole('button', { name: '存 07:30', exact: true })
+    .click()
+  await firstFailure.seen
+  await summary.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(summary).toHaveCount(0)
+  const period = await openNotificationRow(page, '特殊日子')
+  firstFailure.release()
+  await firstFailure.response
+  await waitUiTurn(page)
+  await expect(page.locator('.hd-field__error')).toHaveCount(0)
+  await expect(page.locator('.hd-toast')).toHaveCount(0)
+  // 弹窗还开着时等超过提示条时长，确认没有在看不见的时候把时间走完。
+  await page.waitForTimeout(5200)
+  await expect(page.locator('.hd-toast')).toHaveCount(0)
+  await period.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(period).toHaveCount(0)
+  const firstToast = await expectToastVisibleInScreen(page)
+  await page.waitForTimeout(300)
+  await expect(firstToast).toBeVisible()
+  await dismissToast()
+
+  // 换开截止日期：里面没有红字。
+  const summaryAgain = await openNotificationRow(page, '每日汇总')
+  const secondFailure = primeFailure()
+  await summaryAgain
+    .getByRole('button', { name: '＋ 自定义', exact: true })
+    .click()
+  await summaryAgain
+    .getByRole('button', { name: '存 07:30', exact: true })
+    .click()
+  await secondFailure.seen
+  await summaryAgain.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(summaryAgain).toHaveCount(0)
+  const deadline = await openNotificationRow(page, '截止日期')
+  secondFailure.release()
+  await secondFailure.response
+  await waitUiTurn(page)
+  await expect(deadline.locator('.hd-field__error')).toHaveCount(0)
+  await expect(deadline.getByText('没存上，已经改回来了')).toHaveCount(0)
+  await expect(page.locator('.hd-toast')).toHaveCount(0)
+  await deadline.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(deadline).toHaveCount(0)
+  const secondToast = await expectToastVisibleInScreen(page)
+  await page.waitForTimeout(300)
+  await expect(secondToast).toBeVisible()
+  await dismissToast()
+
+  // 关掉再打开每日汇总：也算另一次打开的弹窗，里面没有红字。
+  const summaryReopenSource = await openNotificationRow(page, '每日汇总')
+  const thirdFailure = primeFailure()
+  await summaryReopenSource
+    .getByRole('button', { name: '＋ 自定义', exact: true })
+    .click()
+  await summaryReopenSource
+    .getByRole('button', { name: '存 07:30', exact: true })
+    .click()
+  await thirdFailure.seen
+  await summaryReopenSource
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+  await expect(summaryReopenSource).toHaveCount(0)
+  const summaryReopened = await openNotificationRow(page, '每日汇总')
+  thirdFailure.release()
+  await thirdFailure.response
+  await waitUiTurn(page)
+  await expect(summaryReopened.locator('.hd-field__error')).toHaveCount(0)
+  await expect(
+    summaryReopened.getByText('没存上，已经改回来了'),
+  ).toHaveCount(0)
+  await expect(page.locator('.hd-toast')).toHaveCount(0)
+  await summaryReopened.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(summaryReopened).toHaveCount(0)
+  const thirdToast = await expectToastVisibleInScreen(page)
+  await page.waitForTimeout(300)
+  await expect(thirdToast).toBeVisible()
+  await dismissToast()
+  await page.unroute('**/api/prefs')
+})
+
+test('登录过期时也写标记：搬失败后甲真过期，不刷新换乙登录是默认值且没替乙保存', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const fresh = migrateUserFor(info, testInfo.repeatEachIndex, 3)
+  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 7)
+  await seedOldPrefs(page)
+
+  let failMigration = true
+  let checkingB = false
+  const patchesForB: string[] = []
+  const migrationResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/prefs') &&
+      response.request().method() === 'PATCH',
+  )
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.continue()
+      return
+    }
+    if (failMigration) {
+      failMigration = false
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+      })
+      return
+    }
+    if (checkingB) patchesForB.push(route.request().postData() ?? '')
+    await route.continue()
+  })
+
+  await loginWith(page, fresh)
+  await migrationResponse
+  await waitUiTurn(page)
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'pink')
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
+  await expect(page.locator('.hd-toast')).toHaveCount(0)
+
+  await openAppearanceInApp(page)
+  await mockSetupNotNeeded(page)
+
+  // 用另一个请求上下文拿着甲的旧凭证退出，让服务器删掉甲的会话；
+  // 浏览器里的旧 Cookie 还在，下一次请求会收到真服务器的 401 和清 Cookie 头。
+  const baseURL = testInfo.project.use.baseURL ?? ''
+  const cookiesA = await page.context().cookies()
+  const sessionA = cookiesA.find((cookie) => cookie.name === 'xrz_session')
+  expect(sessionA).toBeDefined()
+  const apiContext = await request.newContext({ baseURL })
+  const logoutRes = await apiContext.post('/api/auth/logout', {
+    headers: {
+      origin: baseURL,
+      cookie: `xrz_session=${sessionA?.value ?? ''}`,
+    },
+  })
+  expect(logoutRes.ok()).toBe(true)
+  await apiContext.dispose()
+
+  await page
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '绿' })
+    .click()
+  await expect(page).toHaveURL(/\/login$/)
+  await expect(page.locator('.hd-alert[data-tone="info"]')).toContainText(
+    '登录已过期，请重新登录',
+  )
+
+  checkingB = true
+  await loginInPlace(page, userB)
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
+  await waitUiTurn(page)
+  expect(patchesForB).toEqual([])
+  await expect.poll(async () => readAuthPrefs(page)).toEqual({
+    theme: null,
+    effects: null,
+  })
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+  await expect(
+    page
+      .getByRole('radiogroup', { name: '底色' })
+      .getByRole('radio', { name: '跟随系统' }),
+  ).toBeChecked()
+  await expect(
+    page
+      .getByRole('radiogroup', { name: '马克笔' })
+      .getByRole('radio', { name: '黄' }),
+  ).toBeChecked()
+  await page.unroute('**/api/prefs')
 })

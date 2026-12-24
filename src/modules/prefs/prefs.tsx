@@ -38,7 +38,7 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
     <PrefsContext.Provider value={value}>
       {children}
       <UndoToast
-        open={toast !== null}
+        open={toast !== null && !snapshot.toastBlocked}
         toastKey={toast?.key ?? 'prefs'}
         message="没存上，已经改回来了"
         actionLabel="知道了"

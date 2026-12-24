@@ -28,6 +28,14 @@ export class NetworkError extends Error {
   }
 }
 
+/** 请求因为离开登录或调用方自己取消而中断，不当作网络断开处理。 */
+export class RequestAbortedError extends Error {
+  constructor() {
+    super('请求已取消')
+    this.name = 'AbortError'
+  }
+}
+
 export interface ApiErrorBody {
   error?: {
     code?: string
@@ -41,6 +49,8 @@ type UnauthorizedHandler = () => void
 let unauthorizedHandler: UnauthorizedHandler | null = null
 // 每次登录、退出或会话失效都加一；请求发出时记下当时的序号。
 let authEpoch = 0
+// 当前还没回来的请求；离开一次登录时全部中断，请求结束就从这里去掉。
+const pendingRequests = new Set<AbortController>()
 
 /** 进入一次新的登录状态（登录成功、首次打开确认已登录）。 */
 export function beginAuthSession(): void {
@@ -50,6 +60,10 @@ export function beginAuthSession(): void {
 /** 离开当前登录状态（退出、过期、改密码/恢复后的清理）。 */
 export function endAuthSession(): void {
   authEpoch += 1
+  for (const controller of pendingRequests) {
+    controller.abort()
+  }
+  pendingRequests.clear()
 }
 
 /** 注册会话失效时的处理（清登录态并回登录页）。 */
@@ -80,24 +94,55 @@ export async function apiFetch<T>(
   options: { handleUnauthorized?: boolean } = {},
 ): Promise<T> {
   const sessionEpoch = authEpoch
-  let res: Response
-  try {
-    res = await fetch(path, { credentials: 'same-origin', ...init })
-  } catch {
-    throw new NetworkError()
-  }
-  if (!res.ok) {
-    const error = await parseApiError(res)
-    if (
-      error.code === 'UNAUTHORIZED' &&
-      options.handleUnauthorized !== false &&
-      sessionEpoch === authEpoch
-    ) {
-      unauthorizedHandler?.()
+  const controller = new AbortController()
+  const externalSignal = init?.signal
+  let externalAbortListener: (() => void) | null = null
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort()
+    } else {
+      externalAbortListener = () => controller.abort()
+      externalSignal.addEventListener('abort', externalAbortListener, {
+        once: true,
+      })
     }
-    throw error
   }
-  return (await res.json()) as T
+  pendingRequests.add(controller)
+  try {
+    let res: Response
+    try {
+      res = await fetch(path, {
+        credentials: 'same-origin',
+        ...init,
+        signal: controller.signal,
+      })
+    } catch {
+      if (controller.signal.aborted) throw new RequestAbortedError()
+      throw new NetworkError()
+    }
+    if (!res.ok) {
+      const error = await parseApiError(res)
+      if (
+        error.code === 'UNAUTHORIZED' &&
+        options.handleUnauthorized !== false &&
+        sessionEpoch === authEpoch
+      ) {
+        unauthorizedHandler?.()
+      }
+      throw error
+    }
+    try {
+      return (await res.json()) as T
+    } catch (error) {
+      if (controller.signal.aborted) throw new RequestAbortedError()
+      throw error
+    }
+  } finally {
+    pendingRequests.delete(controller)
+    if (externalSignal && externalAbortListener) {
+      externalSignal.removeEventListener('abort', externalAbortListener)
+    }
+  }
 }
 
 export interface MeUser {

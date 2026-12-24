@@ -37,7 +37,10 @@ const WEBKIT_PASSWORD = 'e2e-password-123'
 const RECOVERY_USERNAME = 'recoveryuser'
 const RECOVERY_PASSWORD = 'recovery-password-123'
 const PREFS_USERNAMES = ['prefs0', 'prefs1', 'prefs2', 'prefs3', 'prefs4']
-const MIGRATE_USERNAMES = ['migrate0', 'migrate1', 'migrate2', 'migrate3', 'migrate4']
+const MIGRATE_USERNAMES = Array.from(
+  { length: 40 },
+  (_, index) => `migrate${index}`,
+)
 const OTHER_USERNAME = 'otheruser'
 const PREFS_PASSWORD = 'prefs-password-123'
 const PREFS_USERS = [

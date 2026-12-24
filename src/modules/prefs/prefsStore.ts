@@ -56,6 +56,7 @@ export interface PrefsSnapshot {
   notify: Notify | null
   customTimes: string[] | null
   toast: PrefsToast | null
+  toastBlocked: boolean
 }
 
 export interface CustomTimesUpdateOptions {
@@ -134,6 +135,7 @@ export interface PrefsStore {
     times: string[],
     options?: CustomTimesUpdateOptions,
   ) => void
+  setToastBlocked: (blocked: boolean) => void
   dismissToast: (key?: number) => void
 }
 
@@ -152,6 +154,7 @@ export function createPrefsStore(
     notify: null,
     customTimes: null,
     toast: null,
+    toastBlocked: false,
   }
   let confirmedTheme: Theme = snapshot.theme
   let confirmedEffects: Effects = snapshot.effects
@@ -159,13 +162,13 @@ export function createPrefsStore(
   let confirmedCustomTimes: string[] | null = null
   let generation = 0
   let authActive = false
-  // 旧版本服务器没有 prefs 字段；迁移失败时退出也不写标记，下次再试。
+  // 旧版本服务器没有 prefs 字段；只有这次登录服务器返回过 prefs 才写标记。
   let serverReturnedPrefs = false
-  let migrationFailed = false
   let currentUserKey: string | null = null
   let queue: QueueItem[] = []
   let inFlight: QueueItem | null = null
   let toastSeq = 0
+  let toastBlocked = false
 
   const emit = (): void => {
     snapshot = { ...snapshot }
@@ -325,9 +328,8 @@ export function createPrefsStore(
   const handleSuccess = (item: QueueItem, response: PrefsResponse): void => {
     syncConfirmedFromResponse(response)
     updateUiFromResponseItem(item, response)
-    if (item.migration) {
-      deps.markSynced()
-    }
+    // 任何一次保存成功都说明服务器已经接住了这份偏好。
+    deps.markSynced()
     // 保持 snapshot 引用更新，并通知所有订阅者
     emit()
   }
@@ -336,9 +338,11 @@ export function createPrefsStore(
     error instanceof ApiError &&
     (error.status === 401 || error.code === 'UNAUTHORIZED')
 
+  const isAborted = (error: unknown): boolean =>
+    error instanceof Error && error.name === 'AbortError'
+
   const handleFailure = (item: QueueItem, error: unknown): void => {
-    if (item.migration) migrationFailed = true
-    if (item.silentFailure || isUnauthorized(error)) {
+    if (item.silentFailure || isUnauthorized(error) || isAborted(error)) {
       return
     }
     if (hasPending(item.key)) {
@@ -419,11 +423,11 @@ export function createPrefsStore(
     inFlight = null
     authActive = true
     toastSeq = 0
+    toastBlocked = false
 
     // 旧版本服务器没有 prefs 字段：保持浏览器现有的值，不搬、不写标记。
     if (prefs === undefined || prefs === null) {
       serverReturnedPrefs = false
-      migrationFailed = false
       const theme = deps.readThemeCache()
       const effects: Effects = {
         ...DEFAULT_EFFECTS,
@@ -440,6 +444,7 @@ export function createPrefsStore(
         notify: null,
         customTimes: null,
         toast: null,
+        toastBlocked: false,
       }
       deps.applyTheme(theme)
       emit()
@@ -477,7 +482,6 @@ export function createPrefsStore(
     const migrating =
       migratePatch.theme !== undefined || migratePatch.effects !== undefined
     serverReturnedPrefs = true
-    migrationFailed = false
 
     if (prefs.theme !== null) {
       deps.saveThemeCache(theme)
@@ -501,6 +505,7 @@ export function createPrefsStore(
       notify: null,
       customTimes: null,
       toast: null,
+      toastBlocked: false,
     }
     deps.applyTheme(theme)
     emit()
@@ -517,15 +522,15 @@ export function createPrefsStore(
   }
 
   const signOut = (): void => {
-    if (serverReturnedPrefs && !migrationFailed) deps.markSynced()
+    if (serverReturnedPrefs) deps.markSynced()
     serverReturnedPrefs = false
-    migrationFailed = false
     generation += 1
     authActive = false
     currentUserKey = null
     queue = []
     inFlight = null
     toastSeq = 0
+    toastBlocked = false
     confirmedNotify = null
     confirmedCustomTimes = null
     snapshot = {
@@ -533,6 +538,7 @@ export function createPrefsStore(
       notify: null,
       customTimes: null,
       toast: null,
+      toastBlocked: false,
     }
     emit()
   }
@@ -605,6 +611,13 @@ export function createPrefsStore(
     emit()
   }
 
+  const setToastBlocked = (blocked: boolean): void => {
+    if (toastBlocked === blocked) return
+    toastBlocked = blocked
+    snapshot = { ...snapshot, toastBlocked: blocked }
+    emit()
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe: (listener) => {
@@ -621,6 +634,7 @@ export function createPrefsStore(
     setLoadedPrefs,
     updateNotify,
     updateCustomTimes,
+    setToastBlocked,
     dismissToast,
   }
 }

@@ -97,9 +97,12 @@ function createHarness() {
       }),
     timeoutMs: PREFS_SAVE_TIMEOUT_MS,
   }
-  const store = createPrefsStore(deps)
+  const createStore = (): ReturnType<typeof createPrefsStore> =>
+    createPrefsStore(deps)
+  const store = createStore()
   return {
     store,
+    reopenStore: () => createStore(),
     backend,
     storage,
     appliedThemes,
@@ -226,8 +229,8 @@ describe('搬一次（浏览器旧值搬到服务器）', () => {
     expect(h.store.getSnapshot().theme).toEqual(PINK_DARK)
     expect(h.store.getSnapshot().effects.noteFlat).toBe(true)
 
-    h.store.signOut()
-    h.store.setAuth('alice', NULL_PREFS)
+    const reopened = h.reopenStore()
+    reopened.setAuth('alice', NULL_PREFS)
     expect(h.backend.calls).toHaveLength(2)
   })
 
@@ -261,6 +264,48 @@ describe('搬一次（浏览器旧值搬到服务器）', () => {
     expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
     expect(h.store.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
     expect(h.backend.calls).toHaveLength(1)
+  })
+
+  it('重现一：搬失败后甲不刷新直接退出，乙登录拿到默认值且不替乙保存', async () => {
+    const h = createHarness()
+    h.seedTheme(PINK_DARK)
+    h.seedFlat(true)
+    h.store.setAuth('alice', NULL_PREFS)
+    expect(h.backend.calls).toHaveLength(1)
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.isSynced()).toBe(false)
+
+    h.store.signOut()
+    expect(h.isSynced()).toBe(true)
+    h.store.setAuth('bob', NULL_PREFS)
+    expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
+    expect(h.store.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
+    expect(h.backend.calls).toHaveLength(1)
+  })
+
+  it('重现二：搬失败后甲改绿存成功再退出，乙登录仍是默认值且不替乙保存', async () => {
+    const h = createHarness()
+    h.seedTheme(PINK_DARK)
+    h.seedFlat(true)
+    h.store.setAuth('alice', NULL_PREFS)
+    expect(h.backend.calls).toHaveLength(1)
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().toast).toBeNull()
+
+    h.store.setTheme(GREEN_LIGHT)
+    expect(h.backend.calls).toHaveLength(2)
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.isSynced()).toBe(true)
+    expect(h.store.getSnapshot().theme).toEqual(GREEN_LIGHT)
+
+    h.store.signOut()
+    h.store.setAuth('bob', NULL_PREFS)
+    expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
+    expect(h.store.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
+    expect(h.backend.calls).toHaveLength(2)
   })
 })
 
@@ -321,6 +366,27 @@ describe('换人登录', () => {
     h.store.setAuth('bob', NULL_PREFS)
     expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
     expect(h.backend.calls).toEqual([{ theme: PINK_DARK }])
+  })
+
+  it('搬失败后甲改颜色存成功、没退出，新建 store 换乙登录也是默认值', async () => {
+    const h = createHarness()
+    h.seedTheme(PINK_DARK)
+    h.seedFlat(true)
+    h.store.setAuth('alice', NULL_PREFS)
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.isSynced()).toBe(false)
+
+    h.store.setTheme(GREEN_LIGHT)
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.isSynced()).toBe(true)
+
+    const reopened = h.reopenStore()
+    reopened.setAuth('bob', NULL_PREFS)
+    expect(reopened.getSnapshot().theme).toEqual(DEFAULT_THEME)
+    expect(reopened.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
+    expect(h.backend.calls).toHaveLength(2)
   })
 })
 
@@ -473,6 +539,22 @@ describe('保存队列', () => {
     })
     h.store.setTheme(PINK_DARK)
     h.backend.rejectNext(new ApiError(401, 'UNAUTHORIZED', '请先登录'))
+    await flushAsync()
+    expect(h.store.getSnapshot().toast).toBeNull()
+  })
+
+  it('被中断的请求不弹没存上的提示', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    h.store.setTheme(PINK_DARK)
+    const aborted = Object.assign(new Error('请求已取消'), {
+      name: 'AbortError',
+    })
+    h.backend.rejectNext(aborted)
     await flushAsync()
     expect(h.store.getSnapshot().toast).toBeNull()
   })

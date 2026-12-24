@@ -10,6 +10,7 @@ import { Skeleton } from '../../components/ui/Skeleton'
 import { Switch } from '../../components/ui/Switch'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { usePrefs } from '../prefs/prefs-context'
+import { prefsStore } from '../prefs/prefsStore'
 import { NotifyConfirmSheet } from './NotifyConfirmSheet'
 import { NotifyEditSheet } from './NotifyEditSheet'
 import type { EditableValue } from './NotifyEditSheet'
@@ -106,10 +107,26 @@ export function NotifySettingsPage() {
   const [ask, setAsk] = useState<'all' | 'alert' | null>(null)
   const [customTimesError, setCustomTimesError] = useState(false)
   const editingRef = useRef<EditableKey | null>(null)
+  const sheetSeqRef = useRef(0)
+  const sheetTokenRef = useRef<number | null>(null)
+
+  const dialogOpen = editing !== null || ask !== null
+
+  useEffect(() => {
+    prefsStore.setToastBlocked(dialogOpen)
+  }, [dialogOpen])
+
+  useEffect(
+    () => () => {
+      prefsStore.setToastBlocked(false)
+    },
+    [],
+  )
 
   useEffect(
     () => () => {
       editingRef.current = null
+      sheetTokenRef.current = null
     },
     [],
   )
@@ -154,11 +171,14 @@ export function NotifySettingsPage() {
         break
     }
     editingRef.current = null
+    sheetTokenRef.current = null
     setCustomTimesError(false)
     setEditing(null)
   }
 
   const openEdit = (key: EditableKey): void => {
+    sheetSeqRef.current += 1
+    sheetTokenRef.current = sheetSeqRef.current
     editingRef.current = key
     setCustomTimesError(false)
     setEditing(key)
@@ -166,15 +186,21 @@ export function NotifySettingsPage() {
 
   const closeEdit = (): void => {
     editingRef.current = null
+    sheetTokenRef.current = null
     setCustomTimesError(false)
     setEditing(null)
   }
 
   const changeCustomTimes = (times: string[]): void => {
     setCustomTimesError(false)
+    const token = sheetTokenRef.current
     updateCustomTimes(times, {
-      inlineFailure: () => editingRef.current !== null,
-      onInlineFailure: () => setCustomTimesError(true),
+      inlineFailure: () => token !== null && sheetTokenRef.current === token,
+      onInlineFailure: () => {
+        if (token !== null && sheetTokenRef.current === token) {
+          setCustomTimesError(true)
+        }
+      },
     })
   }
 
