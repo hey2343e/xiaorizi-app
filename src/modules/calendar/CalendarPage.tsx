@@ -61,7 +61,7 @@ export function CalendarPage() {
       items={EMPTY_ITEMS}
       status="ready"
       onRetry={() => undefined}
-      onRangeChange={() => undefined}
+      onRangesChange={() => undefined}
       onToggle={() => undefined}
       online={online}
       today={today}

@@ -8,6 +8,7 @@ import {
   holidayDayLabel,
   isNextDayItem,
   isOverdueDeadline,
+  nextDeadlineUpdate,
   safeCellNote,
   safeIsoWeekNumber,
   weekdayLabel,
@@ -178,11 +179,18 @@ describe('时间、过期、跨半夜', () => {
     ).toEqual({ first: '23:59' })
   })
 
-  it('只有截止没勾且日期早于今天才算过期', () => {
+  it('截止没勾：日期早于今天，或今天过了截止钟点才算过期', () => {
+    const clock = (date: string, time: string) => ({ date, time })
+    const timed = item({
+      kind: 'deadline',
+      date: '2026-12-24',
+      startTime: '10:00',
+      endTime: null,
+    })
     expect(
       isOverdueDeadline(
         item({ kind: 'deadline', date: '2026-12-18', startTime: '23:59', endTime: null }),
-        '2026-12-24',
+        clock('2026-12-24', '09:00'),
       ),
     ).toBe(true)
     expect(
@@ -194,17 +202,51 @@ describe('时间、过期、跨半夜', () => {
           endTime: null,
           completed: true,
         }),
-        '2026-12-24',
+        clock('2026-12-24', '09:00'),
       ),
     ).toBe(false)
-    expect(isOverdueDeadline(item({ date: '2026-12-18' }), '2026-12-24')).toBe(
-      false,
-    )
     expect(
-      isOverdueDeadline(
-        item({ kind: 'deadline', date: '2026-12-24', startTime: '23:59', endTime: null }),
-        '2026-12-24',
-      ),
+      isOverdueDeadline(item({ date: '2026-12-18' }), clock('2026-12-24', '09:00')),
     ).toBe(false)
+    // 正好 10:00 不算，10:01 才算；日期变成昨天后也算
+    expect(isOverdueDeadline(timed, clock('2026-12-24', '09:59'))).toBe(false)
+    expect(isOverdueDeadline(timed, clock('2026-12-24', '10:00'))).toBe(false)
+    expect(isOverdueDeadline(timed, clock('2026-12-24', '10:01'))).toBe(true)
+    expect(isOverdueDeadline(timed, clock('2026-12-25', '00:00'))).toBe(true)
+    // 全天的截止到第二天才算
+    const allDay = item({
+      kind: 'deadline',
+      date: '2026-12-24',
+      allDay: true,
+      startTime: null,
+      endTime: null,
+    })
+    expect(isOverdueDeadline(allDay, clock('2026-12-24', '23:59'))).toBe(false)
+    expect(isOverdueDeadline(allDay, clock('2026-12-25', '00:00'))).toBe(true)
+  })
+
+  it('下一次截止状态变化的时间按北京时间算', () => {
+    const now = Date.UTC(2026, 11, 24, 1, 0) // 北京 2026-12-24 09:00
+    const items = [
+      item({ kind: 'deadline', date: '2026-12-24', startTime: '10:00', endTime: null }),
+      item({ kind: 'deadline', date: '2026-12-25', startTime: '09:00', endTime: null }),
+      item({ kind: 'deadline', date: '2026-12-24', startTime: '08:00', endTime: null }),
+      item({
+        kind: 'deadline',
+        date: '2026-12-24',
+        allDay: true,
+        startTime: null,
+        endTime: null,
+      }),
+    ]
+    // 10:00 截止，10:01 才过期（北京 10:01 = UTC 02:01）
+    expect(nextDeadlineUpdate(items.slice(0, 1), now)).toBe(
+      Date.UTC(2026, 11, 24, 2, 1),
+    )
+    // 已经过期的 08:00 不再安排更新；全天到第二天 00:00 才算
+    expect(nextDeadlineUpdate([items[2]!, items[3]!], now)).toBe(
+      Date.UTC(2026, 11, 24, 16, 0),
+    )
+    expect(nextDeadlineUpdate([], now)).toBeNull()
   })
 })

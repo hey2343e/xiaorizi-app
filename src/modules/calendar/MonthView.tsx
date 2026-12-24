@@ -11,7 +11,7 @@ import type { DayOpen } from '../../design/assets/dayOpen'
 import { attachMonthPager } from '../../design/assets/monthPager'
 import type { MonthPager, PagerKind } from '../../design/assets/monthPager'
 import {
-  calendarRange,
+  calendarRanges,
   clampMonthSerial,
   dateMonthSerial,
   firstDateOfMonth,
@@ -25,13 +25,15 @@ import { DayView } from './DayView'
 import { MonthPage } from './MonthPage'
 import { useCalendarDayHistory } from './useCalendarDayHistory'
 import { useCalendarLayout } from './useCalendarLayout'
+import { useDeadlineClock } from './useDeadlineClock'
+import { useTodayRollover } from './useTodayRollover'
 
 /** 日历页的内容：标题、今天、+、分段切换、月视图、点开一天。不发请求，数据由外面传。 */
 export function MonthCalendar({
   items,
   status,
   onRetry,
-  onRangeChange,
+  onRangesChange,
   onToggle,
   onEdit,
   onDelete,
@@ -60,14 +62,27 @@ export function MonthCalendar({
   const todayRef = useRef(today)
   const kindRef = useRef<PagerKind>(monthTurn)
   const wantRef = useRef<string | undefined>(undefined)
-  const onRangeChangeRef = useRef(onRangeChange)
+  const onRangesChangeRef = useRef(onRangesChange)
   ymRef.current = ym
   sideRef.current = side
   selRef.current = selected
   openRef.current = open
   todayRef.current = today
   kindRef.current = monthTurn
-  onRangeChangeRef.current = onRangeChange
+  onRangesChangeRef.current = onRangesChange
+
+  const clock = useDeadlineClock(
+    status === 'error' ? NO_CALENDAR_ITEMS : items,
+  )
+  useTodayRollover({
+    today,
+    openRef,
+    selectedRef: selRef,
+    ymRef,
+    setSelected,
+    setYm,
+    setSide,
+  })
 
   const onDayChange = useCalendarDayHistory(openRef, dayRef)
   const handleDayChange = useCallback(
@@ -140,15 +155,14 @@ export function MonthCalendar({
     const extra = Object.values(side).filter(
       (value): value is number => typeof value === 'number',
     )
-    const range = calendarRange(ym, extra)
-    onRangeChangeRef.current(range.from, range.to)
+    onRangesChangeRef.current(calendarRanges(ym, extra))
   }, [ym, side])
 
   const goTo = (date: string): void => {
     const target = clampMonthSerial(dateMonthSerial(date))
-    const current = ymRef.current
     const pager = pagerRef.current
     pager?.settle()
+    const current = ymRef.current
     if (target === current) {
       if (date !== selRef.current) {
         if (openRef.current) dayRef.current?.snap(false)
@@ -169,6 +183,12 @@ export function MonthCalendar({
       setSide({ [direction > 0 ? 'next' : 'prev']: target }),
     )
     pager.go(direction)
+  }
+
+  const handleAdd = (): void => {
+    if (!onAdd) return
+    pagerRef.current?.settle()
+    onAdd(selRef.current)
   }
 
   const pick = (date: string, week: number): void => {
@@ -208,7 +228,7 @@ export function MonthCalendar({
         variant="ink"
         aria-label="添加日程"
         disabled={!online}
-        onClick={() => onAdd(selected)}
+        onClick={handleAdd}
       />,
     )
   }
@@ -266,6 +286,7 @@ export function MonthCalendar({
                     date={selected}
                     items={dayItems}
                     today={today}
+                    clock={clock}
                     online={online}
                     strike={strike}
                     onToggle={onToggle}

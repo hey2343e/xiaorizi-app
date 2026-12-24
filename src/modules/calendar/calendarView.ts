@@ -1,5 +1,6 @@
 import type { PagerKind } from '../../design/assets/monthPager'
 import type { StrikeKind } from '../../design/assets/strike'
+import type { CalendarDateRange } from './calendarMath'
 import type { CalendarItem } from './types'
 
 export const CALENDAR_VIEW_OPTIONS = [
@@ -18,7 +19,7 @@ export interface MonthCalendarProps {
   items: readonly CalendarItem[]
   status: 'loading' | 'ready' | 'error'
   onRetry: () => void
-  onRangeChange: (from: string, to: string) => void
+  onRangesChange: (ranges: CalendarDateRange[]) => void
   onToggle: (item: CalendarItem) => void
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void

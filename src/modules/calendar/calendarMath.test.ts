@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { addDays, formatDate } from '../../../shared/logic/dateTime'
 import {
-  calendarRange,
+  calendarRanges,
   calcRowHeight,
   fitBarCount,
   groupItemsByDate,
   holidaySegments,
   itemKey,
+  monthSerial,
   sortCalendarItems,
   buildMonthWeeks,
   clampMonthSerial,
@@ -147,17 +148,59 @@ describe('排序和分组', () => {
 })
 
 describe('需要的日期范围', () => {
-  it('当前月前后各一个月', () => {
-    expect(calendarRange(2026 * 12 + 11)).toEqual({
-      from: '2026-11-01',
-      to: '2027-01-31',
-    })
+  it('当前月前后各一个月连成一段', () => {
+    expect(calendarRanges(monthSerial(2026, 12))).toEqual([
+      { from: '2026-11-01', to: '2027-01-31' },
+    ])
   })
 
-  it('跳到很远的月份时，那个月也要包括进去', () => {
-    const range = calendarRange(2026 * 12 + 9, [2026 * 12 + 11])
-    expect(range.from).toBe('2026-09-01')
-    expect(range.to).toBe('2026-12-31')
+  it('跳到很远的月份时，不连着的目标月份单独一段', () => {
+    expect(
+      calendarRanges(monthSerial(2026, 12), [monthSerial(2028, 1)]),
+    ).toEqual([
+      { from: '2026-11-01', to: '2027-01-31' },
+      { from: '2028-01-01', to: '2028-01-31' },
+    ])
+    expect(
+      calendarRanges(monthSerial(2026, 12), [
+        monthSerial(2028, 1),
+        monthSerial(2028, 3),
+      ]),
+    ).toEqual([
+      { from: '2026-11-01', to: '2027-01-31' },
+      { from: '2028-01-01', to: '2028-01-31' },
+      { from: '2028-03-01', to: '2028-03-31' },
+    ])
+  })
+
+  it('连着的月份合在一段，但任何一段不超过 100 天', () => {
+    const ranges = calendarRanges(monthSerial(2026, 12), [
+      monthSerial(2027, 2),
+    ])
+    expect(ranges).toEqual([
+      { from: '2026-11-01', to: '2027-01-31' },
+      { from: '2027-02-01', to: '2027-02-28' },
+    ])
+    const all = calendarRanges(monthSerial(2026, 12), [
+      monthSerial(2027, 2),
+      monthSerial(2027, 3),
+      monthSerial(2028, 1),
+    ])
+    for (const range of all) {
+      const [fromYear, fromMonth, fromDay] = range.from.split('-').map(Number)
+      const [toYear, toMonth, toDay] = range.to.split('-').map(Number)
+      const days =
+        (Date.UTC(toYear, toMonth - 1, toDay) -
+          Date.UTC(fromYear, fromMonth - 1, fromDay)) /
+          86_400_000 +
+        1
+      expect(days).toBeLessThanOrEqual(100)
+    }
+    expect(all).toEqual([
+      { from: '2026-11-01', to: '2027-01-31' },
+      { from: '2027-02-01', to: '2027-03-31' },
+      { from: '2028-01-01', to: '2028-01-31' },
+    ])
   })
 
   it('年份月份转换和边界', () => {

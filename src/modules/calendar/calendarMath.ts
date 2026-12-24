@@ -124,20 +124,55 @@ export function fitBarCount(
   return 0
 }
 
+export interface CalendarDateRange {
+  from: string
+  to: string
+}
+
+/** 一段日期包含首尾两天，共多少天。 */
+function rangeDays(minSerial: number, maxSerial: number): number {
+  const from = parseDateParts(firstDateOfMonth(minSerial))
+  const to = parseDateParts(lastDateOfMonth(maxSerial))
+  if (!from || !to) return Number.POSITIVE_INFINITY
+  return (
+    (Date.UTC(to.year, to.month - 1, to.day) -
+      Date.UTC(from.year, from.month - 1, from.day)) /
+      86_400_000 +
+    1
+  )
+}
+
 /**
- * 需要哪些日子的安排：当前月前后各一个月，另外把所有额外指定的月份也包进来
- * （跳到很远的月份时，目标月份也要有数据）。
+ * 需要哪些日子的安排：当前月前后各一个月是一段；额外指定的月份和目标月
+ * 连得上的合进同一段，连不上的单独一段，每段不超过 100 天。
  */
-export function calendarRange(
+export function calendarRanges(
   serial: number,
   extraMonths: readonly number[] = [],
-): { from: string; to: string } {
-  const months = [serial - 1, serial + 1, ...extraMonths].filter((value) =>
-    Number.isFinite(value),
+): CalendarDateRange[] {
+  const months = new Set<number>(
+    [serial - 1, serial, serial + 1, ...extraMonths].filter((value) =>
+      Number.isFinite(value),
+    ),
   )
-  const min = Math.min(serial, ...months)
-  const max = Math.max(serial, ...months)
-  return { from: firstDateOfMonth(min), to: lastDateOfMonth(max) }
+  const sorted = [...months].sort((first, second) => first - second)
+  const groups: Array<{ min: number; max: number }> = []
+  for (const month of sorted) {
+    const last = groups[groups.length - 1]
+    if (
+      last &&
+      month === last.max + 1 &&
+      rangeDays(last.min, month) <= 100
+    ) {
+      last.max = month
+    } else {
+      groups.push({ min: month, max: month })
+    }
+  }
+  return groups.map((group) => ({
+    from: firstDateOfMonth(group.min),
+    to: lastDateOfMonth(group.max),
+  }))
 }
 
 export function itemKey(item: CalendarItem): string {

@@ -13,6 +13,7 @@ import {
   isOverdueDeadline,
   weekdayLabel,
 } from './calendarText'
+import type { DeadlineClock } from './calendarText'
 import { itemKey } from './calendarMath'
 import type { CalendarItem } from './types'
 
@@ -20,6 +21,7 @@ export interface DayViewProps {
   date: string
   items: readonly CalendarItem[]
   today: string
+  clock: DeadlineClock
   online: boolean
   strike: StrikeKind
   onToggle: (item: CalendarItem) => void
@@ -33,6 +35,7 @@ export function DayView({
   date,
   items,
   today,
+  clock,
   online,
   strike,
   onToggle,
@@ -49,7 +52,7 @@ export function DayView({
   const canAdd = online && onAdd !== undefined
 
   const renderRow = (item: CalendarItem) => {
-    const overdue = isOverdueDeadline(item, today)
+    const overdue = isOverdueDeadline(item, clock)
     const nextDay = isNextDayItem(item)
     const time = formatItemTime(item)
     const tag = overdue ? (

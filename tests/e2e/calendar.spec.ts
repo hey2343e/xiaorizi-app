@@ -944,4 +944,305 @@ test.describe('今天按北京时间更新', () => {
       'date',
     )
   })
+
+  test('过了半夜选中框跟着今天换，不留在昨天', async ({ page }) => {
+    await installClock(page, new Date('2026-12-24T23:59:00+08:00'))
+    await mockCalendarAccount(page)
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    const card = page.locator('.hd-dayview')
+    await expect(card).toHaveAttribute('aria-label', '12月24日的安排')
+
+    await page.clock.fastForward('00:02:00')
+    await expect(nowCell(page, '2026-12-25')).toHaveAttribute(
+      'aria-current',
+      'date',
+    )
+    await expect(nowCell(page, '2026-12-24')).not.toHaveAttribute(
+      'data-selected',
+      '',
+    )
+    await expect(card).toHaveAttribute('aria-label', '12月25日的安排')
+  })
+
+  test('用户选了别的日子，过了半夜选中不动', async ({ page }) => {
+    await installClock(page, new Date('2026-12-24T23:59:00+08:00'))
+    await mockCalendarAccount(page)
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await openDay(page, '2026-12-20')
+    await nowCell(page, '2026-12-20').click()
+    await expect(nowCell(page, '2026-12-20')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    )
+    const card = page.locator('.hd-dayview')
+    await expect(card).toHaveAttribute('aria-label', '12月20日的安排')
+
+    await page.clock.fastForward('00:02:00')
+    await expect(nowCell(page, '2026-12-25')).toHaveAttribute(
+      'aria-current',
+      'date',
+    )
+    await expect(nowCell(page, '2026-12-20')).toHaveAttribute(
+      'data-selected',
+      '',
+    )
+    await expect(card).toHaveAttribute('aria-label', '12月20日的安排')
+  })
+
+  test('正点开着今天的卡片，过了半夜选中不动', async ({ page }) => {
+    await installClock(page, new Date('2026-12-24T23:59:00+08:00'))
+    await mockCalendarAccount(page)
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await openDay(page, '2026-12-24')
+
+    await page.clock.fastForward('00:02:00')
+    await expect(nowCell(page, '2026-12-25')).toHaveAttribute(
+      'aria-current',
+      'date',
+    )
+    await expect(nowCell(page, '2026-12-24')).toHaveAttribute(
+      'data-selected',
+      '',
+    )
+    await expect(nowCell(page, '2026-12-24')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+  })
+
+  test('切回前台时更新今天', async ({ page }) => {
+    await installClock(page, new Date('2026-12-24T23:59:30+08:00'))
+    await mockCalendarAccount(page)
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await expect(nowCell(page, '2026-12-24')).toHaveAttribute(
+      'aria-current',
+      'date',
+    )
+
+    await page.clock.setFixedTime(new Date('2026-12-25T00:00:30+08:00'))
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(nowCell(page, '2026-12-25')).toHaveAttribute(
+      'aria-current',
+      'date',
+    )
+    await expect(nowCell(page, '2026-12-24')).not.toHaveAttribute(
+      'aria-current',
+      'date',
+    )
+  })
+})
+
+test.describe('翻到一半的其他操作', () => {
+  test('12 月、11 月往左滑都不等停稳点今天，月份、选中和范围都对', async ({
+    page,
+  }) => {
+    await installClock(page)
+    await gotoDesign(page)
+    const section = page.locator('[data-section="calendar"]')
+    await section.scrollIntoViewIfNeeded()
+    const pages = section.locator('.hd-cal .hd-pages')
+    const todayButton = section.getByRole('button', {
+      name: '今天',
+      exact: true,
+    })
+    const card = section.locator('.hd-dayview')
+    const clickToday = async (): Promise<void> => {
+      await todayButton.click({ force: true })
+    }
+
+    // 12 月往左滑，还没停稳就点今天
+    await dragHorizontal(page, pages, 'left')
+    await clickToday()
+    await waitPagerSettled(page)
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(page.getByText('2026年', { exact: true })).toBeVisible()
+    await expect(card).toHaveAttribute('aria-label', '12月24日的安排')
+    await expect(
+      section
+        .locator('.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]'),
+    ).toHaveAttribute('aria-current', 'date')
+    await expect(section).toHaveAttribute(
+      'data-ranges',
+      '2026-11-01..2027-01-31',
+    )
+
+    // 先到 11 月，再往左滑（去 12 月），不停稳点今天
+    await dragHorizontal(page, pages, 'right')
+    await waitPagerSettled(page)
+    await expect(heading(page, '11月')).toBeVisible()
+    await dragHorizontal(page, pages, 'left')
+    await clickToday()
+    await waitPagerSettled(page)
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(card).toHaveAttribute('aria-label', '12月24日的安排')
+    await expect(section).toHaveAttribute(
+      'data-ranges',
+      '2026-11-01..2027-01-31',
+    )
+  })
+
+  test('翻到一半点日期不选中，点加号用停稳后的选中日子', async ({
+    page,
+  }) => {
+    await installClock(page)
+    await gotoDesign(page)
+    const section = page.locator('[data-section="calendar"]')
+    await section.scrollIntoViewIfNeeded()
+    const pages = section.locator('.hd-cal .hd-pages')
+    const card = section.locator('.hd-dayview')
+    const status = section.locator('p[role="status"]')
+    const plus = section.getByRole('button', {
+      name: '添加日程',
+      exact: true,
+    })
+
+    // 翻到一半点 12 月 10 日，不选中也不展开
+    const cell = section.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-10"]',
+    )
+    const cellBox = await cell.boundingBox()
+    expect(cellBox).not.toBeNull()
+    await dragHorizontal(page, pages, 'left')
+    if (cellBox) {
+      await page.mouse.click(
+        cellBox.x + cellBox.width / 2,
+        cellBox.y + cellBox.height / 2,
+      )
+    }
+    await waitPagerSettled(page)
+    await expect(heading(page, '1月')).toBeVisible()
+    await expect(card).toHaveAttribute('aria-label', '1月1日的安排')
+    await expect(
+      section
+        .locator('.hd-page[data-at="now"] .hd-cell[data-date="2027-01-01"]'),
+    ).toHaveAttribute('aria-expanded', 'false')
+
+    // 回到 12 月，往左滑还没停稳就点加号：用停稳后的 1 月 1 日
+    await section.getByRole('button', { name: '今天', exact: true }).click()
+    await waitPagerSettled(page)
+    await expect(heading(page, '12月')).toBeVisible()
+    await dragHorizontal(page, pages, 'left')
+    await plus.click({ force: true })
+    await expect(status).toHaveText('点了：添加 2027-01-01')
+    await waitPagerSettled(page)
+    await expect(heading(page, '1月')).toBeVisible()
+    await expect(card).toHaveAttribute('aria-label', '1月1日的安排')
+    await expect(section).toHaveAttribute(
+      'data-ranges',
+      '2026-12-01..2027-02-28',
+    )
+  })
+
+  test('翻到一半切换月和周，回到月时是停稳后的月份和选中', async ({
+    page,
+  }) => {
+    await installClock(page)
+    await gotoDesign(page)
+    const section = page.locator('[data-section="calendar"]')
+    await section.scrollIntoViewIfNeeded()
+    const pages = section.locator('.hd-cal .hd-pages')
+    const viewGroup = section.getByRole('radiogroup', { name: '看哪种' })
+
+    await dragHorizontal(page, pages, 'left')
+    await viewGroup.getByRole('radio', { name: '周', exact: true }).click()
+    await expect(heading(page, '日历')).toBeVisible()
+    await expect(section.getByText('即将推出', { exact: true })).toBeVisible()
+    await viewGroup.getByRole('radio', { name: '月', exact: true }).click()
+    await expect(heading(page, '1月')).toBeVisible()
+    await expect(section.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '1月1日的安排',
+    )
+    await expect(
+      section
+        .locator('.hd-page[data-at="now"] .hd-cell[data-date="2027-01-01"]'),
+    ).toHaveAttribute('data-selected', '')
+  })
+})
+
+test.describe('点开一天的惰性区域', () => {
+  test('点开一天时只有那一周可点，别的周都是 inert', async ({ page }) => {
+    await installClock(page)
+    await mockCalendarAccount(page)
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    const rows = nowPage(page).locator('.hd-weekrow')
+    await expect(rows).toHaveCount(5)
+    expect(
+      await rows.evaluateAll((elements) =>
+        elements.map((element) => element.hasAttribute('inert')),
+      ),
+    ).toEqual([false, false, false, false, false])
+
+    await openDay(page, '2026-12-24')
+    expect(
+      await rows.evaluateAll((elements) =>
+        elements.map((element) => element.hasAttribute('inert')),
+      ),
+    ).toEqual([true, true, true, false, true])
+
+    await nowCell(page, '2026-12-24').click()
+    await expect(nowCell(page, '2026-12-24')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    )
+    expect(
+      await rows.evaluateAll((elements) =>
+        elements.map((element) => element.hasAttribute('inert')),
+      ),
+    ).toEqual([false, false, false, false, false])
+  })
+})
+
+test.describe('展示页的截止过期按钟点', () => {
+  test('到下一个截止时间自己更新，正好到点不算', async ({ page }) => {
+    await installClock(page, new Date('2026-12-24T23:58:00+08:00'))
+    await gotoDesign(page)
+    const section = page.locator('[data-section="calendar"]')
+    await section.scrollIntoViewIfNeeded()
+    const day24 = section.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
+    )
+    await day24.click()
+    const card = section.locator('.hd-dayview')
+    const report = card.locator('.hd-row').filter({ hasText: '交实验报告' })
+    await expect(report).toContainText('截止')
+    await expect(report).not.toContainText('过期了')
+
+    // 23:59 正好到点，还不算过期
+    await page.clock.fastForward('00:01:00')
+    await expect(report).toContainText('截止')
+    await expect(report).not.toContainText('过期了')
+
+    // 过了 23:59，到点自己变成过期
+    await page.clock.fastForward('00:01:01')
+    await expect(report).toContainText('过期了')
+  })
+
+  test('切回前台时更新过期', async ({ page }) => {
+    await installClock(page)
+    await gotoDesign(page)
+    const section = page.locator('[data-section="calendar"]')
+    await section.scrollIntoViewIfNeeded()
+    const day24 = section.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
+    )
+    await day24.click()
+    const report = section
+      .locator('.hd-dayview .hd-row')
+      .filter({ hasText: '交实验报告' })
+    await expect(report).not.toContainText('过期了')
+
+    await page.clock.setFixedTime(new Date('2026-12-25T00:00:30+08:00'))
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(report).toContainText('过期了')
+  })
 })

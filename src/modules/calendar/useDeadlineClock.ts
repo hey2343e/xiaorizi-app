@@ -1,0 +1,52 @@
+import { useEffect, useState } from 'react'
+import { shanghaiClock } from '../../../shared/logic/dateTime'
+import type { ShanghaiClock } from '../../../shared/logic/dateTime'
+import { nextDeadlineUpdate } from './calendarText'
+import type { CalendarItem } from './types'
+
+const MAX_TIMEOUT_MS = 2_147_000_000
+
+/**
+ * 当前的北京时间。不按秒重画，只在下一次截止状态会变化时更新；
+ * 从后台切回前台、窗口重新获得焦点时也立刻更新。
+ */
+export function useDeadlineClock(
+  items: readonly CalendarItem[],
+): ShanghaiClock {
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    let timer: number | undefined
+    const update = (): void => {
+      if (timer !== undefined) window.clearTimeout(timer)
+      const instant = Date.now()
+      setNow(instant)
+      const next = nextDeadlineUpdate(items, instant)
+      if (next !== null) {
+        const delay = Math.min(
+          Math.max(0, next - instant) + 50,
+          MAX_TIMEOUT_MS,
+        )
+        timer = window.setTimeout(update, delay)
+      }
+    }
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') update()
+    }
+    const onWake = (): void => {
+      if (document.visibilityState !== 'hidden') update()
+    }
+    update()
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', onWake)
+    window.addEventListener('pageshow', onWake)
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', onWake)
+      window.removeEventListener('pageshow', onWake)
+    }
+  }, [items])
+
+  return shanghaiClock(now)
+}

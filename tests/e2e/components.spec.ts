@@ -72,8 +72,11 @@ test.describe('组件角色、名称与状态', () => {
   })
 
   test('卡片与图标默认隐藏', async ({ page }) => {
-    await expect(page.locator('.hd-card')).toHaveCount(7)
-    await expect(page.locator('.hd-card').first()).toContainText('卡片内容')
+    const components = page.locator('[data-section="components"]')
+    await expect(components.locator('.hd-card')).toHaveCount(5)
+    await expect(components.locator('.hd-card').first()).toContainText(
+      '卡片内容',
+    )
     const listCards = page.locator('.hd-card--list')
     await expect(listCards).toHaveCount(6)
     const firstListCard = listCards.filter({ hasText: '第一行' })

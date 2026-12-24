@@ -4,6 +4,7 @@ import { RadioOptions } from '../../components/ui/RadioOptions'
 import type { PagerKind } from '../assets/monthPager'
 import type { StrikeKind } from '../assets/strike'
 import { itemKey } from '../../modules/calendar/calendarMath'
+import type { CalendarDateRange } from '../../modules/calendar/calendarMath'
 import { MonthCalendar } from '../../modules/calendar/MonthView'
 import type { CalendarItem, CategoryColor } from '../../modules/calendar/types'
 
@@ -92,6 +93,7 @@ export function CalendarSection({
   const [mode, setMode] = useState<SampleMode>('normal')
   const [items, setItems] = useState<readonly CalendarItem[]>(SAMPLE_ITEMS)
   const [message, setMessage] = useState('')
+  const [ranges, setRanges] = useState<CalendarDateRange[]>([])
 
   const changeMode = (next: string): void => {
     if (
@@ -121,6 +123,7 @@ export function CalendarSection({
   return (
     <section
       data-section="calendar"
+      data-ranges={ranges.map((range) => `${range.from}..${range.to}`).join(',')}
       aria-labelledby="calendar-heading"
       className="flex flex-col gap-4"
     >
@@ -148,7 +151,7 @@ export function CalendarSection({
             setItems(SAMPLE_ITEMS)
             setMessage('')
           }}
-          onRangeChange={() => undefined}
+          onRangesChange={setRanges}
           onToggle={toggleItem}
           onEdit={(item) => setMessage(`点了：修改 ${item.title}`)}
           onDelete={(item) => setMessage(`点了：删除 ${item.title}`)}
