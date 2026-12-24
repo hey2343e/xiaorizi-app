@@ -982,6 +982,7 @@
     text-align: left;
     white-space: nowrap;
   }
+  .hd-bar[data-done] { text-decoration: line-through; text-decoration-thickness: 1.5px; } /* 完成了：划掉，颜色不变，字还看得清 */
   .hd-bar > svg { display: inline-block; width: 10px; height: 10px; margin-right: 1px; vertical-align: -1px; stroke-width: 2.6; }
   [data-cat="blue"] { --hd-cat-bg: var(--cat-blue-bg); --hd-cat-text: var(--cat-blue-text); }
   [data-cat="sky"] { --hd-cat-bg: var(--cat-sky-bg); --hd-cat-text: var(--cat-sky-text); }
