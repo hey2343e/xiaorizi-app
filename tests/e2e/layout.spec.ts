@@ -646,6 +646,16 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     // 浏览器后退回「我的」：没有被强行滚到顶部，回到原来的位置附近。
     // 浏览器自己的历史滚动恢复可能盖住强行滚顶的结果，所以同时记录
     // 后退期间有没有人调用 window.scrollTo(0, …)。
+    // 先等两帧，让之前在「外观」页滚动产生的 scroll 通知发完再开始记录，
+    // 否则后退前的那次滚动也会被记进 backScrolls。
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => resolve())
+          })
+        }),
+    )
     await page.evaluate(() => {
       const state = window as unknown as {
         __backScrolls?: number[]
@@ -742,13 +752,15 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     }
   })
 
-  test('网址末尾有斜杠时仍有底部导航且 aria-current 正确；点当前按钮不加历史，返回用来源路径', async ({
+  test('网址末尾有斜杠或大小写不同时仍有底部导航且 aria-current 正确；点当前按钮不加历史，返回用来源路径', async ({
     page,
   }) => {
     await mockSignedIn(page)
     for (const [path, label] of [
       ['/me/', '我的'],
       ['/calendar/', '日历'],
+      ['/ME', '我的'],
+      ['/Calendar/', '日历'],
     ] as const) {
       await page.goto(path)
       await expect(heading(page, label)).toBeVisible({ timeout: 15000 })
