@@ -1,6 +1,6 @@
 import { useLocation, useNavigate } from 'react-router'
 import { IconButton } from '../components/ui/IconButton'
-import { PAGES } from './nav'
+import { PAGES, samePath } from './nav'
 import type { PageId } from './nav'
 
 /**
@@ -14,10 +14,12 @@ export function BackButton({ parent }: { parent: PageId }) {
   const navigate = useNavigate()
   const parentPage = PAGES[parent]
   const rawState: unknown = location.state
+  const rawFrom =
+    typeof rawState === 'object' && rawState !== null
+      ? (rawState as { from?: unknown }).from
+      : undefined
   const cameFromParent =
-    typeof rawState === 'object' &&
-    rawState !== null &&
-    (rawState as { from?: unknown }).from === parentPage.path
+    typeof rawFrom === 'string' && samePath(rawFrom, parentPage.path)
 
   return (
     <IconButton

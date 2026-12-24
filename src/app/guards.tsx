@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react'
 import { Navigate, Outlet, useNavigate } from 'react-router'
 import { Button } from '../components/ui/Button'
 import { useAuth } from '../modules/account/auth-context'
@@ -39,8 +38,8 @@ export function ForbiddenView() {
   )
 }
 
-/** 管理员页面保护：不是管理员就显示现有的「没有权限」页。 */
-export function RequireAdmin({ children }: { children: ReactNode }) {
+/** 管理员页面保护：和 RequireAuth 一样当成路由外框；不是管理员就显示整页的「没有权限」。 */
+export function RequireAdmin() {
   const { state } = useAuth()
   if (state.status === 'unauthenticated') {
     return <Navigate to="/login" replace />
@@ -49,5 +48,5 @@ export function RequireAdmin({ children }: { children: ReactNode }) {
     return <ForbiddenView />
   }
   if (state.status !== 'authenticated') return null
-  return <>{children}</>
+  return <Outlet />
 }

@@ -177,22 +177,18 @@ function AppRoutes() {
                 }
               />
             ))}
-            <Route
-              path={PAGES.admin.path}
-              element={
-                <RequireAdmin>
-                  <SettingsCategoryPage category="admin" />
-                </RequireAdmin>
-              }
-            />
-            <Route
-              path={PAGES.adminUsers.path}
-              element={
-                <RequireAdmin>
-                  <SettingsSoonRoute pageId="adminUsers" />
-                </RequireAdmin>
-              }
-            />
+          </Route>
+          <Route element={<RequireAdmin />}>
+            <Route element={<PlainLayout />}>
+              <Route
+                path={PAGES.admin.path}
+                element={<SettingsCategoryPage category="admin" />}
+              />
+              <Route
+                path={PAGES.adminUsers.path}
+                element={<SettingsSoonRoute pageId="adminUsers" />}
+              />
+            </Route>
           </Route>
           <Route
             path={PAGES.account.path}

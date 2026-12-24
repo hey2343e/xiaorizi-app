@@ -592,4 +592,271 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     await page.context().setOffline(false)
     await expect(page.locator('.hd-offline')).toHaveCount(0)
   })
+
+  test('直接打开 /settings/push 点返回到提醒，再按浏览器后退不会回到微信推送', async ({
+    page,
+  }) => {
+    await mockSignedIn(page)
+    // 先打开一个别的页面垫一层历史，后退才有地方可去。
+    await page.goto('/')
+    await expectToday(page)
+    await page.goto('/settings/push')
+    await expect(heading(page, '微信推送')).toBeVisible({ timeout: 15000 })
+    await page.getByRole('button', { name: '返回提醒' }).click()
+    await expect(page).toHaveURL('/settings/reminders')
+    await expect(heading(page, '提醒')).toBeVisible()
+    await page.goBack()
+    await expect(page).toHaveURL('/')
+    await expect(heading(page, '今天')).toBeVisible()
+  })
+
+  test('从滚动的「我的」进入设置大类从顶部开始，新页能滚；后退回「我的」保留位置', async ({
+    page,
+  }) => {
+    await mockSignedIn(page)
+    await page.setViewportSize({ width: 390, height: 420 })
+    await page.goto('/me')
+    await expect(heading(page, '我的')).toBeVisible()
+    await waitStickyReady(page)
+
+    await page.evaluate(() => window.scrollTo(0, 140))
+    await expect
+      .poll(() => page.evaluate(() => window.scrollY))
+      .toBeGreaterThan(100)
+    const link = page.getByRole('link', { name: '外观' })
+    await expect(link).toBeInViewport()
+    const before = await page.evaluate(() => window.scrollY)
+
+    await link.click()
+    await expect(page).toHaveURL('/settings/appearance')
+    await expect(heading(page, '外观')).toBeVisible()
+    // 新页面从顶部开始。
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    // 新页面本身够高、确实能滚。
+    const scrollable = await page.evaluate(
+      () =>
+        document.documentElement.scrollHeight - window.innerHeight,
+    )
+    expect(scrollable).toBeGreaterThan(0)
+    await page.evaluate(() => window.scrollTo(0, 100))
+    await expect
+      .poll(() => page.evaluate(() => window.scrollY))
+      .toBeGreaterThan(0)
+
+    // 浏览器后退回「我的」：没有被强行滚到顶部，回到原来的位置附近。
+    // 浏览器自己的历史滚动恢复可能盖住强行滚顶的结果，所以同时记录
+    // 后退期间有没有人调用 window.scrollTo(0, …)。
+    await page.evaluate(() => {
+      const state = window as unknown as {
+        __backScrolls?: number[]
+        __scrollTops?: number[]
+      }
+      state.__backScrolls = []
+      state.__scrollTops = []
+      window.addEventListener('scroll', () => {
+        state.__backScrolls?.push(window.scrollY)
+      })
+      const original = window.scrollTo.bind(window) as (
+        ...args: [ScrollToOptions | number, number?]
+      ) => void
+      const wrapped = (
+        ...args: [ScrollToOptions | number, number?]
+      ): void => {
+        const first = args[0]
+        const top = typeof first === 'number' ? first : (first.top ?? 0)
+        state.__scrollTops?.push(top)
+        original(...args)
+      }
+      window.scrollTo = wrapped as typeof window.scrollTo
+    })
+    await page.goBack()
+    await expect(page).toHaveURL('/me')
+    await expect(heading(page, '我的')).toBeVisible()
+    await expect
+      .poll(() => page.evaluate(() => window.scrollY))
+      .toBeGreaterThan(before - 10)
+    const after = await page.evaluate(() => window.scrollY)
+    expect(Math.abs(after - before)).toBeLessThanOrEqual(20)
+    // 后退过程中也不能先被滚到顶部再恢复。
+    const backScrolls = await page.evaluate(
+      () =>
+        (window as unknown as { __backScrolls?: number[] }).__backScrolls ??
+        [],
+    )
+    expect(backScrolls.every((value) => value > before - 20)).toBe(true)
+    const scrollTops = await page.evaluate(
+      () =>
+        (window as unknown as { __scrollTops?: number[] }).__scrollTops ??
+        [],
+    )
+    expect(scrollTops).not.toContain(0)
+  })
+
+  test('普通用户的「没有权限」页：/admin、/admin/users、/design 一致，只有一个 main 且不用滚', async ({
+    page,
+  }) => {
+    await mockSignedIn(page, USER)
+    await page.setViewportSize({ width: 390, height: 844 })
+    const snapshots: Array<{
+      path: string
+      card: { x: number; y: number; width: number; height: number }
+    }> = []
+    for (const path of ['/admin', '/admin/users', '/design']) {
+      await page.goto(path)
+      await expect(
+        page.getByRole('heading', { name: '没有权限' }),
+      ).toBeVisible({ timeout: 15000 })
+      const info = await page.evaluate(() => {
+        const card = document.querySelector('main .hd-card')
+        if (!card) throw new Error('missing forbidden card')
+        const rect = card.getBoundingClientRect()
+        return {
+          mains: document.querySelectorAll('main').length,
+          card: {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+          },
+          scrollHeight: document.documentElement.scrollHeight,
+          clientHeight: document.documentElement.clientHeight,
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+        }
+      })
+      expect(info.mains, path).toBe(1)
+      expect(info.scrollHeight, path).toBeLessThanOrEqual(
+        info.clientHeight,
+      )
+      expect(info.scrollWidth, path).toBeLessThanOrEqual(info.clientWidth)
+      snapshots.push({ path, card: info.card })
+    }
+    const first = snapshots[0].card
+    for (const snapshot of snapshots.slice(1)) {
+      for (const key of ['x', 'y', 'width', 'height'] as const) {
+        expect(
+          Math.abs(snapshot.card[key] - first[key]),
+          `${snapshot.path} ${key}`,
+        ).toBeLessThanOrEqual(1)
+      }
+    }
+  })
+
+  test('网址末尾有斜杠时仍有底部导航且 aria-current 正确；点当前按钮不加历史，返回用来源路径', async ({
+    page,
+  }) => {
+    await mockSignedIn(page)
+    for (const [path, label] of [
+      ['/me/', '我的'],
+      ['/calendar/', '日历'],
+    ] as const) {
+      await page.goto(path)
+      await expect(heading(page, label)).toBeVisible({ timeout: 15000 })
+      await expect(nav(page)).toBeVisible()
+      await expect(nav(page).locator('[aria-current="page"]')).toHaveCount(1)
+      await expect(
+        nav(page).getByRole('link', { name: label, exact: true }),
+      ).toHaveAttribute('aria-current', 'page')
+    }
+
+    // 末尾斜杠下点当前导航按钮：不加历史记录，滚回顶部。
+    await page.setViewportSize({ width: 390, height: 420 })
+    await page.goto('/me/')
+    await expect(heading(page, '我的')).toBeVisible({ timeout: 15000 })
+    await waitStickyReady(page)
+    await page.evaluate(() => window.scrollTo(0, 120))
+    await expect
+      .poll(() => page.evaluate(() => window.scrollY))
+      .toBeGreaterThan(50)
+    const historyBefore = await page.evaluate(() => history.length)
+    await nav(page)
+      .getByRole('link', { name: '我的', exact: true })
+      .click()
+    await expect(page).toHaveURL('/me/')
+    await expect
+      .poll(() => page.evaluate(() => window.scrollY), { timeout: 4000 })
+      .toBe(0)
+    expect(await page.evaluate(() => history.length)).toBe(historyBefore)
+
+    // 从 /me/ 进「外观」，来源路径要算作「我的」：返回是历史后退，回到 /me/。
+    await page.setViewportSize({ width: 390, height: 844 })
+    const appearanceLink = page.getByRole('link', { name: '外观' })
+    await expect(appearanceLink).toBeInViewport()
+    await appearanceLink.click()
+    await expect(page).toHaveURL('/settings/appearance')
+    await expect(heading(page, '外观')).toBeVisible()
+    await page.getByRole('button', { name: '返回我的' }).click()
+    await expect(page).toHaveURL('/me/')
+    await expect(heading(page, '我的')).toBeVisible()
+  })
+
+  test('断网时账号与安全页标题上方空隙与我的页一样，行内上边距不含安全区', async ({
+    page,
+  }) => {
+    await mockSignedIn(page)
+    const measure = async (
+      path: string,
+      title: string,
+    ): Promise<{ gap: number; paddingTop: string }> => {
+      await page.goto(path)
+      await expect(heading(page, title)).toBeVisible({ timeout: 15000 })
+      await page.context().setOffline(true)
+      await expect(page.locator('.hd-offline')).toHaveCount(1)
+      const result = await page.evaluate(() => {
+        const bar = document.querySelector('.hd-offline')
+        const titleElement = document.querySelector(
+          'main [data-page-title]',
+        )
+        const main = document.querySelector('main')
+        if (!bar || !titleElement || !(main instanceof HTMLElement)) {
+          throw new Error('missing element')
+        }
+        return {
+          gap:
+            titleElement.getBoundingClientRect().top -
+            bar.getBoundingClientRect().bottom,
+          paddingTop: main.style.paddingTop,
+        }
+      })
+      await page.context().setOffline(false)
+      await expect(page.locator('.hd-offline')).toHaveCount(0)
+      return result
+    }
+    const me = await measure('/me', '我的')
+    const account = await measure('/settings/account', '账号与安全')
+    // 账号与安全页右上角有返回按钮，页头底部对齐让标题顶部比「我的」页低几像素，
+    // 这里允许这个固定的布局差；刘海没改掉会差一整个 safe-area。
+    expect(Math.abs(account.gap - me.gap)).toBeLessThanOrEqual(6)
+    expect(me.paddingTop).not.toContain('safe-area-inset-top')
+    expect(account.paddingTop).not.toContain('safe-area-inset-top')
+  })
+})
+
+test.describe('今天页日期按北京时间（手机时区洛杉矶）', () => {
+  test.use({ timezoneId: 'America/Los_Angeles' })
+
+  test('北京零点前显示当天，拨过零点切回前台变成后一天', async ({
+    page,
+  }) => {
+    await mockSignedIn(page)
+    // 北京 2026-12-23 23:59:30（洛杉矶 12-23 07:59:30）；
+    // 拨过北京零点后北京是 12-24，洛杉矶仍是 12-23，改成本地时区就会停在旧日期。
+    await page.clock.install({
+      time: new Date('2026-12-23T23:59:30+08:00'),
+    })
+    await page.goto('/')
+    await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
+    await expect(
+      page.getByText('12月23日 周三', { exact: true }),
+    ).toBeVisible()
+
+    await page.clock.setFixedTime(new Date('2026-12-24T00:00:30+08:00'))
+    // 模拟从后台切回前台。
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(
+      page.getByText('12月24日 周四', { exact: true }),
+    ).toBeVisible()
+  })
 })

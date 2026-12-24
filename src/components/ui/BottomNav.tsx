@@ -1,5 +1,6 @@
 import { Link, useLocation } from 'react-router'
 import type { MouseEvent } from 'react'
+import { normalizePath } from '../../app/nav'
 import { Icon } from './Icon'
 import type { IconName } from './Icon'
 
@@ -29,6 +30,7 @@ export function BottomNav({
 }: BottomNavProps) {
   const location = useLocation()
   const classes = ['hd-nav', className].filter(Boolean).join(' ')
+  const currentPath = normalizePath(location.pathname)
 
   return (
     <nav
@@ -38,11 +40,12 @@ export function BottomNav({
     >
       {items.map((item) => {
         const key = item.key ?? item.to
+        const toPath = normalizePath(item.to)
         const current =
           active !== undefined
             ? active === key || active === item.to
-            : location.pathname === item.to ||
-              location.pathname.startsWith(`${item.to}/`)
+            : currentPath === toPath ||
+              (toPath !== '/' && currentPath.startsWith(`${toPath}/`))
         return (
           <Link
             key={key}

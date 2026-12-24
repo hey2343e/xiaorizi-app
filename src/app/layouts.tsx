@@ -6,7 +6,12 @@ import { BottomNav } from '../components/ui/BottomNav'
 import type { BottomNavItem } from '../components/ui/BottomNav'
 import { OfflineBar } from '../components/ui/OfflineBar'
 import { useBrowserOnline } from '../lib/useBrowserOnline'
-import { computeNavigation, pageByPath, pageHasBottomNav } from './nav'
+import {
+  computeNavigation,
+  pageByPath,
+  pageHasBottomNav,
+  samePath,
+} from './nav'
 
 // 导航设置接口接入前，先传默认导航（任务 4.2）。
 const NAV_SETTINGS = DEFAULT_NAV
@@ -73,7 +78,7 @@ export function TabLayout() {
     item: BottomNavItem,
     event: MouseEvent<HTMLAnchorElement>,
   ): void => {
-    if (item.to !== location.pathname) return
+    if (!samePath(item.to, location.pathname)) return
     // 点当前所在的导航按钮：不重复加历史记录，平滑滚回顶部。
     event.preventDefault()
     window.scrollTo({

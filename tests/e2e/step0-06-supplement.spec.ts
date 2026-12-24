@@ -1964,22 +1964,21 @@ test.describe('选日期补充修复', () => {
               }
             }
           } else if (action === 'quick') {
-            const buttons = dialog.locator(
-              '.hd-quick > button:not(.hd-chip--add)',
-            )
-            const count = await buttons.count()
-            if (count > 0) {
-              const index = Math.floor(random() * count)
-              actionInfo = await buttons.nth(index).evaluate(
-                (element) =>
-                  `${element.getAttribute('aria-label') ?? ''}|${element.textContent ?? ''}|${element.className}`,
-              )
-              await buttons
-                .nth(index)
-                .evaluate((element) => {
-                  ;(element as HTMLElement).click()
-                })
-            }
+            // 先在外部取好随机数；找按钮、记录、点击在同一次 evaluate 里同步做完，
+            // 避免两次 evaluate 之间界面变化导致点到不存在的按钮。
+            const rand = random()
+            actionInfo = await dialog.evaluate((element, value) => {
+              const buttons = [
+                ...element.querySelectorAll<HTMLButtonElement>(
+                  '.hd-quick > button:not(.hd-chip--add)',
+                ),
+              ]
+              if (buttons.length === 0) return ''
+              const button = buttons[Math.floor(value * buttons.length)]
+              const info = `${button.getAttribute('aria-label') ?? ''}|${button.textContent ?? ''}|${button.className}`
+              button.click()
+              return info
+            }, rand)
           } else if (action === 'toggle') {
             if (state.editing) {
               await dialog
@@ -1997,16 +1996,22 @@ test.describe('选日期补充修复', () => {
                 })
             }
           } else if (action === 'pick' && state.hasBook) {
-            const days = nowPage(dialog).locator('button.hd-day')
-            const count = await days.count()
-            if (count > 0) {
-              const index = Math.floor(random() * count)
-              await days
-                .nth(index)
-                .evaluate((element) => {
-                  ;(element as HTMLElement).click()
-                })
-            }
+            // 随机数在外面取好；找当前月、数天数、选一天、点击在同一次 evaluate 里同步做完。
+            const rand = random()
+            await dialog.evaluate((element, value) => {
+              const page = element.querySelector<HTMLElement>(
+                '.hd-page[data-at="now"]',
+              )
+              const days = page
+                ? [
+                    ...page.querySelectorAll<HTMLButtonElement>(
+                      'button.hd-day',
+                    ),
+                  ]
+                : []
+              if (days.length === 0) return
+              days[Math.floor(value * days.length)].click()
+            }, rand)
           }
           await page.waitForTimeout(Math.floor(random() * 301))
           if ((await dialog.count()) === 0) {

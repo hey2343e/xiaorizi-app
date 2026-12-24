@@ -211,12 +211,22 @@ export const PAGES: Record<PageId, PageDef> = {
 
 export const PAGE_LIST: readonly PageDef[] = Object.values(PAGES)
 
+/** 和路由匹配规则一致：忽略末尾斜杠和大小写（根路径仍是「/」）。 */
+export function normalizePath(pathname: string): string {
+  const stripped = pathname.toLowerCase().replace(/\/+$/, '')
+  return stripped === '' ? '/' : stripped
+}
+
+export function samePath(left: string, right: string): boolean {
+  return normalizePath(left) === normalizePath(right)
+}
+
 const PAGE_BY_PATH = new Map<string, PageDef>(
-  PAGE_LIST.map((page) => [page.path, page]),
+  PAGE_LIST.map((page) => [normalizePath(page.path), page]),
 )
 
 export function pageByPath(pathname: string): PageDef | undefined {
-  return PAGE_BY_PATH.get(pathname)
+  return PAGE_BY_PATH.get(normalizePath(pathname))
 }
 
 export interface NavLinkItem {
