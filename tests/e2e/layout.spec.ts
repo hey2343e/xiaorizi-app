@@ -1,12 +1,7 @@
 /// <reference lib="dom" />
 import { expect, test } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
-import {
-  createFakePrefs,
-  mockCalendarApi,
-  mockLoginOnly,
-  mockPrefsApi,
-} from './helpers.ts'
+import { createFakePrefs, mockCalendarApi, mockLoginOnly, mockPrefsApi } from './helpers.ts'
 
 interface TestUser {
   username: string
