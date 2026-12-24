@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, CompositionEvent, KeyboardEvent } from 'react'
 import {
   CATEGORY_COLORS,
+  CATEGORY_MAX_COUNT,
   CATEGORY_NAME_MAX_LENGTH,
   normalizeCategoryName,
 } from '../../../shared/schemas/index.ts'
@@ -37,6 +38,8 @@ export interface CategorySheetProps {
   onClose: () => void
   onSaved: (category: CategoryDto) => void
   onDeleted?: (id: string) => void
+  /** 出过「不知道存没存上」的错，或者要改的分类已被删掉时，让页面悄悄重新取列表。 */
+  onStale?: () => void
 }
 
 function isDuplicateError(error: unknown, name: string): boolean {
@@ -45,6 +48,20 @@ function isDuplicateError(error: unknown, name: string): boolean {
     error.status === 400 &&
     error.message === duplicateCategoryName(name)
   )
+}
+
+function isCategoryLimitError(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    error.status === 400 &&
+    error.message === `分类最多 ${CATEGORY_MAX_COUNT} 个`
+  )
+}
+
+function isUnknownCreateOutcome(error: unknown): boolean {
+  if (error instanceof RequestAbortedError) return false
+  if (error instanceof ApiError) return error.status >= 500
+  return true
 }
 
 function colorFromValue(value: string): CategoryColor | undefined {
@@ -99,6 +116,10 @@ function DeleteConfirmSheet({
     } catch (error) {
       if (error instanceof RequestAbortedError) return
       if (!mountedRef.current) return
+      if (error instanceof ApiError && error.status === 404) {
+        onDeleted(category.id)
+        return
+      }
       setDeleteError((count) => count + 1)
     } finally {
       deletingRef.current = false
@@ -157,6 +178,7 @@ export function CategorySheet({
   onClose,
   onSaved,
   onDeleted,
+  onStale,
 }: CategorySheetProps) {
   const editing = category
   const initialColorRef = useRef<CategoryColor>(
@@ -165,11 +187,19 @@ export function CategorySheet({
   const initialIdsRef = useRef<Set<string>>(
     new Set(categories.map((item) => item.id)),
   )
-  const createFailedRef = useRef(false)
+  const baselinePromiseRef = useRef<Promise<Set<string>> | null>(null)
+  const nameInputRef = useRef<HTMLInputElement>(null)
   const composingRef = useRef(false)
   const savingRef = useRef(false)
   const mountedRef = useRef(true)
   const alertRef = useRef<HTMLDivElement>(null)
+  const goneRef = useRef(false)
+  const unknownCreateRef = useRef(false)
+  const onCloseRef = useRef(onClose)
+  const onStaleRef = useRef(onStale)
+
+  onCloseRef.current = onClose
+  onStaleRef.current = onStale
 
   const [name, setName] = useState(editing?.name ?? '')
   const [color, setColor] = useState<CategoryColor>(
@@ -179,14 +209,31 @@ export function CategorySheet({
   const [tried, setTried] = useState(false)
   const [serverNameError, setServerNameError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState(0)
+  const [saveErrorText, setSaveErrorText] = useState<string | null>(null)
+  const [gone, setGone] = useState(false)
+  const [nameErrorFocus, setNameErrorFocus] = useState(0)
   const [saving, setSaving] = useState(false)
   const [leave, setLeave] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   useEffect(() => {
+    if (editing || baselinePromiseRef.current) return
+    // 打开弹窗时先记下服务器上已有的分类；之后「刚才存进去的」不能认它们。
+    baselinePromiseRef.current = api
+      .listCategories()
+      .then(({ categories: list }) => new Set(list.map((item) => item.id)))
+      .catch(() => initialIdsRef.current)
+  }, [editing])
+
+  useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      if (goneRef.current || unknownCreateRef.current) {
+        goneRef.current = false
+        unknownCreateRef.current = false
+        onStaleRef.current?.()
+      }
     }
   }, [])
 
@@ -197,6 +244,20 @@ export function CategorySheet({
     })
     return () => cancelAnimationFrame(frame)
   }, [saveError])
+
+  useEffect(() => {
+    if (!nameErrorFocus) return
+    const input = nameInputRef.current
+    if (!input) return
+    const field = input.closest('.hd-field')
+    const errorElement = field?.querySelector('.hd-field__error')
+    if (errorElement instanceof HTMLElement) {
+      errorElement.scrollIntoView({ block: 'nearest' })
+    } else {
+      field?.scrollIntoView({ block: 'nearest' })
+    }
+    input.focus({ preventScroll: true })
+  }, [nameErrorFocus])
 
   const trimmedName = normalizeCategoryName(name)
   const editingId = editing?.id ?? null
@@ -229,10 +290,32 @@ export function CategorySheet({
   const defaultCategory = categories.find((item) => item.isDefault)
   const defaultName = defaultCategory?.name ?? ''
 
+  const notifyStaleIfNeeded = (): void => {
+    if (!goneRef.current && !unknownCreateRef.current) return
+    goneRef.current = false
+    unknownCreateRef.current = false
+    onStaleRef.current?.()
+  }
+
+  const notifyStaleAfterDuplicate = (): void => {
+    if (!unknownCreateRef.current) return
+    unknownCreateRef.current = false
+    onStaleRef.current?.()
+  }
+
+  const finishClose = (): void => {
+    notifyStaleIfNeeded()
+    onCloseRef.current()
+  }
+
   const requestClose = (): void => {
     if (savingRef.current) return
+    if (goneRef.current) {
+      finishClose()
+      return
+    }
     if (dirty) setLeave(true)
-    else onClose()
+    else finishClose()
   }
 
   const handleNameChange = (event: ChangeEvent<HTMLInputElement>): void => {
@@ -260,14 +343,19 @@ export function CategorySheet({
   }
 
   const save = async (): Promise<void> => {
-    if (savingRef.current || composingRef.current) return
+    if (savingRef.current || composingRef.current || goneRef.current) return
+    if (!online) return
     setTried(true)
-    if (categoryNameError(name, categories, editingId)) return
+    if (categoryNameError(name, categories, editingId)) {
+      setNameErrorFocus((count) => count + 1)
+      return
+    }
 
     const nextName = normalizeCategoryName(name)
     savingRef.current = true
     setSaving(true)
     setSaveError(0)
+    setSaveErrorText(null)
     setServerNameError(null)
 
     try {
@@ -280,12 +368,19 @@ export function CategorySheet({
           )
           if (!mountedRef.current) return
           onSaved(saved)
-          onClose()
+          finishClose()
         } catch (error) {
           if (error instanceof RequestAbortedError) return
+          if (!mountedRef.current) return
+          if (error instanceof ApiError && error.status === 404) {
+            goneRef.current = true
+            setGone(true)
+            setSaveError((count) => count + 1)
+            return
+          }
           if (isDuplicateError(error, nextName)) {
-            if (!mountedRef.current) return
             setServerNameError(duplicateCategoryName(nextName))
+            setNameErrorFocus((count) => count + 1)
             return
           }
           throw error
@@ -295,16 +390,20 @@ export function CategorySheet({
 
       const input: CategoryCreateInput = { name: nextName, color }
       try {
+        if (!baselinePromiseRef.current) {
+          baselinePromiseRef.current = Promise.resolve(initialIdsRef.current)
+        }
+        await baselinePromiseRef.current
+        if (!mountedRef.current) return
         const { category: saved } = await api.createCategory(input)
         if (!mountedRef.current) return
         onSaved(saved)
-        onClose()
+        finishClose()
       } catch (error) {
         if (error instanceof RequestAbortedError) return
+        if (!mountedRef.current) return
         if (isDuplicateError(error, nextName)) {
-          const shouldRecover = createFailedRef.current
-          createFailedRef.current = true
-          if (shouldRecover) {
+          if (unknownCreateRef.current) {
             let latest: CategoryDto[]
             try {
               latest = (await api.listCategories()).categories
@@ -313,28 +412,42 @@ export function CategorySheet({
               throw refetchError
             }
             if (!mountedRef.current) return
+            const baseline = baselinePromiseRef.current
+            const knownIds = (await baseline) ?? initialIdsRef.current
+            if (!mountedRef.current) return
             const match = latest.find(
               (item) =>
                 item.name === nextName &&
                 item.color === color &&
-                !initialIdsRef.current.has(item.id),
+                !knownIds.has(item.id),
             )
             if (match) {
+              unknownCreateRef.current = false
               onSaved(match)
-              onClose()
+              finishClose()
               return
             }
+            notifyStaleAfterDuplicate()
           }
           if (!mountedRef.current) return
           setServerNameError(duplicateCategoryName(nextName))
+          setNameErrorFocus((count) => count + 1)
           return
         }
-        createFailedRef.current = true
+        if (isCategoryLimitError(error)) {
+          setSaveErrorText(error.message)
+          setSaveError((count) => count + 1)
+          return
+        }
+        if (isUnknownCreateOutcome(error)) {
+          unknownCreateRef.current = true
+        }
         throw error
       }
     } catch (error) {
       if (error instanceof RequestAbortedError) return
       if (!mountedRef.current) return
+      setSaveErrorText(null)
       setSaveError((count) => count + 1)
     } finally {
       savingRef.current = false
@@ -357,6 +470,7 @@ export function CategorySheet({
   }
 
   const controlsDisabled = !online || saving
+  const saveDisabled = !online || gone
 
   const handleColorKeyDownCapture = (
     event: KeyboardEvent<HTMLDivElement>,
@@ -419,6 +533,7 @@ export function CategorySheet({
               block
               loading={saving}
               loadingLabel="保存中"
+              disabled={saveDisabled}
               onClick={save}
             >
               保存
@@ -427,12 +542,16 @@ export function CategorySheet({
         }
       >
         <div className="flex min-w-0 flex-col gap-4">
-          {saveError ? (
+          {gone || saveError ? (
             <AlertBar ref={alertRef}>
-              没存上，写的都还在，再点一次「保存」
+              {gone
+                ? '这个分类已经删掉了，不能再改'
+                : (saveErrorText ??
+                  '没存上，写的都还在，再点一次「保存」')}
             </AlertBar>
           ) : null}
           <Input
+            ref={nameInputRef}
             label="名字"
             placeholder="比如 兼职"
             maxLength={CATEGORY_NAME_MAX_LENGTH}
@@ -510,7 +629,7 @@ export function CategorySheet({
                 block
                 onClick={() => {
                   setLeave(false)
-                  onClose()
+                  finishClose()
                 }}
               >
                 不要了
@@ -540,7 +659,7 @@ export function CategorySheet({
           onDeleted={(id) => {
             setConfirmDelete(false)
             onDeleted?.(id)
-            onClose()
+            finishClose()
           }}
         />
       ) : null}

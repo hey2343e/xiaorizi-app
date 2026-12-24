@@ -122,13 +122,18 @@ async function parseApiError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, code, message, retryAfterSeconds)
 }
 
+export interface ApiFetchOptions {
+  handleUnauthorized?: boolean
+  /** 默认离开登录就中断；重新生成恢复码要等服务器换完码把新码拿回来，传 false。 */
+  abortOnSignOut?: boolean
+  /** 可选的超时毫秒数；到时间中断请求并当作 NetworkError。不传就没有超时。 */
+  timeoutMs?: number
+}
+
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
-  options: {
-    handleUnauthorized?: boolean
-    abortOnSignOut?: boolean
-  } = {},
+  options: ApiFetchOptions = {},
 ): Promise<T> {
   const sessionEpoch = authEpoch
   const controller = new AbortController()
@@ -149,6 +154,14 @@ export async function apiFetch<T>(
       })
     }
   }
+  let timeoutId: ReturnType<typeof setTimeout> | null = null
+  let timedOut = false
+  if (options.timeoutMs !== undefined) {
+    timeoutId = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, options.timeoutMs)
+  }
   pendingRequests.add(pending)
   try {
     let res: Response
@@ -159,11 +172,13 @@ export async function apiFetch<T>(
         signal: controller.signal,
       })
     } catch {
+      if (timedOut) throw new NetworkError()
       if (controller.signal.aborted) throw new RequestAbortedError()
       throw new NetworkError()
     }
     if (!res.ok) {
       const error = await parseApiError(res)
+      if (timedOut) throw new NetworkError()
       if (
         error.code === 'UNAUTHORIZED' &&
         options.handleUnauthorized !== false &&
@@ -176,16 +191,20 @@ export async function apiFetch<T>(
     try {
       return (await res.json()) as T
     } catch (error) {
+      if (timedOut) throw new NetworkError()
       if (controller.signal.aborted) throw new RequestAbortedError()
       throw error
     }
   } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId)
     pendingRequests.delete(pending)
     if (externalSignal && externalAbortListener) {
       externalSignal.removeEventListener('abort', externalAbortListener)
     }
   }
 }
+
+const CATEGORY_TIMEOUT_MS = 20000
 
 export interface MeUser {
   username: string
@@ -261,20 +280,27 @@ export const api = {
   patchPrefs: (body: PrefsPatch) =>
     apiFetch<ClientPrefs>('/api/prefs', jsonInit(body, 'PATCH')),
   listCategories: () =>
-    apiFetch<{ categories: CategoryDto[] }>('/api/categories'),
+    apiFetch<{ categories: CategoryDto[] }>(
+      '/api/categories',
+      undefined,
+      { timeoutMs: CATEGORY_TIMEOUT_MS },
+    ),
   createCategory: (body: CategoryCreateInput) =>
     apiFetch<{ category: CategoryDto }>(
       '/api/categories',
       jsonInit(body, 'POST'),
+      { timeoutMs: CATEGORY_TIMEOUT_MS },
     ),
   updateCategory: (id: string, body: CategoryPatchInput) =>
     apiFetch<{ category: CategoryDto }>(
       `/api/categories/${encodeURIComponent(id)}`,
       jsonInit(body, 'PATCH'),
+      { timeoutMs: CATEGORY_TIMEOUT_MS },
     ),
   deleteCategory: (id: string) =>
     apiFetch<{ ok: true }>(
       `/api/categories/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
+      { timeoutMs: CATEGORY_TIMEOUT_MS },
     ),
 }

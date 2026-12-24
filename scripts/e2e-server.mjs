@@ -45,7 +45,7 @@ const EXPIRE_B_USERNAMES = ['expireb0', 'expireb1', 'expireb2']
 const RELOGIN_USERNAMES = ['relogin0', 'relogin1', 'relogin2']
 // 分类页测试用的普通用户：两套服务器都预置，不是管理员。
 const CATEGORY_USERNAMES = Array.from(
-  { length: 60 },
+  { length: 180 },
   (_, index) => `category${index}`,
 )
 const MIGRATE_USERNAMES = Array.from(

@@ -171,6 +171,7 @@ export function CategoriesPage() {
           onClose={() => setEditing(null)}
           onSaved={handleSaved}
           onDeleted={handleDeleted}
+          onStale={refreshQuietly}
         />
       ) : null}
     </>
