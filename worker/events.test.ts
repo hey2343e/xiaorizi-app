@@ -2998,3 +2998,192 @@ describe('第 4 次返工：E37、E40、E41、E50 接口走一遍再取一次核
     })
   }
 })
+
+describe('第 5 次返工：E53、E55 接口走一遍再取一次核对', () => {
+  function consecutiveDates(from: string, count: number): string[] {
+    const result: string[] = []
+    for (let index = 0; index < count; index += 1) {
+      result.push(addDays(from, index))
+    }
+    return result
+  }
+
+  async function expandIds(
+    token: string,
+    ids: readonly string[],
+    from: string,
+    to: string,
+  ) {
+    const all: Awaited<ReturnType<typeof expandFromApi>>['items'] = []
+    let chunkStart = from
+    while (chunkStart <= to) {
+      let chunkEnd = addDays(chunkStart, 299)
+      if (chunkEnd > to) chunkEnd = to
+      const { items } = await expandFromApi(token, chunkStart, chunkEnd)
+      all.push(...items)
+      chunkStart = addDays(chunkEnd, 1)
+    }
+    return all.filter((item) => ids.includes(item.eventId))
+  }
+
+  it('E53 每天、12-08 完成；点开周三 12-16 改成每周二，全部和这次和以后都存完再取', async () => {
+    const token = await createSession('u1')
+    const repeat = {
+      type: 'custom',
+      n: 1,
+      unit: 'week',
+      weekdays: ['TU'],
+      end: { type: 'never' },
+    }
+
+    const created = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: { type: 'daily' },
+    })
+    expect(created.res.status).toBe(201)
+    await insertOverrideDirect({
+      eventId: created.id,
+      userId: 'u1',
+      occurrenceDate: '2026-12-08',
+      patch: {},
+      completedAt: '2026-12-08T12:00:00.000Z',
+    })
+
+    const all = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-16',
+      input: input({ date: '2026-12-16', repeat }),
+    })
+    expect(all.status).toBe(200)
+    const allItems = await expandIds(
+      token,
+      [created.id],
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(allItems.map((item) => item.date)).toEqual([
+      '2026-12-01',
+      '2026-12-08',
+      '2026-12-15',
+      '2026-12-22',
+      '2026-12-29',
+    ])
+    expect(
+      allItems.find((item) => item.date === '2026-12-08')?.completed,
+    ).toBe(true)
+
+    const created2 = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: { type: 'daily' },
+    })
+    expect(created2.res.status).toBe(201)
+    await insertOverrideDirect({
+      eventId: created2.id,
+      userId: 'u1',
+      occurrenceDate: '2026-12-08',
+      patch: {},
+      completedAt: '2026-12-08T12:00:00.000Z',
+    })
+    const newId = newUuidV7()
+    const after = await patchEvent(token, created2.id, {
+      scope: 'after',
+      occurrenceDate: '2026-12-16',
+      newId,
+      input: input({ date: '2026-12-16', repeat }),
+    })
+    expect(after.status).toBe(200)
+    const afterItems = await expandIds(
+      token,
+      [created2.id, newId],
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(afterItems.map((item) => item.date)).toEqual([
+      ...consecutiveDates('2026-12-01', 15),
+      '2026-12-22',
+      '2026-12-29',
+    ])
+    expect(
+      afterItems.find((item) => item.date === '2026-12-08')?.completed,
+    ).toBe(true)
+  })
+
+  it('E55 每年 12-28、那次早先挪到 2027-01-02；点开改标题，全部和这次和以后都存完再取', async () => {
+    const token = await createSession('u1')
+    const yearlyRepeat = { type: 'yearly', monthday: 28 }
+
+    const created = await createEvent(token, {
+      date: '2025-12-28',
+      repeat: { type: 'yearly' },
+    })
+    expect(created.res.status).toBe(201)
+    await insertOverrideDirect({
+      eventId: created.id,
+      userId: 'u1',
+      occurrenceDate: '2026-12-28',
+      patch: { date: '2027-01-02' },
+    })
+
+    const all = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-28',
+      input: input({
+        date: '2027-01-02',
+        title: '新标题',
+        repeat: yearlyRepeat,
+      }),
+    })
+    expect(all.status).toBe(200)
+    const allItems = await expandIds(
+      token,
+      [created.id],
+      '2025-12-01',
+      '2027-12-31',
+    )
+    expect(allItems.map((item) => item.date)).toEqual([
+      '2025-12-28',
+      '2027-01-02',
+      '2027-12-28',
+    ])
+    expect(allItems.every((item) => item.title === '新标题')).toBe(true)
+
+    const created2 = await createEvent(token, {
+      date: '2025-12-28',
+      repeat: { type: 'yearly' },
+    })
+    expect(created2.res.status).toBe(201)
+    await insertOverrideDirect({
+      eventId: created2.id,
+      userId: 'u1',
+      occurrenceDate: '2026-12-28',
+      patch: { date: '2027-01-02' },
+    })
+    const newId = newUuidV7()
+    const after = await patchEvent(token, created2.id, {
+      scope: 'after',
+      occurrenceDate: '2026-12-28',
+      newId,
+      input: input({
+        date: '2027-01-02',
+        title: '新标题',
+        repeat: yearlyRepeat,
+      }),
+    })
+    expect(after.status).toBe(200)
+    const afterItems = await expandIds(
+      token,
+      [created2.id, newId],
+      '2025-12-01',
+      '2027-12-31',
+    )
+    expect(afterItems.map((item) => item.date)).toEqual([
+      '2025-12-28',
+      '2027-01-02',
+      '2027-12-28',
+    ])
+    const oldItem = afterItems.find((item) => item.date === '2025-12-28')
+    const newItems = afterItems.filter((item) => item.date !== '2025-12-28')
+    expect(oldItem?.title).toBe('写作业')
+    expect(newItems.every((item) => item.title === '新标题')).toBe(true)
+  })
+})
