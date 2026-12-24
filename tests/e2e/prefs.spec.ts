@@ -16,6 +16,7 @@ interface PrefsUser {
 
 interface TestInfoFile {
   prefsUsers: PrefsUser[]
+  regenUsers: PrefsUser[]
   migrateUsers: PrefsUser[]
   otherUser: PrefsUser
 }
@@ -29,6 +30,10 @@ function readInfo(browserName: string): TestInfoFile {
 
 function userFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
   return info.prefsUsers[repeatIndex % info.prefsUsers.length]
+}
+
+function regenUserFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
+  return info.regenUsers[repeatIndex % info.regenUsers.length]
 }
 
 function migrateUserFor(
@@ -608,6 +613,138 @@ test('重现一：搬一次失败后甲不刷新退出，乙登录不会拿到�
       .getByRole('radiogroup', { name: '马克笔' })
       .getByRole('radio', { name: '黄' }),
   ).toBeChecked()
+  await page.unroute('**/api/prefs')
+})
+
+test('重新生成恢复码时关弹窗又退出：仍显示 8 个新码，能用新码重设密码', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const user = regenUserFor(info, testInfo.repeatEachIndex)
+  await loginWith(page, user)
+  await page.goto('/settings/account')
+  await expect(
+    page.getByRole('heading', { name: '账号与安全', level: 1 }),
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: '重新生成' })).toBeVisible()
+
+  let markResponseReady: (() => void) | null = null
+  let releaseResponse!: () => void
+  const responseReady = new Promise<void>((resolve) => {
+    markResponseReady = resolve
+  })
+  const holdResponse = new Promise<void>((resolve) => {
+    releaseResponse = resolve
+  })
+  await page.route('**/api/auth/recovery-codes', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue()
+      return
+    }
+    // 先让真服务器把新码换出来，把回应卡在浏览器这头。
+    const response = await route.fetch()
+    markResponseReady?.()
+    await holdResponse
+    await route.fulfill({ response })
+  })
+
+  await page.getByRole('button', { name: '重新生成' }).click()
+  const dialog = page.getByRole('dialog', { name: '重新生成恢复码' })
+  await expect(dialog).toBeVisible()
+  await dialog.getByLabel('当前密码', { exact: true }).fill(user.password)
+  await dialog.getByRole('button', { name: '重新生成' }).click()
+  await responseReady
+
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await mockSetupNotNeeded(page)
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+
+  releaseResponse()
+  const heading = page.getByRole('heading', { name: '存好这 8 个恢复码' })
+  await expect(heading).toBeVisible()
+  const codes = (await page.locator('.hd-codes li').allTextContents()).map(
+    (code) => code.trim(),
+  )
+  expect(codes).toHaveLength(8)
+  expect(new Set(codes).size).toBe(8)
+
+  await page.getByRole('checkbox', { name: '我已经存好了' }).check()
+  await page.getByRole('button', { name: '继续' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  await expect(heading).toHaveCount(0)
+
+  await page.getByLabel('用户名').fill(user.username)
+  await page.getByRole('button', { name: '忘记密码' }).click()
+  await expect(page).toHaveURL(/\/recover$/)
+  await page.getByLabel('用户名').fill(user.username)
+  await page.getByLabel('恢复码').fill(codes[0] ?? '')
+  await page.getByLabel('新密码', { exact: true }).fill('regen-reset-password-123')
+  await page.getByLabel('再输一遍新密码').fill('regen-reset-password-123')
+  await page.getByRole('button', { name: '重设密码' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  await expect(
+    page.getByText('密码改好了，请用新密码登录。恢复码还剩 7 个'),
+  ).toBeVisible()
+})
+
+test('消息提醒页弹窗开着时按浏览器返回离开：到外观页存颜色失败，提示条要出现在屏幕里', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.continue()
+      return
+    }
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+    })
+  })
+
+  await page
+    .getByRole('navigation', { name: '主导航' })
+    .getByRole('link', { name: '我的', exact: true })
+    .click()
+  await expect(page).toHaveURL(/\/me$/)
+  await page.getByRole('link', { name: '提醒' }).click()
+  await expect(page).toHaveURL(/\/settings\/reminders$/)
+  await page.getByRole('link', { name: '消息提醒' }).click()
+  await expect(page).toHaveURL(/\/settings\/notifications$/)
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+
+  const dialog = await openNotificationRow(page, '每日汇总')
+  await expect(dialog).toBeVisible()
+  await page.goBack()
+  await expect(page).toHaveURL(/\/settings\/reminders$/)
+  await expect(
+    page.getByRole('heading', { name: '提醒', level: 1 }),
+  ).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  await page.getByRole('button', { name: '返回我的' }).click()
+  await expect(page).toHaveURL(/\/me$/)
+  await page.getByRole('link', { name: '外观' }).click()
+  await expect(page).toHaveURL(/\/settings\/appearance$/)
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+
+  await page
+    .getByRole('radiogroup', { name: '马克笔' })
+    .getByRole('radio', { name: '粉' })
+    .click()
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
+  const toast = await expectToastVisibleInScreen(page)
+  await expect(toast).toBeVisible()
   await page.unroute('**/api/prefs')
 })
 

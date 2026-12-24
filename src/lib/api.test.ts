@@ -150,4 +150,140 @@ describe('离开登录时中断请求', () => {
     expect(error).toBeInstanceOf(ApiError)
     expect((error as ApiError).status).toBe(401)
   })
+
+  it('带不中断选项的请求离开登录也不中断，能拿到结果', async () => {
+    let resolveResponse!: (value: Response) => void
+    let capturedSignal: AbortSignal | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_path: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined
+        return new Promise<Response>((resolve) => {
+          resolveResponse = resolve
+        })
+      }),
+    )
+    beginAuthSession()
+
+    const pending = apiFetch<{ recoveryCodes: string[] }>(
+      '/api/auth/recovery-codes',
+      { method: 'POST' },
+      { abortOnSignOut: false },
+    )
+    expect(capturedSignal?.aborted).toBe(false)
+    endAuthSession()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    resolveResponse(
+      new Response(JSON.stringify({ recoveryCodes: ['AAAA-BBBB'] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    await expect(pending).resolves.toEqual({
+      recoveryCodes: ['AAAA-BBBB'],
+    })
+  })
+
+  it('同时有不中断和照旧中断的请求时，离开登录只中断后一种', async () => {
+    const signals = new Map<string, AbortSignal>()
+    const resolvers = new Map<string, (value: Response) => void>()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((path: string, init?: RequestInit) => {
+        const signal = init?.signal
+        if (signal) signals.set(path, signal)
+        return new Promise<Response>((resolve, reject) => {
+          resolvers.set(path, resolve)
+          signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          )
+        })
+      }),
+    )
+    beginAuthSession()
+
+    const keep = apiFetch<{ ok: boolean }>(
+      '/api/auth/recovery-codes',
+      { method: 'POST' },
+      { abortOnSignOut: false },
+    )
+    const stop = apiFetch<{ ok: boolean }>('/api/prefs')
+    endAuthSession()
+
+    expect(signals.get('/api/auth/recovery-codes')?.aborted).toBe(false)
+    expect(signals.get('/api/prefs')?.aborted).toBe(true)
+
+    resolvers.get('/api/auth/recovery-codes')?.(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    await expect(keep).resolves.toEqual({ ok: true })
+    await expect(stop).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('不中断的请求照样听调用的人自己的 signal', async () => {
+    let capturedSignal: AbortSignal | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((path: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined
+        return abortableResponse(path, init)
+      }),
+    )
+    beginAuthSession()
+
+    const external = new AbortController()
+    const pending = apiFetch<{ ok: boolean }>(
+      '/api/auth/recovery-codes',
+      { signal: external.signal },
+      { abortOnSignOut: false },
+    )
+    endAuthSession()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    external.abort()
+    expect(capturedSignal?.aborted).toBe(true)
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('不中断的请求离开登录后才收到 401，不会把新登录的人也踢出去', async () => {
+    let resolveResponse!: (value: Response) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveResponse = resolve
+          }),
+      ),
+    )
+    const handler = vi.fn()
+    setUnauthorizedHandler(handler)
+    beginAuthSession()
+
+    const pending = apiFetch<{ recoveryCodes: string[] }>(
+      '/api/auth/recovery-codes',
+      { method: 'POST' },
+      { abortOnSignOut: false },
+    )
+    endAuthSession()
+    beginAuthSession()
+    resolveResponse(
+      new Response(
+        '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
+        {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        },
+      ),
+    )
+    const error = await pending.catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(handler).not.toHaveBeenCalled()
+  })
 })

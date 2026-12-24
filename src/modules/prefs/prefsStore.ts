@@ -328,8 +328,15 @@ export function createPrefsStore(
   const handleSuccess = (item: QueueItem, response: PrefsResponse): void => {
     syncConfirmedFromResponse(response)
     updateUiFromResponseItem(item, response)
-    // 任何一次保存成功都说明服务器已经接住了这份偏好。
-    deps.markSynced()
+    // 只有搬一次、颜色或外观保存成功才说明旧值已经安顿好；
+    // 存提醒、常用时间成功不能把还没搬走的旧颜色标记成已同步。
+    if (
+      item.migration === true ||
+      item.key === 'theme' ||
+      item.key.startsWith('effects.')
+    ) {
+      deps.markSynced()
+    }
     // 保持 snapshot 引用更新，并通知所有订阅者
     emit()
   }

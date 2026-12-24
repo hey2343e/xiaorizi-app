@@ -49,8 +49,13 @@ type UnauthorizedHandler = () => void
 let unauthorizedHandler: UnauthorizedHandler | null = null
 // 每次登录、退出或会话失效都加一；请求发出时记下当时的序号。
 let authEpoch = 0
-// 当前还没回来的请求；离开一次登录时全部中断，请求结束就从这里去掉。
-const pendingRequests = new Set<AbortController>()
+interface PendingRequest {
+  controller: AbortController
+  // 默认离开登录就中断；重新生成恢复码要等服务器换完码把新码拿回来，传 false。
+  abortOnSignOut: boolean
+}
+// 当前还没回来的请求；离开一次登录时中断要中断的，请求结束就从这里去掉。
+const pendingRequests = new Set<PendingRequest>()
 
 /** 进入一次新的登录状态（登录成功、首次打开确认已登录）。 */
 export function beginAuthSession(): void {
@@ -60,10 +65,11 @@ export function beginAuthSession(): void {
 /** 离开当前登录状态（退出、过期、改密码/恢复后的清理）。 */
 export function endAuthSession(): void {
   authEpoch += 1
-  for (const controller of pendingRequests) {
-    controller.abort()
+  for (const pending of pendingRequests) {
+    if (!pending.abortOnSignOut) continue
+    pending.controller.abort()
+    pendingRequests.delete(pending)
   }
-  pendingRequests.clear()
 }
 
 /** 注册会话失效时的处理（清登录态并回登录页）。 */
@@ -91,10 +97,17 @@ async function parseApiError(res: Response): Promise<ApiError> {
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
-  options: { handleUnauthorized?: boolean } = {},
+  options: {
+    handleUnauthorized?: boolean
+    abortOnSignOut?: boolean
+  } = {},
 ): Promise<T> {
   const sessionEpoch = authEpoch
   const controller = new AbortController()
+  const pending: PendingRequest = {
+    controller,
+    abortOnSignOut: options.abortOnSignOut !== false,
+  }
   const externalSignal = init?.signal
   let externalAbortListener: (() => void) | null = null
   if (externalSignal) {
@@ -107,7 +120,7 @@ export async function apiFetch<T>(
       })
     }
   }
-  pendingRequests.add(controller)
+  pendingRequests.add(pending)
   try {
     let res: Response
     try {
@@ -138,7 +151,7 @@ export async function apiFetch<T>(
       throw error
     }
   } finally {
-    pendingRequests.delete(controller)
+    pendingRequests.delete(pending)
     if (externalSignal && externalAbortListener) {
       externalSignal.removeEventListener('abort', externalAbortListener)
     }
@@ -208,6 +221,7 @@ export const api = {
     apiFetch<{ recoveryCodes: string[] }>(
       '/api/auth/recovery-codes',
       jsonInit(body, 'POST'),
+      { abortOnSignOut: false },
     ),
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   me: () =>

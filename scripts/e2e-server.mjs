@@ -37,6 +37,7 @@ const WEBKIT_PASSWORD = 'e2e-password-123'
 const RECOVERY_USERNAME = 'recoveryuser'
 const RECOVERY_PASSWORD = 'recovery-password-123'
 const PREFS_USERNAMES = ['prefs0', 'prefs1', 'prefs2', 'prefs3', 'prefs4']
+const REGEN_USERNAMES = ['regen0', 'regen1', 'regen2', 'regen3', 'regen4']
 const MIGRATE_USERNAMES = Array.from(
   { length: 40 },
   (_, index) => `migrate${index}`,
@@ -45,6 +46,7 @@ const OTHER_USERNAME = 'otheruser'
 const PREFS_PASSWORD = 'prefs-password-123'
 const PREFS_USERS = [
   ...PREFS_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...REGEN_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...MIGRATE_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   { username: OTHER_USERNAME, nickname: '爱丽丝' },
 ]
@@ -139,6 +141,11 @@ if (profileConfig.seed === 'webkit') {
 // 供测试读取的凭据。
 const prefsInfo = {
   prefsUsers: PREFS_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  regenUsers: REGEN_USERNAMES.map((username) => ({
     username,
     nickname: '小满',
     password: PREFS_PASSWORD,

@@ -307,6 +307,61 @@ describe('搬一次（浏览器旧值搬到服务器）', () => {
     expect(h.store.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
     expect(h.backend.calls).toHaveLength(2)
   })
+
+  it('搬失败后只存提醒成功不写标记：用同一份浏览器缓存新建 store 会再搬一次', async () => {
+    const h = createHarness()
+    h.seedTheme(PINK_DARK)
+    h.seedFlat(true)
+    h.store.setAuth('alice', NULL_PREFS)
+    expect(h.backend.calls).toHaveLength(1)
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.isSynced()).toBe(false)
+
+    h.store.setLoadedPrefs({
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+      notify: DEFAULT_NOTIFY,
+      calendar: { customTimes: [] },
+    })
+    h.store.updateNotify('backup', { enabled: false })
+    expect(h.backend.calls).toHaveLength(2)
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.isSynced()).toBe(false)
+
+    const reopened = h.reopenStore()
+    reopened.setAuth('alice', NULL_PREFS)
+    expect(h.backend.calls).toHaveLength(3)
+    expect(h.backend.calls[2]).toEqual({
+      theme: PINK_DARK,
+      effects: { noteFlat: true },
+    })
+    expect(reopened.getSnapshot().theme).toEqual(PINK_DARK)
+    expect(reopened.getSnapshot().effects.noteFlat).toBe(true)
+  })
+
+  it('搬失败后改颜色成功写标记：新建 store 换人登录不会搬', async () => {
+    const h = createHarness()
+    h.seedTheme(PINK_DARK)
+    h.seedFlat(true)
+    h.store.setAuth('alice', NULL_PREFS)
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.isSynced()).toBe(false)
+
+    h.store.setTheme(GREEN_LIGHT)
+    expect(h.backend.calls).toHaveLength(2)
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.isSynced()).toBe(true)
+
+    const reopened = h.reopenStore()
+    reopened.setAuth('bob', NULL_PREFS)
+    expect(reopened.getSnapshot().theme).toEqual(DEFAULT_THEME)
+    expect(reopened.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
+    expect(h.backend.calls).toHaveLength(2)
+  })
 })
 
 describe('换人登录', () => {
