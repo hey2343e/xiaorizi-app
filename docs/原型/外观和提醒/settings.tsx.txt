@@ -27,7 +27,7 @@ import type { StrikeKind } from '../../xiaorizi/src/design/assets/strike'
 import './settings.css'
 
 const q = new URLSearchParams(location.search)
-const INIT = { page: 'notify', row: 'sheet', state: 'ok', due: 'edit', admin: '1', paper: 'light', marker: 'yellow', strike: 'pen', turn: 'turn', flat: '' }
+const INIT = { page: 'notify', row: 'sheet', state: 'ok', due: 'edit', paper: 'light', marker: 'yellow', strike: 'pen', turn: 'turn', flat: '' }
 type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
 for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
 
@@ -79,7 +79,7 @@ function Look({ o, set }: { o: Opt; set: SetO }) {
 /* ===== 消息提醒 ===== */
 type Id = 'wish' | 'sum' | 'habit' | 'due' | 'event' | 'special' | 'backup' | 'holiday' | 'alert'
 type Val = { on: boolean; time?: string; days?: number; text?: string; kinds?: string[] }
-type Def = { id: Id; icon: IconName | 'flower'; title: string; sub?: string; days?: number[]; tpl?: string; vars?: (v: Val) => Record<string, string>; wish?: boolean; admin?: boolean }
+type Def = { id: Id; icon: IconName | 'flower'; title: string; sub?: string; days?: number[]; tpl?: string; vars?: (v: Val) => Record<string, string>; wish?: boolean }
 const DEFAULT: Record<Id, Val> = { sum: { on: true, time: '07:30' }, habit: { on: true, time: '21:00' }, due: { on: true, days: 1, time: '20:00' }, event: { on: true }, special: { on: true, days: 2 }, backup: { on: true }, wish: { on: q.get('wish') === '1', kinds: ['old', 'new'] }, holiday: { on: true }, alert: { on: true } }
 const GROUPS: [string, Def[]][] = [
   ['每天', [
@@ -92,7 +92,7 @@ const GROUPS: [string, Def[]][] = [
     { id: 'special', icon: 'flower', title: '特殊日子', days: [1, 2, 3, 5, 7], tpl: '🌸 特殊日子预计 {几天}后到来', vars: (v) => ({ 几天: v.days + ' 天' }) },
     { id: 'wish', icon: 'star', title: '节日祝福', wish: true },
     { id: 'backup', icon: 'export', title: '备份数据', sub: '每月 1 日' },
-    { id: 'holiday', icon: 'refresh', title: '更新放假安排', sub: '提醒你把明年的放假加进日历', admin: true },
+    { id: 'holiday', icon: 'refresh', title: '更新放假安排', sub: '提醒你把明年的放假加进日历' },
     { id: 'alert', icon: 'alert', title: '系统警告', sub: '备份失败、推送失败、密码被重置' }]],
 ]
 const say2 = (d: Def, v: Val) => (v.text?.trim() || d.tpl!).replace(/\{(.+?)\}/g, (m, k: string) => d.vars!(v)[k] ?? m)
@@ -160,7 +160,7 @@ function Notify({ o, set }: { o: Opt; set: SetO }) {
     {o.state === 'load' ? <Skeleton delay={0} rows={5} /> : o.state === 'error' ? <ErrorState message="加载失败，请稍后重试" onRetry={() => set('state')('ok')} /> : <>
       <AlertBar tone="info">现在还不会真的发，可以先设好</AlertBar>
       <List><ListRow setting icon="bell" title="全部提醒" subtitle={all ? undefined : '关着，一条都不会发'} control={<Switch aria-label="全部提醒" disabled={off} checked={all} onCheckedChange={master} />} /></List>
-      {all ? GROUPS.map(([t, ds]) => <List key={t} title={t}>{ds.filter((d) => !d.admin || o.admin).map(row)}</List>) : null}
+      {all ? GROUPS.map(([t, ds]) => <List key={t} title={t}>{ds.map(row)}</List>) : null}
     </>}
     {edit ? <EditSheet def={edit} val={vals[edit.id]} withSwitch={sheet} fixed={o.due === 'fixed'} close={() => setEdit(null)} save={(v) => { put(edit.id, v); setEdit(null) }} /> : null}
     {ask ? <Confirm all={ask === 'all'} close={() => setAsk('')} ok={() => { if (ask === 'all') change(() => setAll(false), () => setAll(true)); else put('alert', { on: false }); setAsk('') }} /> : null}
@@ -184,7 +184,6 @@ function App() {
     <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
       <div className="top"><strong>小日子 · 0-11 消息提醒加了新东西</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
       <G k="page" label="页面" items={[['look', '外观'], ['notify', '消息提醒']]} />
-      {n ? <G k="admin" label="账号" items={[['1', '管理员'], ['', '朋友']]} /> : null}
       {n ? <G k="state" label="情况" items={[['ok', '平时'], ['load', '加载中'], ['error', '出错'], ['off', '断网'], ['fail', '没存上']]} /> : null}
       <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
       <G k="marker" label="马克笔" items={[['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']]} />
