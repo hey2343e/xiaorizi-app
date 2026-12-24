@@ -642,19 +642,24 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     .getByRole('radiogroup', { name: '提前几天' })
     .getByRole('radio', { name: '3 天' })
     .click()
+  // 滚轮还在惯性滚动（没停稳）时马上点「自己写」，先把滚轮时间收下来。
   await deadlineDialog
     .getByRole('spinbutton', { name: '小时' })
-    .locator('> div')
-    .nth(9)
     .evaluate((element) => {
-      ;(element as HTMLElement).click()
+      const wheel = element as HTMLElement
+      wheel.scrollTop = 10 * 44
+      wheel.dispatchEvent(new Event('scroll', { bubbles: true }))
+      const dialog = wheel.closest('[role="dialog"]')
+      const button = [...(dialog?.querySelectorAll('button') ?? [])].find(
+        (item) =>
+          item.querySelector('.hd-btn__label')?.textContent?.trim() === '自己写',
+      )
+      ;(button as HTMLButtonElement | undefined)?.click()
     })
-  await expect(
-    deadlineDialog.getByRole('spinbutton', { name: '小时' }),
-  ).toHaveAttribute('aria-valuenow', '9')
-  await deadlineDialog.getByRole('button', { name: '自己写', exact: true }).click()
   const deadlineWrite = page.getByRole('dialog', { name: '自己写' })
+  await expect(deadlineWrite).toBeVisible()
   await deadlineWrite.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(deadlineWrite).toHaveCount(0)
   await expect(
     deadlineDialog
       .getByRole('radiogroup', { name: '提前几天' })
@@ -662,7 +667,10 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   ).toBeChecked()
   await expect(
     deadlineDialog.getByRole('spinbutton', { name: '小时' }),
-  ).toHaveAttribute('aria-valuenow', '9')
+  ).toHaveAttribute('aria-valuenow', '10')
+  await expect(
+    deadlineDialog.getByRole('switch', { name: '提醒我' }),
+  ).toBeChecked()
 })
 
 test('存失败：颜色、开关、文字都弹回来并提示；断网时禁用、箭头收起', async ({
