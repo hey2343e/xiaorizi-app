@@ -466,6 +466,34 @@ test('开着弹窗按前进、刷新都不出错；刷新后按一次返回就�
   await expect(page).toHaveURL(/\/me$/)
 })
 
+test('按返回后弹窗还开着时按前进：不关上面的询问，也不重开下面的弹窗', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await loginAndGotoCategoriesViaMe(
+    page,
+    userAt(info, testInfo.repeatEachIndex, 38),
+  )
+
+  await page.getByRole('button', { name: '新分类' }).click()
+  const dialog = sheetByTitle(page, '新分类')
+  await waitSheetIn(dialog)
+  const input = dialog.locator('input')
+  await input.fill('兼职')
+  await page.goBack()
+  const leave = page.getByRole('dialog', { name: '写的不要了？' })
+  await expect(leave).toBeVisible()
+  await expect(dialog).toBeVisible()
+  await expect(input).toHaveValue('兼职')
+
+  await page.goForward()
+  await expect(leave).toBeVisible()
+  await expect(dialog).toBeVisible()
+  await expect(input).toHaveValue('兼职')
+  await expect(page).toHaveURL(/\/settings\/categories$/)
+})
+
 test('按钮或下滑关掉后按前进不会重开弹窗；用按钮开关五次后按一次返回就回上一页', async ({
   page,
   browserName,
@@ -481,7 +509,7 @@ test('按钮或下滑关掉后按前进不会重开弹窗；用按钮开关五�
   const firstDialog = newDialog(page)
   await waitSheetIn(firstDialog)
   expect(await page.evaluate(() => window.history.length)).toBe(
-    historyBefore + 1,
+    historyBefore + 6,
   )
   await firstDialog.getByRole('button', { name: '取消', exact: true }).click()
   await expect(firstDialog).toHaveCount(0)

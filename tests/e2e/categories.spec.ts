@@ -1916,3 +1916,154 @@ test('保存卡住 20 秒：当作网络断开，提示没存上，内容还在'
   await expect(input).toHaveValue('兼职')
   releaseRoute()
 })
+
+test('改名回应丢了再取消：关掉弹窗时悄悄重取，列表变成服务器上的样子', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await loginAndGotoCategories(
+    page,
+    userAt(info, testInfo.repeatEachIndex, 29),
+  )
+
+  await categoryRow(page, '学习').click()
+  const edit = editDialog(page)
+  await waitSheetIn(edit)
+  const input = edit.getByLabel('名字', { exact: true })
+  await input.fill('读书')
+
+  let patchCount = 0
+  await page.route('**/api/categories/*', async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.continue()
+      return
+    }
+    patchCount += 1
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+    })
+  })
+
+  await edit.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(edit.locator('.hd-alert')).toContainText(
+    '没存上，写的都还在，再点一次「保存」',
+  )
+  expect(patchCount).toBe(1)
+
+  await edit.getByRole('button', { name: '取消', exact: true }).click()
+  const leave = page.getByRole('dialog', { name: '改的不要了？' })
+  await expect(leave).toBeVisible()
+  await leave.getByRole('button', { name: '不要了', exact: true }).click()
+  await expect(edit).toHaveCount(0)
+  await expect(categoryRow(page, '读书')).toBeVisible()
+  await expect(categoryRow(page, '学习')).toHaveCount(0)
+  await expect(page.locator('.hd-card--list .hd-row')).toHaveCount(8)
+})
+
+test('删除回应丢了再「先留着」：关掉确认时悄悄重取，列表变成服务器上的样子', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await loginAndGotoCategories(
+    page,
+    userAt(info, testInfo.repeatEachIndex, 50),
+  )
+
+  await categoryRow(page, '运动').click()
+  const edit = editDialog(page)
+  await waitSheetIn(edit)
+  await edit.getByRole('button', { name: '删除', exact: true }).click()
+  const confirm = page.getByRole('dialog', { name: '删掉「运动」？' })
+  await waitSheetIn(confirm)
+
+  let deleteCount = 0
+  await page.route('**/api/categories/*', async (route) => {
+    if (route.request().method() !== 'DELETE') {
+      await route.continue()
+      return
+    }
+    deleteCount += 1
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+    })
+  })
+
+  await confirm.getByRole('button', { name: '删掉', exact: true }).click()
+  await expect(confirm.locator('.hd-alert')).toContainText('没删掉，再试一次')
+  await expect(confirm).toBeVisible()
+  expect(deleteCount).toBe(1)
+
+  await confirm.getByRole('button', { name: '先留着', exact: true }).click()
+  await expect(confirm).toHaveCount(0)
+  await expect(edit).toBeVisible()
+  await expect(categoryRow(page, '运动')).toHaveCount(0)
+  await expect(page.locator('.hd-card--list .hd-row')).toHaveCount(7)
+
+  await edit.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(edit).toHaveCount(0)
+})
+
+test('打开弹窗先取列表卡 6 秒：点保存后 3 秒内新建请求已经发出，用页面已有的列表', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  await loginAndGotoCategories(
+    page,
+    userAt(info, testInfo.repeatEachIndex, 37),
+  )
+
+  let listGetCount = 0
+  let releaseList!: () => void
+  const listGate = new Promise<void>((resolve) => {
+    releaseList = resolve
+  })
+  await page.route('**/api/categories', async (route) => {
+    const request = route.request()
+    if (request.method() === 'GET') {
+      listGetCount += 1
+      if (listGetCount === 1) {
+        await listGate
+        await route.continue().catch(() => undefined)
+        return
+      }
+    }
+    await route.continue()
+  })
+
+  try {
+    await page.getByRole('button', { name: '新分类' }).click()
+    const dialog = newDialog(page)
+    await waitSheetIn(dialog)
+    await dialog.getByLabel('名字', { exact: true }).fill('兼职')
+
+    const postRequest = page.waitForRequest(
+      (request) =>
+        request.method() === 'POST' &&
+        new URL(request.url()).pathname === '/api/categories',
+      { timeout: 3000 },
+    )
+    const clickedAt = Date.now()
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await postRequest
+    expect(Date.now() - clickedAt).toBeLessThan(3000)
+    expect(listGetCount).toBeGreaterThanOrEqual(1)
+
+    await expect(dialog).toHaveCount(0)
+    await expect(categoryRow(page, '兼职')).toBeVisible()
+    const stored = await listCategories(page)
+    expect(stored.filter((item) => item.name === '兼职')).toHaveLength(1)
+  } finally {
+    releaseList()
+  }
+})

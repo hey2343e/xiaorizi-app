@@ -279,11 +279,11 @@ export const api = {
   prefs: () => apiFetch<ClientPrefs>('/api/prefs'),
   patchPrefs: (body: PrefsPatch) =>
     apiFetch<ClientPrefs>('/api/prefs', jsonInit(body, 'PATCH')),
-  listCategories: () =>
+  listCategories: (options: { timeoutMs?: number } = {}) =>
     apiFetch<{ categories: CategoryDto[] }>(
       '/api/categories',
       undefined,
-      { timeoutMs: CATEGORY_TIMEOUT_MS },
+      { timeoutMs: options.timeoutMs ?? CATEGORY_TIMEOUT_MS },
     ),
   createCategory: (body: CategoryCreateInput) =>
     apiFetch<{ category: CategoryDto }>(
