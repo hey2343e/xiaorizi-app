@@ -19,6 +19,12 @@ export type ParseWeeksResult =
 
 type WeekMode = 'single' | 'double' | null
 
+const INVISIBLE_CHAR_PATTERN = /\u200B|\u200C|\u200D|\u2060|\uFEFF/g
+
+function stripInvisibleChars(value: string): string {
+  return value.replace(INVISIBLE_CHAR_PATTERN, '')
+}
+
 function toHalfWidthDigits(value: string): string {
   return value.replace(/[０-９]/g, (char) =>
     String.fromCharCode(char.charCodeAt(0) - 0xfee0),
@@ -48,31 +54,50 @@ function cleanSpaces(value: string): string {
 
 function normalizeSegment(value: string): string {
   let normalized = toHalfWidthDigits(value)
-  normalized = normalized.replace(/[－–—~～‐−‑]/g, '-')
+  normalized = normalized.replace(/[至到]/g, '-')
+  normalized = normalized.replace(/[－–—~～‐−‑-]+/g, '-')
   normalized = cleanSpaces(normalized)
   return normalized
 }
 
+/** 去掉包住整段的一对括号，例如「(1-16)」「（1-16周）」。只去一层，避免长串反复扫描。 */
+function stripOuterParens(segment: string): string {
+  if (segment.length < 2) return segment
+  const first = segment[0]
+  const last = segment[segment.length - 1]
+  if (
+    (first !== '(' && first !== '（') ||
+    (last !== ')' && last !== '）')
+  ) {
+    return segment
+  }
+  let depth = 0
+  for (let index = 0; index < segment.length; index += 1) {
+    const char = segment[index]
+    if (char === '(' || char === '（') {
+      depth += 1
+    } else if (char === ')' || char === '）') {
+      depth -= 1
+      if (depth === 0) {
+        if (index === segment.length - 1) {
+          return segment.slice(1, -1)
+        }
+        return segment
+      }
+      if (depth < 0) return segment
+    }
+  }
+  return segment
+}
+
 /** 取出段尾的「单」「双」「单周」「双周」或带括号的写法。 */
 function extractMode(segment: string): { body: string; mode: WeekMode } {
-  const last = segment[segment.length - 1]
-  if (last === ')' || last === '）') {
-    const head = segment.slice(0, -1)
-    let token = ''
-    if (head.endsWith('单周') || head.endsWith('双周')) {
-      token = head.slice(-2)
-    } else if (head.endsWith('单') || head.endsWith('双')) {
-      token = head.slice(-1)
-    }
-    if (token !== '') {
-      const tokenStart = head.length - token.length
-      const open = segment[tokenStart - 1]
-      if (open === '(' || open === '（') {
-        return {
-          body: segment.slice(0, tokenStart - 1),
-          mode: token.startsWith('单') ? 'single' : 'double',
-        }
-      }
+  // 括号里的单双周，后面可以再跟一个「周」：1-15(单)周、1-15（单周）周
+  const parenMatch = /[（(](单周?|双周?)[)）](周?)$/.exec(segment)
+  if (parenMatch) {
+    return {
+      body: segment.slice(0, parenMatch.index),
+      mode: (parenMatch[1] ?? '').startsWith('单') ? 'single' : 'double',
     }
   }
 
@@ -105,9 +130,10 @@ function rangeError(raw: string, start: number, end: number): string | null {
  */
 export function parseWeeks(text: string): ParseWeeksResult {
   const original = text.trim()
-  if (original === '') return { ok: false, message: '周次不能为空' }
+  const cleaned = stripInvisibleChars(original).trim()
+  if (cleaned === '') return { ok: false, message: '周次不能为空' }
 
-  const rawSegments = original.split(/[，,、]/)
+  const rawSegments = cleaned.split(/[，,、]/)
   if (rawSegments.every((segment) => segment.trim() === '')) {
     return { ok: false, message: `周次「${original}」格式不对` }
   }
@@ -119,7 +145,10 @@ export function parseWeeks(text: string): ParseWeeksResult {
   for (const rawSegment of rawSegments) {
     const raw = rawSegment.trim()
     const normalized = normalizeSegment(raw)
-    const { body, mode } = extractMode(normalized)
+    const unwrapped = stripOuterParens(normalized)
+    const { body: modeBody, mode } = extractMode(unwrapped)
+    let body = stripOuterParens(modeBody)
+    body = body.replace(/[（(]周[)）]$/, '')
 
     if (body === '') {
       return { ok: false, message: `周次「${raw}」格式不对` }
@@ -127,7 +156,7 @@ export function parseWeeks(text: string): ParseWeeksResult {
     if (/^-\d+$/.test(body)) {
       return { ok: false, message: `周次「${raw}」不能是负数` }
     }
-    if (body.includes('.')) {
+    if (/\d\.\d/.test(body)) {
       return { ok: false, message: `周次「${raw}」不是整数` }
     }
 

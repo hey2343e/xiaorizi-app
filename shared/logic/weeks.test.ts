@@ -226,11 +226,62 @@ describe('周次解析：返工新增写法与空格', () => {
     }
   })
 
-  it('`1-8 10-16`、`1-8;10`、`一`、`1e1`、`(1-8)` 照旧是错误', () => {
-    for (const input of ['1-8 10-16', '1-8;10', '一', '1e1', '(1-8)']) {
+  it('`1-8 10-16`、`1-8;10`、`一`、`1e1` 照旧是错误；`(1-8)` 这次改成能认', () => {
+    for (const input of ['1-8 10-16', '1-8;10', '一', '1e1']) {
       const result = parseWeeks(input)
       expect(result.ok).toBe(false)
       if (!result.ok) expect(result.message).toContain(input)
+    }
+    expect(parseWeeks('(1-8)')).toEqual({ ok: true, weeks: range(1, 8) })
+  })
+})
+
+describe('周次解析：第 2 次返工新增写法', () => {
+  const range = (from: number, to: number): number[] => {
+    const result: number[] = []
+    for (let value = from; value <= to; value += 1) result.push(value)
+    return result
+  }
+  const odds = [1, 3, 5, 7, 9, 11, 13, 15]
+  const evens = [2, 4, 6, 8, 10, 12, 14, 16]
+
+  it('整段括号、末尾括号周、至/到、双横线都能认', () => {
+    expect(parseWeeks('(1-16周)')).toEqual({ ok: true, weeks: range(1, 16) })
+    expect(parseWeeks('(1-16)')).toEqual({ ok: true, weeks: range(1, 16) })
+    expect(parseWeeks('1-16（周）')).toEqual({ ok: true, weeks: range(1, 16) })
+    expect(parseWeeks('1——16')).toEqual({ ok: true, weeks: range(1, 16) })
+    expect(parseWeeks('1至16周')).toEqual({ ok: true, weeks: range(1, 16) })
+    expect(parseWeeks('1到16周')).toEqual({ ok: true, weeks: range(1, 16) })
+  })
+
+  it('单双周括号后带周（`1-15(单)周`）也能认', () => {
+    expect(parseWeeks('1-15(单)周')).toEqual({ ok: true, weeks: odds })
+    expect(parseWeeks('1-15（单）周')).toEqual({ ok: true, weeks: odds })
+    expect(parseWeeks('1-16(双)周')).toEqual({ ok: true, weeks: evens })
+  })
+
+  it('`1-16周.` 写「无法识别」，只有数字中间有小数点的 `1.5` 才写「不是整数」', () => {
+    expect(parseWeeks('1-16周.')).toEqual({
+      ok: false,
+      message: '周次「1-16周.」无法识别',
+    })
+    const decimal = parseWeeks('1.5')
+    expect(decimal).toEqual({
+      ok: false,
+      message: '周次「1.5」不是整数',
+    })
+  })
+
+  it('行首、行中的看不见字符都先去掉', () => {
+    for (const invisible of ['\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF']) {
+      expect(parseWeeks(`${invisible}1-16`)).toEqual({
+        ok: true,
+        weeks: range(1, 16),
+      })
+      expect(parseWeeks(`1${invisible}-16`)).toEqual({
+        ok: true,
+        weeks: range(1, 16),
+      })
     }
   })
 })
@@ -246,6 +297,23 @@ describe('周次解析：超长重复字符性能', () => {
       expect(elapsed).toBeLessThan(1000)
     }
   }, 10000)
+
+  it('第 2 次返工新增字符与写法各 10 万个字都很快', () => {
+    const inputs: string[] = ['至', '到', '周', '单', '双', '.', '（', '）', '\u200B'].map(
+      (char) => char.repeat(100000),
+    )
+    inputs.push(
+      '1至16周'.repeat(20000),
+      '1——16'.repeat(20000),
+      '(1-16周)'.repeat(12000),
+      '1-15(单)周'.repeat(10000),
+    )
+    for (const text of inputs) {
+      const startedAt = Date.now()
+      parseWeeks(text)
+      expect(Date.now() - startedAt).toBeLessThan(1000)
+    }
+  }, 20000)
 })
 
 describe('周次解析：错误写法', () => {

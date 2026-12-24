@@ -6,7 +6,7 @@
  * 一行有几处错就列几处，认不出来的栏留空（或 null）。
  */
 
-import { isValidDateString, weekdayIndexMonday } from './dateTime'
+import { daysInMonth, formatDate, weekdayIndexMonday } from './dateTime'
 import { parseWeeks } from './weeks'
 
 export type TimetableField =
@@ -74,6 +74,10 @@ export interface ParsedTimetable {
 
 const SEPARATOR_PATTERN = /[|｜]/
 const WHITESPACE_CHAR_PATTERN = /\s/
+const INVISIBLE_CHAR_PATTERN = /\u200B|\u200C|\u200D|\u2060|\uFEFF/g
+const CODE_FENCE_ONLY_PATTERN = /^`{3,}[A-Za-z0-9_+-]*$/
+const LEADING_BACKTICKS_PATTERN = /^`{3,}/
+const TRAILING_BACKTICKS_PATTERN = /`{3,}$/
 const WEEKDAY_BY_TEXT: Record<string, number> = {
   周一: 1,
   星期一: 1,
@@ -108,6 +112,25 @@ function trimField(value: string): string {
 
 function hasQuestionMark(value: string): boolean {
   return value.includes('?') || value.includes('？')
+}
+
+function stripInvisibleChars(value: string): string {
+  return value.replace(INVISIBLE_CHAR_PATTERN, '')
+}
+
+/** 整行只有三个以上反引号加可选语言名时，才是代码块围栏行。 */
+function isCodeFenceOnly(line: string): boolean {
+  return CODE_FENCE_ONLY_PATTERN.test(line)
+}
+
+/** 去掉行首、行尾粘着的三个以上反引号，中间内容照常读。 */
+function stripFenceBackticks(line: string): string {
+  let result = line
+  const leading = LEADING_BACKTICKS_PATTERN.exec(result)
+  if (leading) result = result.slice(leading[0].length)
+  const trailing = TRAILING_BACKTICKS_PATTERN.exec(result)
+  if (trailing) result = result.slice(0, result.length - trailing[0].length)
+  return result.trim()
 }
 
 function toHalfWidthDigits(value: string): string {
@@ -232,6 +255,10 @@ function parseWeekday(raw: string): FieldResult<number | null> {
   const normalized = cleanSpaces(toHalfWidthDigits(raw))
   const byText = WEEKDAY_BY_TEXT[normalized]
   if (typeof byText === 'number') return { value: byText, problem: null }
+  const numericWeekday = /^(?:周|星期|礼拜)([1-7])$/.exec(normalized)
+  if (numericWeekday) {
+    return { value: Number(numericWeekday[1]), problem: null }
+  }
   if (/^[1-7]$/.test(normalized)) {
     return { value: Number(normalized), problem: null }
   }
@@ -258,8 +285,10 @@ function parseSlotRange(raw: string): FieldResult<{
     }
   }
   let normalized = toHalfWidthDigits(raw)
-  normalized = normalized.replace(/[－–—~～‐−‑]/g, '-')
+  normalized = normalized.replace(/[至到]/g, '-')
+  normalized = normalized.replace(/[－–—~～‐−‑-]+/g, '-')
   normalized = cleanSpaces(normalized)
+  normalized = normalized.replace(/小节/g, '节')
   if (normalized.includes('.')) {
     return {
       value: { start: null, end: null },
@@ -454,13 +483,14 @@ function parseWeekCount(raw: string): FieldResult<number | null> {
       problem: { field: 'weekCount', message: `总周数「${raw}」不是整数` },
     }
   }
-  if (!/^-?\d+$/.test(normalized)) {
+  const match = /^共?(-?\d+)周?$/.exec(normalized)
+  if (!match) {
     return {
       value: null,
       problem: { field: 'weekCount', message: `总周数「${raw}」无法识别` },
     }
   }
-  const value = Number(normalized)
+  const value = Number(match[1])
   if (value < 1 || value > 60) {
     return {
       value: null,
@@ -480,13 +510,38 @@ function parseStartDate(raw: string): FieldResult<string | null> {
       problem: { field: 'startDate', message: '开始日期不能为空' },
     }
   }
-  if (hasQuestionMark(raw)) {
+  const normalized = toHalfWidthDigits(raw)
+    .replace(/／/g, '/')
+    .replace(/．/g, '.')
+    .replace(/－/g, '-')
+  const numericMatch = /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})$/.exec(normalized)
+  const chineseMatch = /^(\d{4})年(\d{1,2})月(\d{1,2})日$/.exec(normalized)
+  let year: number
+  let month: number
+  let day: number
+  if (numericMatch) {
+    year = Number(numericMatch[1])
+    month = Number(numericMatch[3])
+    day = Number(numericMatch[4])
+  } else if (chineseMatch) {
+    year = Number(chineseMatch[1])
+    month = Number(chineseMatch[2])
+    day = Number(chineseMatch[3])
+  } else {
     return {
       value: null,
-      problem: { field: 'startDate', message: `开始日期「${raw}」无法识别` },
+      problem: {
+        field: 'startDate',
+        message: `开始日期「${raw}」看不懂，请写成 2026-09-07 这样`,
+      },
     }
   }
-  if (!isValidDateString(raw)) {
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInMonth(year, month)
+  ) {
     return {
       value: null,
       problem: {
@@ -495,25 +550,25 @@ function parseStartDate(raw: string): FieldResult<string | null> {
       },
     }
   }
-  const weekday = weekdayIndexMonday(raw)
+  const date = formatDate(year, month, day)
+  const weekday = weekdayIndexMonday(date)
   if (weekday !== 0) {
     return {
-      value: raw,
+      value: date,
       problem: {
         field: 'startDate',
-        message: `开始日期「${raw}」是周${WEEKDAY_LABELS[weekday]}，不是周一`,
+        message: `开始日期「${date}」是周${WEEKDAY_LABELS[weekday]}，不是周一`,
       },
     }
   }
-  return { value: raw, problem: null }
+  return { value: date, problem: null }
 }
 
 /**
  * 解析整段课表文字。任何输入都返回完整结构，不抛错。
  */
 export function parseTimetable(text: string): ParsedTimetable {
-  const source =
-    typeof text === 'string' ? text.replace(/^\uFEFF+/, '') : ''
+  const source = typeof text === 'string' ? text : ''
   const lines = source.split(/\r\n|\r|\n/)
 
   let versionFound = false
@@ -529,12 +584,15 @@ export function parseTimetable(text: string): ParsedTimetable {
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? ''
     const lineNo = index + 1
-    const trimmedLine = line.trim()
+    const raw = line
+    let workLine = stripInvisibleChars(line).trim()
 
-    if (trimmedLine === '') continue
-    if (trimmedLine.startsWith('```')) continue
+    if (workLine === '') continue
+    if (isCodeFenceOnly(workLine)) continue
+    workLine = stripFenceBackticks(workLine)
+    if (workLine === '') continue
 
-    const formatVersion = parseFormatVersion(trimmedLine)
+    const formatVersion = parseFormatVersion(workLine)
     if (formatVersion !== null) {
       if (!versionFound) {
         versionFound = true
@@ -543,15 +601,13 @@ export function parseTimetable(text: string): ParsedTimetable {
       continue
     }
 
-    const contentLine = stripLeadingPipe(line)
+    const contentLine = stripLeadingPipe(workLine)
     const firstSeparator = SEPARATOR_PATTERN.exec(contentLine)
     const head = trimField(
       firstSeparator
         ? contentLine.slice(0, firstSeparator.index)
         : contentLine,
     )
-    const raw = line
-
     if (head === '备注') {
       const content = firstSeparator
         ? trimField(

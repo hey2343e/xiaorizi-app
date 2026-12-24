@@ -611,6 +611,247 @@ describe('课表解析：返工新增写法与空格', () => {
   })
 })
 
+describe('课表解析：第 2 次返工（反引号、开始日期、看不见字符、更多写法）', () => {
+  const range = (from: number, to: number): number[] => {
+    const result: number[] = []
+    for (let value = from; value <= to; value += 1) result.push(value)
+    return result
+  }
+  const odds = [1, 3, 5, 7, 9, 11, 13, 15]
+
+  it('行首三个反引号后面是课程内容时，去掉反引号照常读，raw 留原文', () => {
+    const line = '```课程|甲课|周一|1-2|A101|张老师|1-16'
+    const parsed = parseTimetable(line)
+    expect(parsed.courses).toHaveLength(1)
+    const course = parsed.courses[0]
+    expect(course?.problems).toEqual([])
+    expect(course?.name).toBe('甲课')
+    expect(course?.weekday).toBe(1)
+    expect(course?.slotStart).toBe(1)
+    expect(course?.slotEnd).toBe(2)
+    expect(course?.location).toBe('A101')
+    expect(course?.teacher).toBe('张老师')
+    expect(course?.weeks).toEqual(range(1, 16))
+    expect(course?.raw).toBe(line)
+    expect(parsed.unknown).toEqual([])
+  })
+
+  it('行尾粘着三个反引号也去掉再读，备注也一样', () => {
+    const courseLine = '课程|乙课|周二|3-4|B202|李老师|1-16```'
+    const noteLine = '备注|地点待定```'
+    const parsed = parseTimetable(
+      [FORMAT_LINE, courseLine, noteLine].join('\n'),
+    )
+    expect(parsed.courses).toHaveLength(1)
+    const course = parsed.courses[0]
+    expect(course?.problems).toEqual([])
+    expect(course?.name).toBe('乙课')
+    expect(course?.weekday).toBe(2)
+    expect(course?.weeks).toEqual(range(1, 16))
+    expect(course?.raw).toBe(courseLine)
+    expect(parsed.notes).toEqual([{ lineNo: 3, text: '地点待定' }])
+
+    const wrapped = parseTimetable(
+      '```课程|丙课|周三|5-6|C303||1-8```',
+    )
+    expect(wrapped.courses[0]?.problems).toEqual([])
+    expect(wrapped.courses[0]?.name).toBe('丙课')
+    expect(wrapped.courses[0]?.weeks).toEqual(range(1, 8))
+  })
+
+  it('整行只有三个或更多反引号加可选语言名才忽略', () => {
+    const parsed = parseTimetable(
+      [
+        '```',
+        '````',
+        '```markdown',
+        '```c++',
+        '```text_1',
+        '```objective-c',
+        '```课程|甲课|周一|1-2|A101|张老师|1-16',
+        '```',
+      ].join('\n'),
+    )
+    expect(parsed.versionFound).toBe(false)
+    expect(parsed.courses).toHaveLength(1)
+    expect(parsed.courses[0]?.lineNo).toBe(7)
+    expect(parsed.courses[0]?.name).toBe('甲课')
+    expect(parsed.courses[0]?.problems).toEqual([])
+    expect(parsed.unknown).toEqual([])
+  })
+
+  it('开始日期认多种分隔符、中文年月日、全角数字，统一成 YYYY-MM-DD', () => {
+    for (const raw of [
+      '2026-9-7',
+      '2026/09/07',
+      '2026/9/7',
+      '2026.9.7',
+      '2026年9月7日',
+      '２０２６－９－７',
+      '２０２６／０９／０７',
+      '２０２６年９月７日',
+    ]) {
+      const parsed = parseTimetable(`学期|2026秋|${raw}|18`)
+      expect(parsed.semester?.problems).toEqual([])
+      expect(parsed.semester?.startDate).toBe('2026-09-07')
+      expect(parsed.semester?.weeks).toBe(18)
+    }
+  })
+
+  it('开始日期格式认得但日子不存在：写「不是真实日期」', () => {
+    for (const raw of ['2026-02-30', '2026/2/30', '2026年2月30日', '2026-13-01']) {
+      const parsed = parseTimetable(`学期|2026秋|${raw}|18`)
+      expect(parsed.semester?.problems).toEqual([
+        {
+          field: 'startDate',
+          message: `开始日期「${raw}」不是真实日期`,
+        },
+      ])
+      expect(parsed.semester?.startDate).toBeNull()
+    }
+  })
+
+  it('开始日期格式认不得：写「看不懂，请写成 2026-09-07 这样」', () => {
+    for (const raw of ['2026-09', 'abc', '2026年9月', '2026/09/07/1', '?']) {
+      const parsed = parseTimetable(`学期|2026秋|${raw}|18`)
+      expect(parsed.semester?.problems).toEqual([
+        {
+          field: 'startDate',
+          message: `开始日期「${raw}」看不懂，请写成 2026-09-07 这样`,
+        },
+      ])
+      expect(parsed.semester?.startDate).toBeNull()
+    }
+  })
+
+  it('看不见的字符行首、行中都去掉，raw 留原文', () => {
+    const line =
+      '\uFEFF\u200B课程|数\u200C学|周\u200D一|1\u2060-2|A\u200B101|张\u200C老师|1-16'
+    const parsed = parseTimetable([FORMAT_LINE, line].join('\n'))
+    expect(parsed.versionFound).toBe(true)
+    expect(parsed.warnings).toEqual([])
+    expect(parsed.courses).toHaveLength(1)
+    const course = parsed.courses[0]
+    expect(course?.problems).toEqual([])
+    expect(course?.name).toBe('数学')
+    expect(course?.weekday).toBe(1)
+    expect(course?.slotStart).toBe(1)
+    expect(course?.slotEnd).toBe(2)
+    expect(course?.location).toBe('A101')
+    expect(course?.teacher).toBe('张老师')
+    expect(course?.weeks).toEqual(range(1, 16))
+    expect(course?.raw).toBe(line)
+
+    const formatWithInvisible = parseTimetable(
+      '\u200B#课表格式\u200C v1\n\u200B课程|数学|周一|1-2|A101||1-4',
+    )
+    expect(formatWithInvisible.versionFound).toBe(true)
+    expect(formatWithInvisible.courses).toHaveLength(1)
+    expect(formatWithInvisible.courses[0]?.problems).toEqual([])
+  })
+
+  it('星期认周1到周7、星期1、礼拜1', () => {
+    const cases: Array<[string, number]> = [
+      ['周1', 1],
+      ['周2', 2],
+      ['周3', 3],
+      ['周4', 4],
+      ['周5', 5],
+      ['周6', 6],
+      ['周7', 7],
+      ['星期1', 1],
+      ['星期7', 7],
+      ['礼拜1', 1],
+      ['礼拜7', 7],
+      ['周１', 1],
+    ]
+    for (const [text, expected] of cases) {
+      const parsed = parseTimetable(`课程|数学|${text}|1-2|A101||1-4`)
+      expect(parsed.courses[0]?.problems).toEqual([])
+      expect(parsed.courses[0]?.weekday).toBe(expected)
+    }
+  })
+
+  it('总周数认 18周、共18周、全角数字', () => {
+    const cases: Array<[string, number]> = [
+      ['18周', 18],
+      ['共18周', 18],
+      ['共 18 周', 18],
+      ['１８周', 18],
+      ['共１８周', 18],
+    ]
+    for (const [text, expected] of cases) {
+      const parsed = parseTimetable(`学期|2026秋|2026-09-07|${text}`)
+      expect(parsed.semester?.problems).toEqual([])
+      expect(parsed.semester?.weeks).toBe(expected)
+    }
+  })
+
+  it('周次更多写法通过整行识别', () => {
+    const cases: Array<[string, number[]]> = [
+      ['(1-16周)', range(1, 16)],
+      ['(1-16)', range(1, 16)],
+      ['1-16（周）', range(1, 16)],
+      ['1-15(单)周', odds],
+      ['1——16', range(1, 16)],
+      ['1至16周', range(1, 16)],
+      ['1到16周', range(1, 16)],
+    ]
+    for (const [text, weeks] of cases) {
+      const parsed = parseTimetable(`课程|数学|周一|1-2|A101||${text}`)
+      expect(parsed.courses[0]?.problems).toEqual([])
+      expect(parsed.courses[0]?.weeks).toEqual(weeks)
+    }
+  })
+
+  it('周次 `1-16周.` 写无法识别；`1.5` 写不是整数', () => {
+    const trailingDot = parseTimetable(
+      '课程|数学|周一|1-2|A101||1-16周.',
+    )
+    expect(trailingDot.courses[0]?.problems).toEqual([
+      { field: 'weeks', message: '周次「1-16周.」无法识别' },
+    ])
+    const decimal = parseTimetable('课程|数学|周一|1-2|A101||1.5')
+    expect(decimal.courses[0]?.problems).toEqual([
+      { field: 'weeks', message: '周次「1.5」不是整数' },
+    ])
+  })
+
+  it('节次认 1-2小节、1至2节、1——2', () => {
+    const cases: Array<[string, number, number]> = [
+      ['1-2小节', 1, 2],
+      ['第1-2小节', 1, 2],
+      ['1至2节', 1, 2],
+      ['1到2节', 1, 2],
+      ['1——2', 1, 2],
+    ]
+    for (const [text, start, end] of cases) {
+      const parsed = parseTimetable(`课程|数学|周一|${text}|A101||1-4`)
+      const course = parsed.courses[0]
+      expect(course?.problems).toEqual([])
+      expect(course?.slotStart).toBe(start)
+      expect(course?.slotEnd).toBe(end)
+    }
+  })
+
+  it('第 2 次返工新增写法一行 10 万字也在 1 秒内', () => {
+    const lines = [
+      '`'.repeat(100000),
+      `\`\`\`课程|${'甲'.repeat(99990)}|周一|1-2|A101||1-16`,
+      `课程|数学|周一|1-2|A101||${'1至16周'.repeat(20000)}`,
+      `课程|数学|周一|${'1——2'.repeat(30000)}|A101||1-16`,
+      `学期|2026秋|${'2026年9月7日'.repeat(10000)}|18`,
+      `课程|数学|周一|1-2|A101||${'1-16周.'.repeat(15000)}`,
+      `\u200B课程|数学|周一|1-2|A101||${'1\u200B-16'.repeat(20000)}`,
+    ]
+    for (const line of lines) {
+      const startedAt = Date.now()
+      parseTimetable(line)
+      expect(Date.now() - startedAt).toBeLessThan(1000)
+    }
+  }, 30000)
+})
+
 describe('课表解析：作息', () => {
   it('时间认 8:00、08:00、全角冒号，统一成 08:00', () => {
     const parsed = parseTimetable(
