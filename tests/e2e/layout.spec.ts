@@ -53,6 +53,15 @@ function heading(page: Page, name: string) {
   return page.getByRole('heading', { name, level: 1 })
 }
 
+/** 日历页的大标题是当前月份，按北京时间算。 */
+function calendarHeading(): string {
+  const month = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai',
+    month: 'numeric',
+  }).format(new Date())
+  return `${Number(month)}月`
+}
+
 async function expectToday(page: Page): Promise<void> {
   await expect(page).toHaveURL('/')
   await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
@@ -122,18 +131,18 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     })
 
     const steps = [
-      ['日历', '/calendar'],
-      ['学习', '/study'],
-      ['社交', '/social'],
-      ['我的', '/me'],
-      ['今天', '/'],
+      ['日历', '/calendar', calendarHeading()],
+      ['学习', '/study', '学习'],
+      ['社交', '/social', '社交'],
+      ['我的', '/me', '我的'],
+      ['今天', '/', '今天'],
     ] as const
-    for (const [label, path] of steps) {
+    for (const [label, path, title] of steps) {
       await nav(page)
         .getByRole('link', { name: label, exact: true })
         .click()
       await expect(page).toHaveURL(path)
-      await expect(heading(page, label)).toBeVisible()
+      await expect(heading(page, title)).toBeVisible()
       await expect(
         nav(page).getByRole('link', { name: label, exact: true }),
       ).toHaveAttribute('aria-current', 'page')
@@ -165,7 +174,7 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     await mockSignedIn(page, ADMIN)
     const pages: [string, string, boolean][] = [
       ['/', '今天', true],
-      ['/calendar', '日历', true],
+      ['/calendar', calendarHeading(), true],
       ['/study', '学习', true],
       ['/social', '社交', true],
       ['/me', '我的', true],
@@ -779,14 +788,14 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     page,
   }) => {
     await mockSignedIn(page)
-    for (const [path, label] of [
-      ['/me/', '我的'],
-      ['/calendar/', '日历'],
-      ['/ME', '我的'],
-      ['/Calendar/', '日历'],
+    for (const [path, label, title] of [
+      ['/me/', '我的', '我的'],
+      ['/calendar/', '日历', calendarHeading()],
+      ['/ME', '我的', '我的'],
+      ['/Calendar/', '日历', calendarHeading()],
     ] as const) {
       await page.goto(path)
-      await expect(heading(page, label)).toBeVisible({ timeout: 15000 })
+      await expect(heading(page, title)).toBeVisible({ timeout: 15000 })
       await expect(nav(page)).toBeVisible()
       await expect(nav(page).locator('[aria-current="page"]')).toHaveCount(1)
       await expect(

@@ -58,7 +58,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '日历',
     module: 'calendar',
     icon: 'calendar',
-    soon: true,
   },
   study: {
     id: 'study',

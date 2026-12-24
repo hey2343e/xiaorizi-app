@@ -288,7 +288,7 @@ export function SwipeRow({
         ref={contentRef}
         tabIndex={-1}
         className="hd-swipe__content outline-none"
-        onPointerDown={onPointerDown}
+        onPointerDownCapture={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(event) => finishDrag(event.pointerId)}
         onPointerCancel={(event) => finishDrag(event.pointerId)}
