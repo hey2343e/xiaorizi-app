@@ -41,6 +41,10 @@ const REGEN_USERNAMES = ['regen0', 'regen1', 'regen2', 'regen3', 'regen4']
 const SWITCH_A_USERNAMES = ['switcha0', 'switcha1', 'switcha2']
 const SWITCH_B_USERNAMES = ['switchb0', 'switchb1', 'switchb2']
 const EXPIRE_A_USERNAMES = ['expirea0', 'expirea1', 'expirea2']
+const CALENDAR_USERNAMES = Array.from(
+  { length: 30 },
+  (_, index) => `calendar${index}`,
+)
 const EXPIRE_B_USERNAMES = ['expireb0', 'expireb1', 'expireb2']
 const RELOGIN_USERNAMES = ['relogin0', 'relogin1', 'relogin2']
 const MIGRATE_USERNAMES = Array.from(
@@ -55,6 +59,7 @@ const PREFS_USERS = [
   ...SWITCH_A_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...SWITCH_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...EXPIRE_A_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...CALENDAR_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...EXPIRE_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...RELOGIN_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...MIGRATE_USERNAMES.map((username) => ({ username, nickname: '小满' })),
@@ -171,6 +176,11 @@ const prefsInfo = {
     password: PREFS_PASSWORD,
   })),
   expireAUsers: EXPIRE_A_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  calendarUsers: CALENDAR_USERNAMES.map((username) => ({
     username,
     nickname: '小满',
     password: PREFS_PASSWORD,

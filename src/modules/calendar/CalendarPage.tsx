@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   parseDateParts,
   shanghaiClock,
@@ -61,9 +61,10 @@ export function CalendarPage() {
     calendarStore.getSnapshot,
   )
   const [deleting, setDeleting] = useState<CalendarItem | null>(null)
+  const loadedOnMount = useRef(snapshot.status === 'ready')
 
   useEffect(() => {
-    void calendarStore.refresh()
+    if (loadedOnMount.current) void calendarStore.refresh()
     const onVisibility = (): void => {
       if (document.visibilityState === 'visible') {
         void calendarStore.refresh()

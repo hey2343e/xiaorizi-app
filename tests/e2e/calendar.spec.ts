@@ -6,6 +6,7 @@ import {
   clickNav,
   createFakePrefs,
   gotoDesign,
+  mockCalendarApi,
   mockPrefsApi,
 } from './helpers.ts'
 
@@ -19,6 +20,7 @@ async function mockCalendarAccount(
 ): Promise<ReturnType<typeof createFakePrefs>> {
   const fake = createFakePrefs(initial)
   await mockPrefsApi(page, fake)
+  await mockCalendarApi(page)
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
       status: 200,

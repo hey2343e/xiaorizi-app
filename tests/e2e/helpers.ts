@@ -126,6 +126,51 @@ export async function mockPrefsApi(page: Page, fake: FakePrefs): Promise<void> {
   })
 }
 
+/** 假的日程和分类接口：旧测试用假登录打开日历页时用空数据。 */
+export async function mockCalendarApi(page: Page): Promise<void> {
+  await page.route('**/api/events**', async (route) => {
+    const method = route.request().method()
+    if (method === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '{"events":[],"overrides":[]}',
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"scope":"all"}',
+    })
+  })
+  await page.route('**/api/categories', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '{}',
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        categories: [
+          {
+            id: 'other',
+            name: '其他',
+            color: 'gray',
+            isDefault: true,
+            eventCount: 0,
+          },
+        ],
+      }),
+    })
+  })
+}
+
 /** 拦截 /api/auth/me，模拟「管理员已登录」。展示页测试用它，不给产品代码开后门。 */
 export async function mockAdminSession(
   page: Page,

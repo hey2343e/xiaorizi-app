@@ -92,6 +92,13 @@ export function createCalendarStore(
     for (let index = deleteOps.length - 1; index >= 0; index -= 1) {
       const op = deleteOps[index]
       if (!op) continue
+      if (
+        op.undoRequested ||
+        op.status === 'undoing' ||
+        op.status === 'undoFailed'
+      ) {
+        continue
+      }
       const isToastOp =
         snapshot.toast?.action === 'undo' && snapshot.toast.opId === op.id
       if (op.status === 'deleted' && !op.hide && !isToastOp) {
