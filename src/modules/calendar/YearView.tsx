@@ -1,0 +1,135 @@
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { parseDateParts } from '../../../shared/logic/dateTime'
+import { zodiacYear } from '../../../shared/logic/zodiacYear'
+import { attachMiniMonths } from '../../design/assets/yearView'
+import type { MiniMonth, MiniMonths } from '../../design/assets/yearView'
+import { holidayDaysInMonth, yearRange } from './yearRange'
+
+export type HolidayInk = 'green' | 'blue' | 'yellow' | 'orange' | 'purple'
+
+export interface YearViewProps {
+  /** 正在看的年份 */
+  year: number
+  /** 今天，YYYY-MM-DD */
+  today: string
+  /** 现在是不是在年历里；不在时整块 inert */
+  inYear: boolean
+  /** 放假荧光笔颜色，默认绿色（和月历一致） */
+  holidayInk?: HolidayInk
+}
+
+/**
+ * 年历：按年份上下滚动，每行 3 个小月历（docs/02 §9.3）。
+ * 小月历画在 canvas 上，只显示日期、今天圈和放假荧光笔，不显示农历、日程和经期内容。
+ */
+export function YearView({
+  year,
+  today,
+  inYear,
+  holidayInk = 'green',
+}: YearViewProps) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  const minisRef = useRef<MiniMonths | null>(null)
+  const todayRef = useRef(today)
+  const inkRef = useRef<HolidayInk>(holidayInk)
+  todayRef.current = today
+  inkRef.current = holidayInk
+
+  const range = useMemo(() => yearRange(today, year), [today, year])
+  const todayParts = parseDateParts(today)
+  const nowYear = todayParts?.year
+  const nowMonth = todayParts?.month
+
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const minis = attachMiniMonths(
+      root,
+      (y, m): MiniMonth => {
+        const parts = parseDateParts(todayRef.current)
+        const info: MiniMonth = { holidays: holidayDaysInMonth(y, m) }
+        if (parts && parts.year === y && parts.month === m) {
+          info.today = parts.day
+        }
+        return info
+      },
+      () => inkRef.current,
+    )
+    minisRef.current = minis
+    return () => {
+      minis.destroy()
+      if (minisRef.current === minis) minisRef.current = null
+    }
+  }, [range.from, range.to])
+
+  // 换了今天、换了放假颜色，都让小月历重画；换底色由 attachMiniMonths 自己处理
+  useEffect(() => {
+    minisRef.current?.redraw()
+  }, [today, holidayInk])
+
+  // 切回前台（包括过了零点后回来）也重画一次
+  useEffect(() => {
+    const redraw = (): void => {
+      minisRef.current?.redraw()
+    }
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') redraw()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', redraw)
+    window.addEventListener('pageshow', redraw)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', redraw)
+      window.removeEventListener('pageshow', redraw)
+    }
+  }, [])
+
+  return (
+    <div className="hd-year" ref={rootRef} inert={!inYear}>
+      {Array.from(
+        { length: range.to - range.from + 1 },
+        (_, index) => range.from + index,
+      ).map((shownYear) => {
+        const currentYear = shownYear === nowYear
+        return (
+          <section key={shownYear} aria-label={`${shownYear}年`}>
+            <div
+              role="heading"
+              aria-level={2}
+              className="hd-year__title hd-text-title"
+            >
+              <span
+                className={currentYear ? 'hd-marker hd-num' : 'hd-num'}
+              >
+                {shownYear}年
+              </span>
+              <span className="hd-text-sub">{zodiacYear(shownYear)}</span>
+            </div>
+            <div className="hd-year__months">
+              {Array.from({ length: 12 }, (_, index) => index + 1).map(
+                (month) => {
+                  const here = currentYear && month === nowMonth
+                  return (
+                    <button
+                      key={month}
+                      type="button"
+                      className="hd-mini"
+                      data-ym={`${shownYear}-${month}`}
+                      aria-label={`${shownYear}年${month}月${here ? '，本月' : ''}`}
+                    >
+                      <b className={here ? 'hd-marker' : undefined}>
+                        {month}月
+                      </b>
+                      <canvas aria-hidden="true" />
+                    </button>
+                  )
+                },
+              )}
+            </div>
+          </section>
+        )
+      })}
+    </div>
+  )
+}
