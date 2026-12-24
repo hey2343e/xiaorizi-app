@@ -1127,8 +1127,9 @@
 
   /* ========== 日视图、周视图（docs/02 §9.6、§9.7，放大缩小和滚动由 dayTimeline.ts 控制） ==========
      外面还是 .hd-cal > .hd-pages > 三页 .hd-page。--hd-hour 一个钟头多高，--hd-rows 一个钟头里几行点 */
-  .hd-time { --hd-hour: 54px; --hd-rows: 3; --hd-gutter: 40px; --hd-edge: 14px; }
+  .hd-time { --hd-gap: 3px; --hd-hour: 54px; --hd-rows: 3; --hd-gutter: 40px; --hd-edge: 14px; }
   .hd-time[data-kind="day"] { --hd-gutter: 3.25rem; }
+  .hd-time[data-kind="week"] { --hd-gap: 2px; }
   /* 日视图的标题「12月24日」：字号放大时缩一点，不折行；下面的小字也只占一行 */
   .hd-daytitle { font-size: min(1em, 9.4vw); white-space: nowrap; }
   .hd-daynote { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1175,7 +1176,7 @@
     top: calc(var(--hd-from) / 60 * var(--hd-hour) + 1px);
     left: calc(var(--hd-lane, 0) / var(--hd-lanes, 1) * 100%);
     display: flex;
-    width: calc(100% / var(--hd-lanes, 1) - 3px);
+    width: calc(100% / var(--hd-lanes, 1) - var(--hd-gap));
     height: calc((var(--hd-to) - var(--hd-from)) / 60 * var(--hd-hour) - 2px);
     min-height: 1.625rem;
     overflow: hidden;
@@ -1223,7 +1224,7 @@
   .hd-top > .hd-block[data-kind="deadline"] { top: auto; height: 2.25rem; border-bottom: 0; }
 
   /* 周视图的色块：和月视图的色条一样大的字，会折行 */
-  .hd-time[data-kind="week"] .hd-block { display: flex; align-items: flex-start; padding: 1px 2px; width: calc(100% / var(--hd-lanes, 1) - 2px); min-height: .9375rem; font-size: var(--text-micro); font-weight: 600; line-height: 1.3; text-align: left; overflow-wrap: anywhere; container-type: normal; cursor: pointer; }
+  .hd-time[data-kind="week"] .hd-block { display: flex; align-items: flex-start; padding: 1px 2px;  min-height: .9375rem; font-size: var(--text-micro); font-weight: 600; line-height: 1.3; text-align: left; overflow-wrap: anywhere; container-type: normal; cursor: pointer; }
   .hd-time[data-kind="week"] .hd-block::before { display: none; }
   .hd-time[data-kind="week"] .hd-block[data-done] { text-decoration: line-through; text-decoration-thickness: 1.5px; }
   .hd-time[data-kind="week"] .hd-block[data-kind="deadline"] { top: calc(var(--hd-to) / 60 * var(--hd-hour) - 1rem); height: 1rem; white-space: nowrap; }
@@ -1237,11 +1238,32 @@
   .hd-slot > svg { display: inline-block; width: 18px; height: 18px; vertical-align: -4px; }
 
   /* 现在几点：左边墨色小标签；今天那一列一道横线、一个圆点。
-     横线垫在安排下面，压在字上会像是划掉了 */
+     横线从头到尾不断：安排的色块里再画同一条，位置完全对得上（--hd-now 写在今天那一列上）。
+     日视图里字的周围让开一点，不然像是划掉了；周视图太窄，让开就看不见线了，所以从字后面穿过去 */
   .hd-now { position: absolute; z-index: 3; top: calc(var(--hd-from) / 60 * var(--hd-hour)); right: 0; left: 0; height: 0; pointer-events: none; }
   .hd-now > b { position: absolute; left: 4px; min-width: calc(var(--hd-gutter) - 10px); padding: 2px 0; border-radius: 9px 7px 10px 6px / 7px 10px 6px 9px; background: var(--ink); color: var(--on-ink); font-size: var(--text-small); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.3; text-align: center; transform: translateY(-50%); }
   .hd-time[data-kind="week"] .hd-now > b { left: 3px; font-size: var(--text-micro); }
   .hd-now__line { position: absolute; z-index: -1; top: calc(var(--hd-from) / 60 * var(--hd-hour)); right: 0; left: 0; height: 8px; margin-top: -4px; background: var(--ink); -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; pointer-events: none; }
+  .hd-col[data-today] > .hd-block::after {
+    content: "";
+    position: absolute;
+    top: calc((var(--hd-now) - var(--hd-from)) / 60 * var(--hd-hour) - 1px);
+    left: calc((100% + var(--hd-gap)) * var(--hd-lane, 0) * -1);
+    width: calc((100% + var(--hd-gap)) * var(--hd-lanes, 1));
+    height: 8px;
+    margin-top: -4px;
+    background: var(--ink);
+    -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat;
+    mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat;
+    pointer-events: none;
+  }
+  .hd-col > .hd-block[data-more]::after { margin: -5.5px 0 0 -1.5px; }
+  .hd-col > .hd-block[data-kind="deadline"]::after { display: none; }
+  .hd-col > .hd-block > * { z-index: 1; }
+  .hd-col[data-today] > .hd-block :is(.hd-block__title > span:first-child, .hd-block__sub > span) { background: var(--hd-cat-bg); }
+  .hd-col[data-today] > .hd-block .hd-block__title > span:first-child { box-shadow: -3px 0 var(--hd-cat-bg), 3px 0 var(--hd-cat-bg); }
+  .hd-col[data-today] > .hd-block .hd-block__sub > span:last-child { box-shadow: 3px 0 var(--hd-cat-bg); }
+  .hd-col[data-today] > .hd-block > .hd-check > svg { border-radius: 6px; background: var(--hd-cat-bg); }
   .hd-now__dot { position: absolute; z-index: 1; top: calc(var(--hd-from) / 60 * var(--hd-hour)); left: -5px; width: 8px; height: 8px; margin-top: -4px; border-radius: 55% 45% 50% 50%; background: var(--ink); pointer-events: none; }
 
   /* 放大缩小：叠在左边的钟点上，不挡安排 */
