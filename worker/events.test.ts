@@ -102,6 +102,7 @@ interface EventDtoLike {
   allDay: boolean
   startTime: string | null
   endTime: string | null
+  remindMinutes?: number | null
   completedAt: string | null
   repeat?: unknown
   rule?: unknown
@@ -1799,5 +1800,622 @@ describe('返工新增：updatedAt、同一天保留、第一次删一次、范�
     )
     expect(singleRows[0].title).toBe('单条也被改了')
     expect(singleRows[0].completed_at).toBeNull()
+  })
+})
+
+
+describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、monthday', () => {
+  async function expandIdsFromApi(
+    token: string,
+    ids: readonly string[],
+    from = '2026-12-01',
+    to = '2026-12-31',
+  ) {
+    const { items } = await expandFromApi(token, from, to)
+    return items
+      .filter((item) => ids.includes(item.eventId))
+      .map((item) => ({
+        eventId: item.eventId,
+        date: item.date,
+        kind: item.kind,
+        title: item.title,
+        allDay: item.allDay,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        remindMinutes: item.remindMinutes,
+        completed: item.completed,
+      }))
+  }
+
+  it('E29 四种「这次和以后」各发三次，每次结果都和第一次一样，第二次起不再写', async () => {
+    const token = await createSession('u1')
+    const scenarios: Array<{
+      name: string
+      create: Record<string, unknown>
+      body: (updatedAt: string, newId: string, eventId: string) => Record<string, unknown>
+      range: [string, string]
+    }> = [
+      {
+        name: '自定义每周二共 5 次，12-15 只改标题',
+        create: {
+          date: '2026-12-01',
+          repeat: {
+            type: 'custom',
+            n: 1,
+            unit: 'week',
+            weekdays: ['TU'],
+            end: { type: 'count', count: 5 },
+          },
+        },
+        body: (updatedAt, newId) => ({
+          scope: 'after',
+          occurrenceDate: '2026-12-15',
+          updatedAt,
+          newId,
+          input: input({
+            date: '2026-12-15',
+            title: '新标题',
+            repeat: {
+              type: 'custom',
+              n: 1,
+              unit: 'week',
+              weekdays: ['TU'],
+              end: { type: 'count', count: 5 },
+            },
+          }),
+        }),
+        range: ['2026-12-01', '2026-12-31'],
+      },
+      {
+        name: '自定义每 2 周周二，12-15 改到 12-16',
+        create: {
+          date: '2026-12-01',
+          repeat: {
+            type: 'custom',
+            n: 2,
+            unit: 'week',
+            weekdays: ['TU'],
+            end: { type: 'never' },
+          },
+        },
+        body: (updatedAt, newId) => ({
+          scope: 'after',
+          occurrenceDate: '2026-12-15',
+          updatedAt,
+          newId,
+          input: input({
+            date: '2026-12-16',
+            repeat: {
+              type: 'custom',
+              n: 2,
+              unit: 'week',
+              weekdays: ['TU'],
+              end: { type: 'never' },
+            },
+          }),
+        }),
+        range: ['2026-12-01', '2027-01-31'],
+      },
+      {
+        name: '自定义每周二到 12-29，12-29 改到 12-30',
+        create: {
+          date: '2026-12-01',
+          repeat: {
+            type: 'custom',
+            n: 1,
+            unit: 'week',
+            weekdays: ['TU'],
+            end: { type: 'until', date: '2026-12-29' },
+          },
+        },
+        body: (updatedAt, newId) => ({
+          scope: 'after',
+          occurrenceDate: '2026-12-29',
+          updatedAt,
+          newId,
+          input: input({
+            date: '2026-12-30',
+            repeat: {
+              type: 'custom',
+              n: 1,
+              unit: 'week',
+              weekdays: ['TU'],
+              end: { type: 'until', date: '2026-12-29' },
+            },
+          }),
+        }),
+        range: ['2026-12-01', '2027-01-31'],
+      },
+      {
+        name: '每天，12-16 改成自定义每周二',
+        create: {
+          date: '2026-12-01',
+          repeat: { type: 'daily' },
+        },
+        body: (updatedAt, newId) => ({
+          scope: 'after',
+          occurrenceDate: '2026-12-16',
+          updatedAt,
+          newId,
+          input: input({
+            date: '2026-12-16',
+            repeat: {
+              type: 'custom',
+              n: 1,
+              unit: 'week',
+              weekdays: ['TU'],
+              end: { type: 'never' },
+            },
+          }),
+        }),
+        range: ['2026-12-01', '2027-01-31'],
+      },
+    ]
+
+    for (const scenario of scenarios) {
+      const created = await createEvent(token, scenario.create)
+      expect(created.res.status, scenario.name).toBe(201)
+      const newId = newUuidV7()
+      const body = scenario.body(created.updatedAt, newId, created.id)
+      const responses: Array<{
+        event: EventDtoLike & { updatedAt?: string }
+        newEvent: EventDtoLike & { updatedAt?: string }
+        alreadySaved?: boolean
+      }> = []
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const res = await request(
+          'PATCH',
+          `/api/events/${created.id}`,
+          token,
+          body,
+        )
+        expect(res.status, `${scenario.name} 第 ${attempt + 1} 次`).toBe(200)
+        responses.push(await json(res))
+      }
+      expect(responses[0], scenario.name).not.toHaveProperty('alreadySaved')
+      expect(responses[0].newEvent, scenario.name).toBeTruthy()
+      const firstSnapshot = await expandIdsFromApi(
+        token,
+        [created.id, newId],
+        scenario.range[0],
+        scenario.range[1],
+      )
+      expect(firstSnapshot.length, scenario.name).toBeGreaterThan(0)
+      for (const later of responses.slice(1)) {
+        expect(later.alreadySaved, scenario.name).toBe(true)
+        expect(later.event, scenario.name).toEqual(responses[0].event)
+        expect(later.newEvent, scenario.name).toEqual(responses[0].newEvent)
+      }
+      const finalSnapshot = await expandIdsFromApi(
+        token,
+        [created.id, newId],
+        scenario.range[0],
+        scenario.range[1],
+      )
+      expect(finalSnapshot, scenario.name).toEqual(firstSnapshot)
+      const rows = await queryAll<{ count: number }>(
+        `SELECT count(*) AS count FROM events
+         WHERE user_id = 'u1' AND id IN (?, ?)`,
+        [created.id, newId],
+      )
+      expect(Number(rows[0].count), scenario.name).toBe(2)
+    }
+
+    // 两个一样的「这次和以后」同时到：后到的那个也走已经存好，不再算。
+    const concurrent = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: ['TU'],
+        end: { type: 'count', count: 5 },
+      },
+    })
+    const concurrentNewId = newUuidV7()
+    const concurrentBody = {
+      scope: 'after',
+      occurrenceDate: '2026-12-15',
+      updatedAt: concurrent.updatedAt,
+      newId: concurrentNewId,
+      input: input({
+        date: '2026-12-15',
+        title: '同时发',
+        repeat: {
+          type: 'custom',
+          n: 1,
+          unit: 'week',
+          weekdays: ['TU'],
+          end: { type: 'count', count: 5 },
+        },
+      }),
+    }
+    const [concurrentOne, concurrentTwo] = await Promise.all([
+      request('PATCH', `/api/events/${concurrent.id}`, token, concurrentBody),
+      request('PATCH', `/api/events/${concurrent.id}`, token, concurrentBody),
+    ])
+    expect([concurrentOne.status, concurrentTwo.status]).toEqual([200, 200])
+    const concurrentBodies = [
+      await json<{
+        event: EventDtoLike
+        newEvent: EventDtoLike
+        alreadySaved?: boolean
+      }>(concurrentOne),
+      await json<{
+        event: EventDtoLike
+        newEvent: EventDtoLike
+        alreadySaved?: boolean
+      }>(concurrentTwo),
+    ]
+    expect(
+      concurrentBodies
+        .map((item) => item.alreadySaved === true)
+        .sort(),
+    ).toEqual([false, true])
+    expect(concurrentBodies[1].event).toEqual(concurrentBodies[0].event)
+    expect(concurrentBodies[1].newEvent).toEqual(concurrentBodies[0].newEvent)
+  })
+
+  it('E26 从单独改成全天的那一次点开改提醒：只改它自己，别的一点不变', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    const madeAllDay = await patchEvent(token, created.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-15',
+      input: input({
+        date: '2026-12-15',
+        allDay: true,
+        startTime: null,
+        endTime: null,
+        remindMinutes: null,
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(madeAllDay.status).toBe(200)
+
+    const changed = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: input({
+        date: '2026-12-15',
+        allDay: true,
+        startTime: null,
+        endTime: null,
+        remindMinutes: 240,
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(changed.status).toBe(200)
+    const changedBody = await json<{ event: EventDtoLike }>(changed)
+    expect(changedBody.event.remindMinutes ?? null).toBeNull()
+    expect(changedBody.event.allDay).toBe(false)
+    const { items } = await expandFromApi(token)
+    expect(
+      items.map((item) => ({
+        date: item.date,
+        allDay: item.allDay,
+        remindMinutes: item.remindMinutes,
+      })),
+    ).toEqual([
+      { date: '2026-12-01', allDay: false, remindMinutes: null },
+      { date: '2026-12-08', allDay: false, remindMinutes: null },
+      { date: '2026-12-15', allDay: true, remindMinutes: 240 },
+      { date: '2026-12-22', allDay: false, remindMinutes: null },
+      { date: '2026-12-29', allDay: false, remindMinutes: null },
+    ])
+
+    const second = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    const madeAllDay2 = await patchEvent(token, second.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-15',
+      input: input({
+        date: '2026-12-15',
+        allDay: true,
+        startTime: null,
+        endTime: null,
+        remindMinutes: null,
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(madeAllDay2.status).toBe(200)
+    const newId = newUuidV7()
+    const after = await patchEvent(token, second.id, {
+      scope: 'after',
+      occurrenceDate: '2026-12-15',
+      newId,
+      input: input({
+        date: '2026-12-15',
+        allDay: true,
+        startTime: null,
+        endTime: null,
+        remindMinutes: 240,
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(after.status).toBe(200)
+    const afterBody = await json<{
+      event: EventDtoLike
+      newEvent: EventDtoLike
+    }>(after)
+    expect(afterBody.newEvent.allDay).toBe(false)
+    expect(afterBody.newEvent.remindMinutes ?? null).toBeNull()
+    const afterItems = await expandIdsFromApi(
+      token,
+      [second.id, newId],
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(
+      afterItems
+        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+        .map((item) => ({
+          date: item.date,
+          allDay: item.allDay,
+          remindMinutes: item.remindMinutes,
+        })),
+    ).toEqual([
+      { date: '2026-12-01', allDay: false, remindMinutes: null },
+      { date: '2026-12-08', allDay: false, remindMinutes: null },
+      { date: '2026-12-15', allDay: true, remindMinutes: 240 },
+      { date: '2026-12-22', allDay: false, remindMinutes: null },
+      { date: '2026-12-29', allDay: false, remindMinutes: null },
+    ])
+  })
+
+  it('E27 选了好几个星期几、有结束日期：挪一次不动结束日期，不多出别的日子', async () => {
+    const token = await createSession('u1')
+    const repeat = {
+      type: 'custom',
+      n: 1,
+      unit: 'week',
+      weekdays: ['MO', 'TU', 'WE', 'TH', 'FR'],
+      end: { type: 'until', date: '2026-12-18' },
+    }
+    const created = await createEvent(token, {
+      date: '2026-12-14',
+      repeat,
+    })
+    const patched = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-18',
+      input: input({
+        date: '2026-12-28',
+        repeat,
+      }),
+    })
+    expect(patched.status).toBe(200)
+    const { body, items } = await expandFromApi(
+      token,
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(items.map((item) => item.date)).toEqual([
+      '2026-12-14',
+      '2026-12-15',
+      '2026-12-16',
+      '2026-12-17',
+      '2026-12-28',
+    ])
+    const event = body.events.find((item) => item.id === created.id)
+    expect(event?.rule).toEqual({
+      type: 'rrule',
+      rrule:
+        'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR;WKST=MO;UNTIL=20261218',
+    })
+  })
+
+  it('E28 只选一个星期几改日期，星期几跟着变成新的也还算没改重复', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      date: '2026-12-01',
+      repeat: {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: ['TU'],
+        end: { type: 'never' },
+      },
+    })
+    const completed = await request(
+      'PUT',
+      `/api/events/${created.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-08', completed: true },
+    )
+    expect(completed.status).toBe(200)
+    const removed = await request(
+      'DELETE',
+      `/api/events/${created.id}?scope=one&occurrenceDate=2026-12-29`,
+      token,
+    )
+    expect(removed.status).toBe(200)
+    const patched = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-22',
+      input: input({
+        date: '2026-12-23',
+        repeat: {
+          type: 'custom',
+          n: 1,
+          unit: 'week',
+          weekdays: ['WE'],
+          end: { type: 'never' },
+        },
+      }),
+    })
+    expect(patched.status).toBe(200)
+    const { items } = await expandFromApi(token)
+    expect(
+      items.map((item) => ({ date: item.date, completed: item.completed })),
+    ).toEqual([
+      { date: '2026-12-02', completed: false },
+      { date: '2026-12-09', completed: true },
+      { date: '2026-12-16', completed: false },
+      { date: '2026-12-23', completed: false },
+    ])
+  })
+
+  it('E30 和 GET 接口：repeat 一律带 monthday，原样发回只改标题规则不变', async () => {
+    const token = await createSession('u1')
+    const id = newUuidV7()
+    const createdRes = await request('POST', '/api/events', token, {
+      id,
+      ...input({
+        date: '2026-01-22',
+        repeat: { type: 'monthly' },
+      }),
+    })
+    expect(createdRes.status).toBe(201)
+    const createdBody = await json<{
+      event: EventDtoLike & { rule?: { type: string; rrule?: string } }
+    }>(createdRes)
+    expect(createdBody.event.repeat).toEqual({
+      type: 'monthly',
+      monthday: 22,
+    })
+
+    const listed = await getEvents(token, '2026-12-01', '2026-12-31')
+    const listedEvent = listed.events.find((item) => item.id === id)
+    expect(listedEvent?.repeat).toEqual({
+      type: 'monthly',
+      monthday: 22,
+    })
+
+    const moved = await patchEvent(token, id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-22',
+      input: input({
+        date: '2026-12-23',
+        repeat: listedEvent?.repeat,
+      }),
+    })
+    expect(moved.status).toBe(200)
+
+    const listedAgain = await getEvents(token, '2026-12-01', '2026-12-31')
+    const currentEvent = listedAgain.events.find((item) => item.id === id)
+    expect(currentEvent?.repeat).toEqual({
+      type: 'monthly',
+      monthday: 22,
+    })
+    expect(
+      listedAgain.overrides.find(
+        (item) =>
+          item.eventId === id && item.occurrenceDate === '2026-12-22',
+      )?.patch,
+    ).toEqual({ date: '2026-12-23' })
+
+    const changed = await patchEvent(token, id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-22',
+      input: input({
+        date: '2026-12-23',
+        title: '新标题',
+        repeat: currentEvent?.repeat,
+      }),
+    })
+    expect(changed.status).toBe(200)
+    const changedBody = await json<{
+      event: EventDtoLike & { rule?: { type: string; rrule?: string } }
+    }>(changed)
+    expect(changedBody.event.repeat).toEqual({
+      type: 'monthly',
+      monthday: 22,
+    })
+    expect(changedBody.event.rule).toEqual({
+      type: 'rrule',
+      rrule: 'FREQ=MONTHLY;BYMONTHDAY=22',
+    })
+    const expanded = await expandFromApi(
+      token,
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(
+      expanded.items
+        .filter((item) => item.eventId === id)
+        .map((item) => ({ date: item.date, title: item.title })),
+    ).toEqual([{ date: '2026-12-23', title: '新标题' }])
+
+    const completed = await request(
+      'PUT',
+      `/api/events/${id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-22', completed: true },
+    )
+    expect(completed.status).toBe(200)
+    expect(
+      (await json<{ event: EventDtoLike }>(completed)).event.repeat,
+    ).toEqual({ type: 'monthly', monthday: 22 })
+
+    const deleted = await request(
+      'DELETE',
+      `/api/events/${id}?scope=all`,
+      token,
+    )
+    expect(deleted.status).toBe(200)
+    const restored = await request(
+      'POST',
+      `/api/events/${id}/restore`,
+      token,
+      { scope: 'all' },
+    )
+    expect(restored.status).toBe(200)
+    expect(
+      (await json<{ event: EventDtoLike }>(restored)).event.repeat,
+    ).toEqual({ type: 'monthly', monthday: 22 })
+
+    const monthly31 = await createEvent(token, {
+      date: '2026-01-31',
+      repeat: { type: 'monthly' },
+    })
+    const before31 = await getEvents(token, '2026-02-01', '2026-02-28')
+    const event31 = before31.events.find((item) => item.id === monthly31.id)
+    expect(event31?.repeat).toEqual({
+      type: 'monthly',
+      monthday: 31,
+    })
+    const changed31 = await patchEvent(token, monthly31.id, {
+      scope: 'all',
+      occurrenceDate: '2026-02-28',
+      input: input({
+        date: '2026-02-28',
+        title: '改标题',
+        repeat: event31?.repeat,
+      }),
+    })
+    expect(changed31.status).toBe(200)
+    const changed31Body = await json<{
+      event: EventDtoLike & { rule?: { type: string; rrule?: string } }
+    }>(changed31)
+    expect(changed31Body.event.repeat).toEqual({
+      type: 'monthly',
+      monthday: 31,
+    })
+    expect(changed31Body.event.rule).toEqual({
+      type: 'rrule',
+      rrule: 'FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1',
+    })
+    const expanded31 = await expandFromApi(
+      token,
+      '2026-01-01',
+      '2026-05-31',
+    )
+    expect(
+      expanded31.items
+        .filter((item) => item.eventId === monthly31.id)
+        .map((item) => item.date),
+    ).toEqual([
+      '2026-01-31',
+      '2026-02-28',
+      '2026-03-31',
+      '2026-04-30',
+      '2026-05-31',
+    ])
   })
 })

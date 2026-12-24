@@ -22,6 +22,7 @@ import {
   buildRule,
   expandOccurrences,
   parseRuleWithMonthday,
+  splitRecurrence,
 } from './recurrence.ts'
 import type {
   RecurrenceEnd,
@@ -29,13 +30,18 @@ import type {
   RecurrenceRule,
   Weekday,
 } from './recurrence.ts'
+import {
+  ALL_DAY_REMINDER_MAX,
+  ALL_DAY_REMINDER_MIN,
+  TIMED_REMIND_MINUTES,
+} from '../schemas/event.ts'
 import type { EventInput } from '../schemas/event.ts'
 
 const RANDOM_FROM = '2026-10-01'
 const RANDOM_TO = '2027-05-31'
 const MAIN_FROM = '2026-11-01'
 const MAIN_TO = '2027-04-30'
-const SCENARIO_COUNT = 550
+const SCENARIO_COUNT = 1550
 
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0
@@ -363,6 +369,98 @@ function hasEndDate(rule: RecurrenceRule): boolean {
   return rule.rrule.includes('COUNT=') || rule.rrule.includes('UNTIL=')
 }
 
+function weekdayOfDate(date: string): Weekday {
+  const index = (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7
+  return WEEKDAYS[index]
+}
+
+function singleWeekdayOf(
+  option: RecurrenceOption,
+  firstDate: string,
+): Weekday | null {
+  if (option.type === 'weekly') return weekdayOfDate(firstDate)
+  if (
+    option.type === 'custom' &&
+    option.unit === 'week' &&
+    (option.weekdays ?? []).length === 1
+  ) {
+    return (option.weekdays ?? [])[0]
+  }
+  return null
+}
+
+function isMultiWeekday(option: RecurrenceOption): boolean {
+  if (option.type === 'workday') return true
+  return (
+    option.type === 'custom' &&
+    option.unit === 'week' &&
+    (option.weekdays ?? []).length > 1
+  )
+}
+
+function timeKindOf(
+  kind: CalendarItem['kind'],
+  allDay: boolean,
+): 'all-day' | 'deadline' | 'timed' {
+  if (kind === 'deadline') return 'deadline'
+  return allDay ? 'all-day' : 'timed'
+}
+
+function validReminderFor(
+  kind: CalendarItem['kind'],
+  allDay: boolean,
+  minutes: number | null,
+): boolean {
+  if (kind === 'deadline') return minutes === null
+  if (minutes === null) return true
+  if (!Number.isInteger(minutes)) return false
+  if (allDay) {
+    return (
+      minutes >= ALL_DAY_REMINDER_MIN && minutes <= ALL_DAY_REMINDER_MAX
+    )
+  }
+  return (TIMED_REMIND_MINUTES as readonly number[]).includes(minutes)
+}
+
+function validSeriesReminder(event: SeriesEvent): boolean {
+  return validReminderFor(event.kind, event.allDay, event.remindMinutes)
+}
+
+function seriesProjection(event: SeriesEvent): string {
+  return JSON.stringify({
+    kind: event.kind,
+    title: event.title,
+    note: event.note,
+    categoryId: event.categoryId,
+    date: event.date,
+    allDay: event.allDay,
+    startTime: event.startTime,
+    endTime: event.endTime,
+    remindMinutes: event.remindMinutes,
+    rule: event.rule,
+  })
+}
+
+function multisetWithout(
+  dates: readonly string[],
+  removed: readonly string[],
+): string[] {
+  const counts = new Map<string, number>()
+  for (const date of dates) {
+    counts.set(date, (counts.get(date) ?? 0) + 1)
+  }
+  for (const date of removed) {
+    const next = (counts.get(date) ?? 0) - 1
+    if (next <= 0) counts.delete(date)
+    else counts.set(date, next)
+  }
+  const result: string[] = []
+  for (const [date, count] of [...counts.entries()].sort()) {
+    for (let index = 0; index < count; index += 1) result.push(date)
+  }
+  return result
+}
+
 describe('改重复日程：固定种子随机场景', () => {
   it(
     `至少 ${SCENARIO_COUNT} 个场景，前后展开结果符合约束`,
@@ -377,7 +475,13 @@ describe('改重复日程：固定种子随机场景', () => {
         time: 0,
         date: 0,
         repeat: 0,
+        remind: 0,
+        dateRepeat: 0,
       }
+      let weekdayVariantChecks = 0
+      let afterResendChecks = 0
+      let specialRemindChecks = 0
+      let multiWeekdayDateChecks = 0
       while (scenarios < SCENARIO_COUNT) {
         attempts += 1
         if (attempts > SCENARIO_COUNT * 20) {
@@ -479,26 +583,53 @@ describe('改重复日程：固定种子随机场景', () => {
           }
         }
         const clickedOverrideRoll = rng()
-        if (clickedOverrideRoll < 0.15) {
+        if (clickedOverrideRoll < 0.13) {
           overrides.push({
             occurrenceDate: clickedDate,
             action: 'modify',
             patch: {},
             completedAt: `${clickedDate}T01:00:00.000Z`,
           })
-        } else if (clickedOverrideRoll < 0.3) {
+        } else if (clickedOverrideRoll < 0.26) {
           overrides.push({
             occurrenceDate: clickedDate,
             action: 'modify',
             patch: { title: '点开前单独改过' },
             completedAt: null,
           })
-        } else if (clickedOverrideRoll < 0.5) {
+        } else if (clickedOverrideRoll < 0.43) {
           const delta = randomInt(rng, 1, 4) * (rng() < 0.5 ? -1 : 1)
           overrides.push({
             occurrenceDate: clickedDate,
             action: 'modify',
             patch: { date: addDays(clickedDate, delta) },
+            completedAt: null,
+          })
+        } else if (clickedOverrideRoll < 0.58) {
+          // 单独改成全天的那一次。
+          overrides.push({
+            occurrenceDate: clickedDate,
+            action: 'modify',
+            patch: {
+              allDay: true,
+              startTime: null,
+              endTime: null,
+              remindMinutes: null,
+            },
+            completedAt: null,
+          })
+        } else if (clickedOverrideRoll < 0.7) {
+          // 单独改成截止的那一次。
+          overrides.push({
+            occurrenceDate: clickedDate,
+            action: 'modify',
+            patch: {
+              kind: 'deadline',
+              allDay: false,
+              startTime: '12:00',
+              endTime: null,
+              remindMinutes: null,
+            },
             completedAt: null,
           })
         }
@@ -511,9 +642,11 @@ describe('改重复日程：固定种子随机场景', () => {
           'time',
           'date',
           'repeat',
+          'remind',
+          'dateRepeat',
         ] as const)
         const scope =
-          action === 'repeat'
+          action === 'repeat' || action === 'dateRepeat'
             ? pick(rng, ['all', 'after'] as const)
             : pick(rng, ['all', 'one', 'after'] as const)
         if (action === 'title') {
@@ -550,6 +683,36 @@ describe('改重复日程：固定种子随机场景', () => {
                 : { type: 'daily' }
           }
           input.repeat = nextOption
+        } else if (action === 'remind') {
+          if (input.kind === 'deadline') {
+            input.remindMinutes = null
+          } else if (input.allDay) {
+            const options = [null, -480, -60, 0, 60, 240, 1440]
+            const current = visible.fields.remindMinutes
+            const candidates = options.filter((value) => value !== current)
+            input.remindMinutes = pick(rng, candidates)
+          } else {
+            const options = [null, 0, 5, 15, 30, 60, 1440]
+            const current = visible.fields.remindMinutes
+            const candidates = options.filter((value) => value !== current)
+            input.remindMinutes = pick(rng, candidates)
+          }
+        } else if (action === 'dateRepeat') {
+          const delta = randomInt(rng, 1, 7) * (rng() < 0.5 ? -1 : 1)
+          input.date = addDays(visible.date, delta)
+          const beforeOption = JSON.stringify(input.repeat)
+          let nextOption = randomRepeatOption(rng, input.date)
+          for (let tries = 0; tries < 3; tries += 1) {
+            if (JSON.stringify(nextOption) !== beforeOption) break
+            nextOption = randomRepeatOption(rng, input.date)
+          }
+          if (JSON.stringify(nextOption) === beforeOption) {
+            nextOption =
+              input.repeat.type === 'daily'
+                ? { type: 'weekly' }
+                : { type: 'daily' }
+          }
+          input.repeat = nextOption
         }
 
         let plan: SeriesChangePlan
@@ -572,6 +735,56 @@ describe('改重复日程：固定种子随机场景', () => {
         scopeCounts[scope] += 1
         actionCounts[action] += 1
 
+        // 任何情况下都不能出现该类型没有的提醒。
+        expect(
+          validSeriesReminder(plan.event),
+          `场景 ${scenarios} 原来的那段提醒不合法`,
+        ).toBe(true)
+        if (plan.newEvent) {
+          expect(
+            validSeriesReminder(plan.newEvent),
+            `场景 ${scenarios} 新的一段提醒不合法`,
+          ).toBe(true)
+        }
+        for (const item of after) {
+          expect(
+            validReminderFor(
+              item.kind,
+              item.allDay,
+              item.remindMinutes,
+            ),
+            `场景 ${scenarios} 展开后出现选项里没有的提醒：${item.kind}/${item.allDay}/${item.remindMinutes}`,
+          ).toBe(true)
+        }
+
+        // 「这次和以后」存好再发一次：已经存好的两条和展开结果都原样不变。
+        if (scope === 'after' && plan.newEvent) {
+          afterResendChecks += 1
+          const savedEvent = seriesProjection(plan.event)
+          const savedNewEvent = seriesProjection(plan.newEvent)
+          const savedOverrides = JSON.stringify(plan.overrides)
+          const savedNewOverrides = JSON.stringify(plan.newOverrides ?? [])
+          const savedExpanded = after.map(projection).sort()
+          const resent: SeriesChangePlan & { alreadySaved: boolean } = {
+            ...plan,
+            overrides: plan.overrides,
+            newOverrides: plan.newOverrides ?? [],
+            alreadySaved: true,
+          }
+          expect(
+            expandAfter(resent, RANDOM_FROM, RANDOM_TO)
+              .map(projection)
+              .sort(),
+            `场景 ${scenarios} 存好再发一次展开结果不变`,
+          ).toEqual(savedExpanded)
+          expect(seriesProjection(plan.event)).toBe(savedEvent)
+          expect(seriesProjection(plan.newEvent)).toBe(savedNewEvent)
+          expect(JSON.stringify(plan.overrides)).toBe(savedOverrides)
+          expect(JSON.stringify(plan.newOverrides ?? [])).toBe(
+            savedNewOverrides,
+          )
+        }
+
         if (action === 'none') {
           expect(
             after.map(projection).sort(),
@@ -580,16 +793,20 @@ describe('改重复日程：固定种子随机场景', () => {
           continue
         }
 
-        if (action === 'title' || action === 'time') {
+        if (
+          action === 'title' ||
+          action === 'time' ||
+          action === 'remind'
+        ) {
           expect(
             sortedDates(after),
-            `场景 ${scenarios} 改标题/时间日期不变`,
+            `场景 ${scenarios} 改标题/时间/提醒日期不变`,
           ).toEqual(sortedDates(before))
           expect(
             after
               .map((item) => `${item.originalDate}:${item.completed}`)
               .sort(),
-            `场景 ${scenarios} 改标题/时间完成不变`,
+            `场景 ${scenarios} 改标题/时间/提醒完成不变`,
           ).toEqual(
             before
               .map((item) => `${item.originalDate}:${item.completed}`)
@@ -611,6 +828,43 @@ describe('改重复日程：固定种子随机场景', () => {
               `场景 ${scenarios} 范围外不应变化`,
             ).toBe(projection(item))
           }
+          if (action === 'remind') {
+            const clickedAfter = after.find(
+              (item) => item.originalDate === clickedDate,
+            )
+            expect(
+              clickedAfter,
+              `场景 ${scenarios} 点开的那一次不能消失`,
+            ).toBeTruthy()
+            expect(
+              clickedAfter?.remindMinutes,
+              `场景 ${scenarios} 点开的那一次一定用新提醒`,
+            ).toBe(input.remindMinutes)
+            const clickedDiffers =
+              timeKindOf(visible.fields.kind, visible.fields.allDay) !==
+              timeKindOf(baseEvent.kind, baseEvent.allDay)
+            if (clickedDiffers) {
+              specialRemindChecks += 1
+              expect(
+                plan.event.remindMinutes,
+                `场景 ${scenarios} 整条的提醒不能跟着变`,
+              ).toBe(baseEvent.remindMinutes)
+              if (plan.newEvent) {
+                expect(
+                  plan.newEvent.remindMinutes,
+                  `场景 ${scenarios} 新的一段提醒不能跟着变`,
+                ).toBe(baseEvent.remindMinutes)
+              }
+              for (const [key, item] of beforeMap) {
+                if (key === clickedDate) continue
+                const afterItem = afterMap.get(key)
+                expect(
+                  afterItem ? projection(afterItem) : null,
+                  `场景 ${scenarios} 别的日子不能跟着变`,
+                ).toBe(projection(item))
+              }
+            }
+          }
           continue
         }
 
@@ -627,6 +881,99 @@ describe('改重复日程：固定种子随机场景', () => {
                 afterProjections,
                 `场景 ${scenarios} 这次和以后的前面不能变`,
               ).toContain(projection(item))
+            }
+          }
+          const dateOption = currentOption(baseEvent)
+          if (isMultiWeekday(dateOption)) {
+            multiWeekdayDateChecks += 1
+            if (scope === 'all') {
+              expect(
+                plan.event.rule,
+                `场景 ${scenarios} 选了好几个星期几不动规则和结束日期`,
+              ).toEqual(baseEvent.rule)
+            } else if (scope === 'after' && plan.newEvent) {
+              const split = splitRecurrence(
+                baseEvent.date,
+                baseEvent.rule,
+                clickedDate,
+              )
+              expect(
+                plan.newEvent.rule,
+                `场景 ${scenarios} 选了好几个星期几新的一段也不延长结束日期`,
+              ).toEqual(split.after.rule)
+            }
+            const beforeClicked = before.find(
+              (item) => item.originalDate === clickedDate,
+            )
+            expect(
+              beforeClicked,
+              `场景 ${scenarios} 点开前那一次要存在`,
+            ).toBeTruthy()
+            if (beforeClicked) {
+              expect(
+                after.length,
+                `场景 ${scenarios} 选了好几个星期几条数不多不少`,
+              ).toBe(before.length)
+              expect(
+                multisetWithout(
+                  after.map((item) => item.date),
+                  [input.date],
+                ),
+                `场景 ${scenarios} 选了好几个星期几别的日子一条不多一条不少`,
+              ).toEqual(
+                multisetWithout(
+                  before.map((item) => item.date),
+                  [beforeClicked.date],
+                ),
+              )
+            }
+          } else {
+            const singleWeekday = singleWeekdayOf(
+              dateOption,
+              baseEvent.date,
+            )
+            if (singleWeekday !== null) {
+              weekdayVariantChecks += 1
+              const newWeekday = weekdayOfDate(input.date)
+              const repeatFor = (weekday: Weekday): EventInput['repeat'] => {
+                if (
+                  dateOption.type === 'custom' &&
+                  dateOption.unit === 'week'
+                ) {
+                  return {
+                    type: 'custom',
+                    n: dateOption.n,
+                    unit: 'week',
+                    weekdays: [weekday],
+                    end: dateOption.end,
+                  }
+                }
+                return {
+                  type: 'custom',
+                  n: 1,
+                  unit: 'week',
+                  weekdays: [weekday],
+                  end: { type: 'never' },
+                }
+              }
+              const variants: EventInput['repeat'][] = [
+                input.repeat,
+                repeatFor(singleWeekday),
+                repeatFor(newWeekday),
+              ]
+              for (const variant of variants.slice(1)) {
+                const variantPlan = planEventSeriesChange({
+                  event: baseEvent,
+                  overrides,
+                  scope,
+                  occurrenceDate: clickedDate,
+                  input: { ...input, repeat: variant },
+                })
+                expect(
+                  variantPlan,
+                  `场景 ${scenarios} 改日期时星期几发旧的和发新的结果一样`,
+                ).toEqual(plan)
+              }
             }
           }
           if (!hasEndDate(baseEvent.rule)) {
@@ -656,7 +1003,20 @@ describe('改重复日程：固定种子随机场景', () => {
           continue
         }
 
-        // action === 'repeat'
+        if (action === 'dateRepeat') {
+          if (scope === 'after') {
+            const afterProjections = after.map(projection)
+            for (const item of before) {
+              if (item.originalDate >= clickedDate) continue
+              expect(
+                afterProjections,
+                `场景 ${scenarios} 又改日期又改重复前面不能变`,
+              ).toContain(projection(item))
+            }
+          }
+        }
+
+        // action === 'repeat' || action === 'dateRepeat'
         const weekdays = (() => {
           const repeat = input.repeat
           if (repeat.type === 'weekly') {
@@ -686,10 +1046,20 @@ describe('改重复日程：固定种子随机场景', () => {
         const beforeCompleted = new Set(completedDates(before))
         for (const item of after) {
           if (!item.completed) continue
+          if (action === 'repeat') {
+            expect(
+              beforeCompleted.has(item.date) || item.date === input.date,
+              `场景 ${scenarios} 完成的日子不能标错：${item.date}`,
+            ).toBe(true)
+          }
+        }
+        if (action === 'dateRepeat') {
           expect(
-            beforeCompleted.has(item.date) || item.date === input.date,
-            `场景 ${scenarios} 完成的日子不能标错：${item.date}`,
-          ).toBe(true)
+            after.filter((item) => item.completed).length,
+            `场景 ${scenarios} 又改日期又改重复不能多出完成`,
+          ).toBeLessThanOrEqual(
+            before.filter((item) => item.completed).length,
+          )
         }
       }
       expect(scenarios).toBe(SCENARIO_COUNT)
@@ -701,7 +1071,138 @@ describe('改重复日程：固定种子随机场景', () => {
       expect(actionCounts.time).toBeGreaterThan(0)
       expect(actionCounts.date).toBeGreaterThan(0)
       expect(actionCounts.repeat).toBeGreaterThan(0)
+      expect(actionCounts.remind).toBeGreaterThan(0)
+      expect(actionCounts.dateRepeat).toBeGreaterThan(0)
+      expect(weekdayVariantChecks).toBeGreaterThan(0)
+      expect(afterResendChecks).toBeGreaterThan(0)
+      expect(specialRemindChecks).toBeGreaterThan(0)
+      expect(multiWeekdayDateChecks).toBeGreaterThan(0)
     },
-    10_000,
+    15_000,
   )
+})
+
+
+describe('改重复日程：提醒隔离的固定种子随机场景', () => {
+  it('整条是截止、点开的那次单独改成全天再改提醒：只改它自己的 patch', () => {
+    const rng = mulberry32(0x1a03e26)
+    let scenarios = 0
+    let attempts = 0
+    const scopes = { all: 0, after: 0 }
+    while (scenarios < 60) {
+      attempts += 1
+      if (attempts > 6000) throw new Error('随机场景生成失败次数过多')
+      const firstDate = addDays('2026-10-01', randomInt(rng, 0, 60))
+      const parts = parseDateParts(firstDate)
+      if (!parts) continue
+      const eventDate = formatDate(
+        parts.year,
+        parts.month,
+        randomInt(rng, 1, 28),
+      )
+      const option = randomEventOption(rng, eventDate)
+      let rule: RecurrenceRule
+      try {
+        rule = buildRule(eventDate, option)
+      } catch {
+        continue
+      }
+      let occurrences: string[]
+      try {
+        occurrences = expandOccurrences(
+          eventDate,
+          rule,
+          [],
+          MAIN_FROM,
+          MAIN_TO,
+        ).map((item) => item.date)
+      } catch {
+        continue
+      }
+      if (occurrences.length === 0) continue
+      const clickedDate = pick(rng, occurrences)
+      const baseEvent: SeriesEvent = {
+        kind: 'deadline',
+        title: '原标题',
+        note: '',
+        categoryId: 'cat-1',
+        date: eventDate,
+        allDay: false,
+        startTime: '14:00',
+        endTime: null,
+        remindMinutes: null,
+        rule,
+        completedAt: null,
+      }
+      const overrides: SeriesOverride[] = [
+        {
+          occurrenceDate: clickedDate,
+          action: 'modify',
+          patch: {
+            kind: 'event',
+            allDay: true,
+            startTime: null,
+            endTime: null,
+            remindMinutes: null,
+          },
+          completedAt: null,
+        },
+      ]
+      const remindChoices = [null, -480, -60, 0, 60, 240, 1440]
+      const remindMinutes = pick(rng, remindChoices)
+      const repeat = optionToInput(currentOption(baseEvent))
+      const input: EventInput = {
+        kind: 'event',
+        title: '原标题',
+        note: '',
+        date: clickedDate,
+        allDay: true,
+        startTime: null,
+        endTime: null,
+        categoryId: 'cat-1',
+        remindMinutes,
+        repeat,
+      }
+      const scope = pick(rng, ['all', 'after'] as const)
+      let plan: SeriesChangePlan
+      try {
+        plan = planEventSeriesChange({
+          event: baseEvent,
+          overrides,
+          scope,
+          occurrenceDate: clickedDate,
+          input,
+        })
+      } catch {
+        continue
+      }
+      scenarios += 1
+      scopes[scope] += 1
+      expect(validSeriesReminder(plan.event)).toBe(true)
+      expect(plan.event.kind).toBe('deadline')
+      expect(plan.event.remindMinutes).toBeNull()
+      if (plan.newEvent) {
+        expect(validSeriesReminder(plan.newEvent)).toBe(true)
+        expect(plan.newEvent.kind).toBe('deadline')
+        expect(plan.newEvent.remindMinutes).toBeNull()
+      }
+      const before = expandBefore(baseEvent, overrides, RANDOM_FROM, RANDOM_TO)
+      const after = expandAfter(plan, RANDOM_FROM, RANDOM_TO)
+      expect(sortedDates(after)).toEqual(sortedDates(before))
+      const clickedItem = after.find(
+        (item) => item.originalDate === clickedDate,
+      )
+      expect(clickedItem, `场景 ${scenarios} 点开的那次还在`).toBeTruthy()
+      expect(clickedItem?.kind).toBe('event')
+      expect(clickedItem?.allDay).toBe(true)
+      expect(clickedItem?.remindMinutes).toBe(remindMinutes)
+      for (const item of after) {
+        if (item.originalDate === clickedDate) continue
+        expect(item.kind).toBe('deadline')
+        expect(item.remindMinutes).toBeNull()
+      }
+    }
+    expect(scopes.all).toBeGreaterThan(0)
+    expect(scopes.after).toBeGreaterThan(0)
+  }, 5000)
 })

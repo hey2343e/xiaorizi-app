@@ -932,29 +932,32 @@ export async function updateEvent(
   userId: string,
   eventId: string,
   rawBody: unknown,
-): Promise<{ event: EventDto; newEvent?: EventDto }> {
+): Promise<{ event: EventDto; newEvent?: EventDto; alreadySaved?: true }> {
   const body = parseWithSchema(patchEventBodySchema, rawBody)
   const requestedRow = await loadEventRowById(db, eventId, userId)
   if (!requestedRow || requestedRow.deleted_at !== null) {
     throw notFoundError()
   }
 
-  let targetRow = requestedRow
-  let effectiveScope: 'one' | 'after' | 'all' = body.scope
-  let retryAll = false
-
+  // 「这次和以后」已经拆好了再发一次：不再算、什么都不写，直接返回已存好的两条。
   if (body.scope === 'after' && body.newId !== undefined) {
     const existingNew = await loadEventRowAnyUser(db, body.newId)
     if (existingNew) {
       if (existingNew.user_id !== userId) throw conflictError()
       if (existingNew.deleted_at !== null) throw staleError()
-      targetRow = existingNew
-      effectiveScope = 'all'
-      retryAll = true
+      const ctx = await loadCategoryContext(db, userId)
+      return {
+        event: toEventDto(requestedRow, ctx),
+        newEvent: toEventDto(existingNew, ctx),
+        alreadySaved: true,
+      }
     }
   }
 
-  if (!retryAll && requestedRow.updated_at !== body.updatedAt) {
+  const targetRow = requestedRow
+  const effectiveScope: 'one' | 'after' | 'all' = body.scope
+
+  if (requestedRow.updated_at !== body.updatedAt) {
     throw staleError()
   }
 
@@ -964,23 +967,7 @@ export async function updateEvent(
   }
   const overridesRows = await loadOverrideRows(db, targetRow.id, userId)
 
-  let occurrenceDate = body.occurrenceDate
-  if (retryAll) {
-    // 上次其实已经拆好了：点开的那一次固定用新一段的第一次，不能再用请求里的日期。
-    if (targetRuleInfo.rule.type === 'none') {
-      occurrenceDate = targetRow.date
-    } else {
-      const first = (() => {
-        try {
-          return firstOccurrence(targetRow.date, targetRuleInfo.rule)
-        } catch {
-          return null
-        }
-      })()
-      if (first === null) throw staleError()
-      occurrenceDate = first
-    }
-  }
+  const occurrenceDate = body.occurrenceDate
   if (
     !isActualOccurrence(targetRow, targetRuleInfo.rule, occurrenceDate) ||
     hasCancelOverride(overridesRows, occurrenceDate)
@@ -1263,6 +1250,13 @@ export async function updateEvent(
     const existingNew = await loadEventRowAnyUser(db, newId)
     if (existingNew && existingNew.user_id !== userId) {
       throw conflictError()
+    }
+    if (
+      existingNew &&
+      existingNew.user_id === userId &&
+      existingNew.deleted_at === null
+    ) {
+      return updateEvent(db, userId, eventId, rawBody)
     }
     throw staleError()
   }

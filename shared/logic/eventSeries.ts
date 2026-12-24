@@ -1,6 +1,6 @@
 /**
  * 「改重复的日程会变成什么」的纯函数（不碰数据库）。
- * 规则见 docs/07 第 2.1 节 E1–E25 与任务说明。
+ * 规则见 docs/07 第 2.1 节 E1–E30 与任务说明。
  */
 
 import {
@@ -26,6 +26,11 @@ import type {
   RecurrenceRule,
   Weekday,
 } from './recurrence.ts'
+import {
+  ALL_DAY_REMINDER_MAX,
+  ALL_DAY_REMINDER_MIN,
+  TIMED_REMIND_MINUTES,
+} from '../schemas/event.ts'
 import type { EventInput, EventKind, EventPatch } from '../schemas/event.ts'
 
 export interface SeriesEvent {
@@ -258,6 +263,91 @@ function compareMonthday(
   return formDay === currentDay
 }
 
+interface ComparableWeekPattern {
+  n: number
+  weekdays: Weekday[]
+  end: RecurrenceEnd
+  /** 预设「每周」不写明星期几，跟着日期走。 */
+  implicitWeekday: boolean
+}
+
+/** 把「每周」「每个工作日」「自定义按周」都看成同一类，方便比较。 */
+function comparableWeekPattern(
+  option: RecurrenceOption,
+  referenceDate: string,
+): ComparableWeekPattern | null {
+  if (option.type === 'weekly') {
+    return {
+      n: 1,
+      weekdays: [weekdayCode(referenceDate)],
+      end: { type: 'never' },
+      implicitWeekday: true,
+    }
+  }
+  if (option.type === 'workday') {
+    return {
+      n: 1,
+      weekdays: ['MO', 'TU', 'WE', 'TH', 'FR'],
+      end: { type: 'never' },
+      implicitWeekday: false,
+    }
+  }
+  if (option.type === 'custom' && option.unit === 'week') {
+    const weekdays = [...(option.weekdays ?? [])].sort(
+      (a, b) => WEEKDAYS.indexOf(a) - WEEKDAYS.indexOf(b),
+    )
+    return {
+      n: option.n,
+      weekdays,
+      end: option.end,
+      implicitWeekday: false,
+    }
+  }
+  return null
+}
+
+function weekRepeatChanged(
+  current: ComparableWeekPattern,
+  incoming: ComparableWeekPattern,
+  inputDate: string,
+  dateChanged: boolean,
+): boolean {
+  if (current.n !== incoming.n) return true
+  if (!compareEnd(current.end, incoming.end)) return true
+  if (
+    sortedWeekdays(current.weekdays) ===
+    sortedWeekdays(incoming.weekdays)
+  ) {
+    return false
+  }
+  // 只选一个星期几时，手机改日期会把星期几一起换成新日期的；
+  // 请求里还是原来的星期几也一样，都算没改重复。
+  if (
+    dateChanged &&
+    current.weekdays.length === 1 &&
+    incoming.weekdays.length === 1
+  ) {
+    const oldWeekday = current.weekdays[0]
+    const requestedWeekday = incoming.weekdays[0]
+    const newWeekday = weekdayCode(inputDate)
+    if (
+      incoming.implicitWeekday ||
+      requestedWeekday === oldWeekday ||
+      requestedWeekday === newWeekday
+    ) {
+      return false
+    }
+  }
+  if (
+    !dateChanged &&
+    current.implicitWeekday &&
+    incoming.implicitWeekday
+  ) {
+    return false
+  }
+  return true
+}
+
 function repeatChanged(
   event: SeriesEvent,
   input: EventInput,
@@ -267,6 +357,16 @@ function repeatChanged(
   const current = parseRuleWithMonthday(event.date, event.rule.rrule)
   const incoming = input.repeat
   if (incoming.type === 'none') return true
+  const currentWeek = comparableWeekPattern(current, event.date)
+  const incomingWeek = comparableWeekPattern(incoming, input.date)
+  if (currentWeek !== null && incomingWeek !== null) {
+    return weekRepeatChanged(
+      currentWeek,
+      incomingWeek,
+      input.date,
+      dateChanged,
+    )
+  }
   if (current.type !== incoming.type) return true
   if (
     current.type === 'monthly' ||
@@ -354,7 +454,15 @@ function applyChangedContent(
   if (changed.categoryId) {
     result.categoryId = normalizedCategoryId(input.categoryId)
   }
-  if (changed.remind) result.remindMinutes = input.remindMinutes
+  if (changed.remind) {
+    const nextKind = changed.time ? input.kind : base.kind
+    const nextAllDay = changed.time ? input.allDay : base.allDay
+    if (reminderAllowed(nextKind, nextAllDay, input.remindMinutes)) {
+      result.remindMinutes = input.remindMinutes
+    } else if (changed.time) {
+      result.remindMinutes = null
+    }
+  }
   if (changed.time) {
     result.kind = input.kind
     result.allDay = input.allDay
@@ -398,18 +506,41 @@ function timeKindOf(kind: EventKind, allDay: boolean): TimeKind {
   return allDay ? 'all-day' : 'timed'
 }
 
+/** 这个类型能不能用这种提醒；任何情况下都不能存进选项里没有的提醒。 */
+function reminderAllowed(
+  kind: EventKind,
+  allDay: boolean,
+  minutes: number | null,
+): boolean {
+  if (kind === 'deadline') return minutes === null
+  if (minutes !== null && !Number.isInteger(minutes)) return false
+  if (allDay) {
+    return (
+      minutes === null ||
+      (minutes >= ALL_DAY_REMINDER_MIN &&
+        minutes <= ALL_DAY_REMINDER_MAX)
+    )
+  }
+  return (
+    minutes === null ||
+    (TIMED_REMIND_MINUTES as readonly number[]).includes(minutes)
+  )
+}
+
 function stripPatchForOverride(params: {
   override: SeriesOverride
   changed: ChangedGroups
   keys: ReadonlySet<PatchKey>
   event: SeriesEvent
+  isClicked?: boolean
 }): EventPatch {
-  const { override, changed, keys, event } = params
+  const { override, changed, keys, event, isClicked = false } = params
   const patch = stripPatch(override.patch, keys)
   if (
     override.action === 'modify' &&
     changed.remind &&
-    !changed.time
+    !changed.time &&
+    !isClicked
   ) {
     const visible = visibleState(
       event,
@@ -424,6 +555,21 @@ function stripPatchForOverride(params: {
     }
   }
   return patch
+}
+
+/** 点开的那一次一定用新提醒；和整条不同类时只写进它自己的 patch。 */
+function applyClickedReminder(
+  patch: EventPatch,
+  event: SeriesEvent,
+  input: EventInput,
+): EventPatch {
+  const next = { ...patch }
+  if (input.remindMinutes === event.remindMinutes) {
+    delete next.remindMinutes
+  } else {
+    next.remindMinutes = input.remindMinutes
+  }
+  return next
 }
 
 function optionHasCount(option: RecurrenceOption): boolean {
@@ -819,10 +965,26 @@ function remapAllOverrides(params: {
   newFirst: string
   newRule: RecurrenceRule
   changed: ChangedGroups
+  fullChanged: ChangedGroups
+  clickedDate: string
+  isolateRemind: boolean
+  input: EventInput
 }): SeriesOverride[] {
-  const { overrides, event, oldFirst, oldRule, newFirst, newRule, changed } =
-    params
+  const {
+    overrides,
+    event,
+    oldFirst,
+    oldRule,
+    newFirst,
+    newRule,
+    changed,
+    fullChanged,
+    clickedDate,
+    isolateRemind,
+    input,
+  } = params
   const keys = changedPatchKeys(changed)
+  const clickedKeys = changedPatchKeys(fullChanged)
   const result: SeriesOverride[] = []
   for (const override of overrides) {
     const ordinal = occurrenceNumber(
@@ -833,12 +995,17 @@ function remapAllOverrides(params: {
     if (ordinal === null) continue
     const newDate = occurrenceAt(newFirst, newRule, ordinal)
     if (newDate === null) continue
-    const patch = stripPatchForOverride({
+    const isClicked = override.occurrenceDate === clickedDate
+    let patch = stripPatchForOverride({
       override,
-      changed,
-      keys,
+      changed: isClicked ? fullChanged : changed,
+      keys: isClicked ? clickedKeys : keys,
       event,
+      isClicked,
     })
+    if (isClicked && isolateRemind) {
+      patch = applyClickedReminder(patch, event, input)
+    }
     const moved = {
       ...override,
       occurrenceDate: newDate,
@@ -859,6 +1026,10 @@ function remapAfterOverrides(params: {
   newFirst: string
   newRule: RecurrenceRule
   changed: ChangedGroups
+  fullChanged: ChangedGroups
+  clickedDate: string
+  isolateRemind: boolean
+  input: EventInput
 }): { before: SeriesOverride[]; after: SeriesOverride[] } {
   const {
     overrides,
@@ -869,8 +1040,13 @@ function remapAfterOverrides(params: {
     newFirst,
     newRule,
     changed,
+    fullChanged,
+    clickedDate,
+    isolateRemind,
+    input,
   } = params
   const keys = changedPatchKeys(changed)
+  const clickedKeys = changedPatchKeys(fullChanged)
   const splitOrdinal = occurrenceNumber(oldFirst, oldRule, splitDate)
   if (splitOrdinal === null) {
     return {
@@ -896,12 +1072,17 @@ function remapAfterOverrides(params: {
     const relative = ordinal - splitOrdinal + 1
     const newDate = occurrenceAt(newFirst, newRule, relative)
     if (newDate === null) continue
-    const patch = stripPatchForOverride({
+    const isClicked = override.occurrenceDate === clickedDate
+    let patch = stripPatchForOverride({
       override,
-      changed,
-      keys,
+      changed: isClicked ? fullChanged : changed,
+      keys: isClicked ? clickedKeys : keys,
       event,
+      isClicked,
     })
+    if (isClicked && isolateRemind) {
+      patch = applyClickedReminder(patch, event, input)
+    }
     const moved = {
       ...override,
       occurrenceDate: newDate,
@@ -920,17 +1101,35 @@ function stripAllOverrides(params: {
   overrides: readonly SeriesOverride[]
   event: SeriesEvent
   changed: ChangedGroups
+  fullChanged: ChangedGroups
+  clickedDate: string
+  isolateRemind: boolean
+  input: EventInput
 }): SeriesOverride[] {
-  const { overrides, event, changed } = params
+  const {
+    overrides,
+    event,
+    changed,
+    fullChanged,
+    clickedDate,
+    isolateRemind,
+    input,
+  } = params
   const keys = changedPatchKeys(changed)
+  const clickedKeys = changedPatchKeys(fullChanged)
   const result: SeriesOverride[] = []
   for (const override of overrides) {
-    const patch = stripPatchForOverride({
+    const isClicked = override.occurrenceDate === clickedDate
+    let patch = stripPatchForOverride({
       override,
-      changed,
-      keys,
+      changed: isClicked ? fullChanged : changed,
+      keys: isClicked ? clickedKeys : keys,
       event,
+      isClicked,
     })
+    if (isClicked && isolateRemind) {
+      patch = applyClickedReminder(patch, event, input)
+    }
     const kept = keepOverride(cloneOverride(override), patch)
     if (kept) result.push(kept)
   }
@@ -947,8 +1146,11 @@ function remapRepeatOverrides(params: {
   newFirst: string
   newRule: RecurrenceRule
   changed: ChangedGroups
+  fullChanged: ChangedGroups
   clickedDate: string
   inputDate: string
+  isolateRemind: boolean
+  input: EventInput
   splitDate?: string
 }): { before: SeriesOverride[]; after: SeriesOverride[] } {
   const {
@@ -957,11 +1159,15 @@ function remapRepeatOverrides(params: {
     newFirst,
     newRule,
     changed,
+    fullChanged,
     clickedDate,
     inputDate,
+    isolateRemind,
+    input,
     splitDate,
   } = params
   const keys = changedPatchKeys(changed)
+  const clickedKeys = changedPatchKeys(fullChanged)
   const before: SeriesOverride[] = []
   const candidates: SeriesOverride[] = []
   for (const override of overrides) {
@@ -978,10 +1184,19 @@ function remapRepeatOverrides(params: {
   const clickedIsModify = clicked?.action === 'modify'
   const clickedCompletion =
     clickedIsModify ? (clicked.completedAt ?? null) : null
-  const clickedPatch = clickedIsModify
-    ? stripPatchForOverride({ override: clicked, changed, keys, event })
+  let clickedPatch = clickedIsModify
+    ? stripPatchForOverride({
+        override: clicked,
+        changed: fullChanged,
+        keys: clickedKeys,
+        event,
+        isClicked: true,
+      })
     : {}
   delete clickedPatch.date
+  if (clickedIsModify && isolateRemind) {
+    clickedPatch = applyClickedReminder(clickedPatch, event, input)
+  }
   const clickedHasAny =
     Object.keys(clickedPatch).length > 0 || clickedCompletion !== null
 
@@ -1009,11 +1224,20 @@ function remapRepeatOverrides(params: {
   const landingAllowed = hasNew(inputDate)
   if (landingAllowed) {
     for (let index = result.length - 1; index >= 0; index -= 1) {
-      if (
-        result[index].occurrenceDate === inputDate &&
-        result[index].action === 'cancel'
-      ) {
+      const item = result[index]
+      if (item.occurrenceDate !== inputDate) continue
+      if (item.action === 'cancel') {
         result.splice(index, 1)
+        continue
+      }
+      // 点开的那一次落在表单日期时，那天原来的 patch.date 要去掉，
+      // 否则那一天会被原来那次挪走，变成没有了。
+      if (item.patch.date !== undefined) {
+        const patch = { ...item.patch }
+        delete patch.date
+        const kept = keepOverride({ ...item, patch }, patch)
+        if (kept) result[index] = kept
+        else result.splice(index, 1)
       }
     }
   }
@@ -1026,11 +1250,14 @@ function remapRepeatOverrides(params: {
         )
         if (existingIndex >= 0) {
           const existing = result[existingIndex]
-          const mergedPatch: EventPatch =
+          let mergedPatch: EventPatch =
             existing.action === 'modify'
               ? { ...existing.patch, ...clickedPatch }
               : clickedPatch
           delete mergedPatch.date
+          if (isolateRemind) {
+            mergedPatch = applyClickedReminder(mergedPatch, event, input)
+          }
           const kept = keepOverride(
             {
               occurrenceDate: inputDate,
@@ -1078,12 +1305,26 @@ function applyAllMultiDateOverrides(params: {
   overrides: readonly SeriesOverride[]
   event: SeriesEvent
   changed: ChangedGroups
+  fullChanged: ChangedGroups
   clickedDate: string
   inputDate: string
+  isolateRemind: boolean
+  input: EventInput
 }): SeriesOverride[] {
-  const { overrides, event, changed, clickedDate, inputDate } = params
+  const {
+    overrides,
+    event,
+    changed,
+    fullChanged,
+    clickedDate,
+    inputDate,
+    isolateRemind,
+    input,
+  } = params
   const keys = changedPatchKeys(changed)
   keys.delete('date')
+  const clickedKeys = changedPatchKeys(fullChanged)
+  clickedKeys.delete('date')
   const result: SeriesOverride[] = []
   for (const override of overrides) {
     if (override.occurrenceDate === clickedDate) continue
@@ -1100,8 +1341,17 @@ function applyAllMultiDateOverrides(params: {
   const clickedIsModify = clicked?.action === 'modify'
   const completedAt = clickedIsModify ? (clicked.completedAt ?? null) : null
   let patch: EventPatch = clickedIsModify
-    ? stripPatchForOverride({ override: clicked, changed, keys, event })
+    ? stripPatchForOverride({
+        override: clicked,
+        changed: fullChanged,
+        keys: clickedKeys,
+        event,
+        isClicked: true,
+      })
     : {}
+  if (clickedIsModify && isolateRemind) {
+    patch = applyClickedReminder(patch, event, input)
+  }
   if (inputDate === clickedDate) {
     delete patch.date
   } else {
@@ -1124,12 +1374,26 @@ function applyAfterMultiDateOverrides(params: {
   overrides: readonly SeriesOverride[]
   event: SeriesEvent
   changed: ChangedGroups
+  fullChanged: ChangedGroups
   clickedDate: string
   inputDate: string
+  isolateRemind: boolean
+  input: EventInput
 }): { before: SeriesOverride[]; after: SeriesOverride[] } {
-  const { overrides, event, changed, clickedDate, inputDate } = params
+  const {
+    overrides,
+    event,
+    changed,
+    fullChanged,
+    clickedDate,
+    inputDate,
+    isolateRemind,
+    input,
+  } = params
   const keys = changedPatchKeys(changed)
   keys.delete('date')
+  const clickedKeys = changedPatchKeys(fullChanged)
+  clickedKeys.delete('date')
   const before: SeriesOverride[] = []
   const after: SeriesOverride[] = []
   for (const override of overrides) {
@@ -1151,8 +1415,17 @@ function applyAfterMultiDateOverrides(params: {
   const clickedIsModify = clicked?.action === 'modify'
   const completedAt = clickedIsModify ? (clicked.completedAt ?? null) : null
   let patch: EventPatch = clickedIsModify
-    ? stripPatchForOverride({ override: clicked, changed, keys, event })
+    ? stripPatchForOverride({
+        override: clicked,
+        changed: fullChanged,
+        keys: clickedKeys,
+        event,
+        isClicked: true,
+      })
     : {}
+  if (clickedIsModify && isolateRemind) {
+    patch = applyClickedReminder(patch, event, input)
+  }
   if (inputDate === clickedDate) {
     delete patch.date
   } else {
@@ -1197,7 +1470,13 @@ function fullEventFromInput(
     allDay: input.allDay,
     startTime: input.startTime,
     endTime: input.endTime,
-    remindMinutes: input.remindMinutes,
+    remindMinutes: reminderAllowed(
+      input.kind,
+      input.allDay,
+      input.remindMinutes,
+    )
+      ? input.remindMinutes
+      : null,
     rule,
     completedAt,
   }
@@ -1216,7 +1495,7 @@ function planOne(params: {
   changed: ChangedGroups
   visible: SeriesEvent
 }): SeriesChangePlan {
-  const { event, overrides, occurrenceDate, input, changed } = params
+  const { event, overrides, occurrenceDate, input, changed, visible } = params
   const basePatch = clonePatch(
     getOverride(overrides, occurrenceDate)?.patch ?? {},
   )
@@ -1246,11 +1525,15 @@ function planOne(params: {
     )
   }
   if (changed.remind) {
-    setOrDelete(
-      'remindMinutes',
-      input.remindMinutes,
-      event.remindMinutes,
-    )
+    const overrideKind = changed.time ? input.kind : visible.kind
+    const overrideAllDay = changed.time ? input.allDay : visible.allDay
+    if (reminderAllowed(overrideKind, overrideAllDay, input.remindMinutes)) {
+      setOrDelete(
+        'remindMinutes',
+        input.remindMinutes,
+        event.remindMinutes,
+      )
+    }
   }
   if (changed.time) {
     setOrDelete('kind', input.kind, event.kind)
@@ -1325,6 +1608,14 @@ export function planEventSeriesChange(
     input,
     normalizeCategory,
   })
+  const clickedDiffersFromSeries =
+    !changed.time &&
+    timeKindOf(visible.kind, visible.allDay) !==
+      timeKindOf(event.kind, event.allDay)
+  const isolateRemind = changed.remind && clickedDiffersFromSeries
+  const seriesChanged: ChangedGroups = isolateRemind
+    ? { ...changed, remind: false }
+    : changed
 
   if (scope === 'one') {
     return planOne({
@@ -1409,21 +1700,13 @@ export function planEventSeriesChange(
         !changed.repeat &&
         changed.date &&
         isMultiWeekdayOption(option, event.date)
-      let newContent = applyChangedContent(event, input, changed)
+      let newContent = applyChangedContent(event, input, seriesChanged)
       let newRule: RecurrenceRule
       let newFirst: string
       if (multiDate) {
         newFirst = split.after.firstDate
-        const afterOption = currentOption({
-          ...event,
-          date: newFirst,
-          rule: split.after.rule,
-        })
-        const extended = withExtendedEnd(afterOption, input.date)
-        newRule =
-          extended === afterOption
-            ? split.after.rule
-            : buildRuleAt(newFirst, extended)
+        // 选了好几个星期几的，挪一次不动结束日期。
+        newRule = split.after.rule
       } else if (changed.repeat) {
         newFirst = input.date
         newRule = buildRuleAt(
@@ -1463,9 +1746,12 @@ export function planEventSeriesChange(
         ? applyAfterMultiDateOverrides({
             overrides,
             event,
-            changed,
+            changed: seriesChanged,
+            fullChanged: changed,
             clickedDate: occurrenceDate,
             inputDate: input.date,
+            isolateRemind,
+            input,
           })
         : changed.repeat
           ? remapRepeatOverrides({
@@ -1473,9 +1759,12 @@ export function planEventSeriesChange(
               event,
               newFirst,
               newRule,
-              changed,
+              changed: seriesChanged,
+              fullChanged: changed,
               clickedDate: occurrenceDate,
               inputDate: input.date,
+              isolateRemind,
+              input,
               splitDate: occurrenceDate,
             })
           : remapAfterOverrides({
@@ -1486,7 +1775,11 @@ export function planEventSeriesChange(
               splitDate: occurrenceDate,
               newFirst,
               newRule,
-              changed,
+              changed: seriesChanged,
+              fullChanged: changed,
+              clickedDate: occurrenceDate,
+              isolateRemind,
+              input,
             })
       return {
         scope: 'after',
@@ -1507,7 +1800,7 @@ export function planEventSeriesChange(
     )
     const newRule = buildRuleAt(newFirst, newOption)
     assertRuleOccurs(newFirst, newRule)
-    const next = applyChangedContent(baseState, input, changed)
+    const next = applyChangedContent(baseState, input, seriesChanged)
     next.date = newFirst
     next.rule = newRule
     const nextOverrides: SeriesOverride[] = []
@@ -1570,7 +1863,7 @@ export function planEventSeriesChange(
       }
     }
     assertRuleOccurs(newFirst, newRule)
-    const next = applyChangedContent(baseState, input, changed)
+    const next = applyChangedContent(baseState, input, seriesChanged)
     next.date = newFirst
     next.rule = newRule
     next.completedAt = null
@@ -1579,9 +1872,12 @@ export function planEventSeriesChange(
       event,
       newFirst,
       newRule,
-      changed,
+      changed: seriesChanged,
+      fullChanged: changed,
       clickedDate: occurrenceDate,
       inputDate: input.date,
+      isolateRemind,
+      input,
     }).after
     return {
       scope: 'all',
@@ -1592,20 +1888,16 @@ export function planEventSeriesChange(
 
   if (changed.date) {
     if (event.rule.type === 'none') {
-      const next = applyChangedContent(baseState, input, changed)
+      const next = applyChangedContent(baseState, input, seriesChanged)
       next.date = input.date
       return { scope: 'all', event: next, overrides: [] }
     }
     const option = currentOption(event)
     if (isMultiWeekdayOption(option, event.date)) {
-      const extended = withExtendedEnd(option, input.date)
-      const newRule =
-        extended === option
-          ? event.rule
-          : buildRuleAt(event.date, extended)
-      const next = applyChangedContent(baseState, input, changed)
+      // 选了好几个星期几的，挪一次不动结束日期。
+      const next = applyChangedContent(baseState, input, seriesChanged)
       next.date = event.date
-      next.rule = newRule
+      next.rule = event.rule
       next.completedAt = null
       return {
         scope: 'all',
@@ -1613,9 +1905,12 @@ export function planEventSeriesChange(
         overrides: applyAllMultiDateOverrides({
           overrides,
           event,
-          changed,
+          changed: seriesChanged,
+          fullChanged: changed,
           clickedDate: occurrenceDate,
           inputDate: input.date,
+          isolateRemind,
+          input,
         }),
       }
     }
@@ -1634,7 +1929,7 @@ export function planEventSeriesChange(
       ),
     )
     assertRuleOccurs(newFirst, newRule)
-    const next = applyChangedContent(baseState, input, changed)
+    const next = applyChangedContent(baseState, input, seriesChanged)
     next.date = newFirst
     next.rule = newRule
     next.completedAt = null
@@ -1645,7 +1940,11 @@ export function planEventSeriesChange(
       oldRule: event.rule,
       newFirst,
       newRule,
-      changed,
+      changed: seriesChanged,
+      fullChanged: changed,
+      clickedDate: occurrenceDate,
+      isolateRemind,
+      input,
     })
     return {
       scope: 'all',
@@ -1654,13 +1953,21 @@ export function planEventSeriesChange(
     }
   }
 
-  const next = applyChangedContent(baseState, input, changed)
+  const next = applyChangedContent(baseState, input, seriesChanged)
   next.completedAt =
     event.rule.type === 'none' ? event.completedAt : null
   return {
     scope: 'all',
     event: next,
-    overrides: stripAllOverrides({ overrides, event, changed }),
+    overrides: stripAllOverrides({
+      overrides,
+      event,
+      changed: seriesChanged,
+      fullChanged: changed,
+      clickedDate: occurrenceDate,
+      isolateRemind,
+      input,
+    }),
   }
 }
 
