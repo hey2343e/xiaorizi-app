@@ -189,7 +189,20 @@ export async function updateUserPrefs(
     changes.calendar = JSON.stringify(parsed.calendar)
   }
   if (parsed.effects !== undefined) {
-    changes.effects = JSON.stringify(parsed.effects)
+    // 跨年放过的年份只能变大，旧手机写回小年份时不覆盖。
+    const existing = await db
+      .select({ effects: userPrefs.effects })
+      .from(userPrefs)
+      .where(eq(userPrefs.userId, userId))
+      .get()
+    const previous = parseEffects(existing?.effects ?? null)
+    changes.effects = JSON.stringify({
+      ...parsed.effects,
+      festivalNewYear: Math.max(
+        previous.festivalNewYear,
+        parsed.effects.festivalNewYear,
+      ),
+    })
   }
 
   if (Object.keys(changes).length === 0) {
@@ -290,6 +303,18 @@ function mergeEffects(base: Effects, patch: EffectsPatch): Effects {
     strike: patch.strike ?? base.strike,
     monthTurn: patch.monthTurn ?? base.monthTurn,
     noteFlat: patch.noteFlat ?? base.noteFlat,
+    festival: patch.festival ?? base.festival,
+    festivalSway: patch.festivalSway ?? base.festivalSway,
+    festivalDrift: patch.festivalDrift ?? base.festivalDrift,
+    festivalFireworks: patch.festivalFireworks ?? base.festivalFireworks,
+    festivalPile: patch.festivalPile ?? base.festivalPile,
+    festivalForever: patch.festivalForever ?? base.festivalForever,
+    festivalSolo: patch.festivalSolo ?? base.festivalSolo,
+    // 跨年放过的年份只能变大，不能被旧手机改小。
+    festivalNewYear: Math.max(
+      base.festivalNewYear,
+      patch.festivalNewYear ?? 0,
+    ),
   }
 }
 

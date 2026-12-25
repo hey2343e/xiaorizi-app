@@ -604,6 +604,9 @@ export function createPrefsStore(
       if (patch[field] === undefined) continue
       enqueue(`effects.${field}`, {
         effects: { [field]: patch[field] },
+      }, {
+        // 跨年那一下是悄悄存的：没存上不弹提示条，这次打开期间也不重放。
+        silentFailure: field === 'festivalNewYear',
       })
     }
   }

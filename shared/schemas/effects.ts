@@ -1,11 +1,26 @@
 import { z } from 'zod'
+import {
+  FESTIVAL_FOREVER_VALUES,
+  type FestivalForever,
+} from '../logic/festival.ts'
 import { asRecord } from './parse.ts'
+
+export const FESTIVAL_PILES = ['off', 'slow', 'normal', 'fast'] as const
+export type FestivalPile = (typeof FESTIVAL_PILES)[number]
 
 export const effectsSchema = z
   .object({
     strike: z.enum(['marker', 'pen']),
     monthTurn: z.enum(['turn', 'slide']),
     noteFlat: z.boolean(),
+    festival: z.boolean(),
+    festivalSway: z.boolean(),
+    festivalDrift: z.boolean(),
+    festivalFireworks: z.boolean(),
+    festivalPile: z.enum(FESTIVAL_PILES),
+    festivalForever: z.enum(FESTIVAL_FOREVER_VALUES),
+    festivalSolo: z.boolean(),
+    festivalNewYear: z.number().int().min(0),
   })
   .strict()
 
@@ -15,6 +30,14 @@ export const effectsPatchSchema = z
     strike: z.enum(['marker', 'pen']).optional(),
     monthTurn: z.enum(['turn', 'slide']).optional(),
     noteFlat: z.boolean().optional(),
+    festival: z.boolean().optional(),
+    festivalSway: z.boolean().optional(),
+    festivalDrift: z.boolean().optional(),
+    festivalFireworks: z.boolean().optional(),
+    festivalPile: z.enum(FESTIVAL_PILES).optional(),
+    festivalForever: z.enum(FESTIVAL_FOREVER_VALUES).optional(),
+    festivalSolo: z.boolean().optional(),
+    festivalNewYear: z.number().int().min(0).optional(),
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, {
@@ -24,11 +47,19 @@ export const effectsPatchSchema = z
 export type Effects = z.infer<typeof effectsSchema>
 export type EffectsPatch = z.infer<typeof effectsPatchSchema>
 
-/** 默认值：细笔 + 翻页 + 不粘住便利贴的角（docs/02 第 3 节、docs/04 user_prefs）。 */
+/** 默认值：细笔 + 翻页 + 不粘住便利贴的角；节日装扮全开、堆积正常、不过哪个节、不启动保护计划、还没放过跨年。 */
 export const DEFAULT_EFFECTS: Effects = {
   strike: 'pen',
   monthTurn: 'turn',
   noteFlat: false,
+  festival: true,
+  festivalSway: true,
+  festivalDrift: true,
+  festivalFireworks: true,
+  festivalPile: 'normal',
+  festivalForever: 'none',
+  festivalSolo: false,
+  festivalNewYear: 0,
 }
 
 function parseStrike(value: unknown): Effects['strike'] {
@@ -43,8 +74,30 @@ function parseMonthTurn(value: unknown): Effects['monthTurn'] {
     : DEFAULT_EFFECTS.monthTurn
 }
 
-function parseNoteFlat(value: unknown): boolean {
-  return typeof value === 'boolean' ? value : DEFAULT_EFFECTS.noteFlat
+function parseBool(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback
+}
+
+function parseFestivalPile(value: unknown): FestivalPile {
+  return typeof value === 'string' &&
+    (FESTIVAL_PILES as readonly string[]).includes(value)
+    ? (value as FestivalPile)
+    : DEFAULT_EFFECTS.festivalPile
+}
+
+function parseFestivalForever(value: unknown): FestivalForever {
+  return typeof value === 'string' &&
+    (FESTIVAL_FOREVER_VALUES as readonly string[]).includes(value)
+    ? (value as FestivalForever)
+    : DEFAULT_EFFECTS.festivalForever
+}
+
+function parseFestivalNewYear(value: unknown): number {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0
+    ? value
+    : DEFAULT_EFFECTS.festivalNewYear
 }
 
 /** 读取容错：缺失或非法的字段只退回该字段默认值。 */
@@ -54,6 +107,26 @@ export function parseEffects(raw: unknown): Effects {
   return {
     strike: parseStrike(record.strike),
     monthTurn: parseMonthTurn(record.monthTurn),
-    noteFlat: parseNoteFlat(record.noteFlat),
+    noteFlat: parseBool(record.noteFlat, DEFAULT_EFFECTS.noteFlat),
+    festival: parseBool(record.festival, DEFAULT_EFFECTS.festival),
+    festivalSway: parseBool(
+      record.festivalSway,
+      DEFAULT_EFFECTS.festivalSway,
+    ),
+    festivalDrift: parseBool(
+      record.festivalDrift,
+      DEFAULT_EFFECTS.festivalDrift,
+    ),
+    festivalFireworks: parseBool(
+      record.festivalFireworks,
+      DEFAULT_EFFECTS.festivalFireworks,
+    ),
+    festivalPile: parseFestivalPile(record.festivalPile),
+    festivalForever: parseFestivalForever(record.festivalForever),
+    festivalSolo: parseBool(
+      record.festivalSolo,
+      DEFAULT_EFFECTS.festivalSolo,
+    ),
+    festivalNewYear: parseFestivalNewYear(record.festivalNewYear),
   }
 }
