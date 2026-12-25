@@ -9,7 +9,11 @@
  */
 import type { Art } from './art'
 import { snowChip } from './figures'
-import type { PileKind } from './kits'
+import { frontLayer, rand } from './effect'
+import type { Effect } from './effect'
+
+/** snow 是连成片的雪，card、nav 是最多多厚（px）；bits 是一个一个的小东西，size 是放大几倍 */
+export type PileKind = { snow: Art; card: number; nav: number } | { bits: readonly Art[]; size: number }
 
 const STEP = 4 // 雪每隔几 px 记一个高度
 const START = 0.25 // 一打开就有的，不从光秃秃开始
@@ -17,10 +21,15 @@ const FULL_MS = 90_000 // 大约多久堆满
 const REACH = 17 // 手指一下能碰到多宽（px，半径）
 const BITS_TALL = { card: 21, nav: 27 } // 小东西最多堆多高（px）
 
-const rand = (a: number, b: number): number => a + Math.random() * (b - a)
-/** 过了多久就该有多少，换页面以后接着算，不会重新开始 */
-let born = 0
-const level = (): number => Math.min(1, START + ((1 - START) * (performance.now() - born)) / FULL_MS)
+/** 过了多久就该有多少，换页面以后接着算，不会重新开始。改了快慢，也从现在的多少接着算 */
+let born = 0, from = START, pace = 1
+const level = (): number => Math.min(1, from + ((1 - START) * pace * (performance.now() - born)) / FULL_MS)
+function setPace(speed: number): void {
+  if (born && speed === pace) return
+  from = born ? level() : START
+  born = performance.now()
+  pace = speed
+}
 
 /** 上沿紧挨着的小标题占了哪几段（从左边算的 px），东西别压在字上 */
 function words(host: HTMLElement): [number, number][] {
@@ -273,18 +282,26 @@ function build(host: HTMLElement, where: 'card' | 'nav', kind: PileKind): Ledge 
   return l
 }
 
-export interface Pile { destroy: () => void }
-/**
- * sky 是飘东西的那一层，往下落的画在里面；find 找出现在页面上能堆的边。
- * still = 减少动态效果：直接画好，不落、也不能拨。
- */
-export function attachPile(sky: HTMLElement, find: () => Iterable<readonly [HTMLElement, 'card' | 'nav']>, kind: PileKind, still: boolean, amount: number): Pile {
-  born ||= performance.now()
+export const pile = (kind: PileKind): Effect => ({
+  kind: 'pile',
+  start: ({ sky, page, speed, still }) => ({ destroy: attachPile(sky, page, kind, speed, still) }),
+})
+
+/** 能堆东西的边：这一页的卡片、便利贴，还有底部导航 */
+function* find(page: HTMLElement | null): Generator<readonly [HTMLElement, 'card' | 'nav']> {
+  for (const c of page?.querySelectorAll<HTMLElement>(':scope > main :is(.hd-card, .hd-alert, .hd-note):not(.hd-dayview)') ?? []) yield [c, 'card']
+  const nav = document.querySelector<HTMLElement>('.hd-nav')
+  if (nav) yield [nav, 'nav']
+}
+
+/** sky 是飘东西的那一层，往下落的画在里面。still = 减少动态效果：直接画好，不落、也不能拨。返回清理的函数 */
+function attachPile(sky: HTMLElement, page: HTMLElement | null, kind: PileKind, speed: number, still: boolean): () => void {
+  setPace(speed)
   const ledges = new Map<HTMLElement, Ledge>()
   /** 页面内容变了（多一张卡片、变宽了）就跟着增减 */
   const sync = (): void => {
     const seen = new Set<HTMLElement>()
-    for (const [host, where] of find()) {
+    for (const [host, where] of find(page)) {
       seen.add(host)
       const old = ledges.get(host)
       if (old && old.width === host.offsetWidth && old.el.isConnected) continue
@@ -316,13 +333,10 @@ export function attachPile(sky: HTMLElement, find: () => Iterable<readonly [HTML
   }
 
   /* ---------- 拨 ---------- */
-  const front = document.createElement('div')
-  front.className = 'hd-fest hd-fest-air'
-  front.dataset.front = ''
-  front.setAttribute('aria-hidden', 'true')
+  const front = still ? null : frontLayer(sky)
   /** 顺着手指的方向抛出去，再落下来 */
   const fly = (b: Bit, x: number, y: number, push: number): void => {
-    if (front.childElementCount > 60) return
+    if (!front || front.childElementCount > 60) return
     const el = document.createElement('i')
     el.className = 'hd-fest-loose'
     place(el, b)
@@ -334,7 +348,7 @@ export function attachPile(sky: HTMLElement, find: () => Iterable<readonly [HTML
   let path: { x: number; y: number }[] = [], last: { x: number; y: number; at: number } | null = null, frame = 0
   const brush = (): void => {
     frame = 0
-    const points = path, box = front.getBoundingClientRect()
+    const points = path, box = sky.getBoundingClientRect()
     path = []
     const near = [...ledges.values()].map((l) => ({ l, r: l.host.getBoundingClientRect() }))
     let prev = points[0]
@@ -351,7 +365,6 @@ export function attachPile(sky: HTMLElement, find: () => Iterable<readonly [HTML
       prev = p
     }
   }
-  const page = sky.parentElement
   const touch = (target: EventTarget | null, x: number, y: number, fresh: boolean): void => {
     // 弹窗盖着的时候，下面的不动
     if (!(target instanceof Element) || !(page?.contains(target) || target.closest('.hd-nav'))) { last = null; return }
@@ -373,26 +386,23 @@ export function attachPile(sky: HTMLElement, find: () => Iterable<readonly [HTML
       if (turn++ % 4 === 0) sync()
       drop()
     }
-    timer = window.setTimeout(loop, rand(330, 620) / Math.max(0.5, amount))
+    timer = window.setTimeout(loop, rand(330, 620) / speed)
   }
   if (!still) {
     timer = window.setTimeout(loop, 500)
-    sky.after(front)
     document.addEventListener('touchstart', finger, { passive: true })
     document.addEventListener('touchmove', finger, { passive: true })
     document.addEventListener('pointermove', mouse, { passive: true })
   }
-  return {
-    destroy: () => {
-      clearTimeout(timer)
-      cancelAnimationFrame(frame)
-      document.removeEventListener('touchstart', finger)
-      document.removeEventListener('touchmove', finger)
-      document.removeEventListener('pointermove', mouse)
-      resize?.disconnect()
-      front.remove()
-      for (const l of ledges.values()) l.el.remove()
-      ledges.clear()
-    },
+  return () => {
+    clearTimeout(timer)
+    cancelAnimationFrame(frame)
+    document.removeEventListener('touchstart', finger)
+    document.removeEventListener('touchmove', finger)
+    document.removeEventListener('pointermove', mouse)
+    resize?.disconnect()
+    front?.remove()
+    for (const l of ledges.values()) l.el.remove()
+    ledges.clear()
   }
 }

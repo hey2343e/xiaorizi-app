@@ -44,6 +44,7 @@
   .hd-fest-line > div > svg { position: absolute; top: 0; left: 0; }
   .hd-fest-hang { transform-origin: 50% 3px; animation: hd-fest-swing calc(var(--t) * 10) ease-in-out var(--d) infinite; }
   .hd-fest-lit { inset: 0; animation: hd-fest-lit 14.4s ease-in-out var(--d) infinite; }
+  .hd-fest-line[data-still] :is(.hd-fest-hang, .hd-fest-lit) { animation: none; } /* 设置里关了晃动 */
   .hd-fest-turn { inset: 0; transform-style: preserve-3d; transition: transform 900ms cubic-bezier(.4, 0, .2, 1); }
   .hd-fest-turn > i { inset: 0; backface-visibility: hidden; }
   .hd-fest-turn > i + i { transform: rotateY(180deg); }
@@ -72,9 +73,9 @@
   /* 飘在卡片前面的一种：淡一些，还是在小标题栏和导航后面 */
   .hd-fest-air[data-over] { z-index: 10; opacity: .6; }
   .hd-fest-bit { top: 0; left: 0; animation: hd-fest-fall var(--t) linear var(--d) infinite; }
-  .hd-fest-air[data-rise] > .hd-fest-bit { animation-direction: reverse; } /* 从下往上升 */
+  .hd-fest-bit[data-way="rise"] { animation-direction: reverse; } /* 从下往上升 */
   .hd-fest-bit > i { animation: hd-fest-sway calc(var(--u) * 10) ease-in-out var(--d) infinite; }
-  .hd-fest-air[data-tumble] .hd-fest-bit > i > svg { animation: hd-fest-tumble calc(var(--v) * 5) linear var(--d) infinite; }
+  .hd-fest-bit[data-way="tumble"] > i > svg { animation: hd-fest-tumble calc(var(--v) * 5) linear var(--d) infinite; }
   .hd-fest-bit svg { width: 100%; height: 100%; }
 
   /* 零点最后写出来的字：一笔一笔写，停一会儿，慢慢淡掉 */
