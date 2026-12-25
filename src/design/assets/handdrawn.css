@@ -1188,15 +1188,15 @@
     --hd-view: calc(100cqw - var(--hd-gutter) - var(--hd-edge));
     right: 0;
     left: calc(var(--hd-gutter) - 6px);
-    /* 一屏放得下：就是一屏宽，一滑就换天。放不下：每条一列，右边再多一列空的，点那里能在同一时间再加一条 */
-    --hd-need: calc(var(--hd-lanes, 1) * 8.5rem);
-    grid-auto-columns: max(var(--hd-view), min(var(--hd-need) + 8.5rem, (var(--hd-need) - var(--hd-view)) * 999));
+    grid-auto-columns: calc(max(var(--hd-view), var(--hd-lanes, 1) * 8.5rem) + var(--hd-spare, 0px));
     padding: 0 var(--hd-edge) 0 6px;
     overflow: auto hidden;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
     touch-action: pan-y;
   }
+  /* 有安排的日子写 data-busy：右边再多一小列空的，点那里能在同一时间再加一条 */
+  .hd-time[data-kind="day"] .hd-cols[data-busy] { --hd-spare: 5.5rem; }
   .hd-time[data-kind="day"] .hd-cols::-webkit-scrollbar { display: none; }
   .hd-time[data-kind="day"] .hd-col > .hd-block {
     --hd-room: max(var(--hd-view), calc(var(--hd-lanes, 1) * 8.5rem));
@@ -1276,7 +1276,7 @@
   .hd-slot { position: absolute; z-index: 2; top: calc(var(--hd-from) / 60 * var(--hd-hour)); right: 3px; left: 0; height: max(calc(var(--hd-hour) - 2px), 2rem); padding: 0 8px; border: 2px solid var(--ink); border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: var(--card); color: var(--ink); font-size: var(--text-label); font-weight: 700; line-height: 1.3; font-variant-numeric: tabular-nums; cursor: pointer; animation: hd-pop 180ms cubic-bezier(.3, 1.6, .5, 1); }
   .hd-time[data-kind="week"] .hd-slot { right: 1px; padding: 0; border-radius: 12px 8px 11px 7px / 8px 11px 7px 12px; }
   .hd-time[data-kind="day"] .hd-slot { right: auto; left: var(--hd-x, 0px); width: calc(var(--hd-view) - 3px); } /* --hd-x：画布往右拖了多少；点在安排右边时，是空的那一列从哪开始，并写 data-beside，只占一列宽 */
-  .hd-time[data-kind="day"] .hd-slot[data-beside] { width: calc(8.5rem - var(--hd-gap)); padding: 0; }
+  .hd-time[data-kind="day"] .hd-slot[data-beside] { width: calc(5.5rem - var(--hd-gap)); padding: 0; }
   .hd-slot > svg { display: inline-block; width: 18px; height: 18px; vertical-align: -4px; }
 
   /* 现在几点：左边墨色小标签，一条线横过所有的日子。今天那一段是墨色，前面有个圆点；别的日子是淡淡的灰色。
@@ -1307,7 +1307,8 @@
     pointer-events: none;
   }
   .hd-cols[data-now] > .hd-col[data-today] > .hd-block::after { opacity: .75; }
-  .hd-time[data-kind="day"] .hd-now__line::before { -webkit-mask-size: var(--hd-view) 100%; mask-size: var(--hd-view) 100%; -webkit-mask-repeat: repeat-x; mask-repeat: repeat-x; }
+  /* 画布比屏幕宽时，同一条线接着往右画；接头处补一小段，不断开 */
+  .hd-time[data-kind="day"] .hd-now__line::before { -webkit-mask: url("./decor/divider.svg") 0 0 / var(--hd-view) 100% repeat-x, linear-gradient(#000, #000) calc(var(--hd-view) - 4px) 4.1px / 8px 1.8px no-repeat; mask: url("./decor/divider.svg") 0 0 / var(--hd-view) 100% repeat-x, linear-gradient(#000, #000) calc(var(--hd-view) - 4px) 4.1px / 8px 1.8px no-repeat; }
   .hd-time[data-kind="day"] .hd-col > .hd-block::after { -webkit-mask-size: var(--hd-view) 100%, auto; mask-size: var(--hd-view) 100%, auto; -webkit-mask-repeat: repeat-x, repeat; mask-repeat: repeat-x, repeat; }
   .hd-cols[data-now] > .hd-col:not([data-today]) > .hd-block::after { background: var(--ink-2); opacity: .5; -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; }
   .hd-cols[data-now] > .hd-col > .hd-block[data-kind="deadline"]::after { display: none; }
