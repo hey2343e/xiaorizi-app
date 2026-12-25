@@ -1230,30 +1230,33 @@
   .hd-time[data-kind="week"] .hd-block[data-kind="deadline"] { top: calc(var(--hd-to) / 60 * var(--hd-hour) - 1rem); height: 1rem; white-space: nowrap; }
   .hd-time[data-kind="week"] .hd-block > svg { flex: none; width: 10px; height: 10px; margin: 1.5px 1px 0 0; stroke-width: 2.6; }
   .hd-time[data-kind="week"] .hd-block:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
-  .hd-time .hd-block[data-more] { justify-content: center; padding-inline: 0; border: 1.5px solid var(--ink-2); background: var(--card); color: var(--ink-2); font-weight: 700; white-space: nowrap; }
+  .hd-time .hd-block[data-more] { justify-content: center; padding-inline: 0; border: 1.5px solid var(--ink-2); background: var(--card); color: var(--ink-2); font-weight: 700; }
 
   /* 点了空白的地方：先冒出一个框，再点一下才打开添加 */
   .hd-slot { position: absolute; z-index: 2; top: calc(var(--hd-from) / 60 * var(--hd-hour)); right: 3px; left: 0; height: max(calc(var(--hd-hour) - 2px), 2rem); padding: 0 8px; border: 2px solid var(--ink); border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: var(--card); color: var(--ink); font-size: var(--text-label); font-weight: 700; line-height: 1.3; font-variant-numeric: tabular-nums; cursor: pointer; animation: hd-pop 180ms cubic-bezier(.3, 1.6, .5, 1); }
   .hd-time[data-kind="week"] .hd-slot { right: 1px; padding: 0; border-radius: 12px 8px 11px 7px / 8px 11px 7px 12px; }
   .hd-slot > svg { display: inline-block; width: 18px; height: 18px; vertical-align: -4px; }
 
-  /* 现在几点：左边墨色小标签；今天那一列一道横线、一个圆点。
-     横线经过安排的色块时变成虚线，不被挡住：色块里再画同一条，位置完全对得上（--hd-now 写在今天那一列上）。
-     日视图里字的周围让开一点，不然像是划掉了；周视图太窄，让开就看不见线了，所以从字后面穿过去 */
+  /* 现在几点：左边墨色小标签，一条线横过所有的日子。今天那一段是墨色，前面有个圆点；别的日子是淡淡的灰色。
+     经过安排时变成那条安排的颜色、虚线：色块里再画同一条线，位置完全对得上。
+     --hd-now 和 data-now 写在 .hd-cols 上，--hd-days 一共几列；--hd-col 写在每一列上，第几列，从 0 数。
+     日视图里字的周围让开一点，不然像是划掉了；周视图太窄，从字后面穿过去 */
   .hd-now { position: absolute; z-index: 3; top: calc(var(--hd-from) / 60 * var(--hd-hour)); right: 0; left: 0; height: 0; pointer-events: none; }
   .hd-now > b { position: absolute; left: 4px; min-width: calc(var(--hd-gutter) - 10px); padding: 2px 0; border-radius: 9px 7px 10px 6px / 7px 10px 6px 9px; background: var(--ink); color: var(--on-ink); font-size: var(--text-small); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.3; text-align: center; transform: translateY(-50%); }
   .hd-time[data-kind="week"] .hd-now > b { left: 3px; font-size: var(--text-micro); }
-  .hd-now__line { position: absolute; z-index: -1; top: calc(var(--hd-from) / 60 * var(--hd-hour)); right: 0; left: 0; height: 8px; margin-top: -4px; background: var(--ink); -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; pointer-events: none; }
-  .hd-col[data-today] > .hd-block::after {
+  .hd-now__line { position: absolute; z-index: -1; top: calc(var(--hd-now) / 60 * var(--hd-hour)); right: 0; left: 0; height: 8px; margin-top: -4px; overflow: hidden; color: var(--ink-2); opacity: .5; pointer-events: none; }
+  .hd-col[data-today] > .hd-now__line { color: var(--ink); opacity: 1; }
+  .hd-now__line::before { content: ""; position: absolute; top: 0; left: calc(var(--hd-col, 0) * -100%); width: calc(var(--hd-days, 1) * 100%); height: 100%; background: currentColor; -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; }
+  .hd-cols[data-now] > .hd-col > .hd-block::after {
     content: "";
     position: absolute;
     top: calc((var(--hd-now) - var(--hd-from)) / 60 * var(--hd-hour) - 1px);
-    left: calc((100% + var(--hd-gap)) * var(--hd-lane, 0) * -1);
-    width: calc((100% + var(--hd-gap)) * var(--hd-lanes, 1));
+    left: calc((100% + var(--hd-gap)) * (var(--hd-lane, 0) + var(--hd-col, 0) * var(--hd-lanes, 1)) * -1);
+    width: calc((100% + var(--hd-gap)) * var(--hd-lanes, 1) * var(--hd-days, 1));
     height: 8px;
     margin-top: -4px;
-    background: var(--ink);
-    opacity: .45; /* 虚线比外面的实线淡 */
+    background: currentColor;
+    opacity: .4;
     /* 同一条手绘线，再切成一段一段的 */
     --hd-dashes: repeating-linear-gradient(90deg, #000 0 var(--hd-dash), transparent var(--hd-dash) calc(var(--hd-dash) * 1.8));
     -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat, var(--hd-dashes);
@@ -1262,18 +1265,20 @@
     mask-composite: intersect;
     pointer-events: none;
   }
-  .hd-col > .hd-block[data-more]::after { margin: -5.5px 0 0 -1.5px; }
-  .hd-col > .hd-block[data-kind="deadline"]::after { display: none; }
+  .hd-cols[data-now] > .hd-col[data-today] > .hd-block::after { opacity: .75; }
+  .hd-cols[data-now] > .hd-col > .hd-block[data-more]::after { margin: -5.5px 0 0 -1.5px; }
+  .hd-cols[data-now] > .hd-col > .hd-block[data-kind="deadline"]::after { display: none; }
   .hd-col > .hd-block > * { z-index: 1; }
   .hd-col[data-today] > .hd-block :is(.hd-block__title > span:first-child, .hd-block__sub > span) { background: var(--hd-cat-bg); }
   .hd-col[data-today] > .hd-block .hd-block__title > span:first-child { box-shadow: -3px 0 var(--hd-cat-bg), 3px 0 var(--hd-cat-bg); }
   .hd-col[data-today] > .hd-block .hd-block__sub > span:last-child { box-shadow: 3px 0 var(--hd-cat-bg); }
   .hd-col[data-today] > .hd-block > .hd-check > svg { border-radius: 6px; background: var(--hd-cat-bg); }
-  .hd-now__dot { position: absolute; z-index: 1; top: calc(var(--hd-from) / 60 * var(--hd-hour)); left: -5px; width: 8px; height: 8px; margin-top: -4px; border-radius: 55% 45% 50% 50%; background: var(--ink); pointer-events: none; }
+  .hd-now__dot { position: absolute; z-index: 1; top: calc(var(--hd-now) / 60 * var(--hd-hour)); left: -5px; width: 8px; height: 8px; margin-top: -4px; border-radius: 55% 45% 50% 50%; background: var(--ink); pointer-events: none; }
 
   /* 放大缩小：叠在左边的钟点上，不挡安排 */
   .hd-zoomer { position: absolute; z-index: 5; bottom: 12px; left: 4px; display: flex; flex-direction: column; gap: 6px; pointer-events: auto; }
   .hd-zoomer > .hd-icon-btn { background: var(--paper); }
+  .hd-time[data-kind="week"] .hd-zoomer { left: 0; }
   /* 屏幕里一条都没有时：上面、下面还有几条 */
   .hd-beyond { pointer-events: auto; position: absolute; z-index: 5; left: 50%; background: var(--paper); transform: translateX(-50%); white-space: nowrap; }
   .hd-beyond[data-to="up"] { top: 12px; }
