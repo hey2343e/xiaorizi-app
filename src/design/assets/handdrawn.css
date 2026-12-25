@@ -1263,7 +1263,7 @@
      整组是一个按钮，点了去看那一天。截止只有一个时间点，画一个圆点；完成了的变细变淡。
      按钮上的 --hd-from、--hd-to 是整组的；线上的从整组开始的那一分钟数起 */
   .hd-lines { position: absolute; top: calc(var(--hd-from) / 60 * var(--hd-hour) + 1px); left: 0; width: calc(100% - var(--hd-gap)); height: calc((var(--hd-to) - var(--hd-from)) / 60 * var(--hd-hour) - 2px); min-height: 1.5rem; background: none; container-type: inline-size; cursor: pointer; }
-  .hd-lines > i { --hd-w: min(8px, calc(100cqw / var(--hd-lanes) - 1.5px)); position: absolute; top: calc(var(--hd-from) / 60 * var(--hd-hour)); left: calc((var(--hd-lane) + .5) / var(--hd-lanes) * 100% - var(--hd-w) / 2); width: var(--hd-w); height: calc((var(--hd-to) - var(--hd-from)) / 60 * var(--hd-hour) - 2px); min-height: 12px; border-radius: 4px; background: var(--hd-cat-bg); -webkit-mask: url("./decor/line-down.svg") 0 0 / 100% 100% no-repeat; mask: url("./decor/line-down.svg") 0 0 / 100% 100% no-repeat; pointer-events: none; }
+  .hd-lines > i { --hd-w: min(8px, calc(100cqw / var(--hd-lanes) - 1.5px)); position: absolute; top: calc(var(--hd-from) / 60 * var(--hd-hour)); left: calc((var(--hd-lane) + .5) / var(--hd-lanes) * 100% - var(--hd-w) / 2); width: var(--hd-w); height: calc((var(--hd-to) - var(--hd-from)) / 60 * var(--hd-hour) - 2px); min-height: 12px; border-radius: 4px; background: var(--hd-cat-bg); -webkit-mask: url("./masks/line-down.svg") 0 0 / 100% 100% no-repeat; mask: url("./masks/line-down.svg") 0 0 / 100% 100% no-repeat; pointer-events: none; }
   /* 和色块是同一个颜色，只是浓一点：线很细，原样照搬会淡得看不清。浏览器不认识这种写法时，就用色块原来的颜色 */
   @supports (color: oklab(from red l a b)) {
     .hd-lines > i { background: oklab(from var(--hd-cat-bg) calc(l + var(--hd-line-l)) calc(a * var(--hd-line-c)) calc(b * var(--hd-line-c))); }
@@ -1321,10 +1321,6 @@
   .hd-col[data-today] > .hd-block > .hd-check > svg { border-radius: 6px; background: var(--hd-cat-bg); }
   .hd-now__dot { position: absolute; z-index: 1; top: calc(var(--hd-now) / 60 * var(--hd-hour)); left: -5px; width: 8px; height: 8px; margin-top: -4px; border-radius: 55% 45% 50% 50%; background: var(--ink); pointer-events: none; }
 
-  /* 放大缩小：叠在左边的钟点上，不挡安排 */
-  .hd-zoomer { position: absolute; z-index: 5; bottom: 12px; left: 4px; display: flex; flex-direction: column; gap: 6px; pointer-events: auto; }
-  .hd-zoomer > .hd-icon-btn { background: var(--paper); }
-  .hd-time[data-kind="week"] .hd-zoomer { left: 0; }
   /* 日视图右下角：前一天、后一天。左右滑只拖画布，换天点这里 */
   .hd-turner { position: absolute; z-index: 5; right: 8px; bottom: 12px; display: flex; gap: 6px; pointer-events: auto; }
   .hd-turner > .hd-icon-btn { background: var(--paper); }

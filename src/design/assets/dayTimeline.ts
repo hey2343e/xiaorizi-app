@@ -1,6 +1,6 @@
 /**
  * 日视图、周视图的时间刻度（docs/02 §9.6、§9.7），由设计窗口维护，请不要修改数值。
- * 管这几件事：两指放大缩小、按钮放大缩小、三页滚到同一个钟点、滚到某个钟点、看不见的安排有几个；
+ * 管这几件事：两指放大缩小（电脑上是触摸板两指捏，或按住 Ctrl 滚滚轮）、三页滚到同一个钟点、滚到某个钟点、看不见的安排有几个；
  * 日视图里手指左右滑只拖画布，不换天，免得误触；换天点右下角的箭头，或点上面的日期。
  * 每条安排放在哪由组件写 --hd-from、--hd-to（从 0 点起第几分钟），样式按 --hd-hour 算出位置，
  * 所以放大缩小时不用重新渲染。
@@ -33,8 +33,6 @@ export interface TimelineOptions {
 }
 
 export interface Timeline {
-  /** 1 = 放大一档，-1 = 缩小一档 */
-  zoom: (direction: 1 | -1) => void;
   /** 滚到某一分钟。at 是它停在可见范围的哪里，0 = 最上面，默认三分之一处 */
   scrollTo: (minute: number, smooth?: boolean, at?: number) => void;
   /** 滚到上面或下面最近的一条 */
@@ -262,6 +260,16 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     e.preventDefault();
     e.stopPropagation();
   };
+  // 触摸板两指捏，浏览器报成按着 Ctrl 的滚轮
+  let turned = 0;
+  const wheel = (e: WheelEvent): void => {
+    if (!e.ctrlKey || !now()?.contains(e.target as Node)) return;
+    e.preventDefault();
+    turned = Math.sign(turned) === Math.sign(e.deltaY) ? turned + e.deltaY : e.deltaY;
+    if (Math.abs(turned) < 30) return;
+    zoom(turned < 0 ? 1 : -1);
+    turned = 0;
+  };
   const scrolled = (e: Event): void => {
     if (e.target !== now()) return;
     copy();
@@ -280,9 +288,9 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
   root.addEventListener('pointercancel', up, true);
   root.addEventListener('touchmove', hold, { capture: true, passive: false });
   root.addEventListener('click', click, true);
+  root.addEventListener('wheel', wheel, { passive: false });
   root.addEventListener('scroll', scrolled, true);
   return {
-    zoom,
     scrollTo,
     reveal,
     sync,
@@ -300,6 +308,7 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
       root.removeEventListener('pointercancel', up, true);
       root.removeEventListener('touchmove', hold, true);
       root.removeEventListener('click', click, true);
+      root.removeEventListener('wheel', wheel);
       root.removeEventListener('scroll', scrolled, true);
     },
   };
