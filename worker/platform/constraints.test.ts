@@ -412,6 +412,7 @@ describe('CHECK 约束', () => {
       'remind_minutes',
       'quadrant',
       'completed_at',
+      'save_id',
       'visibility',
       'created_at',
       'updated_at',
@@ -464,6 +465,7 @@ describe('CHECK 约束', () => {
       remind_minutes: null,
       quadrant: null,
       completed_at: null,
+      save_id: '',
       visibility: 'private',
       deleted_at: null,
     })

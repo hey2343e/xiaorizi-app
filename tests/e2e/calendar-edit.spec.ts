@@ -846,13 +846,15 @@ test('12. 别的手机先改过：报这条安排已经变了，内容还在、�
   await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
   await openDay(page, '2026-12-15')
   const weeklySheet = await openEditRow(page, '周会冲突')
-  await setDateField(page, weeklySheet, '日期', '2026-12-22')
+  await fillEventTitle(weeklySheet, '周会冲突改')
   await completeOccurrence(page, weeklyId, '2026-12-08')
   await saveMain(weeklySheet)
   await saveScope(page, '全部')
   await expect(weeklySheet).toHaveCount(0, { timeout: 10000 })
   const weeklyAfter = await listAllEvents(page)
-  expect(weeklyAfter.events.find((item) => item.id === weeklyId)).toBeDefined()
+  expect(weeklyAfter.events.find((item) => item.id === weeklyId)?.title).toBe(
+    '周会冲突改',
+  )
   expect(
     weeklyAfter.overrides.some(
       (item) =>
@@ -865,7 +867,7 @@ test('12. 别的手机先改过：报这条安排已经变了，内容还在、�
   await expect(
     cell(page, '2026-12-08')
       .locator('.hd-bar')
-      .filter({ hasText: '周会冲突' }),
+      .filter({ hasText: '周会冲突改' }),
   ).toHaveAttribute('data-done', '')
 
   await createEvent(page, { title: '丢了又被改', date: '2026-12-24' })

@@ -180,6 +180,7 @@ export function EventSheet({
       needsVerifyOnCloseRef.current = false
       onSaved(result.savedDate)
       onClose()
+      void calendarStore.refresh()
       return
     }
     savingRef.current = false
