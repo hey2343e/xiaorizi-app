@@ -18,6 +18,8 @@ export interface HolidayKit {
   greeting?: string
   /** 戴在大标题左上角的 */
   hat?: Art
+  /** 积雪：卡片和导航上沿最多积多厚（px），grain 是落下来的一粒 */
+  pile?: { card: number; nav: number; grain: string }
   /** 底部导航上沿，w 是导航的宽 */
   ground?: (w: number) => string
 }
@@ -28,21 +30,11 @@ const light = (color: string): Hang => { const b = bulb(color); return { art: b.
 /* ---------- 圣诞 ---------- */
 const [r, g, y, b] = [light(RED), light(GREEN), light(GOLD), light(BLUE)]
 const santaHat = art(40, 32, `<path d="M6.500 24.500C8 14.500 13.500 6 21 4.200c6.500-1.300 11.500 2.500 13.700 9.300-2.800-.9-5.200-1.100-7.300-.4 2.700 3.300 4.500 6.600 5.300 10.200-8.700-1.200-17.400-.8-26.200 1.200Z" fill="${RED}"/><path d="M4.600 23.300c9.400-2.600 19.200-3.100 29.200-1.500 2.300.5 2.700 5.500.1 6.100-9.600-1.300-18.900-.8-28.300 1.400-2.900.4-3.600-5-1-6Z" fill="${WHITE}"/><path d="M35 11.500c2.400 0 3.900 1.600 3.800 3.700-.1 2.200-1.700 3.600-3.900 3.500-2.200 0-3.600-1.600-3.500-3.600.1-2.100 1.500-3.500 3.600-3.600Z" fill="${WHITE}"/>`)
-/** 积在导航上沿的雪：上边是墨线，代替原来的分割线 */
-function drift(w: number): string {
-  const hills = [9, 5, 11, 6, 8, 4, 10, 6]
-  const n = Math.max(4, Math.round(w / 56)), step = w / n
-  let top = 'M0 10'
-  for (let i = 0; i < n; i++) top += `Q${((i + 0.5) * step).toFixed(1)} ${10 - (hills[i % hills.length] ?? 6)} ${((i + 1) * step).toFixed(1)} ${10 + ((i * 7) % 3) - 1}`
-  let low = `L${w} 15`
-  for (let i = n; i > 0; i--) low += `Q${((i - 0.5) * step).toFixed(1)} ${17 + ((i * 5) % 4)} ${((i - 1) * step).toFixed(1)} 14`
-  return `<svg class="hd-fest-drift" width="${w}" height="22" viewBox="0 0 ${w} 22" fill="none"><path d="${top}${low}Z" fill="var(--fest-drift)"/><path d="${top}" stroke="currentColor" stroke-width="1.600"/></svg>`
-}
 export const christmas: HolidayKit = {
   line: { gap: 28.5, arcs: 2, sag: 13, middle: [r, y, g, plain(cane), b, r, plain(star(GOLD)), g, plain(gingerbread), b, plain(stocking), y, plain(gift)], more: [g, b, r, y] },
   air: { arts: [flake, snowDot, flake, snowDot, snowDot, flake, candy], count: 20, size: [.5, .95], seconds: [15, 28] },
   hat: santaHat,
-  ground: drift,
+  pile: { card: 13, nav: 18, grain: snowDot.svg },
 }
 
 /* ---------- 跨年、元旦：旗子上写年份 ---------- */

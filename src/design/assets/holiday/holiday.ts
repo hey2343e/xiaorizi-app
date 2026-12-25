@@ -8,6 +8,7 @@
 import './holiday.css'
 import type { Art } from './art'
 import type { HolidayKit } from './kits'
+import { attachSnowPile } from './snowPile'
 
 export type HolidayPart = 'line' | 'air' | 'hat' | 'ground'
 export interface HolidayOptions {
@@ -148,9 +149,19 @@ function air(el: HTMLElement, kit: HolidayKit, amount: number, over: boolean): P
     setHeight()
     const n = Math.round(count * amount * Math.min(1.6, w / 390))
     // 横着分成几格，每格一个，不会挤在一起
-    el.replaceChildren(...Array.from({ length: n }, (_, i) => bit(arts[i % arts.length] ?? arts[0]!, ((((i * 7) % n) + Math.random()) / n) * w - 8, false)))
+    for (const old of el.querySelectorAll('.hd-fest-bit')) old.remove()
+    el.append(...Array.from({ length: n }, (_, i) => bit(arts[i % arts.length] ?? arts[0]!, ((((i * 7) % n) + Math.random()) / n) * w - 8, false)))
   })
   addEventListener('resize', setHeight)
+  // 能积雪的边：这一页的卡片、便利贴，还有底部导航
+  const page = el.parentElement
+  const find = function* (): Generator<readonly [HTMLElement, number, number]> {
+    if (!kit.pile) return
+    for (const c of page?.querySelectorAll<HTMLElement>(':scope > main :is(.hd-card, .hd-alert, .hd-note):not(.hd-dayview)') ?? []) yield [c, kit.pile.card, 0.5]
+    const nav = document.querySelector<HTMLElement>('.hd-nav')
+    if (nav) yield [nav, kit.pile.nav, 0.85]
+  }
+  const pile = kit.pile ? attachSnowPile(el, find, kit.pile.grain, still, amount) : null
   const colors = kit.fireworks ?? []
   const shoot = (x: number, y: number, s: number): void => { const c = pick(colors); if (c && !document.hidden) firework(el, c, x, y, s) }
   const loop = (): void => {
@@ -177,6 +188,7 @@ function air(el: HTMLElement, kit: HolidayKit, amount: number, over: boolean): P
       later(12600, () => front.remove())
     },
     destroy: () => {
+      pile?.destroy()
       off()
       removeEventListener('resize', setHeight)
       for (const t of timers) clearTimeout(t)

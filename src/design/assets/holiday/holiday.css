@@ -13,6 +13,7 @@
     --fest-dark: #1F1D1A;
     --fest-snow: #A9C6E3;
     --fest-drift: #FFFFFF;
+    --fest-shade: #CFE0F0;
     color: var(--ink);
     pointer-events: none;
     user-select: none;
@@ -27,7 +28,8 @@
     --fest-white: #EDE8DC;
     --fest-brown: #B98553;
     --fest-snow: #66788F;
-    --fest-drift: #B4C0CD;
+    --fest-drift: #C3CEDA;
+    --fest-shade: #92A5B9;
   }
   .hd-fest i { position: absolute; display: block; }
   .hd-fest svg { display: block; overflow: visible; }
@@ -81,8 +83,11 @@
 
   /* 底部导航上沿 */
   .hd-fest-ground { position: absolute; inset: 0 0 auto; height: 0; }
-  .hd-nav:has(> .hd-fest-ground .hd-fest-drift)::before { display: none; }
-  .hd-fest-drift { position: absolute; top: -9px; left: 0; }
+
+  /* 积雪：贴在卡片、导航的上沿外面，见 snowPile.ts */
+  .hd-fest-pile { position: absolute; z-index: 3; top: 0; left: 0; display: block; }
+  .hd-card > .hd-fest-pile, .hd-alert > .hd-fest-pile { top: -2px; left: -2px; } /* 从 2px 边框的外沿算起 */
+  .hd-card:has(> .hd-fest-pile), .hd-alert:has(> .hd-fest-pile) { position: relative; }
 
   /* 来回好几趟写在一轮里：每轮结束都要叫醒一次主线程，一轮长一点，手机更省电 */
   @keyframes hd-fest-swing { 0%, 20%, 40%, 60%, 80%, 100% { transform: rotate(calc(var(--a) * -1)); } 10%, 30%, 50%, 70%, 90% { transform: rotate(var(--a)); } }
