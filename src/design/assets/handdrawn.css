@@ -961,6 +961,8 @@
     margin: -12px 0 0 -16px;
     transform: rotate(-5deg);
   }
+  /* todayCircle.ts 画的圈：每天不一样，比原来大一点 */
+  .hd-cell__circle[data-drawn] { width: 38px; height: 29.5px; margin: -15.5px 0 0 -19px; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transform: none; }
   /* 直接放在 __top 里也行：数字的中心比整块高半个农历行 */
   .hd-cell__top > .hd-cell__circle { margin-top: calc(-12px - .4375rem); }
   .hd-cell[data-selected] .hd-cell__top {
