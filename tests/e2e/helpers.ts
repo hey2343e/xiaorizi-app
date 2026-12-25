@@ -141,6 +141,7 @@ export interface FakeCalendarEvent {
   completedAt?: string | null
   repeat?: unknown
   rule?: unknown
+  saveId?: string
   createdAt?: string
   updatedAt?: string
 }
@@ -162,6 +163,7 @@ export async function mockCalendarApi(
     completedAt: null,
     repeat: { type: 'none' },
     rule: { type: 'none' },
+    saveId: `save-${event.id}`,
     createdAt: stamp,
     updatedAt: stamp,
     ...event,
@@ -197,6 +199,7 @@ export async function mockCalendarApi(
         completedAt: null,
         repeat: { type: 'none' },
         rule: { type: 'none' },
+        saveId: 'save-new',
         createdAt: stamp,
         updatedAt: stamp,
         ...body,
@@ -232,10 +235,17 @@ export async function mockCalendarApi(
       const id = decodeURIComponent(url.pathname.split('/')[3] ?? '')
       const body = route.request().postDataJSON() as {
         input?: Record<string, unknown>
+        saveId?: string
       }
       const index = events.findIndex((item) => item.id === id)
       const current = index >= 0 ? events[index] : undefined
-      const event = { ...current, ...body.input, id, updatedAt: stamp }
+      const event = {
+        ...current,
+        ...body.input,
+        id,
+        saveId: body.saveId ?? current?.saveId,
+        updatedAt: stamp,
+      }
       if (index >= 0) events[index] = event as (typeof events)[number]
       await route.fulfill({
         status: 200,

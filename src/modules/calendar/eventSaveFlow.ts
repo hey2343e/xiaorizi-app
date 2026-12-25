@@ -305,6 +305,13 @@ function continueOrSave(params: {
   writes: PendingWrite[]
 }): Resolution {
   const { ctx, matched, data, writes } = params
+  // 先看范围，再看表单：用户这次选的范围和存好的那一次不一样就锁住。
+  if (
+    matched.kind === 'update' &&
+    ctx.currentScope !== matched.selectedScope
+  ) {
+    return { kind: 'locked' }
+  }
   if (sameAsAttemptForm(matched, ctx.input)) {
     return { kind: 'saved', writes }
   }
@@ -492,7 +499,6 @@ export async function runEventSave(
   while (true) {
     if (needSend !== null) {
       const action = needSend
-      needSend = null
       if (action.kind === 'create') {
         for (const write of action.preWrites ?? []) {
           host.applyFetchedEvent(write.event, write.overrides)

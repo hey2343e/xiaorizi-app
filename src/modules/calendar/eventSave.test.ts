@@ -399,6 +399,43 @@ describe('保存编号规则：不比较内容，只看服务器上的 saveId', 
     expect(stub.updates[0]?.body.input.title).toBe('改标题')
   })
 
+  it('接着往下存先看范围再看表单：范围变了就算表单一样也锁住', async () => {
+    const before = weeklyEvent('2026-12-01')
+    const input = weeklyInput('2026-12-15')
+    const form = weeklyForm(before)
+    const serverEvent = weeklyEvent('2026-12-01', { saveId: 'S1' })
+    const stub = createStub({ fetched: serverEvent })
+    stub.host.putEvent(before)
+    const savedAttempt = makeReplayAttempt({
+      kind: 'update',
+      saveId: 'S1',
+      eventId: 'e1',
+      occurrenceDate: '2026-12-15',
+      scope: 'one',
+      selectedScope: 'one',
+      baseSaveId: 'base',
+      input,
+      formRepeat: input.repeat as EventInput['repeat'],
+      beforeEvent: before,
+      beforeOverrides: [],
+    })
+    const result = await runEventSave({
+      host: stub.host,
+      api: stub.api,
+      mode: 'edit',
+      form,
+      initial: weeklyForm(before),
+      eventId: 'e1',
+      occurrenceDate: '2026-12-15',
+      scope: 'all',
+      baseSaveId: 'base',
+      splitId: 'new-seg',
+      attempts: [savedAttempt],
+    })
+    expect(result).toEqual({ kind: 'conflict', locked: true })
+    expect(stub.updates).toHaveLength(0)
+  })
+
   it('服务器把删掉的分类读成其他：编号对上就算存好，不重发', async () => {
     const before = weeklyEvent('2026-12-01', { categoryId: 'deleted' })
     const input = {

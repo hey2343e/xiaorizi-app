@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import { readFileSync } from 'node:fs'
+import { v7 as uuidv7 } from 'uuid'
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { installClock, loginWith, resetCalendarData } from './calendar-data-helpers.ts'
 
@@ -44,6 +45,24 @@ export async function prepareEditUser(
   await loginWith(page, user)
   await resetCalendarData(page)
 }
+/** 给新增的返工用例用每个槽位里没被占用的第三个预置用户。 */
+export async function prepareExtraEditUser(
+  page: Page,
+  testInfo: TestInfo,
+  order: number,
+  time: Date = new Date('2026-12-24T09:00:00+08:00'),
+): Promise<void> {
+  const info = readEditInfo(
+    testInfo.project.name.includes('webkit') ? 'webkit' : 'chromium',
+  )
+  const index = 3 * (order * 2 + testInfo.repeatEachIndex) + 2
+  const user = info.calendarEditUsers[index]
+  if (!user) throw new Error('没有预置的日程编辑测试用户')
+  await installClock(page, time)
+  await loginWith(page, user)
+  await resetCalendarData(page)
+}
+
 
 export function topAddButton(page: Page): Locator {
   return page.locator('.hd-topbar__tools button[aria-label="添加日程"]')
@@ -180,6 +199,7 @@ export interface RawEvent {
   remindMinutes: number | null
   repeat: Record<string, unknown>
   rule: { type: string; rrule?: string }
+  saveId: string
   updatedAt: string
 }
 
@@ -280,7 +300,8 @@ export async function patchEventAllViaApi(
   const result = await patchEventViaApi(page, eventId, {
     scope: 'all',
     occurrenceDate: current.date,
-    updatedAt: current.updatedAt,
+    baseSaveId: current.saveId,
+    saveId: uuidv7(),
     input: eventInputFrom(current, changes),
   })
   expect(result.status, JSON.stringify(result.body)).toBe(200)
@@ -298,7 +319,8 @@ export async function patchOccurrenceViaApi(
   const result = await patchEventViaApi(page, eventId, {
     scope: 'one',
     occurrenceDate,
-    updatedAt: current.updatedAt,
+    baseSaveId: current.saveId,
+    saveId: uuidv7(),
     input: eventInputFrom(current, changes),
   })
   expect(result.status, JSON.stringify(result.body)).toBe(200)

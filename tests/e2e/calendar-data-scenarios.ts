@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import { expect, type Page, type TestInfo } from '@playwright/test'
+import { v7 as uuidv7 } from 'uuid'
 import {
   categoryIds,
   cell,
@@ -236,7 +237,8 @@ export async function runLoadRetryAndStaleScenario(
         data: {
           scope: 'all',
           occurrenceDate: ev.date,
-          updatedAt: ev.updatedAt,
+          baseSaveId: ev.saveId,
+          saveId: uuidv7(),
           input: {
             kind: ev.kind, title: '新标题', note: ev.note, date: ev.date,
             allDay: ev.allDay, startTime: ev.startTime, endTime: ev.endTime,

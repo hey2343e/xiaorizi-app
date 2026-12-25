@@ -131,6 +131,7 @@ export async function createEvent(
   input: CreateEventInput,
 ): Promise<string> {
   const id = uuidv7()
+  const saveId = uuidv7()
   const body = {
     kind: input.kind ?? 'event',
     title: input.title,
@@ -148,15 +149,15 @@ export async function createEvent(
     body.startTime = input.startTime ?? '23:59'
   }
   const result = await page.evaluate(
-    async ({ eventId, payload }) => {
+    async ({ eventId, eventSaveId, payload }) => {
       const res = await fetch('/api/events', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: eventId, ...payload }),
+        body: JSON.stringify({ id: eventId, saveId: eventSaveId, ...payload }),
       })
       return { status: res.status, body: await res.json() }
     },
-    { eventId: id, payload: body },
+    { eventId: id, eventSaveId: saveId, payload: body },
   )
   expect(result.status, JSON.stringify(result.body)).toBe(201)
   return id
@@ -189,7 +190,7 @@ export async function patchOccurrenceTitle(
   title: string,
 ): Promise<void> {
   const status = await page.evaluate(
-    async ({ id, date, nextTitle }) => {
+    async ({ id, date, nextTitle, nextSaveId }) => {
       const listRes = await fetch(
         '/api/events?from=2026-11-01&to=2027-02-28',
       )
@@ -204,7 +205,8 @@ export async function patchOccurrenceTitle(
         body: JSON.stringify({
           scope: 'one',
           occurrenceDate: date,
-          updatedAt: current.updatedAt,
+          baseSaveId: current.saveId,
+          saveId: nextSaveId,
           input: {
             kind: current.kind,
             title: nextTitle,
@@ -221,7 +223,7 @@ export async function patchOccurrenceTitle(
       })
       return res.status
     },
-    { id: eventId, date: occurrenceDate, nextTitle: title },
+    { id: eventId, date: occurrenceDate, nextTitle: title, nextSaveId: uuidv7() },
   )
   expect(status).toBe(200)
 }
