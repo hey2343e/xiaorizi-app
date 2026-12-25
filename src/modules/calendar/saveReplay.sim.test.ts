@@ -1217,7 +1217,6 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
         }
       }
 
-      let opened = { baseSaveId: '', stale: false }
       let baseSaveId = ''
       let form: EventFormState
       if (isAdd) {
@@ -1231,7 +1230,11 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
             'string'
             ? ((localOverride.patch as Record<string, unknown>).date as string)
             : clickedDate
-        opened = store.getOpenedSaveId(eventId, clickedDate, displayDate)
+        const opened = store.getOpenedSaveId(
+          eventId,
+          clickedDate,
+          displayDate,
+        )
         if (localEvent) {
           initial = eventFormFromDto({
             event: localEvent,
@@ -1303,7 +1306,6 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
         click: number
         run: () => Promise<unknown>
       }> = []
-      let lastSuccessfulSaveIds: string[] = []
       let lastSavedFormInput: EventInput | null = null
       const clickIndexRef = { value: 0 }
 
@@ -1336,29 +1338,22 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
       const api: EventSaveApi = {
         createEvent: async (input, id, saveId) => {
           const result = await runFaulted(async () => {
-            const value = await worker.createEvent(db, USER, {
+            return await worker.createEvent(db, USER, {
               id,
               saveId,
               ...input,
             })
-            lastSuccessfulSaveIds = [value.event.saveId]
-            return value
           })
           return result
         },
         updateEvent: async (eventIdToSave, body) => {
           const result = await runFaulted(async () => {
-            const value = await worker.updateEvent(
+            return await worker.updateEvent(
               db,
               USER,
               eventIdToSave,
               body,
             )
-            lastSuccessfulSaveIds = [
-              value.event.saveId,
-              ...(value.newEvent ? [value.newEvent.saveId] : []),
-            ]
-            return value
           })
           return result
         },
@@ -1455,7 +1450,6 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
         } else if (clickOutcome === 'serverErrorAfterCommit') {
           hadServerErrorSaved = true
         }
-        lastSuccessfulSaveIds = []
         lastSavedFormInput = null
 
         const formInput = toEventInput(
@@ -1511,7 +1505,6 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
             selectedScope,
             isAdd,
             groupIndex,
-            lastSuccessfulSaveIds,
           })
         }
         if (result.kind === 'conflict' && result.locked) {
@@ -2089,7 +2082,6 @@ function checkSavedScope(params: {
   selectedScope: DeleteScope
   isAdd: boolean
   groupIndex: number
-  lastSuccessfulSaveIds: readonly string[]
 }): void {
   const {
     snapshot,
@@ -2099,10 +2091,8 @@ function checkSavedScope(params: {
     selectedScope,
     isAdd,
     groupIndex,
-    lastSuccessfulSaveIds,
   } = params
   void isAdd
-  void lastSuccessfulSaveIds
   if (selectedScope !== 'one' || initial.repeat.type === 'none') return
   const dates = new Set<string>([formInput.date, clickedDate])
   for (const override of snapshot.overrides) {
