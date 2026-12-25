@@ -1137,7 +1137,7 @@
 
   /* ========== 日视图、周视图（docs/02 §9.6、§9.7，放大缩小和滚动由 dayTimeline.ts 控制） ==========
      外面还是 .hd-cal > .hd-pages > 三页 .hd-page。--hd-hour 一个钟头多高，--hd-rows 一个钟头里几行点 */
-  .hd-time { --hd-gap: 3px; --hd-dash: 6px; --hd-hour: 54px; --hd-rows: 3; --hd-gutter: 40px; --hd-edge: 14px; }
+  .hd-time { position: relative; --hd-gap: 3px; --hd-dash: 6px; --hd-hour: 54px; --hd-rows: 3; --hd-gutter: 40px; --hd-edge: 14px; }
   .hd-time[data-kind="day"] { --hd-gutter: 3.25rem; }
   .hd-time[data-kind="week"] { --hd-gap: 2px; --hd-dash: 4px; }
   /* 日视图的标题「12月24日」：字号放大时缩一点，不折行；下面的小字也只占一行 */
@@ -1323,10 +1323,16 @@
   .hd-zoomer { position: absolute; z-index: 5; bottom: 12px; left: 4px; display: flex; flex-direction: column; gap: 6px; pointer-events: auto; }
   .hd-zoomer > .hd-icon-btn { background: var(--paper); }
   .hd-time[data-kind="week"] .hd-zoomer { left: 0; }
+  /* 日视图右下角：前一天、后一天。左右滑只拖画布，换天点这里 */
+  .hd-turner { position: absolute; z-index: 5; right: 8px; bottom: 12px; display: flex; gap: 6px; pointer-events: auto; }
+  .hd-turner > .hd-icon-btn { background: var(--paper); }
+  .hd-turner > :first-child > svg { transform: scaleX(-1); }
+  .hd-time[data-kind="day"] .hd-hours { margin-bottom: 72px; } /* 最后一条能滚到按钮上面 */
   /* 屏幕里一条都没有时：上面、下面还有几条 */
   .hd-beyond { pointer-events: auto; position: absolute; z-index: 5; left: 50%; background: var(--paper); transform: translateX(-50%); white-space: nowrap; }
   .hd-beyond[data-to="up"] { top: 12px; }
   .hd-beyond[data-to="down"] { bottom: 14px; }
+  .hd-time[data-kind="day"] .hd-beyond[data-to="down"] { bottom: 66px; } /* 让开右下角的箭头 */
   .hd-beyond > svg { display: inline-block; width: 16px; height: 16px; margin-left: 4px; vertical-align: -3px; }
 
   /* 分类选项前面的颜色块 */

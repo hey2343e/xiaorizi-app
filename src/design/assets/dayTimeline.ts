@@ -1,12 +1,11 @@
 /**
  * 日视图、周视图的时间刻度（docs/02 §9.6、§9.7），由设计窗口维护，请不要修改数值。
  * 管这几件事：两指放大缩小、按钮放大缩小、三页滚到同一个钟点、滚到某个钟点、看不见的安排有几个；
- * 日视图的画布比屏幕宽时，手指左右拖着看，拖到头了再滑才翻到另一天；
- * 只宽出一小列（安排不多的日子）时，一下滑得够远就接着翻页，不用滑两次。
+ * 日视图里手指左右滑只拖画布，不换天，免得误触；换天点右下角的箭头，或点上面的日期。
  * 每条安排放在哪由组件写 --hd-from、--hd-to（从 0 点起第几分钟），样式按 --hd-hour 算出位置，
  * 所以放大缩小时不用重新渲染。
  *
- * 结构见同目录 README.md「日视图、周视图」。左右翻页仍由 monthPager.ts 处理。
+ * 结构见同目录 README.md「日视图、周视图」。周视图左右滑换周、日视图点箭头换天的翻页动画，仍由 monthPager.ts 处理。
  */
 
 /** 一个钟头多高（px）。都是 18 的倍数，和纸上的点对齐 */
@@ -55,7 +54,7 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
   let known: HTMLElement | null = null; // 上一次的那一页
   let last = 0; // 它滚到了哪
   const fingers = new Map<number, [number, number]>();
-  let pan: { id: number; far: number; x: number; y: number; view: HTMLElement; left: number; on: boolean; lastX: number; lastT: number; speed: number } | null = null;
+  let pan: { id: number; x: number; y: number; view: HTMLElement; left: number; on: boolean; lastX: number; lastT: number; speed: number } | null = null;
 
   const views = (): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('.hd-scroll')];
   const now = (): HTMLElement | null => root.querySelector<HTMLElement>('.hd-page[data-at="now"] .hd-scroll');
@@ -165,28 +164,26 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     const ys = [...fingers.values()].map((f) => f[1]);
     return ys.reduce((a, b) => a + b, 0) / Math.max(1, ys.length) - view.getBoundingClientRect().top;
   };
-  /* ---------- 一屏放不下时，左右拖 ---------- */
-  const wide = (e: PointerEvent): void => {
+  /* ---------- 日视图：左右滑只拖画布，不换天 ---------- */
+  const touch = (e: PointerEvent): void => {
     pan = null;
-    const view = now()?.querySelector<HTMLElement>('.hd-cols');
-    const far = view ? view.scrollWidth - view.clientWidth : 0;
-    if (!view || !e.isPrimary || e.button !== 0 || !view.contains(e.target as Node) || far < 2) return;
-    pan = { id: e.pointerId, far, x: e.clientX, y: e.clientY, view, left: view.scrollLeft, on: false, lastX: e.clientX, lastT: e.timeStamp, speed: 0 };
+    const page = now()?.closest<HTMLElement>('.hd-page');
+    const view = page?.querySelector<HTMLElement>('.hd-cols');
+    if (root.dataset.kind !== 'day' || !page || !view || !e.isPrimary || e.button !== 0 || !page.contains(e.target as Node)) return;
+    pan = { id: e.pointerId, x: e.clientX, y: e.clientY, view, left: view.scrollLeft, on: false, lastX: e.clientX, lastT: e.timeStamp, speed: 0 };
   };
-  /** 返回 true：这一下归画布，不翻页 */
+  /** 返回 true：这一下是左右拖，不要交给翻页 */
   const drag = (e: PointerEvent): boolean => {
     if (!pan || e.pointerId !== pan.id) return false;
     const dx = e.clientX - pan.x;
     if (!pan.on) {
       const dy = Math.abs(e.clientY - pan.y);
       if (Math.max(Math.abs(dx), dy) < LOCK) return false;
-      const room = dx < 0 ? pan.far - pan.view.scrollLeft : pan.view.scrollLeft;
-      // 上下滑，或者那一边已经到头了：交给滚动和翻页
-      if (dy >= Math.abs(dx) || room < 2) {
-        pan = null;
+      if (dy >= Math.abs(dx)) {
+        pan = null; // 上下滑，交给滚动
         return false;
       }
-      if (root.querySelector('.hd-pages[data-moving]')) options.before();
+      options.before();
       pan.on = true;
       pan.x = e.clientX;
       pan.left = pan.view.scrollLeft;
@@ -197,32 +194,26 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     if (dt > 0) pan.speed = 0.6 * ((e.clientX - pan.lastX) / dt) + 0.4 * pan.speed;
     pan.lastX = e.clientX;
     pan.lastT = e.timeStamp;
-    const to = pan.left - dx;
-    pan.view.scrollLeft = to;
-    // 只多一小列：空列已经露全了还在往前滑，剩下的交给翻页
-    if (pan.far <= SPARE && (to > pan.far + LOCK || to < -LOCK)) {
-      pan = null;
-      return false;
-    }
+    pan.view.scrollLeft = pan.left - dx;
     return true;
   };
   const drop = (e: PointerEvent): boolean => {
     if (!pan || e.pointerId !== pan.id) return false;
-    const { on, view, speed, lastT, far } = pan;
+    const { on, view, speed, lastT } = pan;
     pan = null;
     if (!on) return false;
-    options.before(); // 翻页那边还记着这根手指，让它忘掉
     quietUntil = e.timeStamp + 350;
     const more = e.type === 'pointerup' && e.timeStamp - lastT < 120 ? -speed * THROW : 0;
+    const far = view.scrollWidth - view.clientWidth;
     const left = view.scrollLeft + more;
-    // 只多一小列：要么露全，要么收回去
+    // 只多一小列空的：要么露全，要么收回去
     if (far <= SPARE) view.scrollTo({ left: left > far / 2 ? far : 0, behavior: still() ? 'instant' : 'smooth' });
     else if (more && !still()) view.scrollTo({ left, behavior: 'smooth' });
     return true;
   };
 
   const down = (e: PointerEvent): void => {
-    wide(e);
+    touch(e);
     if (e.pointerType === 'mouse') return;
     if (e.isPrimary) fingers.clear();
     fingers.set(e.pointerId, [e.clientX, e.clientY]);
