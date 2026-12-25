@@ -1,6 +1,7 @@
 /**
  * 今天的手绘圈（docs/02 §9），由设计窗口维护，请不要修改数值。
- * 纯函数：输入日期数字，输出 SVG 路径。每天的圈都不一样；同一天在月、周、日视图里是同一个，重画也不会变。
+ * 每天有三个圈，三种画法，第二天又是另外三个。打开日历、切换视图、点「今天」时用 nextCircle 换一个，
+ * 别的时候（翻页、勾选、滚动）不换，免得看着在跳。todayCircle 是纯函数：同样的输入画出来一样。
  * 用法见 README.md。
  */
 import { createRandom } from './highlighter';
@@ -19,12 +20,22 @@ const HANDS = [
   { turns: 1.28, grow: 0.17, hook: 0, sway: 0.1 }, // 多绕一段
 ] as const;
 
-/** seed：今天的日期数字，例如 20261224 */
-export function todayCircle(seed: number): string {
+/** 一天有几个圈轮着用 */
+export const CIRCLES_A_DAY = 3;
+
+/** 随机换一个，不会和现在这个一样。第一次不传 */
+export function nextCircle(now?: number): number {
+  if (now === undefined) return Math.floor(Math.random() * CIRCLES_A_DAY);
+  return (now + 1 + Math.floor(Math.random() * (CIRCLES_A_DAY - 1))) % CIRCLES_A_DAY;
+}
+
+/** date：今天的日期数字，例如 20261224。which：当天的第几个，0 到 2 */
+export function todayCircle(date: number, which = 0): string {
+  const seed = date * CIRCLES_A_DAY + which;
   const random = createRandom(seed);
   for (let i = 0; i < 4; i++) random();
   const between = (a: number, b: number): number => a + (b - a) * random();
-  // 相邻两天一定换一种画法
+  // 同一天的三个、前后两天的，画法都不同
   const hand = HANDS[seed % HANDS.length] ?? HANDS[0];
   const turns = hand.turns + between(-0.04, 0.04);
   const start = between(0, 1) < 0.75 ? between(-1.9, -0.4) : between(1.9, 3.4); // 多半从上面起笔，偶尔从左下
