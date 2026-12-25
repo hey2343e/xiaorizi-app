@@ -1253,6 +1253,7 @@
     height: 8px;
     margin-top: -4px;
     background: var(--ink);
+    opacity: .45; /* 虚线比外面的实线淡 */
     /* 同一条手绘线，再切成一段一段的 */
     --hd-dashes: repeating-linear-gradient(90deg, #000 0 var(--hd-dash), transparent var(--hd-dash) calc(var(--hd-dash) * 1.8));
     -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat, var(--hd-dashes);
