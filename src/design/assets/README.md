@@ -296,6 +296,7 @@ zoom.destroy()              // 换到周、日等别的视图时
 - 点小月历、两指捏合都已处理，组件里不要再加 `onClick`。键盘回车也能进。
 - `inYear` 时给 `.hd-zoom__month`、`.hd-cal` 加 `inert`；不是时给 `.hd-year` 加 `inert`。
 - `data-top`（section 上）由 `attachYearTitle` 写：正在看的那一年，小标题只留干支生肖。
+- 最后一年下面会空出一截，是样式补的，这样它才能滚到最上面、页头才会写到它。`.hd-year` 里最后一个子元素要是 `section`。
 - `data-view`、`data-near`、`data-zooming`、`--hd-title`、`--hd-month`、`--hd-others` 由它写，组件不要碰。
 - 只有月视图放 `.hd-year`，换到别的视图就拿掉。
 - 年历里没有要去的那个月时，会直接切换，不放动画。所以年份范围一定要包含正在看的月份。
