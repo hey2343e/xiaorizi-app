@@ -26,6 +26,7 @@ export interface EventDto {
   tz: string
   remindMinutes: number | null
   completedAt: string | null
+  saveId: string
   repeat: EventInput['repeat']
   rule: CalendarRule
   createdAt: string
@@ -46,6 +47,12 @@ export interface EventListResult {
   overrides: EventOverrideDto[]
 }
 
+export interface GetEventResult {
+  event: EventDto
+  overrides: EventOverrideDto[]
+  deleted: boolean
+}
+
 export interface CategoryDto {
   id: string
   name: string
@@ -59,12 +66,18 @@ export type DeleteScope = 'one' | 'after' | 'all'
 export interface DeleteResult {
   scope: DeleteScope
   previousRrule?: string
+  previousSaveId: string
+  saveId: string
 }
 
 export interface EventMutationResult {
   event: EventDto
   newEvent?: EventDto
-  alreadySaved?: true
+}
+
+export interface RestoreMutationResult extends EventMutationResult {
+  previousSaveId: string
+  saveId: string
 }
 
 export interface RestoreRequest {
@@ -76,7 +89,8 @@ export interface RestoreRequest {
 export interface UpdateEventRequest {
   scope: DeleteScope
   occurrenceDate: string
-  updatedAt: string
+  baseSaveId: string
+  saveId: string
   input: EventInput
   newId?: string
 }
@@ -99,6 +113,14 @@ export function listEvents(
   return apiFetch<EventListResult>(`/api/events?${query}`, undefined, {
     timeoutMs: EVENT_TIMEOUT_MS,
   })
+}
+
+export function getEvent(eventId: string): Promise<GetEventResult> {
+  return apiFetch<GetEventResult>(
+    `/api/events/${encodeURIComponent(eventId)}`,
+    undefined,
+    { timeoutMs: EVENT_TIMEOUT_MS },
+  )
 }
 
 export function listCategories(): Promise<{ categories: CategoryDto[] }> {
@@ -138,22 +160,23 @@ export function deleteEvent(
 export function restoreEvent(
   eventId: string,
   body: RestoreRequest,
-): Promise<EventMutationResult> {
-  return apiFetch<EventMutationResult>(
+): Promise<RestoreMutationResult> {
+  return apiFetch<RestoreMutationResult>(
     `/api/events/${encodeURIComponent(eventId)}/restore`,
     jsonInit(body, 'POST'),
     { timeoutMs: EVENT_TIMEOUT_MS },
   )
 }
 
-/** 新建日程；不传 id 时生成一个 UUIDv7。 */
+/** 新建日程；不传 id 或 saveId 时各生成一个 UUIDv7。 */
 export function createEvent(
   input: EventInput,
   id: string = uuidv7(),
+  saveId: string = uuidv7(),
 ): Promise<EventMutationResult> {
   return apiFetch<EventMutationResult>(
     '/api/events',
-    jsonInit({ id, ...input }, 'POST'),
+    jsonInit({ id, saveId, ...input }, 'POST'),
     { timeoutMs: EVENT_TIMEOUT_MS },
   )
 }

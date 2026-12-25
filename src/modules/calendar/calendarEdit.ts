@@ -89,6 +89,13 @@ export function createEditActions(
     const writeResult = (): void => {
       ctx.events.set(result.event.id, result.event)
       if (result.newEvent) ctx.events.set(result.newEvent.id, result.newEvent)
+      if (before) {
+        ctx.replaceOwnSaveId(
+          params.eventId,
+          before.saveId,
+          result.event.saveId,
+        )
+      }
       ctx.setDataChanged()
       ctx.emit()
     }
@@ -142,6 +149,11 @@ export function createEditActions(
         ctx.events.set(result.newEvent.id, result.newEvent)
         addOverrides(result.newEvent.id, plan.newOverrides ?? [])
       }
+      ctx.replaceOwnSaveId(
+        params.eventId,
+        before.saveId,
+        result.event.saveId,
+      )
       ctx.setDataChanged()
       ctx.emit()
     } catch {

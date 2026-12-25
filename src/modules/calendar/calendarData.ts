@@ -8,10 +8,12 @@ import {
   type CalendarItem as ExpandedItem,
 } from '../../../shared/logic/calendarItems.ts'
 import {
+  dateMonthSerial,
   firstDateOfMonth,
   lastDateOfMonth,
 } from './calendarMath.ts'
 import type { CalendarItem } from './types.ts'
+import type { MonthSaveIds } from './calendarStoreTypes.ts'
 import type {
   CategoryDto,
   DeleteScope,
@@ -66,6 +68,83 @@ export function setOverride(
     }
   }
   overrides.set(override.id, override)
+}
+
+function monthSerialsInRange(from: string, to: string): number[] {
+  const start = dateMonthSerial(from)
+  const end = dateMonthSerial(to)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+    return []
+  }
+  const list: number[] = []
+  for (let serial = start; serial <= end && serial - start <= 24; serial += 1) {
+    list.push(serial)
+  }
+  return list
+}
+
+/** 记下这次月历取数时，范围内每个月看到的日程保存编号。 */
+export function recordRangeSaveIds(
+  monthSaveIds: MonthSaveIds,
+  from: string,
+  to: string,
+  result: EventListResult,
+): void {
+  for (const serial of monthSerialsInRange(from, to)) {
+    let month = monthSaveIds.get(serial)
+    if (!month) {
+      month = new Map<string, string>()
+      monthSaveIds.set(serial, month)
+    }
+    for (const event of result.events) {
+      month.set(event.id, event.saveId)
+    }
+  }
+}
+
+/** 自己存好或删除以后，把各个月里等于原编号的都换成新编号。 */
+export function replaceMonthSaveId(
+  monthSaveIds: MonthSaveIds,
+  eventId: string,
+  previousSaveId: string,
+  saveId: string,
+): void {
+  if (previousSaveId === saveId) return
+  for (const month of monthSaveIds.values()) {
+    if (month.get(eventId) === previousSaveId) {
+      month.set(eventId, saveId)
+    }
+  }
+}
+
+/**
+ * 打开弹窗时定的 baseSaveId：点开那次原来的日期、显示的日期这两个月里
+ * 记下的编号和日程本身的编号不全一样，就用旧的那个（会被服务器拒绝），
+ * 并告诉调用方要悄悄重取一次。
+ */
+export function resolveOpenedSaveId(params: {
+  monthSaveIds: MonthSaveIds
+  eventId: string
+  eventSaveId: string
+  originalDate: string
+  displayDate: string
+}): { baseSaveId: string; stale: boolean } {
+  const { monthSaveIds, eventId, eventSaveId } = params
+  const lookup = (date: string): string | undefined =>
+    monthSaveIds.get(dateMonthSerial(date))?.get(eventId)
+  const original = lookup(params.originalDate)
+  const display = lookup(params.displayDate)
+  const stale =
+    (original !== undefined && original !== eventSaveId) ||
+    (display !== undefined && display !== eventSaveId)
+  if (!stale) return { baseSaveId: eventSaveId, stale: false }
+  const oldValue =
+    original !== undefined && original !== eventSaveId
+      ? original
+      : display !== undefined && display !== eventSaveId
+        ? display
+        : eventSaveId
+  return { baseSaveId: oldValue, stale: true }
 }
 
 export function findOverride(

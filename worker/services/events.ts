@@ -417,7 +417,7 @@ const saveIdSchema = z
 const createEventBodySchema = z
   .object({
     id: eventIdSchema,
-    saveId: saveIdSchema,
+    saveId: saveIdSchema.optional(),
     ...eventInputShape,
   })
   .strict()
@@ -855,7 +855,8 @@ export async function createEvent(
   rawBody: unknown,
 ): Promise<{ event: EventDto }> {
   const parsed = parseWithSchema(createEventBodySchema, rawBody)
-  const { id, saveId, ...rest } = parsed
+  const { id, saveId: inputSaveId, ...rest } = parsed
+  const saveId = inputSaveId ?? newUuidV7()
   const input = parseWithSchema(eventInputSchema, rest)
   const rule = buildRuleFromInput(input)
   const serialized = serializeRule(rule)

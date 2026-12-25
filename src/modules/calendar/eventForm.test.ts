@@ -38,6 +38,7 @@ function event(overrides: Partial<EventDto> = {}): EventDto {
     tz: 'Asia/Shanghai',
     remindMinutes: null,
     completedAt: null,
+    saveId: 'save-e1',
     repeat: { type: 'none' },
     rule: { type: 'none' },
     createdAt: '2026-12-24T00:00:00.000Z',

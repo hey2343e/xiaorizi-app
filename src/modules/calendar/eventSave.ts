@@ -1,31 +1,31 @@
 /**
- * 保存日程时的请求内容、错误分类，以及内容摘要。纯函数，不碰网络。
+ * 保存日程时的请求内容、错误分类。纯函数，不碰网络。
  */
 import { ApiError, NetworkError, RequestAbortedError } from '../../lib/api.ts'
 import type { EventInput } from '../../../shared/schemas/index.ts'
-import type {
-  EventDto,
-  UpdateEventRequest,
-} from './calendarApi.ts'
+import type { UpdateEventRequest } from './calendarApi.ts'
 import { repeatSame } from './eventRepeat.ts'
 
 export const EVENT_SAVE_TIMEOUT_MS = 20000
 
 export interface CreateRequestBody extends EventInput {
   id: string
+  saveId: string
 }
 
 export function buildCreateBody(
   id: string,
   input: EventInput,
+  saveId: string,
 ): CreateRequestBody {
-  return { id, ...input }
+  return { id, saveId, ...input }
 }
 
 export interface UpdateBodyParams {
   scope: 'one' | 'after' | 'all'
   occurrenceDate: string
-  updatedAt: string
+  baseSaveId: string
+  saveId: string
   input: EventInput
   newId?: string
 }
@@ -34,7 +34,8 @@ export function buildUpdateRequest(params: UpdateBodyParams): UpdateEventRequest
   return {
     scope: params.scope,
     occurrenceDate: params.occurrenceDate,
-    updatedAt: params.updatedAt,
+    baseSaveId: params.baseSaveId,
+    saveId: params.saveId,
     input: params.input,
     ...(params.scope === 'after' && params.newId !== undefined
       ? { newId: params.newId }
@@ -58,23 +59,13 @@ export function sameEventInput(a: EventInput, b: EventInput): boolean {
   )
 }
 
-/** 日程的可编辑内容摘要（不含 updatedAt 和完成时刻），用来判断本地更新是不是只来自自己勾完成。 */
-export function eventContentKey(event: EventDto): string {
-  return JSON.stringify([
-    event.kind,
-    event.title,
-    event.note,
-    event.categoryId,
-    event.date,
-    event.allDay,
-    event.startTime,
-    event.endTime,
-    event.remindMinutes,
-    event.repeat,
-  ])
-}
-
-export type SaveErrorKind = 'stale' | 'deleted' | 'network' | 'aborted' | 'other'
+export type SaveErrorKind =
+  | 'stale'
+  | 'deleted'
+  | 'network'
+  | 'aborted'
+  | 'server'
+  | 'other'
 
 export function classifySaveError(error: unknown): SaveErrorKind {
   if (error instanceof RequestAbortedError) return 'aborted'
@@ -82,6 +73,7 @@ export function classifySaveError(error: unknown): SaveErrorKind {
   if (error instanceof ApiError) {
     if (error.status === 404) return 'deleted'
     if (error.status === 409) return 'stale'
+    if (error.status >= 500) return 'server'
   }
   return 'other'
 }

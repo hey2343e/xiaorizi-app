@@ -16,7 +16,6 @@ import {
   type EventFormState,
 } from './eventForm.ts'
 import { repeatSame } from './eventRepeat.ts'
-import { eventContentKey } from './eventSave.ts'
 import { EventSheetFields } from './EventSheetFields.tsx'
 import {
   EventSheetSubSheets,
@@ -69,6 +68,11 @@ export function EventSheet({
         editItem.originalDate,
       )
       if (event) {
+        const opened = calendarStore.getOpenedSaveId(
+          event.id,
+          editItem.originalDate,
+          editItem.date,
+        )
         return {
           form: eventFormFromDto({
             event,
@@ -84,8 +88,8 @@ export function EventSheet({
           eventId: event.id,
           originalDate: editItem.originalDate,
           recurring: event.repeat.type !== 'none',
-          updatedAt: event.updatedAt,
-          eventKey: eventContentKey(event),
+          baseSaveId: opened.baseSaveId,
+          needsRefetch: opened.stale,
         }
       }
     }
@@ -101,8 +105,8 @@ export function EventSheet({
       eventId: editItem?.eventId ?? '',
       originalDate: editItem?.originalDate ?? date,
       recurring: false,
-      updatedAt: '',
-      eventKey: '',
+      baseSaveId: '',
+      needsRefetch: false,
     }
   })
   const initial = initialInfo.form
@@ -127,21 +131,13 @@ export function EventSheet({
   const [splitId] = useState(() => uuidv7())
   const alertRef = useRef<HTMLDivElement>(null)
   const savingRef = useRef(false)
-  const updatedAtRef = useRef(initialInfo.updatedAt)
   const failedAttemptsRef = useRef<SaveAttemptInfo[]>([])
   const repeatEditSeqRef = useRef(0)
   const needsVerifyOnCloseRef = useRef(false)
 
-  const latestEvent = isEdit && item ? calendarStore.getEvent(item.eventId) : undefined
   useEffect(() => {
-    if (!isEdit || !latestEvent || savingRef.current) return
-    if (
-      latestEvent.updatedAt !== updatedAtRef.current &&
-      eventContentKey(latestEvent) === initialInfo.eventKey
-    ) {
-      updatedAtRef.current = latestEvent.updatedAt
-    }
-  }, [isEdit, latestEvent, initialInfo.eventKey])
+    if (initialInfo.needsRefetch) void calendarStore.refresh()
+  }, [initialInfo.needsRefetch])
 
   useEffect(() => {
     if (!alert) return
@@ -176,14 +172,6 @@ export function EventSheet({
     else forceClose()
   }
 
-  const syncOwnUpdatedAt = (): void => {
-    if (!isEdit || !item) return
-    const latest = calendarStore.getEvent(item.eventId)
-    if (latest && eventContentKey(latest) === initialInfo.eventKey) {
-      updatedAtRef.current = latest.updatedAt
-    }
-  }
-
   const applyResult = (result: SaveFlowResult): void => {
     if (result.kind === 'saved') {
       savingRef.current = false
@@ -198,16 +186,8 @@ export function EventSheet({
     setSaving(false)
     if (result.kind === 'conflict') {
       needsVerifyOnCloseRef.current = true
-      if (result.locked) {
-        setConflictLocked(true)
-        setAlert('conflict')
-        return
-      }
-      if (result.eventId === initialInfo.eventId) {
-        updatedAtRef.current = result.updatedAt
-      }
-      setConflictLocked(false)
-      setAlert('save')
+      setConflictLocked(true)
+      setAlert('conflict')
       return
     }
     if (result.kind === 'deleted') {
@@ -216,16 +196,16 @@ export function EventSheet({
       return
     }
     if (result.kind === 'network') {
-      if (result.attempt) {
-        failedAttemptsRef.current = [...failedAttemptsRef.current, result.attempt]
+      if (result.attempts) {
+        failedAttemptsRef.current = [...result.attempts]
       }
       needsVerifyOnCloseRef.current = true
       setAlert('save')
       return
     }
     if (result.kind === 'failed') {
-      if (result.attempt) {
-        failedAttemptsRef.current = [...failedAttemptsRef.current, result.attempt]
+      if (result.attempts) {
+        failedAttemptsRef.current = [...result.attempts]
       }
       needsVerifyOnCloseRef.current = true
       setAlert('save')
@@ -248,12 +228,14 @@ export function EventSheet({
     setAlert(null)
     const host: EventSaveHost = {
       refresh: () => calendarStore.refresh(),
-      verify: (extraRanges) => calendarStore.verifyRanges(extraRanges),
       getEvent: (eventId) => calendarStore.getEvent(eventId),
       getOverrides: (eventId) => calendarStore.getEventOverrides(eventId),
-      getCategories: () => calendarStore.getSnapshot().categories,
       putEvent: (event) => calendarStore.putEvent(event),
       applyMutation: (params) => calendarStore.applySavedMutation(params),
+      applyFetchedEvent: (event, overrides, previousSaveId) =>
+        calendarStore.applyServerEvent(event, overrides, previousSaveId),
+      followSaveId: (eventId, baseSaveId) =>
+        calendarStore.followSaveId(eventId, baseSaveId),
     }
     const run = async (): Promise<SaveFlowResult> => {
       if (!isEdit || !item) {
@@ -267,9 +249,8 @@ export function EventSheet({
           repeatEditSeq: repeatEditSeqRef.current,
         })
       }
-      return calendarStore.runEventTask(item.eventId, async () => {
-        syncOwnUpdatedAt()
-        return runEventSave({
+      return calendarStore.runEventTask(item.eventId, async () =>
+        runEventSave({
           host,
           mode: 'edit',
           form,
@@ -277,14 +258,12 @@ export function EventSheet({
           eventId: item.eventId,
           occurrenceDate: item.originalDate,
           scope: scope ?? 'all',
-          updatedAt: updatedAtRef.current,
+          baseSaveId: initialInfo.baseSaveId,
           splitId,
           attempts: failedAttemptsRef.current,
-          initialEventKey: initialInfo.eventKey,
-          initialUpdatedAt: initialInfo.updatedAt,
           repeatEditSeq: repeatEditSeqRef.current,
-        })
-      })
+        }),
+      )
     }
     void run().then(
       (result) => applyResult(result),

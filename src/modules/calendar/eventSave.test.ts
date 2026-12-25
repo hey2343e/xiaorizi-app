@@ -1,14 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import type { EventInput } from '../../../shared/schemas/index.ts'
-import type { EventDto, EventOverrideDto } from './calendarApi.ts'
-import {
-  analyzeReplay,
-  expectedStateForAttempt,
-  makeReplayAttempt,
-} from './saveReplay.ts'
-import type { VerifiedData } from './calendarStoreTypes.ts'
+import type {
+  EventDto,
+  EventMutationResult,
+  EventOverrideDto,
+  GetEventResult,
+  UpdateEventRequest,
+} from './calendarApi.ts'
+import { ApiError } from '../../lib/api.ts'
+import { blankEventForm, type EventFormState } from './eventForm.ts'
+import { runEventSave, type EventSaveApi, type EventSaveHost } from './eventSaveFlow.ts'
+import { makeReplayAttempt, type ReplayAttempt } from './saveReplay.ts'
+import type { SavedMutationParams } from './calendarStoreTypes.ts'
 
-const WEEKLY_RULE = { type: 'rrule' as const, rrule: 'FREQ=WEEKLY;BYDAY=TU;WKST=MO' }
+
+const WEEKLY_RULE = {
+  type: 'rrule' as const,
+  rrule: 'FREQ=WEEKLY;BYDAY=TU;WKST=MO',
+}
 
 function weeklyEvent(
   date: string,
@@ -27,6 +36,7 @@ function weeklyEvent(
     tz: 'Asia/Shanghai',
     remindMinutes: null,
     completedAt: null,
+    saveId: 'base',
     repeat: { type: 'weekly' },
     rule: WEEKLY_RULE,
     createdAt: '2026-12-01T00:00:00.000Z',
@@ -50,178 +60,379 @@ function weeklyInput(date: string): EventInput {
   }
 }
 
-function verified(
-  events: EventDto[],
-  overrides: EventOverrideDto[] = [],
-): VerifiedData {
+function formOf(
+  event: EventDto,
+  occurrenceDate: string,
+  displayDate: string,
+): EventFormState {
+  const form = blankEventForm({
+    date: displayDate,
+    today: '2026-12-24',
+    now: new Date('2026-12-24T09:00:00+08:00'),
+    categoryId: null,
+  })
   return {
-    ok: true,
-    events: new Map(events.map((item) => [item.id, item])),
-    overrides: new Map(overrides.map((item) => [item.id, item])),
+    ...form,
+    kind: event.kind,
+    title: event.title,
+    note: event.note,
+    date: displayDate,
+    originalDate: occurrenceDate,
+    allDay: event.allDay,
+    eventStart: event.startTime ?? '09:00',
+    eventEnd: event.endTime ?? '10:00',
+    categoryId: event.categoryId,
+    remindMinutes: event.remindMinutes,
+    repeat: structuredClone(event.repeat),
   }
 }
 
-const CATEGORIES = [
-  { id: 'study', name: '学习', color: 'blue' as const, isDefault: false, eventCount: 0 },
-  { id: 'other', name: '其他', color: 'amber' as const, isDefault: true, eventCount: 0 },
-]
+interface StubOptions {
+  fetched?: EventDto
+  fetchedOverrides?: EventOverrideDto[]
+  fetchedDeleted?: boolean
+  fetchedError?: unknown
+  updateResult?: EventMutationResult
+  updateError?: unknown
+}
 
-describe('冲突后重取按「应该的样子」判断是不是已经存好', () => {
-  it('每周二点开 12-15 改到 12-22 但服务器还停在 12-01：日期不一样，不算已存好', () => {
+function createStub(options: StubOptions = {}) {
+  const events = new Map<string, EventDto>()
+  const overrides = new Map<string, EventOverrideDto[]>()
+  const fetched: GetEventResult[] = []
+  const updates: Array<{ id: string; body: UpdateEventRequest }> = []
+  const writes: Array<{
+    event: EventDto
+    overrides: readonly EventOverrideDto[]
+  }> = []
+  const mutations: SavedMutationParams[] = []
+  const host: EventSaveHost = {
+    refresh: async () => true,
+    getEvent: (id) => events.get(id),
+    getOverrides: (id) => overrides.get(id) ?? [],
+    putEvent: (event) => {
+      events.set(event.id, event)
+    },
+    applyMutation: (params) => {
+      mutations.push(params)
+      events.set(params.result.event.id, params.result.event)
+      if (params.result.newEvent) {
+        events.set(params.result.newEvent.id, params.result.newEvent)
+      }
+    },
+    applyFetchedEvent: (event, list) => {
+      writes.push({ event, overrides: list })
+      events.set(event.id, event)
+      overrides.set(event.id, [...list])
+    },
+    followSaveId: (_id, baseSaveId) => baseSaveId,
+  }
+  const api: EventSaveApi = {
+    createEvent: async () => {
+      throw new Error('没有准备新建')
+    },
+    updateEvent: async (id, body) => {
+      updates.push({ id, body })
+      if (options.updateError !== undefined) throw options.updateError
+      if (options.updateResult) return options.updateResult
+      throw new Error('没有准备更新结果')
+    },
+    getEvent: async () => {
+      if (options.fetchedError !== undefined) throw options.fetchedError
+      if (!options.fetched) throw new ApiError(404, 'NOT_FOUND', '找不到')
+      fetched.push({
+        event: options.fetched,
+        overrides: options.fetchedOverrides ?? [],
+        deleted: options.fetchedDeleted ?? false,
+      })
+      return {
+        event: options.fetched,
+        overrides: options.fetchedOverrides ?? [],
+        deleted: options.fetchedDeleted ?? false,
+      }
+    },
+  }
+  return {
+    host,
+    api,
+    events,
+    overrides,
+    fetched,
+    updates,
+    writes,
+    mutations,
+  }
+}
+
+function attemptFor(event: EventDto, input: EventInput): ReplayAttempt {
+  return makeReplayAttempt({
+    kind: 'update',
+    saveId: 'S1',
+    eventId: event.id,
+    occurrenceDate: '2026-12-15',
+    scope: 'all',
+    selectedScope: 'all',
+    baseSaveId: 'base',
+    input,
+    formRepeat: input.repeat as EventInput['repeat'],
+    beforeEvent: event,
+    beforeOverrides: [],
+  })
+}
+
+function weeklyForm(event: EventDto): EventFormState {
+  return formOf(event, '2026-12-15', '2026-12-15')
+}
+
+describe('保存编号规则：不比较内容，只看服务器上的 saveId', () => {
+  it('服务器编号还是 baseSaveId（日期没变）：不算已存好，照现在的表单正常发', async () => {
     const before = weeklyEvent('2026-12-01')
-    const attempt = makeReplayAttempt({
-      kind: 'update',
+    const input = { ...weeklyInput('2026-12-22'), title: '改过的标题' }
+    const form = { ...weeklyForm(before), date: '2026-12-22', title: '改过的标题' }
+    const savedEvent = weeklyEvent('2026-12-08', {
+      title: '改过的标题',
+      saveId: 'S2',
+    })
+    const stub = createStub({
+      fetched: before,
+      updateResult: { event: savedEvent },
+    })
+    stub.host.putEvent(before)
+    const result = await runEventSave({
+      host: stub.host,
+      api: stub.api,
+      mode: 'edit',
+      form,
+      initial: weeklyForm(before),
       eventId: 'e1',
       occurrenceDate: '2026-12-15',
       scope: 'all',
-      updatedAt: before.updatedAt,
-      input: weeklyInput('2026-12-22'),
-      beforeEvent: before,
-      beforeOverrides: [],
+      baseSaveId: 'base',
+      splitId: 'new-seg',
+      attempts: [attemptFor(before, input)],
     })
-    const result = analyzeReplay({
-      attempts: [attempt],
-      verified: verified([weeklyEvent('2026-12-01')]),
-      categories: [],
-    })
-    expect(result.kind).toBe('notSaved')
+    expect(result.kind).toBe('saved')
+    expect(stub.updates).toHaveLength(1)
+    expect(stub.updates[0]?.body.baseSaveId).toBe('base')
+    expect(stub.updates[0]?.body.input.date).toBe('2026-12-22')
+    expect(stub.updates[0]?.body.saveId).not.toBe('S1')
   })
 
-  it('日期真的改到 12-22 了（整段往后挪了一周）：算已经存好', () => {
+  it('服务器编号是自己发过的 S1：算已经存好，不重发，把服务器日程写进本地', async () => {
     const before = weeklyEvent('2026-12-01')
-    const attempt = makeReplayAttempt({
-      kind: 'update',
+    const input = weeklyInput('2026-12-22')
+    const form = { ...weeklyForm(before), date: '2026-12-22' }
+    const serverEvent = weeklyEvent('2026-12-08', { saveId: 'S1' })
+    const serverOverride: EventOverrideDto = {
+      id: 'o1',
+      eventId: 'e1',
+      occurrenceDate: '2026-12-15',
+      action: 'modify',
+      patch: { title: '单次改' },
+      completedAt: null,
+    }
+    const stub = createStub({
+      fetched: serverEvent,
+      fetchedOverrides: [serverOverride],
+    })
+    stub.host.putEvent(before)
+    const result = await runEventSave({
+      host: stub.host,
+      api: stub.api,
+      mode: 'edit',
+      form,
+      initial: weeklyForm(before),
       eventId: 'e1',
       occurrenceDate: '2026-12-15',
       scope: 'all',
-      updatedAt: before.updatedAt,
-      input: weeklyInput('2026-12-22'),
-      beforeEvent: before,
-      beforeOverrides: [],
+      baseSaveId: 'base',
+      splitId: 'new-seg',
+      attempts: [attemptFor(before, input)],
     })
-    const expected = expectedStateForAttempt(attempt, [])
-    expect(expected?.primary.event.date).toBe('2026-12-08')
-    const result = analyzeReplay({
-      attempts: [attempt],
-      verified: verified([weeklyEvent('2026-12-08')]),
-      categories: [],
-    })
-    expect(result.kind).toBe('matched')
+    expect(result.kind).toBe('saved')
+    expect(stub.updates).toHaveLength(0)
+    expect(stub.events.get('e1')?.saveId).toBe('S1')
+    expect(stub.overrides.get('e1')).toEqual([serverOverride])
   })
 
-  it('单次挪过日子的那条只改标题：按单次挪后的日期比，算已经存好', () => {
+  it('单次挪过日子的那条只改标题：编号对上就算存好，不看内容', async () => {
     const before = weeklyEvent('2026-12-01')
+    const input = { ...weeklyInput('2026-12-23'), title: '新标题' }
+    const form = {
+      ...weeklyForm(before),
+      date: '2026-12-23',
+      title: '新标题',
+    }
     const override: EventOverrideDto = {
       id: 'o1',
       eventId: 'e1',
       occurrenceDate: '2026-12-22',
       action: 'modify',
-      patch: { date: '2026-12-23' },
+      patch: { date: '2026-12-23', title: '新标题' },
       completedAt: null,
     }
-    const attempt = makeReplayAttempt({
-      kind: 'update',
+    const serverEvent = weeklyEvent('2026-12-01', {
+      saveId: 'S1',
+      title: '新标题',
+    })
+    const stub = createStub({
+      fetched: serverEvent,
+      fetchedOverrides: [override],
+    })
+    stub.host.putEvent(before)
+    const result = await runEventSave({
+      host: stub.host,
+      api: stub.api,
+      mode: 'edit',
+      form,
+      initial: weeklyForm(before),
       eventId: 'e1',
       occurrenceDate: '2026-12-22',
       scope: 'all',
-      updatedAt: before.updatedAt,
-      input: weeklyInput('2026-12-23'),
-      beforeEvent: before,
-      beforeOverrides: [override],
+      baseSaveId: 'base',
+      splitId: 'new-seg',
+      attempts: [
+        makeReplayAttempt({
+          kind: 'update',
+          saveId: 'S1',
+          eventId: 'e1',
+          occurrenceDate: '2026-12-22',
+          scope: 'all',
+          selectedScope: 'all',
+          baseSaveId: 'base',
+          input,
+          formRepeat: input.repeat as EventInput['repeat'],
+          beforeEvent: before,
+          beforeOverrides: [override],
+        }),
+      ],
     })
-    const result = analyzeReplay({
-      attempts: [attempt],
-      verified: verified([weeklyEvent('2026-12-01')], [override]),
-      categories: [],
-    })
-    expect(result.kind).toBe('matched')
+    expect(result.kind).toBe('saved')
+    expect(stub.updates).toHaveLength(0)
+    expect(stub.events.get('e1')?.saveId).toBe('S1')
   })
 
-  it('别处勾了完成不算改过：只看内容和单次改动，不看完成记录和 updatedAt', () => {
+  it('别处勾了完成不算改过：编号没变，算已经存好，完成记录留着', async () => {
     const before = weeklyEvent('2026-12-01')
-    const override: EventOverrideDto = {
+    const input = weeklyInput('2026-12-15')
+    const form = { ...weeklyForm(before), title: '改标题' }
+    const completedEvent = weeklyEvent('2026-12-01', {
+      saveId: 'S1',
+      title: '改标题',
+      completedAt: '2026-12-02T00:00:00.000Z',
+    })
+    const completedOverride: EventOverrideDto = {
       id: 'o1',
       eventId: 'e1',
       occurrenceDate: '2026-12-15',
       action: 'modify',
       patch: {},
-      completedAt: null,
+      completedAt: '2026-12-02T00:00:00.000Z',
     }
-    const attempt = makeReplayAttempt({
-      kind: 'update',
+    const stub = createStub({
+      fetched: completedEvent,
+      fetchedOverrides: [completedOverride],
+    })
+    stub.host.putEvent(before)
+    const attempt = attemptFor(before, {
+      ...input,
+      title: '改标题',
+    })
+    const result = await runEventSave({
+      host: stub.host,
+      api: stub.api,
+      mode: 'edit',
+      form,
+      initial: weeklyForm(before),
       eventId: 'e1',
       occurrenceDate: '2026-12-15',
       scope: 'all',
-      updatedAt: before.updatedAt,
-      input: { ...weeklyInput('2026-12-15'), title: '改标题' },
-      beforeEvent: before,
-      beforeOverrides: [override],
-    })
-    const result = analyzeReplay({
+      baseSaveId: 'base',
+      splitId: 'new-seg',
       attempts: [attempt],
-      verified: verified(
-        [
-          weeklyEvent('2026-12-01', {
-            title: '改标题',
-            completedAt: '2026-12-02T00:00:00.000Z',
-            updatedAt: '2026-12-02T00:00:00.000Z',
-          }),
-        ],
-        [{ ...override, completedAt: '2026-12-02T00:00:00.000Z' }],
-      ),
-      categories: [],
     })
-    expect(result.kind).toBe('matched')
+    expect(result.kind).toBe('saved')
+    expect(stub.updates).toHaveLength(0)
+    expect(stub.events.get('e1')?.completedAt).toBe(
+      '2026-12-02T00:00:00.000Z',
+    )
+    expect(stub.overrides.get('e1')?.[0]?.completedAt).toBe(
+      '2026-12-02T00:00:00.000Z',
+    )
   })
 
-  it('没存上但服务器只多了完成记录：还算上次没存进去，不算别的手机改过', () => {
+  it('没存上但服务器只多了完成记录：编号还是 baseSaveId，照现在的表单正常发', async () => {
     const before = weeklyEvent('2026-12-01')
-    const attempt = makeReplayAttempt({
-      kind: 'update',
+    const input = { ...weeklyInput('2026-12-15'), title: '改标题' }
+    const form = { ...weeklyForm(before), title: '改标题' }
+    const completedEvent = weeklyEvent('2026-12-01', {
+      saveId: 'base',
+      title: '周会',
+      completedAt: '2026-12-02T00:00:00.000Z',
+    })
+    const savedEvent = weeklyEvent('2026-12-01', {
+      saveId: 'S2',
+      title: '改标题',
+      completedAt: '2026-12-02T00:00:00.000Z',
+    })
+    const stub = createStub({
+      fetched: completedEvent,
+      updateResult: { event: savedEvent },
+    })
+    stub.host.putEvent(before)
+    const result = await runEventSave({
+      host: stub.host,
+      api: stub.api,
+      mode: 'edit',
+      form,
+      initial: weeklyForm(before),
       eventId: 'e1',
-      occurrenceDate: '2026-12-01',
+      occurrenceDate: '2026-12-15',
       scope: 'all',
-      updatedAt: before.updatedAt,
-      input: { ...weeklyInput('2026-12-01'), title: '改标题' },
-      beforeEvent: before,
-      beforeOverrides: [],
+      baseSaveId: 'base',
+      splitId: 'new-seg',
+      attempts: [attemptFor(before, input)],
     })
-    const result = analyzeReplay({
-      attempts: [attempt],
-      verified: verified([
-        weeklyEvent('2026-12-01', {
-          completedAt: '2026-12-02T00:00:00.000Z',
-          updatedAt: '2026-12-02T00:00:00.000Z',
-        }),
-      ]),
-      categories: [],
-    })
-    expect(result.kind).toBe('notSaved')
+    expect(result.kind).toBe('saved')
+    expect(stub.updates).toHaveLength(1)
+    expect(stub.updates[0]?.body.baseSaveId).toBe('base')
+    expect(stub.updates[0]?.body.input.title).toBe('改标题')
   })
 
-  it('删掉的分类当「其他」来比：服务器读成其他也算一样', () => {
+  it('服务器把删掉的分类读成其他：编号对上就算存好，不重发', async () => {
     const before = weeklyEvent('2026-12-01', { categoryId: 'deleted' })
-    const input = weeklyInput('2026-12-01')
-    const attempt = makeReplayAttempt({
-      kind: 'update',
+    const input = {
+      ...weeklyInput('2026-12-15'),
+      title: '改标题',
+      categoryId: null,
+    }
+    const form = {
+      ...weeklyForm(before),
+      title: '改标题',
+      categoryId: null,
+    }
+    const serverEvent = weeklyEvent('2026-12-01', {
+      saveId: 'S1',
+      title: '改标题',
+      categoryId: 'other',
+    })
+    const stub = createStub({ fetched: serverEvent })
+    stub.host.putEvent(before)
+    const result = await runEventSave({
+      host: stub.host,
+      api: stub.api,
+      mode: 'edit',
+      form,
+      initial: weeklyForm(before),
       eventId: 'e1',
-      occurrenceDate: '2026-12-01',
+      occurrenceDate: '2026-12-15',
       scope: 'all',
-      updatedAt: before.updatedAt,
-      input: { ...input, title: '改标题', categoryId: null },
-      beforeEvent: before,
-      beforeOverrides: [],
+      baseSaveId: 'base',
+      splitId: 'new-seg',
+      attempts: [attemptFor(before, input)],
     })
-    const result = analyzeReplay({
-      attempts: [attempt],
-      verified: verified([
-        weeklyEvent('2026-12-01', {
-          title: '改标题',
-          categoryId: 'other',
-        }),
-      ]),
-      categories: CATEGORIES,
-    })
-    expect(result.kind).toBe('matched')
+    expect(result.kind).toBe('saved')
+    expect(stub.updates).toHaveLength(0)
+    expect(stub.events.get('e1')?.categoryId).toBe('other')
   })
 })

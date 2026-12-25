@@ -29,6 +29,7 @@ export function event(
     tz: 'Asia/Shanghai',
     remindMinutes: null,
     completedAt: null,
+    saveId: `save-${patch.id}`,
     repeat: { type: 'none' },
     rule: { type: 'none' },
     createdAt: '2026-12-01T00:00:00.000Z',

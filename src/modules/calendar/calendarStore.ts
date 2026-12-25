@@ -7,6 +7,9 @@ import {
   applyLocalCompletionTo,
   computeMonthItems,
   mergeRangeResponse,
+  recordRangeSaveIds,
+  replaceMonthSaveId,
+  resolveOpenedSaveId,
   restoreDeleteSnapshotIn,
   sameCalendarItems,
   setOverride,
@@ -35,6 +38,8 @@ import {
   type CalendarStoreDeps,
   type CalendarStoreType,
   type DeleteOp,
+  type MonthSaveIds,
+  type SaveIdTransition,
   type ToastAction,
   type ToggleState,
   type VerifiedData,
@@ -63,6 +68,8 @@ export function createCalendarStore(
   const listeners = new Set<() => void>()
   const events = new Map<string, EventDto>()
   const eventOverrides = new Map<string, EventOverrideDto>()
+  const monthSaveIds: MonthSaveIds = new Map()
+  const saveIdTransitions: SaveIdTransition[] = []
   const completionOverlay = new Map<string, boolean>()
   const toggles = new Map<string, ToggleState>()
   const deleteOps: DeleteOp[] = []
@@ -129,6 +136,56 @@ export function createCalendarStore(
   }
   const restoreDeleteSnapshot = (op: DeleteOp): void => {
     restoreDeleteSnapshotIn(events, eventOverrides, op)
+    setDataChanged()
+  }
+  const recordMonthSaveIds = (
+    from: string,
+    to: string,
+    result: EventListResult,
+  ): void => {
+    recordRangeSaveIds(monthSaveIds, from, to, result)
+  }
+  const replaceOwnSaveId = (
+    eventId: string,
+    previousSaveId: string,
+    saveId: string,
+  ): void => {
+    const current = events.get(eventId)
+    if (current && current.saveId === previousSaveId) {
+      events.set(eventId, { ...current, saveId })
+    }
+    replaceMonthSaveId(monthSaveIds, eventId, previousSaveId, saveId)
+    setDataChanged()
+  }
+  const followSaveId = (eventId: string, baseSaveId: string): string => {
+    let current = baseSaveId
+    for (let step = 0; step < 100; step += 1) {
+      const next = saveIdTransitions.find(
+        (item) =>
+          item.eventId === eventId && item.previousSaveId === current,
+      )
+      if (!next) break
+      current = next.saveId
+    }
+    return current
+  }
+  const applyServerEvent = (
+    event: EventDto,
+    overrides: readonly EventOverrideDto[],
+    previousSaveId?: string,
+  ): void => {
+    const before = events.get(event.id)
+    const oldSaveId = previousSaveId ?? before?.saveId
+    events.set(event.id, structuredClone(event))
+    for (const [id, override] of [...eventOverrides]) {
+      if (override.eventId === event.id) eventOverrides.delete(id)
+    }
+    for (const override of overrides) {
+      setOverride(eventOverrides, structuredClone(override))
+    }
+    if (oldSaveId !== undefined) {
+      replaceMonthSaveId(monthSaveIds, event.id, oldSaveId, event.saveId)
+    }
     setDataChanged()
   }
   const enqueueEvent = <T>(eventId: string, task: () => Promise<T>): Promise<T> => {
@@ -234,6 +291,7 @@ export function createCalendarStore(
               range.to,
               result,
             )
+            recordRangeSaveIds(monthSaveIds, range.from, range.to, result)
             setDataChanged()
             emit()
           }
@@ -274,6 +332,8 @@ export function createCalendarStore(
     currentBatch = null
     events.clear()
     eventOverrides.clear()
+    monthSaveIds.clear()
+    saveIdTransitions.length = 0
     categories = []
     monthCache.clear()
     completionOverlay.clear()
@@ -413,6 +473,7 @@ export function createCalendarStore(
             range.to,
             result,
           )
+          recordRangeSaveIds(monthSaveIds, range.from, range.to, result)
         }
         snapshot = { ...snapshot, status: 'ready', loadFailed: false }
         setDataChanged()
@@ -436,13 +497,15 @@ export function createCalendarStore(
   }
 
   const ctx: CalendarStoreContext = {
-    deps, events, eventOverrides, completionOverlay, toggles, deleteOps,
+    deps, events, eventOverrides, monthSaveIds, saveIdTransitions,
+    completionOverlay, toggles, deleteOps,
     activeRanges,
     getCategories: () => categories,
     getSession: () => session,
     isAuthActive: () => authActive,
     emit, setDataChanged, setToast, clearToastForOp, cleanupDeleteOps,
     applyEvent, applyLocalCompletion, restoreDeleteSnapshot, enqueueEvent,
+    recordMonthSaveIds, replaceOwnSaveId, followSaveId, applyServerEvent,
     startBatch, scheduleConfirmRefresh, refresh, verifyRanges,
     replaceCategories,
     getToast: () => snapshot.toast,
@@ -467,6 +530,15 @@ export function createCalendarStore(
     applyEvent(event)
     emit()
   }
+  const putServerEvent = (
+    event: EventDto,
+    overrides: readonly EventOverrideDto[],
+    previousSaveId?: string,
+  ): void => {
+    if (!authActive) return
+    applyServerEvent(event, overrides, previousSaveId)
+    emit()
+  }
   const putServerData = (data: EventListResult): void => {
     if (!authActive) return
     for (const event of data.events) events.set(event.id, event)
@@ -488,6 +560,19 @@ export function createCalendarStore(
     deleteItem: deleteActions.deleteItem,
     undoToast: deleteActions.undoToast,
     dismissToast, putEvent, putServerData,
+    getOpenedSaveId: (eventId, originalDate, displayDate) => {
+      const current = events.get(eventId)
+      if (!current) return { baseSaveId: '', stale: false }
+      return resolveOpenedSaveId({
+        monthSaveIds,
+        eventId,
+        eventSaveId: current.saveId,
+        originalDate,
+        displayDate,
+      })
+    },
+    followSaveId,
+    applyServerEvent: putServerEvent,
     ...editActions,
     runEventTask: enqueueEvent,
   }

@@ -543,3 +543,85 @@ describe('必现问题和断网翻月', () => {
     expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
   })
 })
+
+describe('保存编号：每月记下看到的编号、自己删除的编号跟着换', () => {
+  const NOV = [{ from: '2026-11-01', to: '2026-11-30' }]
+  const DEC_RANGE = [{ from: '2026-12-01', to: '2026-12-31' }]
+  const JAN_RANGE = [{ from: '2027-01-01', to: '2027-01-31' }]
+
+  it('有一个月没取到导致新旧不一：打开弹窗用旧的编号并标记要悄悄重取；自己存好后全换成新编号', async () => {
+    const base = weekly('e1', '2026-12-01')
+    let mode: 'allA' | 'partialB' | 'allB' = 'allA'
+    const h = createHarness({
+      listEvents: async (from) => {
+        if (mode === 'allA') {
+          return { events: [{ ...base, saveId: 'A' }], overrides: [] }
+        }
+        if (mode === 'allB') {
+          return { events: [{ ...base, saveId: 'B' }], overrides: [] }
+        }
+        if (from === '2027-01-01') throw new NetworkError()
+        return { events: [{ ...base, saveId: 'B' }], overrides: [] }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges([...NOV, ...DEC_RANGE, ...JAN_RANGE])
+    await flush()
+    expect(h.store.getEvent('e1')?.saveId).toBe('A')
+
+    mode = 'partialB'
+    await h.store.refresh()
+    await flush()
+    expect(h.store.getEvent('e1')?.saveId).toBe('B')
+    const opened = h.store.getOpenedSaveId(
+      'e1',
+      '2026-12-29',
+      '2027-01-05',
+    )
+    expect(opened).toEqual({ baseSaveId: 'A', stale: true })
+
+    mode = 'allB'
+    await h.store.refresh()
+    await flush()
+    expect(
+      h.store.getOpenedSaveId('e1', '2026-12-29', '2027-01-05'),
+    ).toEqual({ baseSaveId: 'B', stale: false })
+
+    // 自己存好了：月份里等于原编号的都换成新编号。
+    h.store.applyServerEvent({ ...base, saveId: 'C' }, [], 'B')
+    expect(
+      h.store.getOpenedSaveId('e1', '2026-12-29', '2027-01-05'),
+    ).toEqual({ baseSaveId: 'C', stale: false })
+  })
+
+  it('自己删掉或撤销「只这一次」后，弹窗原来的编号能顺着换到最新的', async () => {
+    const base = weekly('e1', '2026-12-01')
+    const h = createHarness({
+      listEvents: async () => ({
+        events: [{ ...base, saveId: 'A' }],
+        overrides: [],
+      }),
+      deleteEvent: async () => ({
+        scope: 'one',
+        previousSaveId: 'A',
+        saveId: 'D',
+      }),
+      restoreEvent: async () => ({
+        event: { ...base, saveId: 'E' },
+        previousSaveId: 'D',
+        saveId: 'E',
+      }),
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-15')
+    if (!item) throw new Error('没找到日程')
+    h.store.deleteItem(item, 'one')
+    await flush()
+    expect(h.store.followSaveId('e1', 'A')).toBe('D')
+    h.store.undoToast()
+    await flush()
+    expect(h.store.followSaveId('e1', 'A')).toBe('E')
+  })
+})

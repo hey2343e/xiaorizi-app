@@ -65,6 +65,26 @@ export function createDeleteActions(
       op.scope = result.scope
       op.serverScope = result.scope
       op.previousRrule = result.previousRrule ?? op.capturedRrule
+      const previousSaveId =
+        result.previousSaveId ?? op.snapshotEvent?.saveId ?? ''
+      const saveId = result.saveId ?? previousSaveId
+      ctx.replaceOwnSaveId(
+        op.eventId,
+        previousSaveId,
+        saveId,
+      )
+      if (
+        op.requestedScope === 'one' &&
+        result.scope === 'one' &&
+        previousSaveId !== '' &&
+        previousSaveId !== saveId
+      ) {
+        ctx.saveIdTransitions.push({
+          eventId: op.eventId,
+          previousSaveId,
+          saveId,
+        })
+      }
       op.status = 'deleted'
       if (!op.undoRequested) op.confirmBatch = ctx.scheduleConfirmRefresh()
     } catch (error) {
@@ -95,6 +115,22 @@ export function createDeleteActions(
                   : 'all'
           op.scope = op.serverScope
           op.previousRrule = op.capturedRrule
+          const latestSaveId = verified.events.get(op.eventId)?.saveId
+          const oldSaveId = op.snapshotEvent?.saveId
+          if (latestSaveId !== undefined && oldSaveId !== undefined) {
+            ctx.replaceOwnSaveId(op.eventId, oldSaveId, latestSaveId)
+            if (
+              op.requestedScope === 'one' &&
+              op.serverScope === 'one' &&
+              oldSaveId !== latestSaveId
+            ) {
+              ctx.saveIdTransitions.push({
+                eventId: op.eventId,
+                previousSaveId: oldSaveId,
+                saveId: latestSaveId,
+              })
+            }
+          }
           op.status = 'deleted'
           op.hide = false
           ctx.setDataChanged()
@@ -177,11 +213,32 @@ export function createDeleteActions(
         rrule: op.previousRrule ?? op.capturedRrule ?? '',
       }
     }
+    const beforeSaveId = ctx.events.get(op.eventId)?.saveId
     try {
-      await deps.restoreEvent(op.eventId, body)
+      const result = await deps.restoreEvent(op.eventId, body)
       if (!active(startedSession)) return
       if (!deleteOps.includes(op)) return
+      const previousSaveId =
+        result.previousSaveId ?? beforeSaveId ?? result.event.saveId
+      const saveId = result.saveId ?? result.event.saveId
+      ctx.replaceOwnSaveId(
+        op.eventId,
+        previousSaveId,
+        saveId,
+      )
+      if (scope === 'one' && previousSaveId !== saveId) {
+        ctx.saveIdTransitions.push({
+          eventId: op.eventId,
+          previousSaveId,
+          saveId,
+        })
+      }
       finishUndo(op, true, true)
+      if (active(startedSession)) {
+        ctx.events.set(result.event.id, result.event)
+        ctx.setDataChanged()
+        ctx.emit()
+      }
     } catch (error) {
       if (!active(startedSession)) return
       if (!deleteOps.includes(op)) return
@@ -200,6 +257,20 @@ export function createDeleteActions(
             beforeRule: op.beforeRule,
           })
         ) {
+          const latestSaveId = verified.events.get(op.eventId)?.saveId
+          if (
+            scope === 'one' &&
+            beforeSaveId !== undefined &&
+            latestSaveId !== undefined &&
+            beforeSaveId !== latestSaveId
+          ) {
+            ctx.replaceOwnSaveId(op.eventId, beforeSaveId, latestSaveId)
+            ctx.saveIdTransitions.push({
+              eventId: op.eventId,
+              previousSaveId: beforeSaveId,
+              saveId: latestSaveId,
+            })
+          }
           finishUndo(op, false, false)
           return
         }

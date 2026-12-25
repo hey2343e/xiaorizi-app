@@ -1,25 +1,24 @@
 /**
- * 保存日程的流程：第一次保存带打开弹窗时的 updatedAt；
- * 回应丢了以后记下每次没结果的保存，再点保存先重取相关月份核对，
- * 再按统一规则决定当作存好、接着存、正常重发还是锁住。
+ * 保存日程的流程：每次发出去生成新的 saveId；断网、超时、5xx、409 都记下来。
+ * 再点保存（或刚收到 409）先 GET /api/events/:id，按服务器上的保存编号决定
+ * 当作存好、接着存、正常重发还是锁住，不再比较内容。
  */
+import { v7 as uuidv7 } from 'uuid'
 import type { EventInput } from '../../../shared/schemas/index.ts'
-import type { UpdateEventRequest } from './calendarApi.ts'
+import type { DeleteScope, UpdateEventRequest } from './calendarApi.ts'
 import {
   createEvent as apiCreateEvent,
+  getEvent as apiGetEvent,
   updateEvent as apiUpdateEvent,
 } from './calendarApi.ts'
 import type {
-  CategoryDto,
-  DeleteScope,
   EventDto,
   EventMutationResult,
   EventOverrideDto,
 } from './calendarApi.ts'
 import {
-  analyzeReplay,
+  findAttemptBySaveId,
   makeReplayAttempt,
-  replayExtraRanges,
   resolveContinueTarget,
   sameAsAttemptForm,
   type ReplayAttempt,
@@ -28,7 +27,6 @@ import {
   buildCreateBody,
   buildUpdateRequest,
   classifySaveError,
-  eventContentKey,
 } from './eventSave.ts'
 import {
   formRepeatForSave,
@@ -36,41 +34,47 @@ import {
   type EventFormState,
 } from './eventForm.ts'
 import type { RecurrenceOption } from '../../../shared/logic/recurrence.ts'
-import type {
-  SavedMutationParams,
-  VerifiedData,
-} from './calendarStoreTypes.ts'
-import type { CalendarDateRange } from './calendarMath.ts'
+import type { SavedMutationParams } from './calendarStoreTypes.ts'
 
 export type SaveAttemptInfo = ReplayAttempt
 
 export interface EventSaveApi {
   createEvent: (
     input: EventInput,
-    id?: string,
+    id: string,
+    saveId: string,
   ) => Promise<EventMutationResult>
   updateEvent: (
     eventId: string,
     body: UpdateEventRequest,
   ) => Promise<EventMutationResult>
+  getEvent: (eventId: string) => Promise<{
+    event: EventDto
+    overrides: EventOverrideDto[]
+    deleted: boolean
+  }>
 }
 
 export interface EventSaveHost {
   refresh: () => Promise<boolean>
-  verify: (extraRanges?: readonly CalendarDateRange[]) => Promise<VerifiedData>
   getEvent: (eventId: string) => EventDto | undefined
   getOverrides: (eventId: string) => EventOverrideDto[]
-  getCategories: () => readonly CategoryDto[]
   putEvent: (event: EventDto) => void
   applyMutation: (params: SavedMutationParams) => void
+  applyFetchedEvent: (
+    event: EventDto,
+    overrides: readonly EventOverrideDto[],
+    previousSaveId?: string,
+  ) => void
+  followSaveId: (eventId: string, baseSaveId: string) => string
 }
 
 export type SaveFlowResult =
   | { kind: 'saved'; savedDate: string }
-  | { kind: 'conflict'; updatedAt: string; eventId: string; locked: boolean }
+  | { kind: 'conflict'; locked: boolean }
   | { kind: 'deleted' }
-  | { kind: 'network'; attempt?: SaveAttemptInfo }
-  | { kind: 'failed'; attempt?: SaveAttemptInfo }
+  | { kind: 'network'; attempts?: SaveAttemptInfo[] }
+  | { kind: 'failed'; attempts?: SaveAttemptInfo[] }
   | { kind: 'aborted' }
 
 export interface RunEventSaveParams {
@@ -81,15 +85,11 @@ export interface RunEventSaveParams {
   eventId?: string
   occurrenceDate?: string
   scope?: DeleteScope
-  updatedAt?: string
+  baseSaveId?: string
   createId?: string
   splitId?: string
   /** 弹窗开着时已经记下的没结果的保存（按先后顺序）。 */
   attempts?: readonly SaveAttemptInfo[]
-  /** 打开弹窗时本地日程的内容摘要，用来认「只有完成记录变了」。 */
-  initialEventKey?: string
-  /** 打开弹窗时本地日程的 updatedAt。 */
-  initialUpdatedAt?: string
   /** 弹窗里用户改重复的次数，用来判断从上次以后有没有动过重复。 */
   repeatEditSeq?: number
   api?: EventSaveApi
@@ -98,59 +98,54 @@ export interface RunEventSaveParams {
 const defaultApi: EventSaveApi = {
   createEvent: apiCreateEvent,
   updateEvent: apiUpdateEvent,
+  getEvent: apiGetEvent,
 }
 
-function overridesFor(
-  verified: VerifiedData,
-  eventId: string,
-): EventOverrideDto[] {
-  const list: EventOverrideDto[] = []
-  for (const override of verified.overrides.values()) {
-    if (override.eventId === eventId) list.push(structuredClone(override))
-  }
-  return list
+interface PendingWrite {
+  event: EventDto
+  overrides: EventOverrideDto[]
 }
 
-function lockedConflict(params: {
-  verified: VerifiedData
-  attempts: readonly ReplayAttempt[]
-  eventId?: string
-  updatedAt?: string
-}): SaveFlowResult {
-  const { verified, attempts } = params
-  if (params.eventId !== undefined) {
-    const event = verified.events.get(params.eventId)
-    if (event) {
-      return {
-        kind: 'conflict',
-        updatedAt: event.updatedAt,
-        eventId: event.id,
-        locked: true,
-      }
-    }
-  }
-  for (let index = attempts.length - 1; index >= 0; index -= 1) {
-    const attempt = attempts[index]
-    if (!attempt) continue
-    const event = verified.events.get(attempt.eventId)
-    if (event) {
-      return {
-        kind: 'conflict',
-        updatedAt: event.updatedAt,
-        eventId: event.id,
-        locked: true,
-      }
-    }
-  }
-  return {
-    kind: 'conflict',
-    updatedAt: params.updatedAt ?? '',
-    eventId: params.eventId ?? '',
-    locked: true,
-  }
+interface UpdateAction {
+  kind: 'update'
+  eventId: string
+  occurrenceDate: string
+  scope: DeleteScope
+  input: EventInput
+  baseSaveId: string
+  newId?: string
+  beforeEvent?: EventDto
+  beforeOverrides: EventOverrideDto[]
+  preWrites?: PendingWrite[]
 }
 
-interface VerificationContext {
+interface CreateAction {
+  kind: 'create'
+  preWrites?: PendingWrite[]
+}
+
+type SendAction = UpdateAction | CreateAction
+
+type Resolution =
+  | { kind: 'locked' }
+  | { kind: 'deleted' }
+  | { kind: 'network' }
+  | { kind: 'aborted' }
+  | { kind: 'saved'; writes: PendingWrite[] }
+  | { kind: 'send'; action: SendAction }
+
+interface FetchedOne {
+  event: EventDto
+  overrides: EventOverrideDto[]
+  deleted: boolean
+}
+type FetchResult =
+  | { kind: 'ok'; data: FetchedOne }
+  | { kind: 'notFound' }
+  | { kind: 'network' }
+  | { kind: 'aborted' }
+
+interface FlowContext {
   host: EventSaveHost
   api: EventSaveApi
   mode: 'add' | 'edit'
@@ -160,92 +155,126 @@ interface VerificationContext {
   formRepeat: RecurrenceOption
   repeatEditSeq: number
   savedDate: string
-  attempts: SaveAttemptInfo[]
-  verified: VerifiedData
   currentScope: DeleteScope
   eventId?: string
   occurrenceDate?: string
-  clickedDate?: string
+  createId: string
   splitId?: string
-  createId?: string
-  fallbackUpdatedAt: string
+  baseSaveId: string
+  attempts: SaveAttemptInfo[]
 }
 
-async function sendCreateReplay(
-  ctx: VerificationContext,
-): Promise<SaveFlowResult> {
-  const createId = ctx.createId ?? ''
+async function fetchOne(
+  api: EventSaveApi,
+  id: string,
+): Promise<FetchResult> {
+  try {
+    const data = await api.getEvent(id)
+    return { kind: 'ok', data }
+  } catch (error) {
+    const kind = classifySaveError(error)
+    if (kind === 'aborted') return { kind: 'aborted' }
+    if (kind === 'deleted') return { kind: 'notFound' }
+    return { kind: 'network' }
+  }
+}
+
+async function sendCreate(
+  ctx: FlowContext,
+): Promise<
+  | { kind: 'saved' }
+  | { kind: 'stale' }
+  | { kind: 'deleted' }
+  | { kind: 'network' }
+  | { kind: 'failed' }
+  | { kind: 'aborted' }
+> {
+  const saveId = uuidv7()
   const attempt = makeReplayAttempt({
     kind: 'create',
-    eventId: createId,
+    saveId,
+    eventId: ctx.createId,
     occurrenceDate: ctx.form.date,
     scope: 'all',
     selectedScope: 'all',
-    updatedAt: '',
+    baseSaveId: '',
     input: ctx.input,
     formRepeat: ctx.formRepeat,
     repeatEditSeq: ctx.repeatEditSeq,
   })
   try {
-    const result = await ctx.api.createEvent(ctx.input, createId)
+    const result = await ctx.api.createEvent(
+      ctx.input,
+      ctx.createId,
+      saveId,
+    )
     ctx.host.putEvent(result.event)
-    return { kind: 'saved', savedDate: ctx.savedDate }
+    return { kind: 'saved' }
   } catch (error) {
     const kind = classifySaveError(error)
     if (kind === 'aborted') return { kind: 'aborted' }
-    if (kind === 'deleted') return { kind: 'failed', attempt }
-    if (kind === 'network') return { kind: 'network', attempt }
-    return { kind: 'failed', attempt }
+    if (kind === 'deleted') return { kind: 'failed' }
+    if (kind === 'stale') {
+      ctx.attempts.push(attempt)
+      return { kind: 'stale' }
+    }
+    if (kind === 'network') {
+      ctx.attempts.push(attempt)
+      return { kind: 'network' }
+    }
+    if (kind === 'server') {
+      ctx.attempts.push(attempt)
+      return { kind: 'failed' }
+    }
+    return { kind: 'failed' }
   }
 }
 
-async function sendUpdateReplay(params: {
-  ctx: VerificationContext
-  eventId: string
-  occurrenceDate: string
-  scope: DeleteScope
-  updatedAt: string
-  input: EventInput
-  formRepeat: RecurrenceOption
-  newId?: string
-  beforeEvent?: EventDto
-  beforeOverrides: EventOverrideDto[]
-}): Promise<SaveFlowResult> {
-  const { ctx } = params
+async function sendUpdate(
+  ctx: FlowContext,
+  action: UpdateAction,
+): Promise<
+  | { kind: 'saved' }
+  | { kind: 'stale' }
+  | { kind: 'deleted' }
+  | { kind: 'network' }
+  | { kind: 'failed' }
+  | { kind: 'aborted' }
+> {
+  const saveId = uuidv7()
   const attempt = makeReplayAttempt({
     kind: 'update',
-    eventId: params.eventId,
-    occurrenceDate: params.occurrenceDate,
-    scope: params.scope,
+    saveId,
+    eventId: action.eventId,
+    occurrenceDate: action.occurrenceDate,
+    scope: action.scope,
     selectedScope: ctx.currentScope,
-    updatedAt: params.updatedAt,
-    input: params.input,
-    formRepeat: params.formRepeat,
+    baseSaveId: action.baseSaveId,
+    input: action.input,
+    formRepeat: ctx.formRepeat,
     repeatEditSeq: ctx.repeatEditSeq,
-    newId: params.newId,
-    beforeEvent: params.beforeEvent,
-    beforeOverrides: params.beforeOverrides,
+    newId: action.newId,
+    beforeEvent: action.beforeEvent,
+    beforeOverrides: action.beforeOverrides,
   })
   try {
     const body = buildUpdateRequest({
-      scope: params.scope,
-      occurrenceDate: params.occurrenceDate,
-      updatedAt: params.updatedAt,
-      input: params.input,
-      newId: params.newId,
+      scope: action.scope,
+      occurrenceDate: action.occurrenceDate,
+      baseSaveId: action.baseSaveId,
+      saveId,
+      input: action.input,
+      newId: action.newId,
     })
-    const result = await ctx.api.updateEvent(params.eventId, body)
-    if (params.scope === 'after' && result.alreadySaved) {
-      return await handleAlreadySaved(ctx, [...ctx.attempts, attempt], attempt)
-    }
+    const result = await ctx.api.updateEvent(action.eventId, body)
     ctx.host.applyMutation({
-      eventId: params.eventId,
-      occurrenceDate: params.occurrenceDate,
-      scope: params.scope,
-      input: params.input,
+      eventId: action.eventId,
+      occurrenceDate: action.occurrenceDate,
+      scope: action.scope,
+      input: action.input,
       result,
     })
-    return { kind: 'saved', savedDate: ctx.savedDate }
+    return { kind: 'saved' }
   } catch (error) {
     const kind = classifySaveError(error)
     if (kind === 'aborted') return { kind: 'aborted' }
@@ -253,373 +282,159 @@ async function sendUpdateReplay(params: {
       void ctx.host.refresh()
       return { kind: 'deleted' }
     }
-    if (kind === 'network') return { kind: 'network', attempt }
-    return { kind: 'failed', attempt }
+    if (kind === 'stale') {
+      ctx.attempts.push(attempt)
+      return { kind: 'stale' }
+    }
+    if (kind === 'network') {
+      ctx.attempts.push(attempt)
+      return { kind: 'network' }
+    }
+    if (kind === 'server') {
+      ctx.attempts.push(attempt)
+      return { kind: 'failed' }
+    }
+    return { kind: 'failed' }
   }
 }
 
-async function resolveAfterVerification(
-  ctx: VerificationContext,
-): Promise<SaveFlowResult> {
-  const categories = ctx.host.getCategories()
-  const analysis = analyzeReplay({
-    attempts: ctx.attempts,
-    verified: ctx.verified,
-    categories,
+function continueOrSave(params: {
+  ctx: FlowContext
+  matched: SaveAttemptInfo
+  data: FetchedOne
+  writes: PendingWrite[]
+}): Resolution {
+  const { ctx, matched, data, writes } = params
+  if (sameAsAttemptForm(matched, ctx.input)) {
+    return { kind: 'saved', writes }
+  }
+  const resolution = resolveContinueTarget({
+    matched,
+    serverEvent: data.event,
+    serverOverrides: data.overrides,
+    currentInput: ctx.input,
+    currentScope: ctx.currentScope,
+    repeatEditSeq: ctx.repeatEditSeq,
   })
-  if (analysis.kind === 'matched') {
-    const matched = ctx.attempts[analysis.attemptIndex]
-    if (!matched) {
-      return lockedConflict({
-        verified: ctx.verified,
-        attempts: ctx.attempts,
-        eventId: ctx.eventId,
-        updatedAt: ctx.fallbackUpdatedAt,
-      })
-    }
-    if (sameAsAttemptForm(matched, ctx.input)) {
-      return { kind: 'saved', savedDate: ctx.savedDate }
-    }
-    const resolution = resolveContinueTarget({
-      matched,
-      expected: analysis.expected,
-      currentInput: ctx.input,
-      currentScope: ctx.currentScope,
-      verified: ctx.verified,
-      categories,
-      repeatEditSeq: ctx.repeatEditSeq,
-    })
-    if (resolution.kind === 'locked') {
-      return lockedConflict({
-        verified: ctx.verified,
-        attempts: ctx.attempts,
-        eventId: ctx.eventId,
-        updatedAt: ctx.fallbackUpdatedAt,
-      })
-    }
-    if (resolution.kind === 'deleted') return { kind: 'deleted' }
-    const target = resolution.target
-    return await sendUpdateReplay({
-      ctx,
+  if (resolution.kind === 'locked') return { kind: 'locked' }
+  if (resolution.kind === 'deleted') return { kind: 'deleted' }
+  const target = resolution.target
+  return {
+    kind: 'send',
+    action: {
+      kind: 'update',
       eventId: target.eventId,
       occurrenceDate: target.occurrenceDate,
       scope: target.scope,
-      updatedAt: target.updatedAt,
       input: target.input,
-      formRepeat: ctx.formRepeat,
+      baseSaveId: target.baseSaveId,
       beforeEvent: target.beforeEvent,
       beforeOverrides: target.beforeOverrides,
-    })
+      preWrites: writes,
+    },
   }
-  if (analysis.kind === 'deleted') return { kind: 'deleted' }
-  if (analysis.kind === 'locked') {
-    return lockedConflict({
-      verified: ctx.verified,
-      attempts: ctx.attempts,
-      eventId: ctx.eventId,
-      updatedAt: ctx.fallbackUpdatedAt,
-    })
+}
+
+async function resolveCreate(ctx: FlowContext): Promise<Resolution> {
+  const fetched = await fetchOne(ctx.api, ctx.createId)
+  if (fetched.kind === 'network') return { kind: 'network' }
+  if (fetched.kind === 'aborted') return { kind: 'aborted' }
+  if (fetched.kind === 'notFound') {
+    return { kind: 'send', action: { kind: 'create' } }
   }
-  // notSaved：上次没存进去，照现在的表单正常发。
-  if (ctx.mode === 'add') {
-    return await sendCreateReplay(ctx)
-  }
-  const eventId = ctx.eventId ?? ''
-  const occurrenceDate = ctx.occurrenceDate ?? ''
-  const serverEvent = ctx.verified.events.get(eventId)
-  const updatedAt = serverEvent?.updatedAt ?? ctx.fallbackUpdatedAt
-  const newId = ctx.currentScope === 'after' ? ctx.splitId : undefined
-  return await sendUpdateReplay({
+  if (fetched.data.deleted) return { kind: 'deleted' }
+  const matched = findAttemptBySaveId(
+    ctx.attempts,
+    fetched.data.event.saveId,
+  )
+  if (!matched) return { kind: 'locked' }
+  return continueOrSave({
     ctx,
-    eventId,
-    occurrenceDate,
-    scope: ctx.currentScope,
-    updatedAt,
-    input: ctx.input,
-    formRepeat: ctx.formRepeat,
-    newId,
-    beforeEvent: serverEvent,
-    beforeOverrides: overridesFor(ctx.verified, eventId),
+    matched,
+    data: fetched.data,
+    writes: [
+      {
+        event: fetched.data.event,
+        overrides: fetched.data.overrides,
+      },
+    ],
   })
 }
 
-async function verifyThenResolve(params: {
-  ctx: Omit<VerificationContext, 'verified'>
-  attempts: SaveAttemptInfo[]
-  clickedDate?: string
-}): Promise<SaveFlowResult> {
-  const extra = replayExtraRanges({
-    attempts: params.attempts,
-    clickedDate: params.clickedDate,
-    openedDate: params.ctx.initial.date,
-    formDate: params.ctx.form.date,
-  })
-  const verified = await params.ctx.host.verify(extra)
-  if (!verified.ok) return { kind: 'network' }
-  return await resolveAfterVerification({
-    ...params.ctx,
-    attempts: params.attempts,
-    verified,
-  })
-}
-
-async function handleAlreadySaved(
-  ctx: VerificationContext,
-  attempts: SaveAttemptInfo[],
-  sentAttempt: SaveAttemptInfo,
-): Promise<SaveFlowResult> {
-  const extra = replayExtraRanges({
-    attempts,
-    clickedDate: ctx.clickedDate,
-    openedDate: ctx.initial.date,
-    formDate: ctx.form.date,
-  })
-  const verified = await ctx.host.verify(extra)
-  if (!verified.ok) return { kind: 'network', attempt: sentAttempt }
-  const categories = ctx.host.getCategories()
-  const analysis = analyzeReplay({
-    attempts,
-    verified,
-    categories,
-  })
-  if (analysis.kind === 'deleted') return { kind: 'deleted' }
-  if (analysis.kind !== 'matched') {
-    return lockedConflict({
-      verified,
-      attempts,
-      eventId: ctx.eventId,
-      updatedAt: sentAttempt.updatedAt,
-    })
-  }
-  return await resolveAfterVerification({
-    ...ctx,
-    attempts,
-    verified,
-  })
-}
-
-async function runFirstCreate(
-  params: RunEventSaveParams,
-  ctx: {
-    host: EventSaveHost
-    api: EventSaveApi
-    input: EventInput
-    formRepeat: RecurrenceOption
-    repeatEditSeq: number
-    savedDate: string
-  },
-): Promise<SaveFlowResult> {
-  const createId = params.createId ?? ''
-  const attempt = makeReplayAttempt({
-    kind: 'create',
-    eventId: createId,
-    occurrenceDate: params.form.date,
-    scope: 'all',
-    selectedScope: 'all',
-    updatedAt: '',
-    input: ctx.input,
-    formRepeat: ctx.formRepeat,
-    repeatEditSeq: ctx.repeatEditSeq,
-  })
-  try {
-    const result = await ctx.api.createEvent(ctx.input, createId)
-    ctx.host.putEvent(result.event)
-    return { kind: 'saved', savedDate: ctx.savedDate }
-  } catch (error) {
-    const kind = classifySaveError(error)
-    if (kind === 'aborted') return { kind: 'aborted' }
-    if (kind === 'stale') {
-      return {
-        kind: 'conflict',
-        updatedAt: '',
-        eventId: createId,
-        locked: true,
-      }
-    }
-    if (kind === 'deleted') return { kind: 'failed' }
-    if (kind === 'network') return { kind: 'network', attempt }
-    return { kind: 'failed', attempt }
-  }
-}
-
-async function runFirstEdit(
-  params: RunEventSaveParams,
-  ctx: {
-    host: EventSaveHost
-    api: EventSaveApi
-    input: EventInput
-    formRepeat: RecurrenceOption
-    repeatEditSeq: number
-    savedDate: string
-    currentScope: DeleteScope
-  },
-): Promise<SaveFlowResult> {
-  const eventId = params.eventId ?? ''
-  const occurrenceDate = params.occurrenceDate ?? ''
-  const scope = ctx.currentScope
-  const splitId = scope === 'after' ? params.splitId : undefined
-  const beforeEvent = ctx.host.getEvent(eventId)
-  const beforeOverrides = ctx.host.getOverrides(eventId)
-  const updatedAt = params.updatedAt ?? beforeEvent?.updatedAt ?? ''
-  const attempt = makeReplayAttempt({
-    kind: 'update',
-    eventId,
-    occurrenceDate,
-    scope,
-    selectedScope: scope,
-    updatedAt,
-    input: ctx.input,
-    formRepeat: ctx.formRepeat,
-    repeatEditSeq: ctx.repeatEditSeq,
-    newId: splitId,
-    beforeEvent,
-    beforeOverrides,
-  })
-  try {
-    const result = await ctx.api.updateEvent(
-      eventId,
-      buildUpdateRequest({
-        scope,
-        occurrenceDate,
-        updatedAt,
-        input: ctx.input,
-        newId: splitId,
-      }),
-    )
-    if (scope === 'after' && result.alreadySaved) {
-      const context: VerificationContext = {
-        host: ctx.host,
-        api: ctx.api,
-        mode: 'edit',
-        form: params.form,
-        initial: params.initial,
-        input: ctx.input,
-        formRepeat: ctx.formRepeat,
-        repeatEditSeq: ctx.repeatEditSeq,
-        savedDate: ctx.savedDate,
-        attempts: [attempt],
-        verified: {
-          ok: false,
-          events: new Map(),
-          overrides: new Map(),
+async function resolveEdit(ctx: FlowContext): Promise<Resolution> {
+  const eventId = ctx.eventId ?? ''
+  const splitId = ctx.splitId
+  const lookNew =
+    splitId !== undefined &&
+    (ctx.currentScope === 'after' ||
+      ctx.attempts.some(
+        (attempt) =>
+          attempt.newId !== undefined && attempt.newId === splitId,
+      ))
+  if (lookNew && splitId !== undefined) {
+    const newFetch = await fetchOne(ctx.api, splitId)
+    if (newFetch.kind === 'network') return { kind: 'network' }
+    if (newFetch.kind === 'aborted') return { kind: 'aborted' }
+    if (newFetch.kind === 'ok') {
+      if (newFetch.data.deleted) return { kind: 'deleted' }
+      const matched = findAttemptBySaveId(
+        ctx.attempts,
+        newFetch.data.event.saveId,
+      )
+      if (!matched) return { kind: 'locked' }
+      const writes: PendingWrite[] = [
+        {
+          event: newFetch.data.event,
+          overrides: newFetch.data.overrides,
         },
-        currentScope: scope,
-        eventId,
-        occurrenceDate,
-        clickedDate: occurrenceDate,
-        splitId,
-        createId: params.createId,
-        fallbackUpdatedAt: updatedAt,
-      }
-      return await handleAlreadySaved(context, [attempt], attempt)
-    }
-    ctx.host.applyMutation({
-      eventId,
-      occurrenceDate,
-      scope,
-      input: ctx.input,
-      result,
-    })
-    return { kind: 'saved', savedDate: ctx.savedDate }
-  } catch (error) {
-    const kind = classifySaveError(error)
-    if (kind === 'aborted') return { kind: 'aborted' }
-    if (kind === 'deleted') {
-      void ctx.host.refresh()
-      return { kind: 'deleted' }
-    }
-    if (kind === 'stale') {
-      const onlyCompletion =
-        beforeEvent !== undefined &&
-        params.initialEventKey !== undefined &&
-        params.initialUpdatedAt !== undefined &&
-        eventContentKey(beforeEvent) === params.initialEventKey &&
-        beforeEvent.updatedAt !== params.initialUpdatedAt
-      if (!onlyCompletion) {
-        return {
-          kind: 'conflict',
-          updatedAt: beforeEvent?.updatedAt ?? updatedAt,
-          eventId,
-          locked: true,
-        }
-      }
-      const extra = replayExtraRanges({
-        attempts: [attempt],
-        clickedDate: occurrenceDate,
-        openedDate: params.initial.date,
-        formDate: params.form.date,
-      })
-      const verified = await ctx.host.verify(extra)
-      if (!verified.ok) return { kind: 'network', attempt }
-      const categories = ctx.host.getCategories()
-      const analysis = analyzeReplay({
-        attempts: [attempt],
-        verified,
-        categories,
-      })
-      if (analysis.kind === 'matched') {
-        return { kind: 'saved', savedDate: ctx.savedDate }
-      }
-      if (analysis.kind === 'deleted') return { kind: 'deleted' }
-      if (analysis.kind === 'notSaved') {
-        const latest = verified.events.get(eventId)
-        if (!latest) return { kind: 'deleted' }
-        const resendAttempt = makeReplayAttempt({
-          kind: 'update',
-          eventId,
-          occurrenceDate,
-          scope,
-          selectedScope: scope,
-          updatedAt: latest.updatedAt,
-          input: ctx.input,
-          formRepeat: ctx.formRepeat,
-          repeatEditSeq: ctx.repeatEditSeq,
-          newId: splitId,
-          beforeEvent: latest,
-          beforeOverrides: overridesFor(verified, eventId),
+      ]
+      const oldFetch = await fetchOne(ctx.api, eventId)
+      if (oldFetch.kind === 'network') return { kind: 'network' }
+      if (oldFetch.kind === 'aborted') return { kind: 'aborted' }
+      if (oldFetch.kind === 'ok' && !oldFetch.data.deleted) {
+        writes.push({
+          event: oldFetch.data.event,
+          overrides: oldFetch.data.overrides,
         })
-        try {
-          const result = await ctx.api.updateEvent(
-            eventId,
-            buildUpdateRequest({
-              scope,
-              occurrenceDate,
-              updatedAt: latest.updatedAt,
-              input: ctx.input,
-              newId: splitId,
-            }),
-          )
-          ctx.host.applyMutation({
-            eventId,
-            occurrenceDate,
-            scope,
-            input: ctx.input,
-            result,
-          })
-          return { kind: 'saved', savedDate: ctx.savedDate }
-        } catch (secondError) {
-          const secondKind = classifySaveError(secondError)
-          if (secondKind === 'aborted') return { kind: 'aborted' }
-          if (secondKind === 'deleted') {
-            void ctx.host.refresh()
-            return { kind: 'deleted' }
-          }
-          if (secondKind === 'network') {
-            return { kind: 'network', attempt: resendAttempt }
-          }
-          return { kind: 'failed', attempt: resendAttempt }
-        }
       }
-      return lockedConflict({
-        verified,
-        attempts: [attempt],
-        eventId,
-        updatedAt,
+      return continueOrSave({
+        ctx,
+        matched,
+        data: newFetch.data,
+        writes,
       })
     }
-    if (kind === 'network') return { kind: 'network', attempt }
-    return { kind: 'failed', attempt }
   }
+
+  const fetched = await fetchOne(ctx.api, eventId)
+  if (fetched.kind === 'network') return { kind: 'network' }
+  if (fetched.kind === 'aborted') return { kind: 'aborted' }
+  if (fetched.kind === 'notFound') return { kind: 'deleted' }
+  if (fetched.data.deleted) return { kind: 'deleted' }
+  const data = fetched.data
+  const writes: PendingWrite[] = [
+    { event: data.event, overrides: data.overrides },
+  ]
+  if (data.event.saveId === ctx.baseSaveId) {
+    return {
+      kind: 'send',
+      action: {
+        kind: 'update',
+        eventId,
+        occurrenceDate: ctx.occurrenceDate ?? '',
+        scope: ctx.currentScope,
+        input: ctx.input,
+        baseSaveId: data.event.saveId,
+        newId: ctx.currentScope === 'after' ? splitId : undefined,
+        beforeEvent: data.event,
+        beforeOverrides: data.overrides,
+        preWrites: writes,
+      },
+    }
+  }
+  const matched = findAttemptBySaveId(ctx.attempts, data.event.saveId)
+  if (!matched) return { kind: 'locked' }
+  return continueOrSave({ ctx, matched, data, writes })
 }
 
 export async function runEventSave(
@@ -629,57 +444,120 @@ export async function runEventSave(
   const repeat = formRepeatForSave(initial, form)
   const input = toEventInput(form, repeat)
   const api = params.api ?? defaultApi
-  const savedDate = form.date
-  const attempts = [...(params.attempts ?? [])]
   const currentScope: DeleteScope = params.scope ?? 'all'
-  const repeatEditSeq = params.repeatEditSeq ?? 0
-
-  if (params.mode === 'add' && attempts.length === 0) {
-    return await runFirstCreate(params, {
-      host,
-      api,
-      input,
-      formRepeat: repeat,
-      repeatEditSeq,
-      savedDate,
-    })
-  }
-  if (params.mode === 'edit' && attempts.length === 0) {
-    return await runFirstEdit(params, {
-      host,
-      api,
-      input,
-      formRepeat: repeat,
-      repeatEditSeq,
-      savedDate,
-      currentScope,
-    })
-  }
-  return await verifyThenResolve({
-    ctx: {
-      host,
-      api,
-      mode: params.mode,
-      form,
-      initial,
-      input,
-      formRepeat: repeat,
-      repeatEditSeq,
-      savedDate,
-      attempts,
-      currentScope,
-      eventId: params.eventId,
-      occurrenceDate: params.occurrenceDate,
-      clickedDate: params.occurrenceDate,
-      splitId: params.splitId,
-      createId: params.createId,
-      fallbackUpdatedAt: params.updatedAt ?? '',
-    },
+  const attempts = [...(params.attempts ?? [])]
+  const baseSaveId =
+    params.mode === 'edit' && params.eventId !== undefined
+      ? host.followSaveId(params.eventId, params.baseSaveId ?? '')
+      : ''
+  const ctx: FlowContext = {
+    host,
+    api,
+    mode: params.mode,
+    form,
+    initial,
+    input,
+    formRepeat: repeat,
+    repeatEditSeq: params.repeatEditSeq ?? 0,
+    savedDate: form.date,
+    currentScope,
+    eventId: params.eventId,
+    occurrenceDate: params.occurrenceDate,
+    createId: params.createId ?? '',
+    splitId: params.splitId,
+    baseSaveId,
     attempts,
-  })
+  }
+
+  let needSend: SendAction | null = null
+  if (attempts.length === 0) {
+    if (params.mode === 'add') {
+      needSend = { kind: 'create' }
+    } else {
+      needSend = {
+        kind: 'update',
+        eventId: params.eventId ?? '',
+        occurrenceDate: params.occurrenceDate ?? '',
+        scope: currentScope,
+        input,
+        baseSaveId,
+        newId: currentScope === 'after' ? params.splitId : undefined,
+        beforeEvent: host.getEvent(params.eventId ?? ''),
+        beforeOverrides: host.getOverrides(params.eventId ?? ''),
+      }
+    }
+  }
+
+  let rounds = 0
+  while (true) {
+    if (needSend !== null) {
+      const action = needSend
+      needSend = null
+      if (action.kind === 'create') {
+        for (const write of action.preWrites ?? []) {
+          host.applyFetchedEvent(write.event, write.overrides)
+        }
+        const outcome = await sendCreate(ctx)
+        if (outcome.kind === 'saved') {
+          return { kind: 'saved', savedDate: form.date }
+        }
+        if (outcome.kind === 'aborted') return { kind: 'aborted' }
+        if (outcome.kind === 'deleted') return { kind: 'deleted' }
+        if (outcome.kind === 'network') {
+          return { kind: 'network', attempts: [...ctx.attempts] }
+        }
+        if (outcome.kind === 'failed') {
+          return { kind: 'failed', attempts: [...ctx.attempts] }
+        }
+        if (rounds >= 2) return { kind: 'conflict', locked: true }
+      } else {
+        for (const write of action.preWrites ?? []) {
+          host.applyFetchedEvent(write.event, write.overrides)
+        }
+        const outcome = await sendUpdate(ctx, action)
+        if (outcome.kind === 'saved') {
+          return { kind: 'saved', savedDate: form.date }
+        }
+        if (outcome.kind === 'aborted') return { kind: 'aborted' }
+        if (outcome.kind === 'deleted') return { kind: 'deleted' }
+        if (outcome.kind === 'network') {
+          return { kind: 'network', attempts: [...ctx.attempts] }
+        }
+        if (outcome.kind === 'failed') {
+          return { kind: 'failed', attempts: [...ctx.attempts] }
+        }
+        if (rounds >= 2) return { kind: 'conflict', locked: true }
+      }
+    }
+
+    if (rounds >= 2) return { kind: 'conflict', locked: true }
+    rounds += 1
+    const resolution =
+      params.mode === 'add'
+        ? await resolveCreate(ctx)
+        : await resolveEdit(ctx)
+    if (resolution.kind === 'locked') {
+      return { kind: 'conflict', locked: true }
+    }
+    if (resolution.kind === 'deleted') return { kind: 'deleted' }
+    if (resolution.kind === 'aborted') return { kind: 'aborted' }
+    if (resolution.kind === 'network') {
+      return { kind: 'network', attempts: [...ctx.attempts] }
+    }
+    if (resolution.kind === 'saved') {
+      for (const write of resolution.writes) {
+        host.applyFetchedEvent(write.event, write.overrides)
+      }
+      return { kind: 'saved', savedDate: form.date }
+    }
+    needSend = resolution.action
+  }
 }
 
-export function createBodyForTest(id: string, input: EventInput): unknown {
-  return buildCreateBody(id, input)
+export function createBodyForTest(
+  id: string,
+  input: EventInput,
+  saveId: string,
+): unknown {
+  return buildCreateBody(id, input, saveId)
 }
-
