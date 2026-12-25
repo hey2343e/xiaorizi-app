@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { zodiacYear } from '../../../shared/logic/zodiacYear'
-import { attachMiniMonths } from '../../design/assets/yearView'
+import { attachMiniMonths, attachYearTitle } from '../../design/assets/yearView'
 import type { MiniMonth, MiniMonths } from '../../design/assets/yearView'
 import { holidayDaysInMonth, yearRange } from './yearRange'
 
@@ -18,6 +18,8 @@ export interface YearViewProps {
   built: boolean
   /** 年历现在可见或马上会露出来；藏着时不挂小月历，也不画 */
   active: boolean
+  /** 滚动时报出正在看的那一年，页头和读屏播报用它 */
+  onTopYear: (year: number) => void
   /** 放假荧光笔颜色，默认绿色（和月历一致） */
   holidayInk?: HolidayInk
 }
@@ -32,6 +34,7 @@ function sameYearViewProps(prev: YearViewProps, next: YearViewProps): boolean {
     prev.inYear !== next.inYear ||
     prev.built !== next.built ||
     prev.active !== next.active ||
+    prev.onTopYear !== next.onTopYear ||
     (prev.holidayInk ?? 'green') !== (next.holidayInk ?? 'green')
   ) {
     return false
@@ -48,10 +51,13 @@ export const YearView = memo(function YearView({
   inYear,
   built,
   active,
+  onTopYear,
   holidayInk = 'green',
 }: YearViewProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const minisRef = useRef<MiniMonths | null>(null)
+  const wasActiveRef = useRef(false)
+  const topYearRef = useRef<number | null>(null)
   const todayRef = useRef(today)
   const inkRef = useRef<HolidayInk>(holidayInk)
   todayRef.current = today
@@ -84,6 +90,48 @@ export const YearView = memo(function YearView({
       if (minisRef.current === minis) minisRef.current = null
     }
   }, [built, active, range.from, range.to])
+
+  // 页头标题跟着滚动变；年份范围变了、年历重建了都要先拆掉再重新接。
+  // inYear 变化时重新接一次：进年历的滚动位置是 attachYearZoom 在 before 之后才摆好的，
+  // 这时再接上，attachYearTitle 第一次报的就是真正在最上面的年份，第一帧不会闪。
+  useLayoutEffect(() => {
+    const entering = active && !wasActiveRef.current
+    wasActiveRef.current = active
+    if (!built || !active) return
+    const root = rootRef.current
+    if (!root) return
+    if (entering) {
+      // 先对齐到正在看的那一年，接上时第一帧标题就是对的；那一年放不下时
+      // attachYearZoom 会再把它摆到中间，以 attachYearTitle 之后报的为准
+      const section = root.querySelector<HTMLElement>(
+        `section[aria-label="${year}年"]`,
+      )
+      if (section) root.scrollTop = section.offsetTop
+    }
+    const off = attachYearTitle(root, (nextYear) => {
+      topYearRef.current = nextYear
+      onTopYear(nextYear)
+    })
+    return off
+  }, [built, active, inYear, range.from, range.to, year, onTopYear])
+
+  // React 重新渲染时不会主动删掉 data-top，这里在渲染后再兜一下底，确保小标题样式不丢
+  useLayoutEffect(() => {
+    if (!built || !active) return
+    const top = topYearRef.current
+    const root = rootRef.current
+    if (top === null || !root) return
+    const section = root.querySelector<HTMLElement>(
+      `section[aria-label="${top}年"]`,
+    )
+    if (!section) return
+    if (!section.hasAttribute('data-top')) {
+      for (const old of root.querySelectorAll('[data-top]')) {
+        old.removeAttribute('data-top')
+      }
+      section.setAttribute('data-top', '')
+    }
+  })
 
   // 换了今天、换了放假颜色，都让小月历重画；换底色由 attachMiniMonths 自己处理
   useEffect(() => {

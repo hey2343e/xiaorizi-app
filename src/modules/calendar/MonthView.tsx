@@ -51,6 +51,9 @@ export function MonthCalendar({
   strike,
 }: MonthCalendarProps) {
   const [ym, setYm] = useState(() => clampMonthSerial(dateMonthSerial(today)))
+  const [topYear, setTopYear] = useState(
+    () => yearMonthOf(clampMonthSerial(dateMonthSerial(today))).year,
+  )
   const [side, setSide] = useState<Partial<Record<'prev' | 'next', number>>>(
     {},
   )
@@ -435,7 +438,9 @@ export function MonthCalendar({
           view === 'month' ? (
             <>
               <span data-when="month">{month}月</span>
-              <span data-when="year">年历</span>
+              <span data-when="year" className="whitespace-nowrap">
+                {topYear}年
+              </span>
             </>
           ) : (
             '日历'
@@ -529,9 +534,10 @@ export function MonthCalendar({
               inYear={inYear}
               built={yearBuilt}
               active={yearAwake}
+              onTopYear={setTopYear}
             />
             <span className="sr-only" aria-live="polite">
-              {inYear ? '年历' : `${year}年${month}月`}
+              {inYear ? `${topYear}年，年历` : `${year}年${month}月`}
             </span>
           </>
         )}

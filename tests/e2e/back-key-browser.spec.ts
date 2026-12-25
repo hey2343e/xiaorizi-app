@@ -465,7 +465,7 @@ test('完整 Chromium 点开一天再进年历：返回回月历，再返回才�
       .getByRole('button', { name: /^看 \d{4} 年的年历$/ })
       .click()
     await expect(
-      page.getByRole('heading', { name: '年历', level: 1 }),
+      page.getByRole('heading', { name: '2026年', level: 1 }),
     ).toBeVisible({ timeout: 5000 })
 
     await pressBack(sw, tabId)
