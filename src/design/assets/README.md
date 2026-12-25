@@ -232,8 +232,10 @@ useLayoutEffect(() => {
 | `wechat-list.webp` | 「在微信里长这样」 | `list.webp` |
 | `serverchan-card.webp` | 「提醒长什么样」第 1 张 | `msg.webp` |
 | `serverchan-detail.webp` | 「提醒长什么样」第 2 张 | `msg2.webp` |
+| `sendkey-1.webp` 到 `sendkey-6.webp` | 「怎么拿 SendKey」前六步的「看图」 | `t1.webp` 到 `t6.webp` |
 
-- 这三张用户 2026-12-24 同意放进公开仓库，只限这三张。教程的 `t1` 到 `t6` 还没同意，不在仓库里；放进来之前，七步只做文字，不做「看图」（原型里的 `Guide`）。
+- 这九张用户 2026-12-24 都同意放进公开仓库，只限这九张。以后加图、换图要重新问，二维码和 SendKey 先遮掉。
+- **看图教程**（原型里的 `Guide`）：只有一个 `BottomSheet`，换步时换里面的内容，并滚回最上面，不要一步开一个弹窗。黄框的位置照原型里的 `STEPS`。
 - **步骤的数字**：`ListRow` 的 `icon` 传 `span.hd-text-strong.hd-num`，要接住传进来的 `className`。
 - **等待提示**：`p.hd-text-sub[role=status]` + `.hd-dots`（三个 `i`，对读屏隐藏）。
 - SendKey 输入框关掉自动填充、自动大写、自动更正和拼写检查。出错时焦点回到输入框。
