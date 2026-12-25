@@ -11,6 +11,7 @@ import {
 } from './helpers.ts'
 import {
   dialog,
+  field,
   fillEventTitle,
   setDateField,
   waitSheetIn,
@@ -119,9 +120,11 @@ async function waitZoomSettled(
     .toEqual({ view, near: view, zooming: false })
 }
 
-async function enterYear(page: Page): Promise<void> {
+async function enterYear(page: Page, expectedYear = 2026): Promise<void> {
   await yearButton(page).click()
-  await expect(heading(page, '年历')).toBeVisible({ timeout: 5000 })
+  await expect(heading(page, `${expectedYear}年`)).toBeVisible({
+    timeout: 5000,
+  })
   await waitZoomSettled(page, 'year')
 }
 
@@ -519,6 +522,47 @@ async function touchMiniSinglePress(page: Page, ym: string): Promise<void> {
   )
 }
 
+/** 在月历日期区用两指捏小，进入年历。 */
+async function pinchMonthIntoYear(page: Page): Promise<void> {
+  const days = page.locator('.hd-page[data-at="now"] .hd-days')
+  const box = await days.boundingBox()
+  if (!box) throw new Error('找不到月历')
+  await page.evaluate(
+    ({ cx, cy }) => {
+      const target = document.elementFromPoint(cx, cy)
+      if (!target) throw new Error('找不到月历')
+      const fire = (
+        type: string,
+        id: number,
+        x: number,
+        y: number,
+        primary: boolean,
+      ): void => {
+        target.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: id,
+            pointerType: 'touch',
+            isPrimary: primary,
+            clientX: x,
+            clientY: y,
+            button: 0,
+            buttons: type === 'pointerup' ? 0 : 1,
+          }),
+        )
+      }
+      fire('pointerdown', 1, cx - 60, cy, true)
+      fire('pointerdown', 2, cx + 60, cy, false)
+      fire('pointermove', 1, cx - 25, cy, true)
+      fire('pointermove', 2, cx + 25, cy, false)
+      fire('pointerup', 1, cx - 25, cy, true)
+      fire('pointerup', 2, cx + 25, cy, false)
+    },
+    { cx: box.x + box.width / 2, cy: box.y + box.height / 2 },
+  )
+}
+
 async function clickTodayByDom(page: Page): Promise<void> {
   await page.evaluate(() => {
     const button = [...document.querySelectorAll('button')].find(
@@ -528,6 +572,149 @@ async function clickTodayByDom(page: Page): Promise<void> {
     if (!button) throw new Error('找不到今天')
     button.click()
   })
+}
+
+interface TitleProbeState {
+  frames: string[]
+  on: boolean
+}
+
+/** 从一开始就逐帧记下年历页头露出来时写着哪一年（只要 [data-when="year"] 没被藏起来就记）。 */
+async function installTitleProbe(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const state: TitleProbeState = { frames: [], on: false }
+    ;(
+      window as unknown as { __yearTitleProbe?: TitleProbeState }
+    ).__yearTitleProbe = state
+    const read = (): string | null => {
+      if (!state.on) return null
+      const root = document.querySelector<HTMLElement>('.hd-zoom')
+      const el = root?.querySelector<HTMLElement>('h1 [data-when="year"]')
+      if (!el) return null
+      const style = getComputedStyle(el)
+      if (style.display === 'none' || style.visibility === 'hidden') return null
+      if (el.getBoundingClientRect().width === 0) return null
+      return (el.textContent ?? '').trim()
+    }
+    const tick = (): void => {
+      const text = read()
+      if (text !== null) state.frames.push(text)
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
+async function startTitleProbe(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const state = (
+      window as unknown as { __yearTitleProbe?: TitleProbeState }
+    ).__yearTitleProbe
+    if (!state) throw new Error('没有安装标题探针')
+    state.frames = []
+    state.on = true
+  })
+}
+
+async function readTitleFrames(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const state = (
+      window as unknown as { __yearTitleProbe?: TitleProbeState }
+    ).__yearTitleProbe
+    if (!state) throw new Error('没有安装标题探针')
+    state.on = false
+    return [...state.frames]
+  })
+}
+
+async function scrollYearTo(page: Page, year: number): Promise<void> {
+  await page.evaluate((target) => {
+    const root = document.querySelector<HTMLElement>('.hd-year')
+    const section = root?.querySelector<HTMLElement>(
+      `section[aria-label="${target}年"]`,
+    )
+    if (!root || !section) throw new Error(`找不到 ${target} 年`)
+    root.scrollTop = section.offsetTop
+    root.dispatchEvent(new Event('scroll'))
+  }, year)
+}
+
+async function yearHeadingState(
+  page: Page,
+  year: number,
+): Promise<{
+  top: boolean
+  texts: string[]
+  opacities: string[]
+  widths: number[]
+}> {
+  return page.evaluate((target) => {
+    const section = document.querySelector<HTMLElement>(
+      `.hd-year > section[aria-label="${target}年"]`,
+    )
+    if (!section) throw new Error(`找不到 ${target} 年`)
+    const spans = [
+      ...section.querySelectorAll<HTMLElement>('.hd-year__title > span'),
+    ]
+    return {
+      top: section.hasAttribute('data-top'),
+      texts: spans.map((span) => (span.textContent ?? '').trim()),
+      opacities: spans.map((span) => getComputedStyle(span).opacity),
+      widths: spans.map((span) => span.getBoundingClientRect().width),
+    }
+  }, year)
+}
+
+async function yearTopInView(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>('.hd-year')
+    if (!root) throw new Error('找不到年历')
+    const line = root.scrollTop + 24
+    let top: HTMLElement | null = null
+    for (const section of root.querySelectorAll<HTMLElement>(
+      ':scope > section',
+    )) {
+      if (!top || section.offsetTop <= line) top = section
+      else break
+    }
+    const year = Number.parseInt(top?.getAttribute('aria-label') ?? '', 10)
+    if (!Number.isFinite(year)) throw new Error('找不到最上面那一年')
+    return year
+  })
+}
+
+async function jumpDatePanel(page: Page, year: number, month: number): Promise<void> {
+  const panel = dialog(page, '选日期')
+  await waitSheetIn(panel)
+  await page.evaluate(
+    ({ targetYear, targetMonth }) => {
+      for (let guard = 0; guard < 240; guard += 1) {
+        const sheet = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find(
+          (item) => item.querySelector('.hd-pages .hd-page') !== null,
+        )
+        const title = sheet?.querySelector<HTMLElement>(
+          '.hd-page[data-at="now"] .hd-page__title',
+        )?.textContent
+        const match = /(\d+)年(\d+)月/.exec(title ?? '')
+        if (!sheet || !match) throw new Error('找不到选日期的月份')
+        const currentYear = Number(match[1])
+        const currentMonth = Number(match[2])
+        if (currentYear === targetYear && currentMonth === targetMonth) return
+        const forward =
+          currentYear * 12 + currentMonth < targetYear * 12 + targetMonth
+        const button = sheet.querySelector<HTMLButtonElement>(
+          `button[aria-label="${forward ? '下个月' : '上个月'}"]`,
+        )
+        if (!button) throw new Error('找不到翻月按钮')
+        button.click()
+      }
+      throw new Error('翻不到目标月份')
+    },
+    { targetYear: year, targetMonth: month },
+  )
+  await expect(
+    panel.locator('.hd-page[data-at="now"] .hd-page__title'),
+  ).toContainText(`${year}年${month}月`)
 }
 
 async function expectAddDefaultDate(
@@ -564,7 +751,7 @@ test.describe('年视图（日历页）', () => {
     await expect(yearButton(page)).toBeVisible()
 
     await enterYear(page)
-    await expect(heading(page, '年历')).toBeVisible()
+    await expect(heading(page, '2026年')).toBeVisible()
 
     const may = page.locator('.hd-mini[data-ym="2026-5"]')
     await may.click()
@@ -583,7 +770,7 @@ test.describe('年视图（日历页）', () => {
     await waitZoomSettled(page, 'month')
 
     await page.keyboard.press('Escape')
-    await expect(heading(page, '年历')).toBeVisible()
+    await expect(heading(page, '2026年')).toBeVisible()
     await waitZoomSettled(page, 'year')
 
     await page
@@ -693,7 +880,7 @@ test.describe('年视图（日历页）', () => {
     await expect(heading(page, '12月')).toBeVisible()
 
     await page.keyboard.press('Escape')
-    await expect(heading(page, '年历')).toBeVisible()
+    await expect(heading(page, '2026年')).toBeVisible()
     await waitZoomSettled(page, 'year')
   })
 
@@ -857,7 +1044,7 @@ test.describe('年视图（日历页）', () => {
     await waitZoomSettled(page, 'month')
 
     await yearButton(page).click()
-    await expect(heading(page, '年历')).toBeVisible()
+    await expect(heading(page, '2026年')).toBeVisible()
     expect(
       await zoomRoot(page).evaluate(
         (element) => element.hasAttribute('data-zooming'),
@@ -1495,7 +1682,7 @@ test.describe('年视图（日历页）', () => {
       'aria-expanded',
       'false',
     )
-    await expect(heading(page, '年历')).toBeVisible({ timeout: 5000 })
+    await expect(heading(page, '2026年')).toBeVisible({ timeout: 5000 })
     await waitZoomSettled(page, 'year')
     await page.goBack()
     await expect(heading(page, '12月')).toBeVisible()
@@ -1555,7 +1742,7 @@ test.describe('年视图（日历页）', () => {
     await expect(dialog(page, '添加日程')).toBeVisible()
     await page.goBack()
     await expect(dialog(page, '添加日程')).toHaveCount(0)
-    await expect(heading(page, '年历')).toBeVisible()
+    await expect(heading(page, '2026年')).toBeVisible()
     await expect(page).toHaveURL('/calendar')
     await page.goBack()
     await expect(heading(page, '12月')).toBeVisible()
@@ -1644,7 +1831,7 @@ test.describe('年视图（日历页）', () => {
       await expect(page.locator('.hd-mini')).toHaveCount(0)
     }
     const expectYearReady = async (): Promise<void> => {
-      await expect(heading(page, '年历')).toBeVisible({ timeout: 5000 })
+      await expect(heading(page, '2026年')).toBeVisible({ timeout: 5000 })
       await expect(page.locator('.hd-mini')).toHaveCount(252)
       await waitZoomSettled(page, 'year')
       await expect.poll(() => drawnMiniCount(page)).toBeGreaterThan(0)
@@ -1767,7 +1954,9 @@ test.describe('年视图（日历页）', () => {
     await gotoCalendarFromHome(page)
     await enterYear(page)
     const mini = page.locator('.hd-mini[data-ym="2026-3"]')
-    await mini.scrollIntoViewIfNeeded()
+    // 显式把年历滚到 2026 年开头，两个浏览器的 scrollIntoView 位置一致
+    await scrollYearTo(page, 2026)
+    await expect(heading(page, '2026年')).toBeVisible()
     await page.waitForTimeout(100)
     const box = await mini.locator('canvas').boundingBox()
     expect(box).not.toBeNull()
@@ -1810,7 +1999,7 @@ test.describe('年视图（日历页）', () => {
       )
     }
     await waitZoomSettled(page, 'year')
-    await expect(heading(page, '年历')).toBeVisible()
+    await expect(heading(page, '2026年')).toBeVisible()
     await expect(page.locator('.hd-dayview')).toHaveAttribute(
       'aria-label',
       '12月24日的安排',
@@ -1873,7 +2062,7 @@ test.describe('年视图（日历页）', () => {
     await expect(heading(page, '12月')).toBeVisible()
 
     await page.keyboard.press('Escape')
-    await expect(heading(page, '年历')).toBeVisible()
+    await expect(heading(page, '2026年')).toBeVisible()
     await waitZoomSettled(page, 'year')
   })
 
@@ -1889,7 +2078,7 @@ test.describe('年视图（日历页）', () => {
       page.locator('.hd-cal [aria-live="polite"]'),
     ).toHaveCount(0)
     await enterYear(page)
-    await expect(live).toHaveText('年历')
+    await expect(live).toHaveText('2026年，年历')
     await expect(page.locator('.hd-cal')).toHaveAttribute('inert', '')
   })
 
@@ -1916,7 +2105,7 @@ test.describe('年视图（日历页）', () => {
       today.click()
       year.click()
     })
-    await expect(heading(page, '年历')).toBeVisible({ timeout: 5000 })
+    await expect(heading(page, '2027年')).toBeVisible({ timeout: 5000 })
     await waitZoomSettled(page, 'year')
     await page.locator('.hd-mini[data-ym="2027-3"]').click()
     await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
@@ -1928,7 +2117,7 @@ test.describe('年视图（日历页）', () => {
     await expectAddDefaultDate(page, /^日期：2027年3月1日/)
 
     // 回到 1 月，再试按 Esc
-    await enterYear(page)
+    await enterYear(page, 2027)
     await page.locator('.hd-mini[data-ym="2027-1"]').click()
     await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
     await waitZoomSettled(page, 'month')
@@ -1947,7 +2136,7 @@ test.describe('年视图（日历页）', () => {
         }),
       )
     })
-    await expect(heading(page, '年历')).toBeVisible({ timeout: 5000 })
+    await expect(heading(page, '2027年')).toBeVisible({ timeout: 5000 })
     await waitZoomSettled(page, 'year')
     await page.locator('.hd-mini[data-ym="2027-1"]').click()
     await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
@@ -2017,7 +2206,7 @@ test.describe('年视图（日历页）', () => {
       save.click()
     })
     await expect(sheet).toHaveCount(0)
-    await expect(heading(page, '年历')).toBeVisible({ timeout: 5000 })
+    await expect(heading(page, '2026年')).toBeVisible({ timeout: 5000 })
     await waitZoomSettled(page, 'year')
 
     await page.locator('.hd-mini[data-ym="2026-5"]').click()
@@ -2170,5 +2359,371 @@ test.describe('年视图（日历页）', () => {
       .poll(() => holidayPixelCount(page, '2026-10', 1, '#36501F'))
       .toBeGreaterThan(100)
     expect(await canvasChecksum(page, '2026-10')).not.toBe(lightChecksum)
+  })
+
+  test('年历页头写正在看的那一年，滚动时标题、播报和小标题跟着变', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    await enterYear(page)
+    const live = page.locator('.hd-zoom__stage > [aria-live="polite"]')
+    await expect(heading(page, '2026年')).toBeVisible()
+    await expect(live).toHaveText('2026年，年历')
+
+    const before = await yearHeadingState(page, 2026)
+    expect(before.top).toBe(true)
+    expect(before.texts).toEqual(['2026年', '丙午马年'])
+    expect(before.opacities).toEqual(['0', '1'])
+    expect(before.widths[0]).toBeLessThanOrEqual(0.5)
+
+    await scrollYearTo(page, 2027)
+    await expect(heading(page, '2027年')).toBeVisible()
+    await expect(live).toHaveText('2027年，年历')
+    const at2027 = await yearHeadingState(page, 2027)
+    expect(at2027.top).toBe(true)
+    expect(at2027.texts).toEqual(['2027年', '丁未羊年'])
+    expect(at2027.opacities).toEqual(['0', '1'])
+    expect(at2027.widths[0]).toBeLessThanOrEqual(0.5)
+    const back2026 = await yearHeadingState(page, 2026)
+    expect(back2026.top).toBe(false)
+    expect(back2026.texts).toEqual(['2026年', '丙午马年'])
+    expect(back2026.opacities).toEqual(['1', '1'])
+    expect(back2026.widths[0]).toBeGreaterThan(0)
+
+    await scrollYearTo(page, 2026)
+    await expect(heading(page, '2026年')).toBeVisible()
+    await expect(live).toHaveText('2026年，年历')
+    const again2026 = await yearHeadingState(page, 2026)
+    expect(again2026.top).toBe(true)
+    expect(again2026.opacities).toEqual(['0', '1'])
+    const again2027 = await yearHeadingState(page, 2027)
+    expect(again2027.top).toBe(false)
+    expect(again2027.opacities).toEqual(['1', '1'])
+    expect(again2027.widths[0]).toBeGreaterThan(0)
+
+    // 换一天让 YearView 重新渲染一次，小标题的 data-top 不能丢
+    await page.clock.setFixedTime(new Date('2026-12-25T09:00:00+08:00'))
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(heading(page, '2026年')).toBeVisible()
+    const afterRerender = await yearHeadingState(page, 2026)
+    expect(afterRerender.top).toBe(true)
+    expect(afterRerender.opacities).toEqual(['0', '1'])
+
+    await page.locator('.hd-mini[data-ym="2026-12"]').click()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(live).toHaveText('2026年12月')
+  })
+
+  test('上下滚年历时 YearView 不重新渲染', async ({ page }) => {
+    await gotoCalendar(page)
+    await enterYear(page)
+    await captureYearViewHooks(page)
+
+    await scrollYearTo(page, 2027)
+    await expect(heading(page, '2027年')).toBeVisible()
+    expect(await yearViewDidNotRender(page)).toBe(true)
+
+    await scrollYearTo(page, 2026)
+    await expect(heading(page, '2026年')).toBeVisible()
+    expect(await yearViewDidNotRender(page)).toBe(true)
+  })
+
+  test('从 2027年3月点年份、按 Esc 进年历，标题每一帧都是 2027年', async ({
+    page,
+  }) => {
+    await installTitleProbe(page)
+    await gotoCalendar(page)
+    await enterYear(page)
+    await page.locator('.hd-mini[data-ym="2027-3"]').click()
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+
+    await startTitleProbe(page)
+    await yearButton(page).click()
+    await expect(heading(page, '2027年')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'year')
+    const byButton = await readTitleFrames(page)
+    expect(byButton.length).toBeGreaterThan(0)
+    expect(byButton.every((text) => text === '2027年'), JSON.stringify(byButton)).toBe(
+      true,
+    )
+
+    await page.locator('.hd-mini[data-ym="2027-3"]').click()
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await startTitleProbe(page)
+    await page.keyboard.press('Escape')
+    await expect(heading(page, '2027年')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'year')
+    const byEscape = await readTitleFrames(page)
+    expect(byEscape.length).toBeGreaterThan(0)
+    expect(
+      byEscape.every((text) => text === '2027年'),
+      JSON.stringify(byEscape),
+    ).toBe(true)
+
+    await page.locator('.hd-mini[data-ym="2027-3"]').click()
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await startTitleProbe(page)
+    await pinchMonthIntoYear(page)
+    await expect(heading(page, '2027年')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'year')
+    const byPinch = await readTitleFrames(page)
+    expect(byPinch.length).toBeGreaterThan(0)
+    expect(byPinch.every((text) => text === '2027年'), JSON.stringify(byPinch)).toBe(
+      true,
+    )
+  })
+
+  test('年份还没建好时从 2027年3月点进年历，标题每一帧都是 2027年', async ({
+    page,
+  }) => {
+    await installTitleProbe(page)
+    await page.clock.install({
+      time: new Date('2026-12-24T09:00:00+08:00'),
+    })
+    await installHeldIdle(page)
+    await mockCalendarAccount(page)
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-mini')).toHaveCount(0)
+    const pages = page.locator('.hd-cal .hd-pages')
+    for (const month of ['1月', '2月', '3月']) {
+      await dragHorizontal(page, pages, 'left')
+      await expect(heading(page, month)).toBeVisible({ timeout: 5000 })
+      await expect(pages).not.toHaveAttribute('data-moving', '')
+      await waitZoomSettled(page, 'month')
+    }
+    await expect(page.locator('.hd-mini')).toHaveCount(0)
+
+    await startTitleProbe(page)
+    await yearButton(page).click()
+    await expect(heading(page, '2027年')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator('.hd-mini')).toHaveCount(252)
+    await waitZoomSettled(page, 'year')
+    const frames = await readTitleFrames(page)
+    expect(frames.length).toBeGreaterThan(0)
+    expect(frames.every((text) => text === '2027年'), JSON.stringify(frames)).toBe(
+      true,
+    )
+  })
+
+  test('从 2027年3月在别的月份点今天，年历标题露出来的第一帧就是 2027年', async ({
+    page,
+  }) => {
+    await installTitleProbe(page)
+    await gotoCalendar(page)
+    await enterYear(page)
+    await page.locator('.hd-mini[data-ym="2027-3"]').click()
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+
+    await startTitleProbe(page)
+    await page.getByRole('button', { name: '今天', exact: true }).click()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    const frames = await readTitleFrames(page)
+    expect(frames.length).toBeGreaterThan(0)
+    expect(frames[0], JSON.stringify(frames)).toBe('2027年')
+    const firstTodayYear = frames.indexOf('2026年')
+    expect(firstTodayYear, JSON.stringify(frames)).toBeGreaterThan(0)
+    expect(
+      frames.slice(0, firstTodayYear).every((text) => text === '2027年'),
+      JSON.stringify(frames),
+    ).toBe(true)
+    expect(
+      frames.slice(firstTodayYear).every((text) => text === '2026年'),
+      JSON.stringify(frames),
+    ).toBe(true)
+  })
+
+  test('换到更远的年份（年份范围加长）以后，标题照样跟着滚', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await gotoCalendar(page)
+    await enterYear(page)
+    await topAddButton(page).click()
+    const sheet = dialog(page, '添加日程')
+    await waitSheetIn(sheet)
+    await fillEventTitle(sheet, '远处加的')
+    await field(sheet, '日期').locator('button.hd-input--pick').click()
+    await jumpDatePanel(page, 2015, 3)
+    const day = dialog(page, '选日期').locator(
+      'button.hd-day[data-date="2015-03-01"]',
+    )
+    await day.click()
+    await dialog(page, '选日期')
+      .getByRole('button', { name: '确定', exact: true })
+      .click()
+    await expect(dialog(page, '选日期')).toHaveCount(0)
+    await sheet.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(sheet).toHaveCount(0)
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await expect(nowCell(page, '2015-03-01')).toHaveAttribute(
+      'data-selected',
+      '',
+    )
+
+    await enterYear(page, 2015)
+    await expect(page.locator('.hd-mini[data-ym="2015-12"]')).toHaveCount(1)
+    await scrollYearTo(page, 2016)
+    await expect(heading(page, '2016年')).toBeVisible()
+    await scrollYearTo(page, 2015)
+    await expect(heading(page, '2015年')).toBeVisible()
+    const live = page.locator('.hd-zoom__stage > [aria-live="polite"]')
+    await expect(live).toHaveText('2015年，年历')
+  })
+
+  test('年份范围变了会拆掉旧的页头重新接，标题和小标题对到新的第一年', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    await nowCell(page, '2026-12-18').click()
+    await enterYear(page)
+    await scrollYearTo(page, 2016)
+    await expect(heading(page, '2016年')).toBeVisible()
+    expect((await yearHeadingState(page, 2016)).top).toBe(true)
+
+    await page.clock.setFixedTime(new Date('2038-12-24T09:00:00+08:00'))
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(heading(page, '2026年')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator('.hd-mini[data-ym="2016-5"]')).toHaveCount(0)
+    await expect(page.locator('.hd-mini[data-ym="2048-12"]')).toHaveCount(1)
+    const state = await yearHeadingState(page, 2026)
+    expect(state.top).toBe(true)
+    expect(state.opacities).toEqual(['0', '1'])
+    const live = page.locator('.hd-zoom__stage > [aria-live="polite"]')
+    await expect(live).toHaveText('2026年，年历')
+  })
+
+  test('从 2027年12月进年历，那一年放不下摆在中间时以 attachYearTitle 报的为准', async ({
+    page,
+  }) => {
+    await installTitleProbe(page)
+    await page.setViewportSize({ width: 390, height: 600 })
+    await gotoCalendar(page)
+    await enterYear(page)
+    await page.locator('.hd-mini[data-ym="2027-12"]').click()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+
+    await startTitleProbe(page)
+    await yearButton(page).click()
+    await waitZoomSettled(page, 'year')
+    const top = await yearTopInView(page)
+    await expect(heading(page, `${top}年`)).toBeVisible({ timeout: 5000 })
+    const y2027 = await page.evaluate(() => {
+      const root = document.querySelector<HTMLElement>('.hd-year')
+      const section = root?.querySelector<HTMLElement>(
+        'section[aria-label="2027年"]',
+      )
+      return root && section
+        ? { scrollTop: root.scrollTop, offsetTop: section.offsetTop }
+        : null
+    })
+    expect(y2027).not.toBeNull()
+    expect(y2027?.scrollTop).toBeGreaterThan(y2027?.offsetTop ?? 0)
+    const frames = await readTitleFrames(page)
+    expect(frames.length).toBeGreaterThan(0)
+    expect(
+      frames.every((text) => text === `${top}年`),
+      JSON.stringify(frames),
+    ).toBe(true)
+  })
+
+  test('320 宽、125% 字号，浅色和夜间，标题不换行、没有横向滚动', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.setViewportSize({ width: 320, height: 844 })
+    await gotoCalendar(page)
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '125%'
+    })
+    await enterYear(page)
+
+    const metrics = async (): Promise<{
+      text: string
+      height: number
+      lineHeight: number
+      fontSize: number
+      docScrollWidth: number
+      docClientWidth: number
+      bodyScrollWidth: number
+      yearScrollWidth: number
+      yearClientWidth: number
+    }> =>
+      page.evaluate(() => {
+        const span = document.querySelector<HTMLElement>(
+          '.hd-zoom h1 [data-when="year"]',
+        )
+        if (!span) throw new Error('找不到年历标题')
+        const style = getComputedStyle(span)
+        const fontSize = Number.parseFloat(style.fontSize)
+        const rawLineHeight = Number.parseFloat(style.lineHeight)
+        const lineHeight = Number.isFinite(rawLineHeight)
+          ? rawLineHeight
+          : fontSize * 1.2
+        const year = document.querySelector<HTMLElement>('.hd-year')
+        const doc = document.documentElement
+        return {
+          text: (span.textContent ?? '').trim(),
+          height: span.getBoundingClientRect().height,
+          lineHeight,
+          fontSize,
+          docScrollWidth: doc.scrollWidth,
+          docClientWidth: doc.clientWidth,
+          bodyScrollWidth: document.body.scrollWidth,
+          yearScrollWidth: year?.scrollWidth ?? 0,
+          yearClientWidth: year?.clientWidth ?? 0,
+        }
+      })
+
+    const check = async (): Promise<void> => {
+      await nextFrames(page)
+      const result = await metrics()
+      expect(
+        Math.round(result.height / result.lineHeight),
+        JSON.stringify(result),
+      ).toBe(1)
+      expect(result.height, JSON.stringify(result)).toBeLessThanOrEqual(
+        result.lineHeight * 1.5,
+      )
+      expect(result.docScrollWidth, JSON.stringify(result)).toBeLessThanOrEqual(
+        result.docClientWidth,
+      )
+      expect(
+        result.bodyScrollWidth,
+        JSON.stringify(result),
+      ).toBeLessThanOrEqual(result.docClientWidth)
+      expect(
+        result.yearScrollWidth,
+        JSON.stringify(result),
+      ).toBeLessThanOrEqual(result.yearClientWidth + 1)
+    }
+
+    for (const base of ['light', 'dark'] as const) {
+      await page.evaluate((paper) => {
+        document.documentElement.setAttribute('data-paper', paper)
+      }, base)
+      await scrollYearTo(page, 2026)
+      await expect(heading(page, '2026年')).toBeVisible()
+      await expect.poll(async () => (await metrics()).text).toBe('2026年')
+      await check()
+      await scrollYearTo(page, 2027)
+      await expect(heading(page, '2027年')).toBeVisible()
+      await expect.poll(async () => (await metrics()).text).toBe('2027年')
+      await check()
+    }
   })
 })
