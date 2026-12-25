@@ -1,0 +1,95 @@
+/* 节日装扮。只在过节那几天和 holiday.ts 一起加载，平常日子不下载。由设计窗口维护，请不要修改数值。 */
+@layer theme, base, components, utilities; /* 先写好顺序，不管它比主样式早还是晚加载都对 */
+@layer components {
+  .hd-fest {
+    --fest-red: #DE5B45;
+    --fest-green: #5BA578;
+    --fest-gold: #F2C14B;
+    --fest-orange: #F0A35A;
+    --fest-blue: #7FA9E8;
+    --fest-pink: #F3A3B8;
+    --fest-white: #FFFDF8;
+    --fest-brown: #D9A066;
+    --fest-dark: #1F1D1A;
+    --fest-snow: #A9C6E3;
+    --fest-drift: #FFFFFF;
+    color: var(--ink);
+    pointer-events: none;
+    user-select: none;
+  }
+  [data-paper="dark"] .hd-fest {
+    --fest-red: #D4604B;
+    --fest-green: #5E9F78;
+    --fest-gold: #E0B54A;
+    --fest-orange: #D98F4C;
+    --fest-blue: #7298D6;
+    --fest-pink: #D98AA2;
+    --fest-white: #EDE8DC;
+    --fest-brown: #B98553;
+    --fest-snow: #66788F;
+    --fest-drift: #B4C0CD;
+  }
+  .hd-fest i { position: absolute; display: block; }
+  .hd-fest svg { display: block; overflow: visible; }
+
+  /* 顶上一串：自己占 32px 高，其余借页面本来的上边距 */
+  .hd-fest-line { position: relative; z-index: 1; flex: none; width: 100%; height: 32px; }
+  .hd-fest-line > div { position: absolute; inset: var(--fest-top, env(safe-area-inset-top)) 0 auto; }
+  .hd-fest-line > div > svg { position: absolute; top: 0; left: 0; }
+  .hd-fest-hang { transform-origin: 50% 3px; animation: hd-fest-swing calc(var(--t) * 10) ease-in-out var(--d) infinite; }
+  .hd-fest-lit { inset: 0; animation: hd-fest-lit 14.4s ease-in-out var(--d) infinite; }
+  .hd-fest-turn { inset: 0; transform-style: preserve-3d; transition: transform 900ms cubic-bezier(.4, 0, .2, 1); }
+  .hd-fest-turn > i { inset: 0; backface-visibility: hidden; }
+  .hd-fest-turn > i + i { transform: rotateY(180deg); }
+  .hd-fest-turn[data-turned] { transform: rotateY(180deg); }
+
+  /* 飘的：垫在字和卡片后面。需要 .hd-paper 自成一层，见下面 */
+  .hd-paper:has(> .hd-fest-air) { isolation: isolate; }
+  .hd-fest-air { position: fixed; z-index: -1; inset: 0; overflow: hidden; transition: opacity 600ms ease-out; }
+  /* 翻月的时候日历是一张不透明的纸，先淡掉，翻完再淡回来，不会突然冒出来 */
+  .hd-paper:has(.hd-pages[data-moving]) > .hd-fest-air:not([data-front]) { opacity: 0; transition-duration: 200ms; }
+  .hd-fest-air[data-front] { z-index: 25; }
+  /* 垫在字后面的颜色都兑一点纸色；直接写在纸上的字描一圈纸色，飘过去时也看得清 */
+  .hd-fest-air:not([data-front]) {
+    color: color-mix(in srgb, var(--ink) 45%, var(--paper));
+    --fest-red: color-mix(in srgb, #DE5B45 72%, var(--paper));
+    --fest-green: color-mix(in srgb, #5BA578 72%, var(--paper));
+    --fest-gold: color-mix(in srgb, #F0BC45 82%, var(--paper));
+    --fest-blue: color-mix(in srgb, #7FA9E8 74%, var(--paper));
+    --fest-pink: color-mix(in srgb, #F09CB2 80%, var(--paper));
+    --fest-snow: color-mix(in srgb, #A3C3E3 80%, var(--paper));
+  }
+  [data-paper="dark"] .hd-fest-air:not([data-front]) { --fest-snow: #5B6B80; }
+  .hd-paper:has(> .hd-fest-air) :is(.hd-weekno, .hd-weekhead, .hd-topbar__titles .hd-text-sub, .hd-cell:not([data-holiday]) .hd-cell__num, .hd-cell:not([data-holiday]) .hd-cell__lunar) {
+    text-shadow: 0 0 1px var(--paper), 0 0 2px var(--paper), 0 0 2px var(--paper), 0 0 3px var(--paper), 0 0 4px var(--paper);
+  }
+  /* 飘在卡片前面的一种：淡一些，还是在小标题栏和导航后面 */
+  .hd-fest-air[data-over] { z-index: 10; opacity: .6; }
+  .hd-fest-bit { top: 0; left: 0; animation: hd-fest-fall var(--t) linear var(--d) infinite; }
+  .hd-fest-bit > i { animation: hd-fest-sway calc(var(--u) * 10) ease-in-out var(--d) infinite; }
+  .hd-fest-air[data-tumble] .hd-fest-bit > i > svg { animation: hd-fest-tumble calc(var(--v) * 5) linear var(--d) infinite; }
+  .hd-fest-bit svg { width: 100%; height: 100%; }
+
+  /* 戴在大标题左上角 */
+  .hd-fest-hat { position: absolute; z-index: 1; }
+  .hd-topbar__titles h1:has(> .hd-fest-hat) { position: relative; }
+
+  /* 底部导航上沿 */
+  .hd-fest-ground { position: absolute; inset: 0 0 auto; height: 0; }
+  .hd-nav:has(> .hd-fest-ground .hd-fest-drift)::before { display: none; }
+  .hd-fest-drift { position: absolute; top: -9px; left: 0; }
+
+  /* 来回好几趟写在一轮里：每轮结束都要叫醒一次主线程，一轮长一点，手机更省电 */
+  @keyframes hd-fest-swing { 0%, 20%, 40%, 60%, 80%, 100% { transform: rotate(calc(var(--a) * -1)); } 10%, 30%, 50%, 70%, 90% { transform: rotate(var(--a)); } }
+  @keyframes hd-fest-sway { 0%, 20%, 40%, 60%, 80%, 100% { transform: translateX(calc(var(--w) * -1)) rotate(calc(var(--r) * -1)); } 10%, 30%, 50%, 70%, 90% { transform: translateX(var(--w)) rotate(var(--r)); } }
+  @keyframes hd-fest-lit { 0%, 3%, 22%, 28%, 47%, 53%, 72%, 78%, 97%, 100% { opacity: 1; } 11%, 15%, 36%, 40%, 61%, 65%, 86%, 90% { opacity: 0; } }
+  @keyframes hd-fest-fall { from { transform: translate3d(var(--x), -40px, 0); } to { transform: translate3d(var(--x), var(--fest-h, 100vh), 0); } }
+  @keyframes hd-fest-tumble { 0%, 20%, 40%, 60%, 80%, 100% { transform: scaleX(1); } 10%, 30%, 50%, 70%, 90% { transform: scaleX(-1); } }
+
+  /* 减少动态效果：都停住，飘的留在原地，烟花不放（holiday.ts 里判断） */
+  @media (prefers-reduced-motion: reduce) {
+    .hd-fest i, .hd-fest svg { animation-play-state: paused !important; transition: none !important; }
+    .hd-fest-lit { animation: none; }
+    .hd-fest-hang { animation: none; }
+  }
+}
