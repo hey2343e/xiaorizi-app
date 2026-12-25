@@ -734,8 +734,8 @@ describe('节日装扮的 8 格设置', () => {
   it('PATCH 只改一格时其他格保持原样', async () => {
     const token = await createSession('u1')
     const ck = { cookie: cookieHeader(token) }
-    let expected = { ...DEFAULT_EFFECTS }
-    const patches: Partial<Record<keyof typeof DEFAULT_EFFECTS, unknown>>[] = [
+    let expected: typeof DEFAULT_EFFECTS = { ...DEFAULT_EFFECTS }
+    const patches: Array<Partial<typeof DEFAULT_EFFECTS>> = [
       { festival: false },
       { festivalSway: false },
       { festivalDrift: false },
@@ -748,7 +748,7 @@ describe('节日装扮的 8 格设置', () => {
     for (const patch of patches) {
       const res = await request('PATCH', '/api/prefs', { effects: patch }, ck)
       expect(res.status).toBe(200)
-      expected = { ...expected, ...patch }
+      expected = { ...expected, ...patch } as typeof DEFAULT_EFFECTS
       expect((await json<typeof DEFAULT_CLIENT_PREFS>(res)).effects).toEqual(
         expected,
       )

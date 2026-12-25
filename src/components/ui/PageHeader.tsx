@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { FestivalSlot } from '../../modules/festival/FestivalSlot'
 
 function findScrollRoot(element: HTMLElement): HTMLElement | null {
   let parent = element.parentElement
@@ -64,6 +65,7 @@ export function PageHeader({
             className="hd-text-display min-w-0 break-words"
           >
             <span className="hd-marker">{title}</span>
+            <FestivalSlot part="hat" />
           </h1>
           {subtitle !== undefined ? (
             <p className="hd-text-sub min-w-0 break-words">{subtitle}</p>

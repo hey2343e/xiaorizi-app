@@ -10,6 +10,7 @@ export type PageId =
   | 'me'
   | 'categories'
   | 'appearance'
+  | 'festival'
   | 'reminders'
   | 'schedule'
   | 'accountData'
@@ -95,6 +96,13 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '外观',
     parent: 'me',
     icon: 'palette',
+  },
+  festival: {
+    id: 'festival',
+    path: '/settings/festival',
+    title: '节日装扮',
+    parent: 'appearance',
+    icon: 'star',
   },
   reminders: {
     id: 'reminders',
@@ -340,7 +348,7 @@ const CATEGORY_DEFS: Record<CategoryId, SettingsCategoryDef> = {
     id: 'appearance',
     title: PAGES.appearance.title,
     icon: PAGES.appearance.icon,
-    items: ['navigation'],
+    items: ['festival', 'navigation'],
   },
   reminders: {
     id: 'reminders',
