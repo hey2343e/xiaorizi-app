@@ -35,7 +35,7 @@ import type { DayOpen } from '../../xiaorizi/src/design/assets/dayOpen'
 import { highlight } from '../../xiaorizi/src/design/assets/highlighter'
 import { attachMonthPager } from '../../xiaorizi/src/design/assets/monthPager'
 import type { MonthPager, PagerKind } from '../../xiaorizi/src/design/assets/monthPager'
-import { attachMiniMonths, attachYearZoom } from '../../xiaorizi/src/design/assets/yearView'
+import { attachMiniMonths, attachYearTitle, attachYearZoom } from '../../xiaorizi/src/design/assets/yearView'
 import type { YearZoom } from '../../xiaorizi/src/design/assets/yearView'
 import './year.css'
 
@@ -252,9 +252,10 @@ function EventSheet({ item, date, fail, close, save, del, s }: { item: Item | nu
 const zodiac = (y: number) => '甲乙丙丁戊己庚辛壬癸'[(y - 4) % 10]! + '子丑寅卯辰巳午未申酉戌亥'[(y - 4) % 12]! + '鼠牛虎兔龙蛇马羊猴鸡狗猪'[(y - 4) % 12]! + '年'
 const NOWY = parts(TODAY).year, NOWM = parts(TODAY).month
 /** 前后各 10 年；翻到更远的月份时，跟着加长 */
-function Year({ shown, on }: { shown: number; on: boolean }) {
+function Year({ shown, on, onYear }: { shown: number; on: boolean; onYear: (y: number) => void }) {
   const ref = useRef<HTMLDivElement>(null), a = Math.min(NOWY - 10, shown), b = Math.max(NOWY + 10, shown)
   useLayoutEffect(() => { const m = attachMiniMonths(ref.current!, (y, mo) => { const f = formatDate(y, mo, 1), n = parts(addDays(addMonths(f, 1), -1)).day; return { holidays: Array.from({ length: n }, (_, i) => i + 1).filter((d) => off(formatDate(y, mo, d))), today: y === NOWY && mo === NOWM ? parts(TODAY).day : undefined } }, () => 'green'); return () => m.destroy() }, [a, b])
+  useLayoutEffect(() => attachYearTitle(ref.current!, onYear), [a, b])
   return <div className="hd-year" ref={ref} inert={!on}>{Array.from({ length: b - a + 1 }, (_, i) => a + i).map((y) => <section key={y} aria-label={`${y}年`}>
     <h2 className="hd-year__title hd-text-title"><span className={y === NOWY ? 'hd-marker hd-num' : 'hd-num'}>{y}年</span><span className="hd-text-sub">{zodiac(y)}</span></h2>
     <div className="hd-year__months">{Array.from({ length: 12 }, (_, k) => k + 1).map((m) => { const here = y === NOWY && m === NOWM; return <button key={m} type="button" className="hd-mini" data-ym={`${y}-${m}`} aria-label={`${y}年${m}月${here ? '，本月' : ''}`}><b className={here ? 'hd-marker' : undefined}>{m}月</b><canvas aria-hidden="true" /></button> })}</div></section>)}</div>
@@ -277,7 +278,7 @@ function Calendar({ o }: { o: Opt }) {
   const land = (n: number, d?: string) => { setSide({}); setYm(n); setSel(d ?? (n === ymOf(TODAY) ? TODAY : formatDate(Math.floor(n / 12), (n % 12) + 1, 1))) }
   const wantRef = useRef<string | undefined>(undefined), sideRef = useRef(side); sideRef.current = side
   useLayoutEffect(() => { if (view !== 'month') return; const p = attachMonthPager(pages.current!, (dir) => { const to = sideRef.current[dir > 0 ? 'next' : 'prev'] ?? ymRef.current + dir; flushSync(() => land(to, wantRef.current)); wantRef.current = undefined }, () => kind.current); pager.current = p; return () => p.destroy() }, [view])
-  const main = useRef<HTMLElement>(null), zoom = useRef<YearZoom | null>(null), [inYear, setInYear] = useState(q.has('year')), y1 = Math.floor(ym / 12), landRef = useRef((_: number) => {}); landRef.current = land
+  const main = useRef<HTMLElement>(null), zoom = useRef<YearZoom | null>(null), [inYear, setInYear] = useState(q.has('year')), [topYear, setTopYear] = useState(NOWY), y1 = Math.floor(ym / 12), landRef = useRef((_: number) => {}); landRef.current = land
   useLayoutEffect(() => { if (view !== 'month') return; const z = attachYearZoom(main.current!, { current: () => `${Math.floor(ymRef.current / 12)}-${(ymRef.current % 12) + 1}`, show: (a, b) => flushSync(() => landRef.current(a * 12 + b - 1)), before: () => { pager.current?.settle(); day.current?.close() }, onView: (v) => setInYear(v === 'year') }); zoom.current = z; if (q.has('year')) { const l = main.current!.querySelector<HTMLElement>('.hd-year')!; l.scrollTop = l.querySelector<HTMLElement>(`[aria-label="${NOWY}年"]`)!.offsetTop } return () => z.destroy() }, [view])
   const root = useCallback((el: HTMLDivElement | null) => { day.current?.destroy(); day.current = el ? attachDayOpen(el, setOpen) : null; setOpen(false) }, [])
   useLayoutEffect(() => { if (view !== 'month') return; const el = pages.current!; const f = () => { const d = el.querySelector('.hd-page[data-at="now"] .hd-days')!; setHeight(d.clientHeight); const r = el.getBoundingClientRect(), b = el.closest('.hd-paper')!.getBoundingClientRect(); el.style.setProperty('--hd-dot-x', `${b.left - r.left}px`); el.style.setProperty('--hd-dot-y', `${b.top - r.top - 14}px`) }; f(); const ro = new ResizeObserver(f); ro.observe(el); return () => ro.disconnect() }, [view])
@@ -295,14 +296,14 @@ function Calendar({ o }: { o: Opt }) {
   const y = Math.floor(ym / 12), mo = (ym % 12) + 1, prev = side.prev ?? ym - 1, next = side.next ?? ym + 1
   return <>
     <main className="main hd-zoom" data-nav="" ref={main} data-view={INIT_YEAR ? 'year' : undefined}>
-      <PageHeader title={view === 'month' ? <><span data-when="month">{mo}月</span><span data-when="year">年历</span></> : '日历'} miniTitle="日历" subtitle={view === 'month' ? <button type="button" className="hd-back hd-num" aria-label={`看 ${y} 年的年历`} onClick={() => zoom.current?.toYear()}><Icon name="back" />{y}年</button> : undefined} actions={[<Button key="t" variant="text" onClick={toToday}>今天</Button>, o.flower ? <FlowerModeButton key="f" active={false} onToggle={() => {}} /> : null, <IconButton key="a" icon="plus" variant="ink" aria-label="添加日程" disabled={offline} onClick={() => setEdit({ item: null, date: sel })} />].filter(Boolean)} />
+      <PageHeader title={view === 'month' ? <><span data-when="month">{mo}月</span><span data-when="year">{topYear}年</span></> : '日历'} miniTitle="日历" subtitle={view === 'month' ? <button type="button" className="hd-back hd-num" aria-label={`看 ${y} 年的年历`} onClick={() => zoom.current?.toYear()}><Icon name="back" />{y}年</button> : undefined} actions={[<Button key="t" variant="text" onClick={toToday}>今天</Button>, o.flower ? <FlowerModeButton key="f" active={false} onToggle={() => {}} /> : null, <IconButton key="a" icon="plus" variant="ink" aria-label="添加日程" disabled={offline} onClick={() => setEdit({ item: null, date: sel })} />].filter(Boolean)} />
       <div className="hd-zoom__stage"><div className="hd-zoom__month" inert={inYear}><RadioOptions label="看哪种" value={view} onValueChange={setView} options={[['month', '月'], ['week', '周'], ['day', '日'], ['list', '列表'], ['class', '课表']].map(([value, label]) => ({ value: value!, label }))} />
       {failed ? <AlertBar tone="warning" dismissLabel="重试" onDismiss={() => setFailed(false)}>安排没加载出来</AlertBar> : null}</div>
       {view !== 'month' ? <div className="hd-empty flex-1 justify-center"><span className="hd-flower hd-empty__art" aria-hidden="true" /><p className="hd-text-strong">即将推出</p></div> : <><div className="hd-cal" inert={inYear}><div className="hd-pages" ref={pages}>
         {([[prev, 'prev'], [ym, 'now'], [next, 'next']] as const).map(([n, at]) => <MonthPage key={n} ym={n} at={at} height={height} sel={sel} open={open && at === 'now'} map={n === ym || Math.abs(n - ym) === 1 ? map : far} ink={o.ink} pick={pick} root={at === 'now' ? root : undefined}>
           {at === 'now' ? <DayView date={sel} list={map.get(sel) ?? []} readOnly={offline} edit={(item) => setEdit({ item, date: sel })} del={(item) => askDel({ item, date: sel })} add={() => setEdit({ item: null, date: sel })} toggle={(e) => setItems((l) => l.map((i) => i.id !== e.id ? i : { ...i, done: i.done?.includes(sel) ? i.done.filter((x) => x !== sel) : [...(i.done ?? []), sel] }))} /> : null}
         </MonthPage>)}
-        <span className="sr-only" aria-live="polite">{inYear ? '年历' : `${y}年${mo}月`}</span></div></div><Year shown={y1} on={inYear} /></>}</div>
+        <span className="sr-only" aria-live="polite">{inYear ? `${topYear}年，年历` : `${y}年${mo}月`}</span></div></div><Year shown={y1} on={inYear} onYear={setTopYear} /></>}</div>
     </main>
     {edit ? <EventSheet key={edit.item?.id ?? 'new'} item={edit.item} date={edit.date} fail={o.state === 'fail'} s={s} close={() => setEdit(null)} del={() => askDel(edit)} save={(d, scope) => { apply(edit.item, edit.date, d, scope); setEdit(null); if (d.date !== sel) goTo(d.date) }} /> : null}
     {ask ? <ScopeSheet del date={ask.date} close={() => setAsk(null)} ok={(x) => remove(ask, x)} /> : null}

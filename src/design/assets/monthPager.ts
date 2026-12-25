@@ -7,7 +7,7 @@
  * 并且三页用月份做 key，这样翻过来的那一页还是同一个元素，不会闪。
  */
 
-/** 用户在设置里选的换月效果：turn 翻页（默认）、slide 平移 */
+/** 用户在设置里选的翻页效果：turn 翻页（默认）、slide 平移 */
 export type PagerKind = 'turn' | 'slide';
 
 export interface MonthPager {

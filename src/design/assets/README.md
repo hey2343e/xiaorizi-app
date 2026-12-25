@@ -1,6 +1,6 @@
 # 手绘组件样式 · 接入说明
 
-由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`yearView.ts`、`stickyNote.ts`、`flowers/`、`icons/`、`decor/`。
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`yearView.ts`、`dayTimeline.ts`、`todayCircle.ts`、`stickyNote.ts`、`flowers/`、`icons/`、`decor/`。
 样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
 
 ## 接入
@@ -205,13 +205,14 @@ useLayoutEffect(() => {
 - 外面的页面容器要写 `overflow: clip`，不然便利贴掉下来时会多出一条横向滚动。不要写 `hidden`，会影响吸顶。
 - 手机拉卷角时页面不会跟着滚；`.hd-note__grip` 之外照常滚动。
 
-## 打卡横线、换月效果、消息提醒
+## 打卡横线、翻页效果、消息提醒
 
 样子和文字见 02 第 8.3 节，整页可以照 `docs/原型/外观和提醒/settings.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.home` 是预览外壳，不要搬。没有新图标。
 
 - **打卡横线小样**：现有的 `ListRow`（`dot`、`type="checkin"`、`strikeKind`）+ `Checkbox`，勾选只在这一页有效，不存。
-- **预览 ›**：`.hd-row.hd-row--pick` > 名字 + `.hd-row__pick`（选项组 + `button.hd-row__more` > `span.hd-text-sub`「预览」+ `chevron-right` 图标）。`aria-label` 写「预览换月效果」「预览打卡横线」。点开用 `BottomSheet`。
-- **换月小样**：`BottomSheet` 里放 `.hd-book`，三页的写法见上面「月历翻页」。日期不能选，格子用 `div.hd-day` 加 `cursor: default`，不用 `button`，也不要用 `span`（会被当成星期，颜色变淡）。
+- **列表样子**（2026-12-24 加，在「翻页效果」下面）：写法和翻页效果一样，弹窗里的示例见下面「列表视图」。
+- **预览 ›**：`.hd-row.hd-row--pick` > 名字 + `.hd-row__pick`（选项组 + `button.hd-row__more` > `span.hd-text-sub`「预览」+ `chevron-right` 图标）。`aria-label` 写「预览翻页效果」「预览打卡横线」。点开用 `BottomSheet`。
+- **翻页小样**：`BottomSheet` 里放 `.hd-book`，三页的写法见上面「月历翻页」。日期不能选，格子用 `div.hd-day` 加 `cursor: default`，不用 `button`，也不要用 `span`（会被当成星期，颜色变淡）。
 - **特殊日子的图标**是图片，不是 `Icon`：`span.hd-flower.hd-flower--pink.hd-flower--row`，对读屏隐藏，放在 `.hd-row__icon` 的位置。`ListRow` 的 `icon` 现在只收图标名，要让它也能收这个；分割线照样从文字左缘开始。
 - **改时间的弹窗**：滚轮和常用时间用 `TimeField` 里的同一套，请把面板抽出来共用，不要弹窗里再开弹窗。原型里的常用时间是简化的，没有「＋ 自定义」。
 - **自己写**：输入框是 `.hd-field` > `label` + `textarea.hd-input` + `.hd-field__note` 或 `.hd-field__error`，插入按钮用 `.hd-chip`。在同一个 `BottomSheet` 里换内容，不要再开一个。
@@ -250,7 +251,7 @@ day.destroy()           // 换月后 .hd-days 换了一个，要先 destroy 再�
 - Esc 和系统返回要自己接：有弹窗开着时先关弹窗，没有才调 `day.close()`。
 - `--hd-row` 用 `ResizeObserver` 量 `.hd-days` 的高度来算；放得下几条色条照原型的 `fits()`。
 - `--hd-dot-x`、`--hd-dot-y` 写在 `.hd-pages` 上：页面左上角减去 `.hd-pages` 左上角，`y` 再减 14。翻页时点阵才对得齐。
-- 换月效果传用户在「外观」里选的那个，和选日期用同一个设置。
+- 翻页效果传用户在「外观」里选的那个，和选日期用同一个设置。
 - 色条完成了加 `data-done`；截止完成后不放 `alert` 图标。
 - 安排每行用 `ListRow` + `Checkbox`，外面套 `SwipeRow`。日程和截止都放勾选框，点勾选框不能打开弹窗。
 - 弹窗：没填好时，要滚到第一处 `.hd-field__error`；没存上时滚到提示条。小弹窗（重复、提醒、分类、改哪几次）叠在上面，关掉后回到原来的弹窗。
@@ -263,7 +264,7 @@ day.destroy()           // 换月后 .hd-days 换了一个，要先 destroy 再�
 
 ```
 main.hd-zoom（日历页原来的 main）
-  PageHeader：标题放两份，写 data-when="month" 和 data-when="year"，显示哪份由样式管
+  PageHeader：标题放两份，写 data-when="month"（12月）和 data-when="year"（2026年，用 attachYearTitle 报的年份），显示哪份由样式管
     小字只有 button.hd-back > back 图标 + 「2026年」，在年历里样式会把它藏起来，不要自己拿掉
   .hd-zoom__stage
     .hd-zoom__month（月、周、日那一排，和「没加载出来」的提示条）
@@ -278,6 +279,9 @@ const minis = attachMiniMonths(yearRef.current!, (y, m) => ({ holidays: [1, 2, 3
 minis.redraw()   // 换了放假颜色、过了零点、放假数据更新后
 minis.destroy()  // 年份范围变了，要先 destroy 再重新 attach
 
+const offTitle = attachYearTitle(yearRef.current!, setTopYear) // 滚到哪一年就报哪一年，页头和读屏播报用它
+offTitle()       // 年份范围变了，要先拆掉再重新接
+
 const zoom = attachYearZoom(mainRef.current!, {
   current: () => '2026-12',                                  // 现在是哪个月，读最新的值
   show: (y, m) => flushSync(() => changeMonth(y, m)),        // 返回时新的月份必须在 DOM 里
@@ -291,9 +295,107 @@ zoom.destroy()              // 换到周、日等别的视图时
 
 - 点小月历、两指捏合都已处理，组件里不要再加 `onClick`。键盘回车也能进。
 - `inYear` 时给 `.hd-zoom__month`、`.hd-cal` 加 `inert`；不是时给 `.hd-year` 加 `inert`。
+- `data-top`（section 上）由 `attachYearTitle` 写：正在看的那一年，小标题只留干支生肖。
 - `data-view`、`data-near`、`data-zooming`、`--hd-title`、`--hd-month`、`--hd-others` 由它写，组件不要碰。
 - 只有月视图放 `.hd-year`，换到别的视图就拿掉。
 - 年历里没有要去的那个月时，会直接切换，不放动画。所以年份范围一定要包含正在看的月份。
+
+## 今天的圈
+
+日历的月、周、日、列表视图都用它，代替 `today-circle` 图标。选日期的面板（`DateField`）、外观里的小样、年视图不换。
+
+```tsx
+const [which, setWhich] = useState(() => nextCircle())   // 打开日历时抽一个
+setWhich((n) => nextCircle(n))                           // 切换视图、点「今天」时换一个，不会和现在的一样
+
+<svg className="hd-cell__circle" data-drawn="" viewBox={CIRCLE_VIEW_BOX} aria-hidden="true">
+  <path d={todayCircle(20261224, which)} />
+</svg>
+```
+
+- 数字是今天的日期。`which` 放在日历页最外面，几种视图共用。翻页、勾选、滚动时不换；过了零点日期变了，圈自己会变。
+- 日视图日期条里正在看的别的日子：同样的 `svg`，再加 `data-viewing=""`，`d` 用 `viewingCircle(20261226)`。
+- `.hd-cell__circle` 放在 `.hd-cell__num` 里面。
+
+## 日视图、周视图
+
+样子和文字见 02 第 9.6、9.7 节，可以照 `docs/原型/日视图和周视图/day.tsx.txt` 搬（`entriesOf`、`lay`、`Block`、`DayTops`、`WeekRow`、`TimePage`、`TimeView`、`weekText`、`dayText`）。没有新图标。
+
+```
+.hd-cal.hd-time[data-kind="day|week"]（放在 .hd-zoom__stage 里，和月历的 .hd-cal 同一个位置）
+  .hd-pages.hd-strip（只有日视图：日期条，三页是前一周、这一周、后一周）> .hd-page > .hd-weekhead + .hd-weekrow
+  .hd-pages > 三页 .hd-page[data-at]，用日期（周视图用周一）做 key
+    （周视图在这里放 .hd-weekhead + .hd-weekrow）
+    .hd-tops
+      日视图：每条 .hd-top > .hd-tops__label + .hd-block
+      周视图：写 data-week，7 格，每格 button > .hd-bar + .hd-cell__more，空的放空 span
+    .hd-frame > hr.hd-divider + .hd-scroll（tabIndex=0）> .hd-hours
+      25 个 .hd-hour（--hd-h：0 到 24；离现在太近、会和小标签叠在一起的写 data-near-now）
+      .hd-cols（--hd-now 现在是第几分钟、--hd-days 几列；有今天写 data-now；日视图再写 --hd-lanes，有安排写 data-busy）
+        .hd-col（--hd-col：第几列，从 0 数；今天写 data-today）
+          日视图 div.hd-block > button.hd-block__main + Checkbox；周视图 button.hd-block > span
+          周视图三条以上：button.hd-lines > 每条一个 i
+          button.hd-slot（点空白冒出来的框）
+          有今天的那一页，每一列都放 i.hd-now__line；只有今天那一列放 i.hd-now__dot
+      .hd-now > b（小标签，--hd-from：现在是第几分钟）
+    button.hd-chip.hd-beyond[data-to="up|down"]（一条都看不见时，和三页并排放）
+  .hd-turner（只有日视图选「按钮」时）> 两个 IconButton（variant="sketch"，chevron-right，第一个由样式翻过来）
+```
+
+- `.hd-turner` 必须放在 `.hd-pages` 外面，不然正在翻的时候点击会被吃掉，连点两下只算一下。
+- 每条安排写 `--hd-from`、`--hd-to`（从 0 点起第几分钟）、`--hd-lane`（第几列，从 0 数）、`--hd-lanes`（这一组几列）、`data-cat`、`data-part="whole|head|tail"`，完成了写 `data-done`；再写 `data-from`、`data-to`，数看不见的要用。最上面那几条不写位置。
+- `.hd-lines` 的 `--hd-from`、`--hd-to` 是整组的；里面每个 `i` 的从整组开始那一分钟数起，`data-from`、`data-to` 仍从 0 点数起。
+- 高度全部由样式按 `--hd-hour` 算，放大缩小时不要重新渲染。只有并排（`lay` 的 `least`）和 `data-near-now` 跟停稳后的那一档走。
+
+```tsx
+const pager = attachMonthPager(pagesRef.current!, (dir) => flushSync(() => change(dir)), () => kindRef.current)
+const strip = attachMonthPager(stripRef.current!, (dir) => flushSync(() => changeWeek(dir)), () => 'slide') // 只有日视图
+const time = attachTimeline(rootRef.current!, {        // root 是 .hd-time
+  hour: 54,                                            // 上次用的那一档，从 HOUR_HEIGHTS 里取，没有就用 DEFAULT_HOUR_HEIGHT
+  onHour: saveHour,                                    // 停在新的一档，存在这台设备上
+  before: () => pager.settle(),
+  swipe: () => dayTurnRef.current !== 'button',        // 日视图选翻页或平移时返回 true；周视图用不到
+  onHidden: (above, below) => setHidden([above, below]),
+})
+time.scrollTo(860)          // 打开时停在哪一分钟；scrollTo(m, true) 是滑过去；第三个参数 0 = 停在最上面
+time.reveal(1)              // 「下面还有 3 个」；-1 是上面
+time.sync()                 // 每次渲染后都调一次（useLayoutEffect，不写依赖）
+time.destroy()
+```
+
+- 日视图的 `kindRef`：选「按钮」时用「翻页效果」的值，选翻页或平移时用选的那个。周视图一直用「翻页效果」。
+- 设置多存一项「日视图换天」：`button`（默认）、`turn`、`slide`，和「翻页效果」存在一起。「翻页效果」只改显示的名字，存的键不变。
+- 日视图和周视图互换时换 `key`，重新接一遍；页头、分段切换和月视图共用，不要重新挂载。
+- 点空白：只认点在 `.hd-col` 自己身上的，按半个钟头取整，最晚 23:30。算法见原型的 `tap`，点在安排右边时要写 `data-beside` 和 `--hd-x`。
+- 左右拖画布、捏完和拖完不算点，都已处理，组件里不要再拦。
+- `--hd-dot-x`、`--hd-dot-y` 两个 `.hd-pages` 都要写，算法同「日历页」。
+- `--hd-hour`、`--hd-rows` 由 `attachTimeline` 写，组件不要碰。
+
+## 列表视图、今天页的日程
+
+样子和文字见 02 第 9.8、8.2 节，可以照 `docs/原型/列表和今天页/list.tsx.txt` 搬（`EntryRow`、`LateRows`、`DaySection`、`Agenda`、`Today`、`ListSample`）。没有新图标。
+
+```
+.hd-cal.hd-agenda[data-style="card|side"]（放在 .hd-zoom__stage 里，和月历的 .hd-cal 同一个位置）
+  hr.hd-divider
+  .hd-agenda__scroll（只有它滚，tabIndex=0）
+    section.hd-agenda__day[data-day="2026-12-24"]
+      card：h2.hd-agenda__head > b.hd-text-headline + span.hd-text-sub，下面 Card list
+      side：.hd-agenda__date > （放假时 svg.hd-hl）+ b（数字，今天加今天的圈）+ span（周几）
+            div > p.hd-text-sub.hd-agenda__note + 安排
+    h2.hd-agenda__month（只有 side：换月时）
+    p.hd-agenda__end
+```
+
+- 安排每行：`SwipeRow` > `ListRow` + `Checkbox`，行和行之间手动放 `hr.hd-divider`。和「点开一天」是同一种行，请抽成一个组件共用；「外观」小样里的行不套 `SwipeRow`、不能点开。
+- `data-style` 跟用户在「外观 → 列表样子」里选的，默认 `card`，换设备登录也要一致。
+- 「以前没做完的」在 side 里，左边那一列放 `alert` 图标，不写日期。
+- 勾、改、删都用那一次的日期（`at`），不是「今天」：以前没做完的、昨天跨过半夜的，日期都不是今天。
+- 正在看哪个月：滚动时找第一个底边还在列表顶边 24px 以下的 `[data-day]`。加长天数时，已有的日子用日期做 `key`，位置不会跳。
+- 滑到某一天：没列到那么远时先加长，再滚过去；「减少动态效果」时直接跳。
+- 今天的手绘圈用 `todayCircle.ts` 画（原型里还是旧的图标），写法见「今天的圈」，放在 `b` 里，不用加 `hd-cell__circle`。
+
+顺带修了两处，已经在用的列表也会变：能左滑的列表卡片上下多留 6px，不再盖住手绘框弯下来的一角；`.hd-swipe` 改成 `overflow: clip`，点勾选框时整行不会再往左挪 11px。
 
 ## 分类页
 

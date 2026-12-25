@@ -131,6 +131,40 @@ export function attachMiniMonths(root: HTMLElement, info: (year: number, month: 
   };
 }
 
+/**
+ * 年历的页头标题跟着滚：最上面是哪一年，就调用 onYear。root 是 .hd-year，里面每年一个 section。
+ * 那一年自己的小标题会写上 data-top，样式把年份收起来，只留干支生肖，免得「2026年」写两遍。
+ * 一接上就先报一次；年份范围变了要重新接。返回拆掉用的函数。
+ */
+export function attachYearTitle(root: HTMLElement, onYear: (year: number) => void): () => void {
+  let raf = 0;
+  let last = 0;
+  const check = (): void => {
+    raf = 0;
+    const line = root.scrollTop + 24; // 小标题滚到离顶 24px 时，换成它
+    let top: HTMLElement | null = null;
+    for (const section of root.querySelectorAll<HTMLElement>(':scope > section')) {
+      if (!top || section.offsetTop <= line) top = section;
+      else break;
+    }
+    const year = Number(top?.querySelector<HTMLElement>('.hd-mini')?.dataset.ym?.split('-')[0]);
+    if (!top || !year || year === last) return;
+    last = year;
+    for (const old of root.querySelectorAll('[data-top]')) if (old !== top) old.removeAttribute('data-top');
+    top.dataset.top = '';
+    onYear(year);
+  };
+  const scroll = (): void => {
+    raf ||= requestAnimationFrame(check);
+  };
+  check();
+  root.addEventListener('scroll', scroll, { passive: true });
+  return () => {
+    cancelAnimationFrame(raf);
+    root.removeEventListener('scroll', scroll);
+  };
+}
+
 /* ---------- 年 ⇄ 月 ---------- */
 
 export type YearZoomView = 'year' | 'month';
