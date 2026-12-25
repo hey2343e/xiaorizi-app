@@ -3328,6 +3328,37 @@ describe('第 6 次返工：保存编号 save_id、GET 单条、勾完成与修�
     expect(okBody.event.completedAt).not.toBeNull()
   })
 
+  it('只这一次也把新编号写在原日程上，返回和 GET 都是新编号', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      title: '只这一次编号',
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    expect(created.res.status).toBe(201)
+    const nextSaveId = newUuidV7()
+    const patched = await patchEvent(token, created.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-15',
+      baseSaveId: created.saveId,
+      saveId: nextSaveId,
+      input: input({
+        title: '只这一次改标题',
+        date: '2026-12-15',
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(patched.status).toBe(200)
+    const patchedBody = await json<{ event: EventDtoLike & { saveId: string } }>(
+      patched,
+    )
+    expect(patchedBody.event.saveId).toBe(nextSaveId)
+    const one = await getOne(token, created.id)
+    expect(one.status).toBe(200)
+    const oneBody = await json<{ event: EventDtoLike & { saveId: string } }>(one)
+    expect(oneBody.event.saveId).toBe(nextSaveId)
+  })
+
   it('新建同一个 id 内容一模一样也 409', async () => {
     const token = await createSession('u1')
     const id = newUuidV7()
