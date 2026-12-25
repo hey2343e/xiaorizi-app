@@ -17,7 +17,7 @@ export interface HolidayOptions {
   over?: boolean
 }
 export interface HolidayPiece {
-  /** 跨年零点那一下：旗子翻过去；飘的那一层再放一阵烟花和彩纸 */
+  /** 跨年零点那一下：旗子翻过去；飘的那一层再放一阵烟花和彩纸，最后写出 greeting */
   celebrate: () => void
   destroy: () => void
 }
@@ -160,7 +160,6 @@ function air(el: HTMLElement, kit: HolidayKit, amount: number, over: boolean): P
   if (colors.length && !still) later(700, loop)
   return {
     celebrate: () => {
-      if (still) return
       // 这一阵画在最前面，几秒就散，不挡点按
       const front = document.createElement('div')
       front.className = 'hd-fest hd-fest-air'
@@ -169,10 +168,13 @@ function air(el: HTMLElement, kit: HolidayKit, amount: number, over: boolean): P
       front.setAttribute('aria-hidden', 'true')
       front.style.setProperty('--fest-h', `${el.clientHeight + 10}px`)
       el.after(front)
+      const greet = (): void => { if (kit.greeting) front.append(node('hd-fest-greeting', {}, kit.greeting)) }
+      if (still) { greet(); later(4000, () => front.remove()); return }
       const w = el.clientWidth, h = el.clientHeight, n = Math.round(w / 9)
       for (let i = 0; i < n; i++) { const b = bit(pick(arts) ?? arts[0]!, ((i + Math.random()) / n) * w - 8, true); b.style.animationIterationCount = '1'; b.style.animationFillMode = 'both'; front.append(b) }
       for (let i = 0; i < 11; i++) later(300 + i * rand(380, 460), () => firework(front, pick(colors) ?? 'currentColor', w * rand(0.12, 0.88), h * rand(0.12, 0.62), rand(110, 190)))
-      later(9600, () => front.remove())
+      later(5900, greet) // 最后一朵快散完时开始写
+      later(12600, () => front.remove())
     },
     destroy: () => {
       off()

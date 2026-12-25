@@ -3,7 +3,7 @@
  * 由设计窗口维护，请不要修改数值。哪天用哪一套由程序决定，见 README。
  */
 import type { Art } from './art'
-import { BLUE, GOLD, GREEN, ORANGE, PINK, RED, WHITE, art, bulb, candy, cane, flag, flake, fu, gift, gingerbread, lantern, osmanthus, paper, plum, ribbon, scatter, snowDot, speck, star, stocking } from './art'
+import { BLUE, GOLD, GREEN, ORANGE, PINK, RED, WHITE, art, bulb, candy, cane, flag, flake, fu, gift, gingerbread, happyYear, lantern, osmanthus, paper, plum, ribbon, scatter, snowDot, speck, star, stocking } from './art'
 
 /** 挂在线上的一件：lit 是一明一暗的那一层，back 是翻过来的那一面 */
 export interface Hang { art: Art; lit?: Art; back?: Art }
@@ -14,6 +14,8 @@ export interface HolidayKit {
   air: { arts: readonly Art[]; count: number; size: readonly [number, number]; seconds: readonly [number, number]; tumble?: boolean }
   /** 放烟花的颜色；不写就不放 */
   fireworks?: readonly string[]
+  /** 零点那一下最后写出来的字 */
+  greeting?: string
   /** 戴在大标题左上角的 */
   hat?: Art
   /** 底部导航上沿，w 是导航的宽 */
@@ -55,6 +57,7 @@ export function newYear(from: number, to = from): HolidayKit {
     line: { gap: 40, arcs: 1, sag: 9, middle: [...side, ...digits, ...side].slice(1, -1), more: side },
     air: { arts: bits, count: 20, size: [.7, 1.1], seconds: [12, 22], tumble: true },
     fireworks: [RED, GOLD, BLUE, PINK],
+    greeting: happyYear(to),
     hat: partyHat,
     ground: (w) => scatter(w, 26, bits),
   }

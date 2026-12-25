@@ -89,3 +89,22 @@ export const scatter = (w: number, gap: number, arts: readonly Art[]): string =>
     const a = arts[(i * 5 + (i >> 1)) % arts.length]
     return a ? `<i style="left:${Math.round(i * gap + ((i * 37) % 17))}px;top:${((i * 13) % 4) - a.h / 2 + 1}px;transform:rotate(${((i * 67) % 150) - 75}deg) scale(.8)">${a.svg}</i>` : ''
   }).join('')
+
+/** 手写的「Happy 2027年」：每一笔是 [笔画, 颜色, 横着挪, 竖着挪, 放大几倍]，按顺序一笔一笔写出来 */
+const HAPPY: readonly (readonly [string, readonly string[]])[] = [
+  [RED, ['M6 4C7 22 6 42 5 60', 'M38 2C37 22 38 42 39 60', 'M5 33C16 30 28 30 39 31']],
+  [GOLD, ['M82 34C76 24 56 24 55 44 54 62 76 64 82 48L83 28C81 40 81 54 88 60']],
+  [BLUE, ['M100 28C101 46 100 66 99 84', 'M100 40C106 24 128 24 128 44 128 62 106 66 100 52']],
+  [PINK, ['M139 28C140 46 139 66 138 84', 'M139 40C145 24 167 24 167 44 167 62 145 66 139 52']],
+  [GREEN, ['M177 28C179 42 184 52 192 57', 'M208 27C204 46 198 70 179 85']],
+]
+const NIAN = ['M14 2C12 10 8 16 2 22', 'M13 11C24 10 34 10 44 9', 'M11 25C20 24 32 24 41 23', 'M11 25C12 31 12 35 11 40', 'M0 41C16 39 34 39 50 39', 'M27 11C28 26 27 42 27 58']
+export function happyYear(year: number): string {
+  const strokes: { d: string; color: string; at: string; k: number }[] = []
+  for (const [color, list] of HAPPY) for (const d of list) strokes.push({ d, color, at: 'translate(35 12)', k: 1 })
+  ;[...String(year)].forEach((n, i) => strokes.push({ d: DIGIT[Number(n)] ?? '', color: RED, at: `translate(${8 + i * 50} 108) scale(2.65)`, k: 2.65 }))
+  for (const d of NIAN) strokes.push({ d, color: GOLD, at: 'translate(216 106)', k: 1 })
+  // 三层：最外面一圈纸色（像剪下来的贴纸，压在什么上都看得清），墨边，颜色
+  const layer = (w: number, paint?: string): string => `<g>${strokes.map((s, i) => `<path pathLength="1" style="--i:${i}" transform="${s.at}" d="${s.d}" stroke="${paint ?? s.color}" stroke-width="${(w / s.k).toFixed(2)}"/>`).join('')}</g>`
+  return `<svg viewBox="0 0 280 182" fill="none" stroke-linecap="round" stroke-linejoin="round">${layer(25, 'var(--paper)')}${layer(13, 'var(--ink)')}${layer(8)}</svg>`
+}
