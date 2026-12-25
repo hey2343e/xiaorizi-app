@@ -186,7 +186,7 @@ function snowLedge(host: HTMLElement, el: HTMLElement, width: number, tall: numb
 }
 
 /** 一个一个的小东西：挨着排成几小堆，上面再叠一两层 */
-function bitsLedge(host: HTMLElement, el: HTMLElement, width: number, tall: number, full: number, kind: { bits: readonly Art[]; size: number }): Ledge {
+function bitsLedge(host: HTMLElement, el: HTMLElement, width: number, tall: number, full: number, kind: Extract<PileKind, { bits: readonly Art[] }>): Ledge {
   const base = edge(host, width, Math.ceil(width / STEP) + 1), low = (x: number): number => base[Math.round(x / STEP)] ?? 0
   type Slot = Bit & { row: number; under: Slot[]; node: HTMLElement | null; coming: boolean }
   const slots: Slot[] = [], text = words(host)
@@ -198,7 +198,7 @@ function bitsLedge(host: HTMLElement, el: HTMLElement, width: number, tall: numb
     const s = kind.size * rand(0.88, 1.1), w = art.w * s, h = art.h * s
     const foot = under.length ? Math.max(...under.map((u) => u.y - u.h * 0.16)) : low(x) + 2.5
     if (under.length && h - foot > tall) return null
-    const slot: Slot = { art, x, y: foot - h / 2, w, h, turn: rand(-24, 24), row: under.length ? (under[0]?.row ?? 0) + 1 : 0, under, node: null, coming: false }
+    const slot: Slot = { art, x, y: foot - h / 2, w, h, turn: kind.float ? rand(-9, 9) : rand(-24, 24), row: under.length ? (under[0]?.row ?? 0) + 1 : 0, under, node: null, coming: false }
     slots.push(slot)
     return slot
   }
@@ -305,13 +305,13 @@ export function attachPile(sky: HTMLElement, find: () => Iterable<readonly [HTML
     const hit = open.find(({ lack }) => (left -= lack) < 0), b = hit?.l.next()
     if (!hit || !b) return
     const { r } = hit, x = r.left - box.left + b.x - b.w / 2, y = r.top - box.top + b.y - b.h / 2
-    const from = Math.max(-20, y - rand(130, 260)), drift = rand(-16, 16), spin = b.turn && rand(-90, 90)
+    const from = Math.max(-20, y - rand(130, 260)), drift = rand(-16, 16), spin = float ? 0 : b.turn && rand(-90, 90)
     const el = document.createElement('i')
     el.className = 'hd-fest hd-fest-loose'
     place(el, b)
     sky.append(el)
     const at = (dx: number, p: number): string => put(x + dx, from + (y - from) * p, b.turn + spin * (1 - p))
-    const move = el.animate([{ transform: at(drift, 0), opacity: 0 }, { transform: at(drift * 0.1, 0.33), opacity: 1 }, { transform: at(drift * 0.45, 0.66), opacity: 1 }, { transform: at(0, 1), opacity: 1 }], { duration: (y - from) * (b.turn ? 11 : 21), easing: 'linear' })
+    const move = el.animate([{ transform: at(drift, 0), opacity: 0 }, { transform: at(drift * 0.1, 0.33), opacity: 1 }, { transform: at(drift * 0.45, 0.66), opacity: 1 }, { transform: at(0, 1), opacity: 1 }], { duration: (y - from) * (b.turn && !float ? 11 : 21), easing: 'linear' })
     move.onfinish = () => { el.remove(); b.land() }
   }
 
@@ -320,13 +320,20 @@ export function attachPile(sky: HTMLElement, find: () => Iterable<readonly [HTML
   front.className = 'hd-fest hd-fest-air'
   front.dataset.front = ''
   front.setAttribute('aria-hidden', 'true')
-  /** 顺着手指的方向抛出去，再落下来 */
+  const float = 'float' in kind && kind.float
+  /** 顺着手指的方向抛出去，再落下来；会飘的就慢慢升上去 */
   const fly = (b: Bit, x: number, y: number, push: number): void => {
     if (front.childElementCount > 60) return
     const el = document.createElement('i')
     el.className = 'hd-fest-loose'
     place(el, b)
     front.append(el)
+    if (float) {
+      const time = rand(1.9, 2.9), side = push * rand(0.12, 0.3) + rand(-26, 26), up = rand(190, 330), sway = rand(5, 11) * Math.sign(rand(-1, 1))
+      const frames = Array.from({ length: 11 }, (_, k): Keyframe => { const p = k / 10; return { transform: put(x + side * p * (2 - p) + sway * Math.sin(p * 9), y - up * p ** 1.25, b.turn * (1 - p) + sway * Math.cos(p * 9) * p), opacity: k < 7 ? 1 : (10 - k) / 4 } })
+      el.animate(frames, { duration: time * 1000, easing: 'linear', fill: 'forwards' }).onfinish = () => el.remove()
+      return
+    }
     const vx = push * rand(0.5, 1.1) + rand(-70, 70), vy = -rand(130, 300), spin = b.turn && rand(-260, 260), time = rand(0.75, 1.05)
     const frames = Array.from({ length: 9 }, (_, k): Keyframe => { const t = (k / 8) * time; return { transform: put(x + vx * t, y + vy * t + 480 * t * t, b.turn + spin * t), opacity: k < 6 ? 1 : (8 - k) / 3 } })
     el.animate(frames, { duration: time * 1000, easing: 'linear', fill: 'forwards' }).onfinish = () => el.remove()

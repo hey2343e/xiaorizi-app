@@ -72,6 +72,7 @@
   /* 飘在卡片前面的一种：淡一些，还是在小标题栏和导航后面 */
   .hd-fest-air[data-over] { z-index: 10; opacity: .6; }
   .hd-fest-bit { top: 0; left: 0; animation: hd-fest-fall var(--t) linear var(--d) infinite; }
+  .hd-fest-air[data-rise] > .hd-fest-bit { animation-direction: reverse; } /* 从下往上升 */
   .hd-fest-bit > i { animation: hd-fest-sway calc(var(--u) * 10) ease-in-out var(--d) infinite; }
   .hd-fest-air[data-tumble] .hd-fest-bit > i > svg { animation: hd-fest-tumble calc(var(--v) * 5) linear var(--d) infinite; }
   .hd-fest-bit svg { width: 100%; height: 100%; }

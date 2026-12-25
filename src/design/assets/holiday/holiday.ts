@@ -128,18 +128,19 @@ function firework(layer: HTMLElement, color: string, x: number, y: number, size:
 }
 
 function air(el: HTMLElement, kit: HolidayKit, amount: number, over: boolean): Part {
-  const { arts, count, size, seconds, tumble } = kit.air
+  const { arts, count, size, seconds, tumble, rise } = kit.air
   const timers = new Set<number>()
   const later = (ms: number, run: () => void): void => { const t = window.setTimeout(() => { timers.delete(t); run() }, ms); timers.add(t) }
   const still = calm()
   el.toggleAttribute('data-tumble', !!tumble)
+  el.toggleAttribute('data-rise', !!rise)
   el.toggleAttribute('data-over', over)
   const bit = (a: Art, x: number, once: boolean): HTMLElement => {
     // 小的飘得慢、晃得小，看着远一些
     const k = Math.random(), s = size[0] + (size[1] - size[0]) * k /* 放大几倍 */, t = once ? rand(3.6, 6.4) : seconds[1] - (seconds[1] - seconds[0]) * (k * 0.7 + Math.random() * 0.3)
     const box = { width: `${(s * a.w).toFixed(1)}px`, height: `${(s * a.h).toFixed(1)}px` }
     const out = node('hd-fest-bit', { ...box, '--x': `${x.toFixed(0)}px`, '--t': `${t.toFixed(1)}s`, '--d': once ? `${rand(0, 2.6).toFixed(1)}s` : `${(-Math.random() * t).toFixed(1)}s` })
-    out.append(node('', { ...box, '--w': `${rand(5, 9 + k * 13).toFixed(0)}px`, '--r': `${rand(20, 90).toFixed(0)}deg`, '--u': `${rand(2.8, 5.2).toFixed(1)}s`, '--v': `${rand(2.2, 4.4).toFixed(1)}s` }, a.svg))
+    out.append(node('', { ...box, '--w': `${rand(5, 9 + k * 13).toFixed(0)}px`, '--r': `${(rise ? rand(3, 8) : rand(20, 90)).toFixed(0)}deg`, '--u': `${rand(2.8, 5.2).toFixed(1)}s`, '--v': `${rand(2.2, 4.4).toFixed(1)}s` }, a.svg))
     return out
   }
   const setHeight = (): void => el.style.setProperty('--fest-h', `${el.clientHeight + 10}px`)
@@ -192,6 +193,7 @@ function air(el: HTMLElement, kit: HolidayKit, amount: number, over: boolean): P
       removeEventListener('resize', setHeight)
       for (const t of timers) clearTimeout(t)
       el.removeAttribute('data-tumble')
+      el.removeAttribute('data-rise')
       el.removeAttribute('data-over')
       el.style.removeProperty('--fest-h')
       front?.remove()
