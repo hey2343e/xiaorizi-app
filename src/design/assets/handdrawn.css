@@ -1124,6 +1124,8 @@
 
   .hd-year { position: absolute; inset: 0; padding: 0 20px 20px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; touch-action: pan-y; transform-origin: 0 0; }
   .hd-year__title { display: flex; align-items: baseline; gap: 10px; padding: 4px 0 14px; opacity: var(--hd-others, 1); }
+  /* 页头已经写着这一年：小标题里的年份收起来，只留干支生肖 */
+  .hd-year > [data-top] .hd-year__title > :first-child { width: 0; margin: 0 -10px 0 0; padding-inline: 0; white-space: nowrap; opacity: 0; } /* 高度留着，滚动时不会跳 */
   .hd-year__months { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 18px; margin-bottom: 26px; }
   .hd-mini { display: block; min-width: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; opacity: var(--hd-others, 1); }
   .hd-mini > b { display: inline-block; margin: 0 0 5px 2px; font-size: var(--text-body); line-height: 1.3; }
