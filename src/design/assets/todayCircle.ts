@@ -32,11 +32,26 @@ export function nextCircle(now?: number): number {
 /** date：今天的日期数字，例如 20261224。which：当天的第几个，0 到 2 */
 export function todayCircle(date: number, which = 0): string {
   const seed = date * CIRCLES_A_DAY + which;
+  // 同一天的三个、前后两天的，画法都不同
+  return draw(seed, HANDS[seed % HANDS.length] ?? HANDS[0]);
+}
+
+/** 日视图里正在看的那天（不是今天）：灰色虚线圈。只用绕一圈的画法，虚线叠在一起会乱 */
+export function viewingCircle(date: number): string {
+  return draw(date, { turns: 0.98, grow: 0.04, hook: 0, sway: 0.1 });
+}
+
+interface Hand {
+  turns: number;
+  grow: number;
+  hook: number;
+  sway: number;
+}
+
+function draw(seed: number, hand: Hand): string {
   const random = createRandom(seed);
   for (let i = 0; i < 4; i++) random();
   const between = (a: number, b: number): number => a + (b - a) * random();
-  // 同一天的三个、前后两天的，画法都不同
-  const hand = HANDS[seed % HANDS.length] ?? HANDS[0];
   const turns = hand.turns + between(-0.04, 0.04);
   const start = between(0, 1) < 0.75 ? between(-1.9, -0.4) : between(1.9, 3.4); // 多半从上面起笔，偶尔从左下
   const way = random() < 0.7 ? -1 : 1; // 多半逆时针

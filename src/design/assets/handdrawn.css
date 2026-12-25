@@ -971,9 +971,11 @@
     background: var(--card);
   }
   .hd-cell[data-selected] .hd-cell__circle { display: none; } /* 今天被选中时只留选中框，和选日期一样 */
-  /* 日视图上面那条日期：今天一直是圈，和周视图一样；方框只给别的日子 */
-  .hd-strip .hd-cell[aria-current="date"][data-selected] .hd-cell__top { border: 0; background: transparent; }
-  .hd-strip .hd-cell[aria-current="date"][data-selected] .hd-cell__circle { display: block; }
+  /* 日视图上面那条日期不用方框：今天是墨色的圈，正在看的别的日子是灰色虚线圈（viewingCircle） */
+  .hd-strip .hd-cell[data-selected] .hd-cell__top { border: 0; background: transparent; }
+  .hd-strip .hd-cell[data-selected] .hd-cell__circle { display: block; }
+  .hd-strip .hd-cell[data-selected] .hd-cell__num { font-weight: 800; }
+  .hd-cell__circle[data-viewing] { color: var(--ink-2); stroke-dasharray: 4.6 3.6; }
   .hd-cell__flower { position: absolute; top: -4px; right: 0; width: 14px; height: 14px; }
   .hd-cell__bars { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-top: 3px; }
   .hd-cell__more { font-size: var(--text-micro); font-weight: 700; line-height: 1.3; color: var(--ink-2); text-align: right; }
