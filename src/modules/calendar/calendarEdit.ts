@@ -12,9 +12,15 @@ import { setOverride } from './calendarData.ts'
 import type {
   CalendarStoreContext,
   CalendarStoreDeps,
+  LoadEventResult,
   SavedMutationParams,
 } from './calendarStoreTypes.ts'
-import { cloneOverride } from './calendarStoreTypes.ts'
+import {
+  cloneOverride,
+  isAborted,
+  isUnauthorized,
+} from './calendarStoreTypes.ts'
+import { classifySaveError } from './eventSave.ts'
 
 function toSeriesEvent(event: EventDto): SeriesEvent {
   return {
@@ -89,13 +95,6 @@ export function createEditActions(
     const writeResult = (): void => {
       ctx.events.set(result.event.id, result.event)
       if (result.newEvent) ctx.events.set(result.newEvent.id, result.newEvent)
-      if (before) {
-        ctx.replaceOwnSaveId(
-          params.eventId,
-          before.saveId,
-          result.event.saveId,
-        )
-      }
       ctx.setDataChanged()
       ctx.emit()
     }
@@ -149,16 +148,59 @@ export function createEditActions(
         ctx.events.set(result.newEvent.id, result.newEvent)
         addOverrides(result.newEvent.id, plan.newOverrides ?? [])
       }
-      ctx.replaceOwnSaveId(
-        params.eventId,
-        before.saveId,
-        result.event.saveId,
-      )
       ctx.setDataChanged()
       ctx.emit()
     } catch {
       writeResult()
     }
+  }
+
+  const removeLocalEvent = (eventId: string): void => {
+    let changed = ctx.events.delete(eventId)
+    for (const [id, override] of [...ctx.eventOverrides]) {
+      if (override.eventId === eventId) {
+        ctx.eventOverrides.delete(id)
+        changed = true
+      }
+    }
+    if (changed) {
+      ctx.setDataChanged()
+      ctx.emit()
+    }
+  }
+
+  /** 打开「改日程」时排进这条日程的队伍，取回最新的一条和它的全部单次改动。 */
+  const loadEventForEdit = (eventId: string): Promise<LoadEventResult> => {
+    const startedSession = ctx.getSession()
+    return ctx.enqueueEvent(eventId, async (): Promise<LoadEventResult> => {
+      if (!active(startedSession)) return { kind: 'aborted' }
+      let data
+      try {
+        data = await deps.getEvent(eventId)
+      } catch (error) {
+        if (!active(startedSession)) return { kind: 'aborted' }
+        if (isUnauthorized(error) || isAborted(error)) {
+          return { kind: 'aborted' }
+        }
+        if (classifySaveError(error) === 'deleted') {
+          removeLocalEvent(eventId)
+          return { kind: 'deleted' }
+        }
+        return { kind: 'network' }
+      }
+      if (!active(startedSession)) return { kind: 'aborted' }
+      if (data.deleted) {
+        removeLocalEvent(eventId)
+        return { kind: 'deleted' }
+      }
+      ctx.applyServerEvent(data.event, data.overrides)
+      ctx.emit()
+      return {
+        kind: 'ok',
+        event: data.event,
+        overrides: data.overrides,
+      }
+    })
   }
 
   const putCategory = (category: CategoryDto): void => {
@@ -193,6 +235,7 @@ export function createEditActions(
     getOverride,
     getEventOverrides,
     applySavedMutation,
+    loadEventForEdit,
     putCategory,
     refreshCategories,
   }

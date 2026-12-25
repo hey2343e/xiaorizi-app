@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { v7 as uuidv7 } from 'uuid'
 import { AlertBar } from '../../components/ui/AlertBar.tsx'
 import { BottomSheet } from '../../components/ui/BottomSheet.tsx'
@@ -9,6 +15,8 @@ import { calendarStore } from './calendarStore.ts'
 import {
   blankEventForm,
   changeFormDate,
+  decideFetchedEdit,
+  editBaselineFromFetched,
   eventFormFromDto,
   isEventFormDirty,
   resolveActiveCategoryId,
@@ -31,6 +39,18 @@ import {
 import type { CalendarItem } from './types.ts'
 
 type AlertKind = 'save' | 'conflict' | 'deleted' | null
+
+function hasMoreContent(
+  form: EventFormState,
+  categories: readonly CategoryDto[],
+): boolean {
+  return (
+    form.repeat.type !== 'none' ||
+    form.remindMinutes !== null ||
+    form.note.trim() !== '' ||
+    form.categoryId !== resolveActiveCategoryId(null, categories)
+  )
+}
 
 export interface EventSheetProps {
   mode: 'add' | 'edit'
@@ -60,7 +80,8 @@ export function EventSheet({
 
   const isEdit = mode === 'edit' && item !== null
   const editItem = isEdit ? item : null
-  const [initialInfo] = useState(() => {
+  const openedNowRef = useRef(Date.now())
+  const [localInfo] = useState(() => {
     if (isEdit && editItem) {
       const event = calendarStore.getEvent(editItem.eventId)
       const override = calendarStore.getOverride(
@@ -68,11 +89,6 @@ export function EventSheet({
         editItem.originalDate,
       )
       if (event) {
-        const opened = calendarStore.getOpenedSaveId(
-          event.id,
-          editItem.originalDate,
-          editItem.date,
-        )
         return {
           form: eventFormFromDto({
             event,
@@ -81,52 +97,63 @@ export function EventSheet({
             displayDate: editItem.date,
             categories,
             today,
-            now: Date.now(),
+            now: openedNowRef.current,
           }),
-          deleted: false,
           eventFirstDate: event.date,
-          eventId: event.id,
-          originalDate: editItem.originalDate,
           recurring: event.repeat.type !== 'none',
-          baseSaveId: opened.baseSaveId,
-          needsRefetch: opened.stale,
+          originalDate: editItem.originalDate,
+          displayDate: editItem.date,
+          eventId: event.id,
         }
+      }
+      return {
+        form: blankEventForm({
+          date: editItem.date,
+          today,
+          now: openedNowRef.current,
+          categoryId: resolveActiveCategoryId(null, categories),
+        }),
+        eventFirstDate: editItem.date,
+        recurring: false,
+        originalDate: editItem.originalDate,
+        displayDate: editItem.date,
+        eventId: editItem.eventId,
       }
     }
     return {
       form: blankEventForm({
         date,
         today,
-        now: Date.now(),
+        now: openedNowRef.current,
         categoryId: resolveActiveCategoryId(null, categories),
       }),
-      deleted: false,
       eventFirstDate: date,
-      eventId: editItem?.eventId ?? '',
-      originalDate: editItem?.originalDate ?? date,
       recurring: false,
-      baseSaveId: '',
-      needsRefetch: false,
+      originalDate: editItem?.originalDate ?? date,
+      displayDate: date,
+      eventId: editItem?.eventId ?? '',
     }
   })
-  const initial = initialInfo.form
-  const [form, setForm] = useState<EventFormState>(initialInfo.form)
+  const [initial, setInitial] = useState<EventFormState>(localInfo.form)
+  const [form, setForm] = useState<EventFormState>(localInfo.form)
+  const formRef = useRef<EventFormState>(localInfo.form)
+  const [eventFirstDate, setEventFirstDate] = useState(localInfo.eventFirstDate)
+  const [recurring, setRecurring] = useState(localInfo.recurring)
+  const [baseSaveId, setBaseSaveId] = useState('')
+  const [displayDate, setDisplayDate] = useState(localInfo.displayDate)
+  const [ready, setReady] = useState(!isEdit)
+  const [loading, setLoading] = useState(isEdit)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [repeatTouched, setRepeatTouched] = useState(false)
   const [more, setMore] = useState(
-    isEdit &&
-      (initial.repeat.type !== 'none' ||
-        initial.remindMinutes !== null ||
-        initial.note.trim() !== '' ||
-        initial.categoryId !== resolveActiveCategoryId(null, categories)),
+    () => isEdit && hasMoreContent(localInfo.form, categories),
   )
   const [sub, setSub] = useState<EventSubName>('')
   const [tried, setTried] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [deleted, setDeleted] = useState(initialInfo.deleted)
+  const [deleted, setDeleted] = useState(false)
   const [conflictLocked, setConflictLocked] = useState(false)
-  const [alert, setAlert] = useState<AlertKind>(
-    initialInfo.deleted ? 'deleted' : null,
-  )
+  const [alert, setAlert] = useState<AlertKind>(null)
   const [newId] = useState(() => uuidv7())
   const [splitId] = useState(() => uuidv7())
   const alertRef = useRef<HTMLDivElement>(null)
@@ -134,27 +161,134 @@ export function EventSheet({
   const failedAttemptsRef = useRef<SaveAttemptInfo[]>([])
   const repeatEditSeqRef = useRef(0)
   const needsVerifyOnCloseRef = useRef(false)
+  const aliveRef = useRef(true)
+  const fetchTokenRef = useRef(0)
+  const autoLoadStartedRef = useRef(false)
+  const categoriesRef = useRef(categories)
+  const todayRef = useRef(today)
+  categoriesRef.current = categories
+  todayRef.current = today
 
   useEffect(() => {
-    if (initialInfo.needsRefetch) void calendarStore.refresh()
-  }, [initialInfo.needsRefetch])
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+
+  const applyForm = (next: EventFormState): void => {
+    formRef.current = next
+    setForm(next)
+  }
+
+  const changeForm = (
+    updater: (previous: EventFormState) => EventFormState,
+  ): void => {
+    setForm((previous) => {
+      const next = updater(previous)
+      formRef.current = next
+      return next
+    })
+  }
+
+  const loadEvent = useCallback(() => {
+    if (!isEdit || localInfo.eventId === '') return
+    const token = fetchTokenRef.current + 1
+    fetchTokenRef.current = token
+    setLoading(true)
+    setLoadFailed(false)
+    void calendarStore.loadEventForEdit(localInfo.eventId).then(
+      (result) => {
+        if (!aliveRef.current || token !== fetchTokenRef.current) return
+        if (result.kind === 'network') {
+          setLoading(false)
+          setLoadFailed(true)
+          return
+        }
+        if (result.kind === 'aborted') {
+          setLoading(false)
+          return
+        }
+        if (result.kind === 'deleted') {
+          setLoading(false)
+          setLoadFailed(false)
+          setDeleted(true)
+          setAlert('deleted')
+          return
+        }
+        const baseline = editBaselineFromFetched({
+          event: result.event,
+          overrides: result.overrides,
+          originalDate: localInfo.originalDate,
+          categories: categoriesRef.current,
+          today: todayRef.current,
+          now: openedNowRef.current,
+        })
+        const decision = decideFetchedEdit({
+          localForm: localInfo.form,
+          currentForm: formRef.current,
+          baseline,
+        })
+        setEventFirstDate(decision.baseline.eventFirstDate)
+        setRecurring(decision.baseline.recurring)
+        setBaseSaveId(decision.baseline.baseSaveId)
+        setDisplayDate(decision.baseline.displayDate)
+        setInitial(decision.baseline.form)
+        setReady(true)
+        setLoading(false)
+        setLoadFailed(false)
+        if (decision.outcome === 'gone' || decision.outcome === 'lock') {
+          setConflictLocked(true)
+          setAlert('conflict')
+          return
+        }
+        if (decision.outcome === 'replace') {
+          applyForm(decision.form)
+          setRepeatTouched(false)
+        }
+        setMore(
+          (previous) =>
+            previous ||
+            hasMoreContent(
+              decision.baseline.form,
+              categoriesRef.current,
+            ),
+        )
+      },
+      () => {
+        if (!aliveRef.current || token !== fetchTokenRef.current) return
+        setLoading(false)
+        setLoadFailed(true)
+      },
+    )
+  }, [isEdit, localInfo])
 
   useEffect(() => {
-    if (!alert) return
+    if (!isEdit || autoLoadStartedRef.current) return
+    autoLoadStartedRef.current = true
+    loadEvent()
+  }, [isEdit, loadEvent])
+
+  useEffect(() => {
+    if (!alert && !loadFailed) return
     const frame = requestAnimationFrame(() => {
-      alertRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      alertRef.current?.scrollIntoView({
+        block: 'nearest',
+        behavior: 'smooth',
+      })
     })
     return () => cancelAnimationFrame(frame)
-  }, [alert])
+  }, [alert, loadFailed])
 
   const dead = form.kind === 'deadline'
   const sameTime = !dead && !form.allDay && form.eventStart === form.eventEnd
   const dirty = isEventFormDirty(initial, form)
   const hints = isEdit
-    ? scopeHintsForForm(initial, form, initialInfo.eventFirstDate)
+    ? scopeHintsForForm(initial, form, eventFirstDate)
     : { multiWeekday: false, dateOnly: false }
 
   const forceClose = (): void => {
+    aliveRef.current = false
     if (needsVerifyOnCloseRef.current) {
       needsVerifyOnCloseRef.current = false
       void calendarStore.verifyRanges()
@@ -178,6 +312,7 @@ export function EventSheet({
       setSaving(false)
       failedAttemptsRef.current = []
       needsVerifyOnCloseRef.current = false
+      aliveRef.current = false
       onSaved(result.savedDate)
       onClose()
       void calendarStore.refresh()
@@ -214,13 +349,22 @@ export function EventSheet({
   }
 
   const startSave = (scope?: DeleteScope): void => {
-    if (savingRef.current || deleted || !online) return
+    if (
+      savingRef.current ||
+      deleted ||
+      !online ||
+      !ready ||
+      loading ||
+      conflictLocked
+    ) {
+      return
+    }
     if (!form.title.trim() || sameTime) {
       setTried(true)
       scrollToFirstFieldError()
       return
     }
-    if (isEdit && initialInfo.recurring && scope === undefined) {
+    if (isEdit && recurring && scope === undefined) {
       setSub('scope')
       return
     }
@@ -233,10 +377,8 @@ export function EventSheet({
       getOverrides: (eventId) => calendarStore.getEventOverrides(eventId),
       putEvent: (event) => calendarStore.putEvent(event),
       applyMutation: (params) => calendarStore.applySavedMutation(params),
-      applyFetchedEvent: (event, overrides, previousSaveId) =>
-        calendarStore.applyServerEvent(event, overrides, previousSaveId),
-      followSaveId: (eventId, baseSaveId) =>
-        calendarStore.followSaveId(eventId, baseSaveId),
+      applyFetchedEvent: (event, overrides) =>
+        calendarStore.applyServerEvent(event, overrides),
     }
     const run = async (): Promise<SaveFlowResult> => {
       if (!isEdit || !item) {
@@ -257,9 +399,9 @@ export function EventSheet({
           form,
           initial,
           eventId: item.eventId,
-          occurrenceDate: item.originalDate,
+          occurrenceDate: localInfo.originalDate,
           scope: scope ?? 'all',
-          baseSaveId: initialInfo.baseSaveId,
+          baseSaveId,
           splitId,
           attempts: failedAttemptsRef.current,
           repeatEditSeq: repeatEditSeqRef.current,
@@ -272,13 +414,34 @@ export function EventSheet({
     )
   }
 
+  const deleteTargetFor = (): CalendarItem | null => {
+    if (!item) return null
+    return {
+      ...item,
+      originalDate: localInfo.originalDate,
+      date: displayDate,
+      recurring,
+    }
+  }
+
   const handleDelete = (): void => {
-    if (!isEdit || !item || deleted || savingRef.current || !online) return
-    if (initialInfo.recurring) {
+    if (
+      !isEdit ||
+      !item ||
+      deleted ||
+      savingRef.current ||
+      !online ||
+      loading ||
+      !ready
+    ) {
+      return
+    }
+    if (recurring) {
       setSub('deleteScope')
       return
     }
-    calendarStore.deleteItem(item, 'all')
+    const target = deleteTargetFor()
+    if (target) calendarStore.deleteItem(target, 'all')
     forceClose()
   }
 
@@ -290,7 +453,8 @@ export function EventSheet({
         : alert === 'save'
           ? '没存上，写的都还在，再点一次「保存」'
           : null
-  const saveDisabled = !online || deleted || conflictLocked
+  const saveDisabled =
+    !online || deleted || conflictLocked || (!ready && !loading)
 
   return (
     <>
@@ -313,8 +477,8 @@ export function EventSheet({
             <Button
               variant="primary"
               block
-              loading={saving}
-              loadingLabel="保存中"
+              loading={saving || loading}
+              loadingLabel={loading ? '加载中' : '保存中'}
               disabled={saveDisabled}
               onClick={() => startSave()}
             >
@@ -324,6 +488,16 @@ export function EventSheet({
         }
       >
         <div className="flex min-w-0 flex-col gap-4">
+          {loadFailed ? (
+            <AlertBar
+              ref={alertRef}
+              tone="warning"
+              dismissLabel="重试"
+              onDismiss={loadEvent}
+            >
+              安排没加载出来
+            </AlertBar>
+          ) : null}
           {alertText ? <AlertBar ref={alertRef}>{alertText}</AlertBar> : null}
           {!online && !deleted ? (
             <p className="hd-text-sub" style={{ margin: 0 }}>
@@ -342,14 +516,14 @@ export function EventSheet({
             onMore={() => setMore(true)}
             online={online}
             deleted={deleted}
-            saving={saving}
+            saving={saving || loading || !ready}
             isEdit={isEdit}
             customDates={customDates}
             customTimes={customTimes}
             monthTurn={prefs.effects.monthTurn}
             onCustomDatesChange={(dates) => prefs.updateCustomDates(dates)}
             onCustomTimesChange={(times) => prefs.updateCustomTimes(times)}
-            onFormChange={setForm}
+            onFormChange={changeForm}
             onOpenSub={(name) => setSub(name)}
             onDelete={handleDelete}
           />
@@ -361,7 +535,7 @@ export function EventSheet({
         initial={initial}
         isEdit={isEdit}
         item={item}
-        originalDate={initialInfo.originalDate}
+        originalDate={localInfo.originalDate}
         today={today}
         categories={categories}
         online={online}
@@ -377,11 +551,11 @@ export function EventSheet({
             initialDate: initial.date,
           }).repeat
           setRepeatTouched(!repeatSame(choice, expected))
-          setForm((previous) => ({ ...previous, repeat: choice }))
+          changeForm((previous) => ({ ...previous, repeat: choice }))
           setSub('')
         }}
         onSaveRemind={(value) => {
-          setForm((previous) => ({ ...previous, remindMinutes: value }))
+          changeForm((previous) => ({ ...previous, remindMinutes: value }))
           setSub('')
         }}
         onCategorySaved={(saved) => calendarStore.putCategory(saved)}
@@ -389,7 +563,7 @@ export function EventSheet({
           void calendarStore.refreshCategories()
         }}
         onConfirmCategory={(categoryId) => {
-          setForm((previous) => ({ ...previous, categoryId }))
+          changeForm((previous) => ({ ...previous, categoryId }))
           setSub('')
         }}
         onConfirmScope={(scope) => {
@@ -398,7 +572,9 @@ export function EventSheet({
         }}
         onConfirmDeleteScope={(scope) => {
           if (!online) return
-          if (isEdit && item) calendarStore.deleteItem(item, scope)
+          const target = deleteTargetFor()
+          if (isEdit && target) calendarStore.deleteItem(target, scope)
+          aliveRef.current = false
           setSub('')
           onClose()
         }}

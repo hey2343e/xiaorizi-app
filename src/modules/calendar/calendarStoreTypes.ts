@@ -8,6 +8,7 @@ import type {
   EventListResult,
   EventMutationResult,
   EventOverrideDto,
+  GetEventResult,
   RestoreRequest,
 } from './calendarApi.ts'
 
@@ -37,14 +38,12 @@ export interface VerifiedData {
   overrides: ReadonlyMap<string, EventOverrideDto>
 }
 
-/** 每个月取到时，这条日程是什么保存编号。 */
-export type MonthSaveIds = Map<number, Map<string, string>>
-
-export interface SaveIdTransition {
-  eventId: string
-  previousSaveId: string
-  saveId: string
-}
+/** 打开「改日程」时从服务器取回的一条日程和它的全部单次改动。 */
+export type LoadEventResult =
+  | { kind: 'ok'; event: EventDto; overrides: EventOverrideDto[] }
+  | { kind: 'deleted' }
+  | { kind: 'network' }
+  | { kind: 'aborted' }
 
 export interface CalendarStoreDeps {
   listEvents: (from: string, to: string) => Promise<EventListResult>
@@ -72,6 +71,7 @@ export interface CalendarStoreDeps {
     previousSaveId?: string
     saveId?: string
   }>
+  getEvent: (eventId: string) => Promise<GetEventResult>
 }
 
 export interface Batch {
@@ -116,8 +116,6 @@ export interface CalendarStoreContext {
   deps: CalendarStoreDeps
   events: Map<string, EventDto>
   eventOverrides: Map<string, EventOverrideDto>
-  monthSaveIds: MonthSaveIds
-  saveIdTransitions: SaveIdTransition[]
   completionOverlay: Map<string, boolean>
   toggles: Map<string, ToggleState>
   deleteOps: DeleteOp[]
@@ -144,21 +142,9 @@ export interface CalendarStoreContext {
     resultEvent: EventDto,
   ) => void
   restoreDeleteSnapshot: (op: DeleteOp) => void
-  recordMonthSaveIds: (
-    from: string,
-    to: string,
-    result: EventListResult,
-  ) => void
-  replaceOwnSaveId: (
-    eventId: string,
-    previousSaveId: string,
-    saveId: string,
-  ) => void
-  followSaveId: (eventId: string, baseSaveId: string) => string
   applyServerEvent: (
     event: EventDto,
     overrides: readonly EventOverrideDto[],
-    previousSaveId?: string,
   ) => void
   enqueueEvent: <T>(eventId: string, task: () => Promise<T>) => Promise<T>
   startBatch: (
@@ -196,17 +182,11 @@ export interface CalendarStoreType {
   putEvent: (event: EventDto) => void
   putServerData: (data: EventListResult) => void
   getEvent: (eventId: string) => EventDto | undefined
-  getOpenedSaveId: (
-    eventId: string,
-    originalDate: string,
-    displayDate: string,
-  ) => { baseSaveId: string; stale: boolean }
-  followSaveId: (eventId: string, baseSaveId: string) => string
   applyServerEvent: (
     event: EventDto,
     overrides: readonly EventOverrideDto[],
-    previousSaveId?: string,
   ) => void
+  loadEventForEdit: (eventId: string) => Promise<LoadEventResult>
   getOverride: (
     eventId: string,
     occurrenceDate: string,

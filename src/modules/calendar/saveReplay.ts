@@ -93,6 +93,21 @@ export function findAttemptBySaveId(
   return undefined
 }
 
+/** 这一次后面还有没有没拿到结果的发送（可能晚到服务器，必须再发一次新的保存编号）。 */
+export function hasLaterAttempt(
+  attempts: readonly ReplayAttempt[],
+  matched: ReplayAttempt,
+): boolean {
+  let index = -1
+  for (let cursor = attempts.length - 1; cursor >= 0; cursor -= 1) {
+    if (attempts[cursor]?.saveId === matched.saveId) {
+      index = cursor
+      break
+    }
+  }
+  return index >= 0 && index < attempts.length - 1
+}
+
 function occursOn(event: EventDto, date: string): boolean {
   try {
     return occurrenceNumber(event.date, event.rule, date) !== null
@@ -230,8 +245,20 @@ export function resolveContinueTarget(params: {
     sentScope = 'all'
   } else {
     if (matched.newId === undefined) return { kind: 'locked' }
-    targetId = matched.newId
-    sentScope = 'all'
+    if (serverEvent.id === matched.newId) {
+      targetId = matched.newId
+      sentScope = 'all'
+    } else if (
+      matched.kind === 'update' &&
+      serverEvent.id === matched.eventId &&
+      serverEvent.saveId === matched.saveId
+    ) {
+      // 点开的是第一次时，服务器把「这次和以后」按「全部」存在原来那条上。
+      targetId = matched.eventId
+      sentScope = 'all'
+    } else {
+      return { kind: 'locked' }
+    }
   }
   if (serverEvent.id !== targetId) return { kind: 'locked' }
   const serverTarget = serverEvent

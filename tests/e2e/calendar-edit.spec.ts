@@ -2771,3 +2771,693 @@ test('36. 第 6 节 6：这次和以后没发到，另一台手机改了标题�
   expect(all.events).toHaveLength(1)
 })
 
+
+test('37. 第 6 节 1：月份取数失败后本地是旧的，点开时取回最新的时间和备注，只改标题存这次都还在', async ({
+  page,
+}, testInfo) => {
+  await prepareExtraEditUser(page, testInfo, 6)
+  const id = await createEvent(page, {
+    title: '周二备注',
+    date: '2026-12-01',
+    startTime: '18:00',
+    endTime: '19:00',
+    repeat: { type: 'weekly' },
+  })
+  await patchOccurrenceViaApi(page, id, '2027-02-09', {
+    date: '2027-02-09',
+    note: '二月备注',
+    startTime: '15:00',
+    endTime: '16:00',
+  })
+  await gotoCalendar(page)
+  const failFebruaryList = async (route: import('@playwright/test').Route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue()
+      return
+    }
+    const url = new URL(route.request().url())
+    const from = url.searchParams.get('from') ?? ''
+    const to = url.searchParams.get('to') ?? ''
+    if (from <= '2027-02-28' && to >= '2027-02-01') {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.continue()
+  }
+  await page.route(/\/api\/events\?/, failFebruaryList)
+  await dragMonth(page, 'left')
+  await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+  await waitPagerSettled(page)
+  await dragMonth(page, 'left')
+  await expect(heading(page, '2月')).toBeVisible({ timeout: 5000 })
+  await waitPagerSettled(page)
+  await page.unroute(/\/api\/events\?/, failFebruaryList)
+  await openDayAfterSwipe(page, '2027-02-09')
+  await expect(dayRow(page, '周二备注')).toContainText('18:00')
+  await expect(dayRow(page, '周二备注')).not.toContainText('15:00')
+  const sheet = await openEditRow(page, '周二备注')
+  await expect(field(sheet, '开始')).toContainText('15:00')
+  await expect(sheet.getByLabel('备注', { exact: true })).toHaveValue(
+    '二月备注',
+  )
+  await fillEventTitle(sheet, '只改标题')
+  await saveMain(sheet)
+  await saveScope(page, '只这一次')
+  await expect(sheet).toHaveCount(0, { timeout: 10000 })
+  const all = await listAllEvents(page)
+  const override = all.overrides.find(
+    (item) => item.eventId === id && item.occurrenceDate === '2027-02-09',
+  )
+  expect(override?.patch).toMatchObject({
+    title: '只改标题',
+    note: '二月备注',
+    startTime: '15:00',
+    endTime: '16:00',
+  })
+})
+
+test('38. 第 6 节 2：删了这次和以后、之后重取失败，再改之前那一次的全部，后面不能回来', async ({
+  page,
+}, testInfo) => {
+  await prepareExtraEditUser(page, testInfo, 7)
+  const id = await createEvent(page, {
+    title: '删以后',
+    date: '2026-12-01',
+    startTime: '18:00',
+    endTime: '19:00',
+    repeat: { type: 'weekly' },
+  })
+  await gotoCalendar(page)
+  await openDay(page, '2026-12-22')
+  const sheet = await openEditRow(page, '删以后')
+  let failList = true
+  const listHandler = async (route: import('@playwright/test').Route) => {
+    if (failList && route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.continue()
+  }
+  await page.route(/\/api\/events\?/, listHandler)
+  await sheet.getByRole('button', { name: '删除', exact: true }).click()
+  const scope = dialog(page, '删哪几次？')
+  await waitSheetIn(scope)
+  await chooseRadio(scope, '删哪几次', '这次和以后')
+  await scope.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(undoToast(page)).toContainText('已删除')
+  failList = false
+  await page.unroute(/\/api\/events\?/, listHandler)
+  await closeDay(page, '2026-12-22')
+  await openDay(page, '2026-12-15')
+  const edit = await openEditRow(page, '删以后')
+  await fillEventTitle(edit, '往前改')
+  await saveMain(edit)
+  await saveScope(page, '全部')
+  await expect(edit).toHaveCount(0, { timeout: 10000 })
+  const all = await listAllEvents(page)
+  const saved = all.events.find((item) => item.id === id)
+  expect(saved?.title).toBe('往前改')
+  expect(String(saved?.rule.rrule ?? '')).toContain('UNTIL=20261221')
+  expect(
+    all.overrides.some(
+      (item) => item.eventId === id && item.patch.title === '往前改',
+    ),
+  ).toBe(false)
+  await expect(
+    cell(page, '2026-12-22').locator('.hd-bar').filter({ hasText: '往前改' }),
+  ).toHaveCount(0)
+})
+
+test('39. 第 6 节 3：删这次回应丢了，另一台手机在别的一次写备注，点开时备注还在也存得上', async ({
+  page,
+}, testInfo) => {
+  await prepareExtraEditUser(page, testInfo, 8)
+  const id = await createEvent(page, {
+    title: '删丢回应',
+    date: '2026-12-01',
+    startTime: '18:00',
+    endTime: '19:00',
+    repeat: { type: 'weekly' },
+  })
+  await gotoCalendar(page)
+  await openDay(page, '2026-12-15')
+  const sheet = await openEditRow(page, '删丢回应')
+  let lost = true
+  await page.route(
+    (url) => url.pathname === `/api/events/${id}`,
+    async (route) => {
+      if (route.request().method() !== 'DELETE') {
+        await route.continue()
+        return
+      }
+      const response = await route.fetch()
+      if (lost) {
+        lost = false
+        await route.fulfill({
+          status: 502,
+          contentType: 'application/json',
+          body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+        })
+        return
+      }
+      await route.fulfill({ response })
+    },
+  )
+  await sheet.getByRole('button', { name: '删除', exact: true }).click()
+  const scope = dialog(page, '删哪几次？')
+  await waitSheetIn(scope)
+  await chooseRadio(scope, '删哪几次', '只这一次')
+  await scope.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(undoToast(page)).toContainText('没删掉，已经放回来了')
+  await page.unroute((url) => url.pathname === `/api/events/${id}`)
+  await patchOccurrenceViaApi(page, id, '2026-12-22', {
+    date: '2026-12-22',
+    note: '另一台在 22 写的备注',
+  })
+  await closeDay(page, '2026-12-15')
+  await openDay(page, '2026-12-22')
+  const edit = await openEditRow(page, '删丢回应')
+  await expect(
+    edit.getByLabel('备注', { exact: true }),
+  ).toHaveValue('另一台在 22 写的备注')
+  await fillEventTitle(edit, '只改标题')
+  await saveMain(edit)
+  await saveScope(page, '只这一次')
+  await expect(edit).toHaveCount(0, { timeout: 10000 })
+  const all = await listAllEvents(page)
+  const override = all.overrides.find(
+    (item) => item.eventId === id && item.occurrenceDate === '2026-12-22',
+  )
+  expect(override?.patch).toMatchObject({
+    title: '只改标题',
+    note: '另一台在 22 写的备注',
+  })
+})
+
+test('40. 第 6 节 4：另一台手机先写备注，A 删了又撤销且重取失败，点开别的一次备注还在', async ({
+  page,
+}, testInfo) => {
+  await prepareExtraEditUser(page, testInfo, 9)
+  const id = await createEvent(page, {
+    title: '撤销后备注',
+    date: '2026-12-01',
+    startTime: '18:00',
+    endTime: '19:00',
+    repeat: { type: 'weekly' },
+  })
+  await gotoCalendar(page)
+  await patchOccurrenceViaApi(page, id, '2026-12-22', {
+    date: '2026-12-22',
+    note: 'B 的备注',
+  })
+  let failList = true
+  const listHandler = async (route: import('@playwright/test').Route) => {
+    if (failList && route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.continue()
+  }
+  await page.route(/\/api\/events\?/, listHandler)
+  await openDay(page, '2026-12-15')
+  const sheet = await openEditRow(page, '撤销后备注')
+  await sheet.getByRole('button', { name: '删除', exact: true }).click()
+  const scope = dialog(page, '删哪几次？')
+  await waitSheetIn(scope)
+  await chooseRadio(scope, '删哪几次', '只这一次')
+  await scope.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(undoToast(page)).toContainText('已删除')
+  await undoToast(page).getByRole('button', { name: '撤销' }).click()
+  await expect(undoToast(page)).toHaveCount(0, { timeout: 10000 })
+  failList = false
+  await page.unroute(/\/api\/events\?/, listHandler)
+  await closeDay(page, '2026-12-15')
+  await openDay(page, '2026-12-22')
+  const edit = await openEditRow(page, '撤销后备注')
+  await expect(edit.getByLabel('备注', { exact: true })).toHaveValue(
+    'B 的备注',
+  )
+  await fillEventTitle(edit, '备注还在')
+  await saveMain(edit)
+  await saveScope(page, '只这一次')
+  await expect(edit).toHaveCount(0, { timeout: 10000 })
+  const all = await listAllEvents(page)
+  const override = all.overrides.find(
+    (item) => item.eventId === id && item.occurrenceDate === '2026-12-22',
+  )
+  expect(override?.patch).toMatchObject({
+    title: '备注还在',
+    note: 'B 的备注',
+  })
+})
+
+test('41. 第 6 节 5：点开第一次选这次和以后，回应丢了再改标题，能接着存上不锁', async ({
+  page,
+}, testInfo) => {
+  await prepareExtraEditUser(page, testInfo, 10)
+  const id = await createEvent(page, {
+    title: '第一次以后',
+    date: '2026-12-01',
+    startTime: '18:00',
+    endTime: '19:00',
+    repeat: { type: 'weekly' },
+  })
+  await gotoCalendar(page)
+  await openDay(page, '2026-12-01')
+  const sheet = await openEditRow(page, '第一次以后')
+  let lost = true
+  const bodies: Array<Record<string, unknown>> = []
+  await page.route(
+    (url) => url.pathname === `/api/events/${id}`,
+    async (route) => {
+      if (route.request().method() !== 'PATCH') {
+        await route.continue()
+        return
+      }
+      bodies.push(route.request().postDataJSON() as Record<string, unknown>)
+      const response = await route.fetch()
+      if (lost) {
+        lost = false
+        await route.fulfill({
+          status: 502,
+          contentType: 'application/json',
+          body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+        })
+        return
+      }
+      await route.fulfill({ response })
+    },
+  )
+  await fillEventTitle(sheet, '第一版')
+  await saveMain(sheet)
+  await saveScope(page, '这次和以后')
+  await expect(
+    sheet.getByText('没存上，写的都还在，再点一次「保存」'),
+  ).toBeVisible()
+  await fillEventTitle(sheet, '第二版')
+  await saveMain(sheet)
+  await saveScope(page, '这次和以后')
+  await expect(sheet).toHaveCount(0, { timeout: 10000 })
+  await expect(
+    sheet.getByText('这条安排已经变了，刷新一下再改'),
+  ).toHaveCount(0)
+  await page.unroute((url) => url.pathname === `/api/events/${id}`)
+  expect(bodies).toHaveLength(2)
+  expect(bodies[1]?.scope).toBe('all')
+  expect(bodies[1]?.baseSaveId).not.toBe(bodies[0]?.baseSaveId)
+  expect(
+    (bodies[1]?.input as { title?: string } | undefined)?.title,
+  ).toBe('第二版')
+  const { events } = await listAllEvents(page)
+  expect(events).toHaveLength(1)
+  expect(events[0]?.title).toBe('第二版')
+})
+
+test('42. 第 6 节 6：改回原来的字再存，晚到的上一版会被拒绝，服务器还是原来的字', async ({
+  page,
+}, testInfo) => {
+  await prepareExtraEditUser(page, testInfo, 11)
+  const id = await createEvent(page, {
+    title: '旧请求晚到',
+    date: '2026-12-24',
+  })
+  await gotoCalendar(page)
+  await openDay(page, '2026-12-24')
+  const sheet = await openEditRow(page, '旧请求晚到')
+  let lateBody: Record<string, unknown> | null = null
+  let patchCount = 0
+  await page.route(
+    (url) => url.pathname === `/api/events/${id}`,
+    async (route) => {
+      if (route.request().method() !== 'PATCH') {
+        await route.continue()
+        return
+      }
+      patchCount += 1
+      if (patchCount === 2) {
+        lateBody = route.request().postDataJSON() as Record<string, unknown>
+        await route.fulfill({
+          status: 502,
+          contentType: 'application/json',
+          body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+        })
+        return
+      }
+      const response = await route.fetch()
+      if (patchCount === 1) {
+        await route.fulfill({
+          status: 502,
+          contentType: 'application/json',
+          body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+        })
+        return
+      }
+      await route.fulfill({ response })
+    },
+  )
+  await fillEventTitle(sheet, '甲')
+  await saveMain(sheet)
+  await expect(
+    sheet.getByText('没存上，写的都还在，再点一次「保存」'),
+  ).toBeVisible()
+  await fillEventTitle(sheet, '乙')
+  await saveMain(sheet)
+  await expect(
+    sheet.getByText('没存上，写的都还在，再点一次「保存」'),
+  ).toBeVisible()
+  await expect.poll(() => patchCount).toBe(2)
+  await fillEventTitle(sheet, '甲')
+  await saveMain(sheet)
+  await expect(sheet).toHaveCount(0, { timeout: 10000 })
+  await page.unroute((url) => url.pathname === `/api/events/${id}`)
+  expect(patchCount).toBe(3)
+  expect(lateBody).not.toBeNull()
+  if (!lateBody) throw new Error('没记下晚到的请求')
+  const replay = await page.evaluate(
+    async ({ eventId, body }) => {
+      const res = await fetch(`/api/events/${eventId}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      return res.status
+    },
+    { eventId: id, body: lateBody },
+  )
+  expect(replay).toBe(409)
+  const { events } = await listAllEvents(page)
+  expect(events.find((item) => item.id === id)?.title).toBe('甲')
+})
+
+test('43. 第 6 节 7：存全部把日期往前挪一周，没看过月份的备注挪进眼前，重取没回来就点开改标题备注还在', async ({
+  page,
+}, testInfo) => {
+  await prepareExtraEditUser(page, testInfo, 12)
+  const id = await createEvent(page, {
+    title: '跨月备注',
+    date: '2026-12-01',
+    startTime: '18:00',
+    endTime: '19:00',
+    repeat: { type: 'weekly' },
+  })
+  await patchOccurrenceViaApi(page, id, '2027-01-05', {
+    date: '2027-01-05',
+    note: '一月单独备注',
+  })
+  await gotoCalendar(page)
+  await openDay(page, '2026-12-15')
+  const sheet = await openEditRow(page, '跨月备注')
+  await setDateField(page, sheet, '日期', '2026-12-08')
+  let releaseHold = (): void => undefined
+  const hold = new Promise<void>((resolve) => {
+    releaseHold = resolve
+  })
+  let holdList = true
+  const listHandler = async (route: import('@playwright/test').Route) => {
+    if (holdList && route.request().method() === 'GET') {
+      await hold
+      try {
+        await route.continue()
+      } catch {
+        // 测试结束时页面已经关掉，挂起的请求不用再管
+      }
+      return
+    }
+    await route.continue()
+  }
+  await page.route(/\/api\/events\?/, listHandler)
+  await saveMain(sheet)
+  await saveScope(page, '全部')
+  await expect(sheet).toHaveCount(0, { timeout: 10000 })
+  await expect(cell(page, '2026-12-29').locator('.hd-bar')).toContainText(
+    '跨月备注',
+  )
+  await showDay(page, '2026-12-29')
+  await expect(dayRow(page, '跨月备注')).toBeVisible({ timeout: 10000 })
+  await page
+    .locator('.hd-dayview .hd-row')
+    .filter({ hasText: '跨月备注' })
+    .first()
+    .locator('button.hd-row__main')
+    .evaluate((element) => {
+      ;(element as HTMLElement).click()
+    })
+  const edit = dialog(page, '改日程')
+  await waitSheetIn(edit)
+  await expect(edit.getByLabel('备注', { exact: true })).toHaveValue(
+    '一月单独备注',
+  )
+  await fillEventTitle(edit, '跨月改标题')
+  await saveMain(edit)
+  await saveScope(page, '只这一次')
+  await expect(edit).toHaveCount(0, { timeout: 10000 })
+  holdList = false
+  releaseHold()
+  await page.unroute(/\/api\/events\?/, listHandler)
+  const all = await listAllEvents(page)
+  const override = all.overrides.find(
+    (item) =>
+      item.eventId === id && item.patch.note === '一月单独备注',
+  )
+  expect(override?.patch).toMatchObject({
+    title: '跨月改标题',
+    note: '一月单独备注',
+  })
+})
+
+test('44. 第 6 节 8：取得慢时先动手，一样能存、不一样锁住、取不到能重试；关了弹窗回来的不再动弹窗', async ({
+  page,
+}, testInfo) => {
+  await prepareExtraEditUser(page, testInfo, 13)
+  const sameId = await createEvent(page, {
+    title: '慢取一样',
+    date: '2026-12-24',
+  })
+  await gotoCalendar(page)
+  await openDay(page, '2026-12-24')
+  let releaseSame = (): void => undefined
+  const sameGate = new Promise<void>((resolve) => {
+    releaseSame = resolve
+  })
+  let arrivedSame = (): void => undefined
+  const sameStarted = new Promise<void>((resolve) => {
+    arrivedSame = resolve
+  })
+  const sameRoute = async (route: import('@playwright/test').Route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue()
+      return
+    }
+    arrivedSame()
+    await sameGate
+    const response = await route.fetch()
+    await route.fulfill({ response })
+  }
+  await page.route(
+    (url) => url.pathname === `/api/events/${sameId}`,
+    sameRoute,
+  )
+  const sameCard = page.locator('.hd-dayview')
+  const sameRow = sameCard.locator('.hd-row').filter({ hasText: '慢取一样' }).first()
+  await sameRow.locator('button.hd-row__main').click()
+  const sameSheet = dialog(page, '改日程')
+  await waitSheetIn(sameSheet)
+  await sameStarted
+  await expect(sameSheet.locator('button[data-loading]')).toContainText(
+    '加载中',
+  )
+  await expect(
+    sameSheet.getByRole('button', { name: '删除', exact: true }),
+  ).toBeDisabled()
+  await fillEventTitle(sameSheet, '先改的')
+  releaseSame()
+  await expect(
+    sameSheet.locator('button[data-loading]'),
+  ).toHaveCount(0, { timeout: 10000 })
+  await saveMain(sameSheet)
+  await expect(sameSheet).toHaveCount(0, { timeout: 10000 })
+  await page.unroute((url) => url.pathname === `/api/events/${sameId}`)
+  expect(
+    (await listAllEvents(page)).events.find((item) => item.id === sameId)
+      ?.title,
+  ).toBe('先改的')
+
+  const diffId = await createEvent(page, {
+    title: '慢取变了',
+    date: '2026-12-24',
+  })
+  await page.reload()
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await openDay(page, '2026-12-24')
+  let releaseDiff = (): void => undefined
+  const diffGate = new Promise<void>((resolve) => {
+    releaseDiff = resolve
+  })
+  let arrivedDiff = (): void => undefined
+  const diffStarted = new Promise<void>((resolve) => {
+    arrivedDiff = resolve
+  })
+  const diffRoute = async (route: import('@playwright/test').Route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue()
+      return
+    }
+    arrivedDiff()
+    await diffGate
+    const response = await route.fetch()
+    await route.fulfill({ response })
+  }
+  await page.route(
+    (url) => url.pathname === `/api/events/${diffId}`,
+    diffRoute,
+  )
+  const diffRow = page
+    .locator('.hd-dayview .hd-row')
+    .filter({ hasText: '慢取变了' })
+    .first()
+  await diffRow.locator('button.hd-row__main').click()
+  const diffSheet = dialog(page, '改日程')
+  await waitSheetIn(diffSheet)
+  await diffStarted
+  await fillEventTitle(diffSheet, '我改的')
+  await patchEventAllViaApi(page, diffId, { note: '别的手机改的' })
+  releaseDiff()
+  await expect(
+    diffSheet.getByText('这条安排已经变了，刷新一下再改'),
+  ).toBeVisible({ timeout: 10000 })
+  await expect(
+    diffSheet.getByRole('button', { name: '保存', exact: true }),
+  ).toBeDisabled()
+  await expect(diffSheet.getByLabel('标题', { exact: true })).toHaveValue(
+    '我改的',
+  )
+  await diffSheet.getByRole('button', { name: '取消', exact: true }).click()
+  const leaveDiff = dialog(page, '改的不要了？')
+  await expect(leaveDiff).toBeVisible()
+  await leaveDiff.getByRole('button', { name: '不要了', exact: true }).click()
+  await expect(diffSheet).toHaveCount(0)
+  await page.unroute((url) => url.pathname === `/api/events/${diffId}`)
+
+  const retryId = await createEvent(page, {
+    title: '取不到重试',
+    date: '2026-12-25',
+  })
+  await page.reload()
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await openDay(page, '2026-12-25')
+  let failGet = true
+  const retryRoute = async (route: import('@playwright/test').Route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue()
+      return
+    }
+    if (failGet) {
+      failGet = false
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.continue()
+  }
+  await page.route(
+    (url) => url.pathname === `/api/events/${retryId}`,
+    retryRoute,
+  )
+  const retryRow = page
+    .locator('.hd-dayview .hd-row')
+    .filter({ hasText: '取不到重试' })
+    .first()
+  await retryRow.locator('button.hd-row__main').click()
+  const retrySheet = dialog(page, '改日程')
+  await waitSheetIn(retrySheet)
+  await expect(
+    retrySheet.getByText('安排没加载出来'),
+  ).toBeVisible({ timeout: 10000 })
+  await fillEventTitle(retrySheet, '重试后改')
+  await expect(
+    retrySheet.getByRole('button', { name: '保存', exact: true }),
+  ).toBeDisabled()
+  const retryLoaded = page.waitForResponse(
+    (res) =>
+      res.url().endsWith(`/api/events/${retryId}`) &&
+      res.request().method() === 'GET' &&
+      res.ok(),
+  )
+  await retrySheet.getByRole('button', { name: '重试', exact: true }).click()
+  await retryLoaded
+  await expect(
+    retrySheet.getByText('安排没加载出来'),
+  ).toHaveCount(0, { timeout: 10000 })
+  await expect(
+    retrySheet.locator('button[data-loading]'),
+  ).toHaveCount(0, { timeout: 10000 })
+  await saveMain(retrySheet)
+  await expect(retrySheet).toHaveCount(0, { timeout: 10000 })
+  await page.unroute((url) => url.pathname === `/api/events/${retryId}`)
+  expect(
+    (await listAllEvents(page)).events.find((item) => item.id === retryId)
+      ?.title,
+  ).toBe('重试后改')
+
+  const closedId = await createEvent(page, {
+    title: '关掉才回来',
+    date: '2026-12-26',
+  })
+  await page.reload()
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await openDay(page, '2026-12-26')
+  let releaseClosed = (): void => undefined
+  const closedGate = new Promise<void>((resolve) => {
+    releaseClosed = resolve
+  })
+  let arrivedClosed = (): void => undefined
+  const closedStarted = new Promise<void>((resolve) => {
+    arrivedClosed = resolve
+  })
+  const closedRoute = async (route: import('@playwright/test').Route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue()
+      return
+    }
+    arrivedClosed()
+    await closedGate
+    const response = await route.fetch()
+    await route.fulfill({ response })
+  }
+  await page.route(
+    (url) => url.pathname === `/api/events/${closedId}`,
+    closedRoute,
+  )
+  const closedRow = page
+    .locator('.hd-dayview .hd-row')
+    .filter({ hasText: '关掉才回来' })
+    .first()
+  await closedRow.locator('button.hd-row__main').click()
+  const closedSheet = dialog(page, '改日程')
+  await waitSheetIn(closedSheet)
+  await closedStarted
+  await closedSheet.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(closedSheet).toHaveCount(0)
+  await patchEventAllViaApi(page, closedId, { title: '关掉后服务器' })
+  releaseClosed()
+  await expect(dayRow(page, '关掉后服务器')).toBeVisible({ timeout: 10000 })
+  await page.unroute((url) => url.pathname === `/api/events/${closedId}`)
+})

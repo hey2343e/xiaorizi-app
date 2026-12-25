@@ -14,7 +14,10 @@ import {
   type EventInput,
   type EventKind,
 } from '../../../shared/schemas/index.ts'
-import type { RecurrenceOption } from '../../../shared/logic/recurrence.ts'
+import {
+  occurrenceNumber,
+  type RecurrenceOption,
+} from '../../../shared/logic/recurrence.ts'
 import type { CategoryDto, EventDto, EventOverrideDto } from './calendarApi.ts'
 import {
   adjustRepeatForDate,
@@ -419,4 +422,95 @@ export function scopeHintsForForm(
     formDate: current.date,
     otherContentChanged: !isOnlyDateChanged(initial, current),
   })
+}
+
+export interface FetchedEditBaseline {
+  form: EventFormState
+  eventFirstDate: string
+  recurring: boolean
+  baseSaveId: string
+  displayDate: string
+  /** 点开的那一次已经被单独取消了，或者新规则里轮不到那天。 */
+  occurrenceGone: boolean
+}
+
+/** 打开「改日程」取回来以后，用同一次回应里的日程和单次改动算出弹窗的全部基准。 */
+export function editBaselineFromFetched(params: {
+  event: EventDto
+  overrides: readonly EventOverrideDto[]
+  originalDate: string
+  categories: readonly CategoryDto[]
+  today: string
+  now: number | Date
+}): FetchedEditBaseline {
+  const { event, overrides, originalDate, categories } = params
+  const override = overrides.find(
+    (item) =>
+      item.eventId === event.id && item.occurrenceDate === originalDate,
+  )
+  const cancelled = override?.action === 'cancel'
+  let occurs: boolean
+  if (event.rule.type === 'none') {
+    occurs = event.date === originalDate
+  } else {
+    try {
+      occurs = occurrenceNumber(event.date, event.rule, originalDate) !== null
+    } catch {
+      occurs = false
+    }
+  }
+  const patchDate =
+    override?.action === 'modify' &&
+    typeof (override.patch as Record<string, unknown>).date === 'string'
+      ? ((override.patch as Record<string, unknown>).date as string)
+      : undefined
+  const displayDate =
+    patchDate ??
+    (event.rule.type === 'none' ? event.date : originalDate)
+  const form = eventFormFromDto({
+    event,
+    override,
+    occurrenceDate: originalDate,
+    displayDate,
+    categories,
+    today: params.today,
+    now: params.now,
+  })
+  return {
+    form,
+    eventFirstDate: event.date,
+    recurring: event.repeat.type !== 'none',
+    baseSaveId: event.saveId,
+    displayDate,
+    occurrenceGone: cancelled || !occurs,
+  }
+}
+
+export type FetchedEditDecision =
+  | { outcome: 'same'; form: EventFormState; baseline: FetchedEditBaseline }
+  | { outcome: 'replace'; form: EventFormState; baseline: FetchedEditBaseline }
+  | { outcome: 'lock'; form: EventFormState; baseline: FetchedEditBaseline }
+  | { outcome: 'gone'; form: EventFormState; baseline: FetchedEditBaseline }
+
+/**
+ * 取回来以后和打开时本地显示的比较，决定弹窗里留什么内容：
+ * 一样就什么都不换；不一样而用户没动手就换成新的；不一样而用户已经改了就不换并锁住。
+ * 只有勾没勾完成不一样不算不一样（表单里没有完成状态）。
+ */
+export function decideFetchedEdit(params: {
+  localForm: EventFormState
+  currentForm: EventFormState
+  baseline: FetchedEditBaseline
+}): FetchedEditDecision {
+  const { localForm, currentForm, baseline } = params
+  if (baseline.occurrenceGone) {
+    return { outcome: 'gone', form: currentForm, baseline }
+  }
+  if (!isEventFormDirty(localForm, baseline.form)) {
+    return { outcome: 'same', form: currentForm, baseline }
+  }
+  if (isEventFormDirty(localForm, currentForm)) {
+    return { outcome: 'lock', form: currentForm, baseline }
+  }
+  return { outcome: 'replace', form: baseline.form, baseline }
 }

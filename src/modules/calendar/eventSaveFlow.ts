@@ -18,6 +18,7 @@ import type {
 } from './calendarApi.ts'
 import {
   findAttemptBySaveId,
+  hasLaterAttempt,
   makeReplayAttempt,
   resolveContinueTarget,
   sameAsAttemptForm,
@@ -64,9 +65,7 @@ export interface EventSaveHost {
   applyFetchedEvent: (
     event: EventDto,
     overrides: readonly EventOverrideDto[],
-    previousSaveId?: string,
   ) => void
-  followSaveId: (eventId: string, baseSaveId: string) => string
 }
 
 export type SaveFlowResult =
@@ -312,7 +311,10 @@ function continueOrSave(params: {
   ) {
     return { kind: 'locked' }
   }
-  if (sameAsAttemptForm(matched, ctx.input)) {
+  if (
+    !hasLaterAttempt(ctx.attempts, matched) &&
+    sameAsAttemptForm(matched, ctx.input)
+  ) {
     return { kind: 'saved', writes }
   }
   const resolution = resolveContinueTarget({
@@ -454,9 +456,7 @@ export async function runEventSave(
   const currentScope: DeleteScope = params.scope ?? 'all'
   const attempts = [...(params.attempts ?? [])]
   const baseSaveId =
-    params.mode === 'edit' && params.eventId !== undefined
-      ? host.followSaveId(params.eventId, params.baseSaveId ?? '')
-      : ''
+    params.mode === 'edit' ? (params.baseSaveId ?? '') : ''
   const ctx: FlowContext = {
     host,
     api,

@@ -125,7 +125,6 @@ function createStub(options: StubOptions = {}) {
       events.set(event.id, event)
       overrides.set(event.id, [...list])
     },
-    followSaveId: (_id, baseSaveId) => baseSaveId,
   }
   const api: EventSaveApi = {
     createEvent: async () => {
@@ -137,9 +136,11 @@ function createStub(options: StubOptions = {}) {
       if (options.updateResult) return options.updateResult
       throw new Error('没有准备更新结果')
     },
-    getEvent: async () => {
+    getEvent: async (eventId) => {
       if (options.fetchedError !== undefined) throw options.fetchedError
-      if (!options.fetched) throw new ApiError(404, 'NOT_FOUND', '找不到')
+      if (!options.fetched || options.fetched.id !== eventId) {
+        throw new ApiError(404, 'NOT_FOUND', '找不到')
+      }
       fetched.push({
         event: options.fetched,
         overrides: options.fetchedOverrides ?? [],
@@ -471,5 +472,170 @@ describe('保存编号规则：不比较内容，只看服务器上的 saveId', 
     expect(result.kind).toBe('saved')
     expect(stub.updates).toHaveLength(0)
     expect(stub.events.get('e1')?.categoryId).toBe('other')
+  })
+
+  it('存好的那一次后面还有没结果的发送：表单一样也再发一次，带新的保存编号', async () => {
+    const before = weeklyEvent('2026-12-01')
+    const input = weeklyInput('2026-12-15')
+    const form = weeklyForm(before)
+    const serverEvent = weeklyEvent('2026-12-01', {
+      saveId: 'S1',
+      title: '周会',
+    })
+    const savedEvent = weeklyEvent('2026-12-01', {
+      saveId: 'S3',
+      title: '周会',
+    })
+    const stub = createStub({
+      fetched: serverEvent,
+      updateResult: { event: savedEvent },
+    })
+    stub.host.putEvent({ ...before, saveId: 'S1' })
+    const first = attemptFor(before, input)
+    const second = makeReplayAttempt({
+      kind: 'update',
+      saveId: 'S2',
+      eventId: 'e1',
+      occurrenceDate: '2026-12-15',
+      scope: 'all',
+      selectedScope: 'all',
+      baseSaveId: 'S1',
+      input: { ...input, title: '卡在路上的那版' },
+      formRepeat: input.repeat as EventInput['repeat'],
+      beforeEvent: { ...before, saveId: 'S1' },
+      beforeOverrides: [],
+    })
+    const result = await runEventSave({
+      host: stub.host,
+      api: stub.api,
+      mode: 'edit',
+      form,
+      initial: weeklyForm(before),
+      eventId: 'e1',
+      occurrenceDate: '2026-12-15',
+      scope: 'all',
+      baseSaveId: 'base',
+      splitId: 'new-seg',
+      attempts: [{ ...first, saveId: 'S1', input }, second],
+    })
+    expect(result.kind).toBe('saved')
+    expect(stub.updates).toHaveLength(1)
+    expect(stub.updates[0]?.body.baseSaveId).toBe('S1')
+    expect(stub.updates[0]?.body.saveId).not.toBe('S1')
+    expect(stub.updates[0]?.body.saveId).not.toBe('S2')
+    expect(stub.updates[0]?.body.input.title).toBe('周会')
+  })
+
+  it('新建也一样：存好的那一次后面还有没结果的发送，表单一样也再发一次', async () => {
+    const before = weeklyEvent('2026-12-01')
+    const input = weeklyInput('2026-12-15')
+    const form = { ...weeklyForm(before), date: '2026-12-15' }
+    const createdEvent = weeklyEvent('2026-12-15', {
+      id: 'create-1',
+      saveId: 'S1',
+    })
+    const savedEvent = weeklyEvent('2026-12-15', {
+      id: 'create-1',
+      saveId: 'S3',
+    })
+    const stub = createStub({
+      fetched: createdEvent,
+      updateResult: { event: savedEvent },
+    })
+    const first = makeReplayAttempt({
+      kind: 'create',
+      saveId: 'S1',
+      eventId: 'create-1',
+      occurrenceDate: '2026-12-15',
+      scope: 'all',
+      selectedScope: 'all',
+      baseSaveId: '',
+      input,
+      formRepeat: input.repeat as EventInput['repeat'],
+      beforeOverrides: [],
+    })
+    const second = makeReplayAttempt({
+      kind: 'create',
+      saveId: 'S2',
+      eventId: 'create-1',
+      occurrenceDate: '2026-12-15',
+      scope: 'all',
+      selectedScope: 'all',
+      baseSaveId: '',
+      input: { ...input, title: '卡在路上的那版' },
+      formRepeat: input.repeat as EventInput['repeat'],
+      beforeOverrides: [],
+    })
+    const result = await runEventSave({
+      host: stub.host,
+      api: stub.api,
+      mode: 'add',
+      form,
+      initial: form,
+      createId: 'create-1',
+      attempts: [first, second],
+    })
+    expect(result.kind).toBe('saved')
+    expect(stub.updates).toHaveLength(1)
+    expect(stub.updates[0]?.id).toBe('create-1')
+    expect(stub.updates[0]?.body.baseSaveId).toBe('S1')
+    expect(stub.updates[0]?.body.saveId).not.toBe('S1')
+    expect(stub.updates[0]?.body.saveId).not.toBe('S2')
+  })
+
+  it('点开第一次选这次和以后：存好了但回应丢了，再改标题接着存到原来那条、按全部', async () => {
+    const before = weeklyEvent('2026-12-01')
+    const input = weeklyInput('2026-12-01')
+    const form = {
+      ...weeklyForm(before),
+      date: '2026-12-01',
+      title: '第二版',
+    }
+    const serverEvent = weeklyEvent('2026-12-01', {
+      saveId: 'S1',
+      title: '第一版',
+    })
+    const savedEvent = weeklyEvent('2026-12-01', {
+      saveId: 'S2',
+      title: '第二版',
+    })
+    const stub = createStub({
+      fetched: serverEvent,
+      updateResult: { event: savedEvent },
+    })
+    stub.host.putEvent({ ...before, saveId: 'S1' })
+    const savedAttempt = makeReplayAttempt({
+      kind: 'update',
+      saveId: 'S1',
+      eventId: 'e1',
+      occurrenceDate: '2026-12-01',
+      scope: 'after',
+      selectedScope: 'after',
+      baseSaveId: 'base',
+      input: { ...input, title: '第一版' },
+      formRepeat: input.repeat as EventInput['repeat'],
+      beforeEvent: before,
+      beforeOverrides: [],
+      newId: 'new-seg',
+    })
+    const result = await runEventSave({
+      host: stub.host,
+      api: stub.api,
+      mode: 'edit',
+      form,
+      initial: weeklyForm(before),
+      eventId: 'e1',
+      occurrenceDate: '2026-12-01',
+      scope: 'after',
+      baseSaveId: 'base',
+      splitId: 'new-seg',
+      attempts: [savedAttempt],
+    })
+    expect(result.kind).toBe('saved')
+    expect(stub.updates).toHaveLength(1)
+    expect(stub.updates[0]?.id).toBe('e1')
+    expect(stub.updates[0]?.body.scope).toBe('all')
+    expect(stub.updates[0]?.body.baseSaveId).toBe('S1')
+    expect(stub.updates[0]?.body.input.title).toBe('第二版')
   })
 })
