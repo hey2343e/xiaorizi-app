@@ -143,19 +143,15 @@ function rangeDays(minSerial: number, maxSerial: number): number {
 }
 
 /**
- * 需要哪些日子的安排：当前月前后各一个月是一段；额外指定的月份和目标月
- * 连得上的合进同一段，连不上的单独一段，每段不超过 100 天。
+ * 把一些月份按顺序分组：连着的月份合进同一段（任何一段不超过 100 天），
+ * 连不上的单独一段。日历的月视图和列表视图都用它。
  */
-export function calendarRanges(
-  serial: number,
-  extraMonths: readonly number[] = [],
+export function monthRangeGroups(
+  months: readonly number[],
 ): CalendarDateRange[] {
-  const months = new Set<number>(
-    [serial - 1, serial, serial + 1, ...extraMonths].filter((value) =>
-      Number.isFinite(value),
-    ),
-  )
-  const sorted = [...months].sort((first, second) => first - second)
+  const sorted = [
+    ...new Set(months.filter((value) => Number.isFinite(value))),
+  ].sort((first, second) => first - second)
   const groups: Array<{ min: number; max: number }> = []
   for (const month of sorted) {
     const last = groups[groups.length - 1]
@@ -173,6 +169,17 @@ export function calendarRanges(
     from: firstDateOfMonth(group.min),
     to: lastDateOfMonth(group.max),
   }))
+}
+
+/**
+ * 需要哪些日子的安排：当前月前后各一个月是一段；额外指定的月份和目标月
+ * 连得上的合进同一段，连不上的单独一段，每段不超过 100 天。
+ */
+export function calendarRanges(
+  serial: number,
+  extraMonths: readonly number[] = [],
+): CalendarDateRange[] {
+  return monthRangeGroups([serial - 1, serial, serial + 1, ...extraMonths])
 }
 
 export function itemKey(item: CalendarItem): string {

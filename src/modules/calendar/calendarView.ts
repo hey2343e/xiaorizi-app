@@ -18,6 +18,8 @@ export const NO_CALENDAR_ITEMS: readonly CalendarItem[] = []
 export interface CalendarFocusRequest {
   date: string
   key: number
+  /** 需要先换到哪个视图（「去看看」从列表去月历选中那一天） */
+  view?: CalendarView
 }
 
 export interface MonthCalendarProps {
@@ -34,6 +36,10 @@ export interface MonthCalendarProps {
   onAdd?: (date: string) => void
   /** 存好日程后把月历翻到这一天并选中它；key 每次变化触发一次。 */
   focusRequest?: CalendarFocusRequest | null
+  /** 仓库快照的版本号；状态没变但数据悄悄更新时用来触发重算和收起加载态 */
+  dataVersion?: number
+  /** 视图变了（月/周/日/列表/课表），外面需要知道当前是不是列表 */
+  onViewChange?: (view: CalendarView) => void
   online: boolean
   today: string
   monthTurn: PagerKind

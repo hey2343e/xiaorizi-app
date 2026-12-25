@@ -127,6 +127,32 @@ export function buildDayNote(date: string, today: string): string {
     .join(' · ')
 }
 
+/**
+ * 列表视图里日期旁边的小字：放假「元旦放假 第 1 天」、调休上班、节日、节气，
+ * 平常的日子不写。放假当天不重复写一遍节日名。
+ */
+export function buildAgendaDayNote(date: string): string {
+  const holiday = getHoliday(date)
+  const holidayText = holiday
+    ? `${holiday.name}放假${holiday.total === 1 ? '' : ` 第 ${holiday.day} 天`}`
+    : isMakeupWorkday(date)
+      ? '调休上班'
+      : ''
+  const parts = [
+    holidayText,
+    ...safeFestivalNames(date),
+    safeSolarTerm(date),
+  ]
+  return parts
+    .filter(
+      (part, index, list) =>
+        part !== '' &&
+        part !== holiday?.name &&
+        list.indexOf(part) === index,
+    )
+    .join(' · ')
+}
+
 export interface CellAriaLabelInput {
   date: string
   today: string

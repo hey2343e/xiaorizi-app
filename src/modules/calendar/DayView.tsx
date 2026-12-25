@@ -2,20 +2,11 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { Button } from '../../components/ui/Button'
-import { Checkbox } from '../../components/ui/Checkbox'
-import { Icon } from '../../components/ui/Icon'
-import { ListRow } from '../../components/ui/List'
-import { SwipeRow } from '../../components/ui/SwipeRow'
 import type { StrikeKind } from '../../design/assets/strike'
-import {
-  buildDayNote,
-  formatItemTime,
-  isNextDayItem,
-  isOverdueDeadline,
-  weekdayLabel,
-} from './calendarText'
+import { buildDayNote, weekdayLabel } from './calendarText'
 import type { DeadlineClock } from './calendarText'
 import { itemKey } from './calendarMath'
+import { ItemRow } from './ItemRow'
 import type { CalendarItem } from './types'
 
 export interface DayViewProps {
@@ -50,9 +41,6 @@ export function DayView({
   const parts = parseDateParts(date)
   const month = parts?.month ?? 1
   const day = parts?.day ?? 1
-  const canEdit = online && onEdit !== undefined
-  const canSwipe = online && onDelete !== undefined
-  const canAdd = online && onAdd !== undefined
   const sectionRef = useRef<HTMLElement>(null)
   const [listMounted, setListMounted] = useState(open)
 
@@ -77,60 +65,6 @@ export function DayView({
     return () => observer.disconnect()
   }, [open])
 
-  const renderRow = (item: CalendarItem) => {
-    const overdue = isOverdueDeadline(item, clock)
-    const nextDay = isNextDayItem(item)
-    const time = formatItemTime(item)
-    const tag = overdue ? (
-      <span className="inline-flex items-center gap-1">
-        <Icon name="alert" className="size-4" />
-        过期了
-      </span>
-    ) : item.kind === 'deadline' ? (
-      '截止'
-    ) : (
-      '日程'
-    )
-    return (
-      <ListRow
-        dot
-        type={item.kind}
-        done={item.completed}
-        strikeKind={strike}
-        title={item.title}
-        subtitle={
-          nextDay && item.endTime !== null
-            ? `到第二天 ${item.endTime}`
-            : undefined
-        }
-        time={
-          time.second !== undefined ? (
-            <>
-              {time.first}
-              <br />
-              {time.second}
-            </>
-          ) : (
-            time.first
-          )
-        }
-        tag={tag}
-        aria-label={canEdit ? `${item.title}，点开修改` : undefined}
-        onClick={canEdit ? () => onEdit(item) : undefined}
-        control={
-          <Checkbox
-            aria-label={`完成：${item.title}`}
-            disabled={!online}
-            checked={item.completed}
-            onCheckedChange={() => {
-              if (!online) return
-              onToggle(item)
-            }}
-          />
-        }
-      />
-    )
-  }
 
   return (
     <section
@@ -149,32 +83,29 @@ export function DayView({
         </div>
       </div>
       <div className="hd-dayview__list" key={date}>
-        {!listMounted ? null : items.map((item, index) => {
-          const row = renderRow(item)
-          return (
-            <div
-              key={itemKey(item)}
-              style={{ '--hd-n': index } as CSSProperties}
-            >
-              {index > 0 ? <hr className="hd-divider" /> : null}
-              {canSwipe ? (
-                <SwipeRow
-                  title={item.title}
-                  onEdit={canEdit ? () => onEdit?.(item) : undefined}
-                  onDelete={() => onDelete?.(item)}
-                >
-                  {row}
-                </SwipeRow>
-              ) : (
-                row
-              )}
-            </div>
-          )
-        })}
+        {!listMounted ? null : items.map((item, index) => (
+          <div
+            key={itemKey(item)}
+            style={{ '--hd-n': index } as CSSProperties}
+          >
+            {index > 0 ? <hr className="hd-divider" /> : null}
+            <ItemRow
+              item={item}
+              today={today}
+              clockDate={clock.date}
+              clockTime={clock.time}
+              strike={strike}
+              online={online}
+              onToggle={onToggle}
+              onEdit={onEdit}
+              onDelete={onDelete}
+            />
+          </div>
+        ))}
         {!listMounted ? null : items.length > 0 ? (
           <div style={{ '--hd-n': items.length } as CSSProperties}>
             <hr className="hd-divider" />
-            {canAdd && onAdd ? (
+            {online && onAdd ? (
               <Button
                 variant="text"
                 className="-ml-3"
@@ -187,7 +118,7 @@ export function DayView({
         ) : (
           <div className="flex flex-col items-center gap-3 pt-8">
             <p className="hd-text-body">这一天还没有安排</p>
-            {canAdd && onAdd ? (
+            {online && onAdd ? (
               <Button variant="secondary" onClick={() => onAdd(date)}>
                 添加日程
               </Button>

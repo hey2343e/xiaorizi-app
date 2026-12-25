@@ -708,7 +708,7 @@ test.describe('展示页的日历页', () => {
 })
 
 test.describe('四种视图、按需加载、适配、减少动态效果', () => {
-  test('周、日、列表、课表写即将推出，再点月回来月份和选中的日子还在', async ({
+  test('周、日、课表写即将推出，列表显示列表；再点月回来月份和选中的日子还在', async ({
     page,
   }) => {
     await installClock(page)
@@ -721,12 +721,16 @@ test.describe('四种视图、按需加载、适配、减少动态效果', () =>
     await expect(heading(page, '1月')).toBeVisible()
     await openDay(page, '2027-01-05')
     const viewGroup = page.getByRole('radiogroup', { name: '看哪种' })
-    for (const label of ['周', '日', '列表', '课表']) {
+    for (const label of ['周', '日', '课表']) {
       await viewGroup.getByRole('radio', { name: label, exact: true }).click()
       await expect(heading(page, '日历')).toBeVisible()
       await expect(page.getByText('即将推出', { exact: true })).toBeVisible()
       await expect(page.locator('.hd-cal')).toHaveCount(0)
     }
+    await viewGroup.getByRole('radio', { name: '列表', exact: true }).click()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(page.locator('.hd-cal.hd-agenda')).toHaveCount(1)
+    await expect(page.getByText('即将推出', { exact: true })).toHaveCount(0)
     await viewGroup.getByRole('radio', { name: '月', exact: true }).click()
     await expect(heading(page, '1月')).toBeVisible()
     await expect(

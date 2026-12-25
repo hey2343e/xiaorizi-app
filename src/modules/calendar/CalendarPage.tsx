@@ -1,19 +1,25 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {
   parseDateParts,
   shanghaiClock,
   todayShanghai,
 } from '../../../shared/logic/dateTime'
-import { UndoToast } from '../../components/ui/UndoToast'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { usePrefs } from '../prefs/prefs-context'
+import { isAgendaListDate } from './agenda'
 import { NO_CALENDAR_ITEMS } from './calendarView'
 import { calendarStore } from './calendarStore'
 import type { CalendarItem } from './types'
 import { MonthCalendar } from './MonthView'
-import { ScopeSheet } from './ScopeSheet'
-import { EventSheet } from './EventSheet'
-import type { CalendarFocusRequest } from './calendarView'
+import { useCalendarEditing } from './useCalendarEditing'
+import type { CalendarEditingSaved } from './useCalendarEditing'
+import type { CalendarFocusRequest, CalendarView } from './calendarView'
 
 /** 按北京时间算的今天；过了半夜或从后台切回来都会更新。 */
 function useShanghaiToday(): string {
@@ -62,15 +68,17 @@ export function CalendarPage() {
     calendarStore.subscribe,
     calendarStore.getSnapshot,
   )
-  const [deleting, setDeleting] = useState<CalendarItem | null>(null)
-  const [editing, setEditing] = useState<{
-    mode: 'add' | 'edit'
-    date: string
-    item: CalendarItem | null
-  } | null>(null)
-  const [focusRequest, setFocusRequest] = useState<CalendarFocusRequest | null>(null)
+  const [focusRequest, setFocusRequest] = useState<CalendarFocusRequest | null>(
+    null,
+  )
   const focusSeqRef = useRef(0)
   const loadedOnMount = useRef(snapshot.status === 'ready')
+  const viewRef = useRef<CalendarView>('month')
+  const todayRef = useRef(today)
+  todayRef.current = today
+  const showLocationToastRef = useRef<
+    (date: string, moved: boolean) => void
+  >(() => undefined)
 
   useEffect(() => {
     if (loadedOnMount.current) void calendarStore.refresh()
@@ -90,26 +98,63 @@ export function CalendarPage() {
     }
   }, [])
 
-  const requestAdd = (date: string): void => {
-    if (!online) return
-    setEditing({ mode: 'add', date, item: null })
-  }
-
-  const requestEdit = (item: CalendarItem): void => {
-    if (!online) return
-    setEditing({ mode: 'edit', date: item.date, item })
-  }
-
-  const requestDelete = (item: CalendarItem): void => {
-    if (!online) return
-    if (item.recurring) {
-      setDeleting(item)
+  const handleToggle = useCallback((item: CalendarItem) => {
+    calendarStore.toggleItem(item)
+  }, [])
+  const handleRangesChange = useCallback(
+    (ranges: Parameters<typeof calendarStore.setRanges>[0]) => {
+      calendarStore.setRanges(ranges)
+    },
+    [],
+  )
+  const handleRetry = useCallback(() => {
+    void calendarStore.retry()
+  }, [])
+  const handleViewChange = useCallback((next: CalendarView) => {
+    viewRef.current = next
+  }, [])
+  const handleLook = useCallback((date: string) => {
+    focusSeqRef.current += 1
+    setFocusRequest({
+      date,
+      key: focusSeqRef.current,
+      view: 'month',
+    })
+  }, [])
+  const handleSaved = useCallback((info: CalendarEditingSaved) => {
+    if (viewRef.current === 'list') {
+      if (!info.changedDate) return
+      if (isAgendaListDate(info.date, todayRef.current)) {
+        focusSeqRef.current += 1
+        setFocusRequest({ date: info.date, key: focusSeqRef.current })
+      } else {
+        showLocationToastRef.current(
+          info.date,
+          info.mode === 'edit',
+        )
+      }
       return
     }
-    calendarStore.deleteItem(item, 'all')
-  }
+    if (viewRef.current === 'month') {
+      focusSeqRef.current += 1
+      setFocusRequest({ date: info.date, key: focusSeqRef.current })
+    }
+  }, [])
 
-  const toast = snapshot.toast
+  const {
+    requestAdd,
+    requestEdit,
+    requestDelete,
+    showLocationToast,
+    overlays,
+  } = useCalendarEditing({
+    today,
+    online,
+    onSaved: handleSaved,
+    onLook: handleLook,
+  })
+  showLocationToastRef.current = showLocationToast
+
   return (
     <>
       <MonthCalendar
@@ -117,11 +162,11 @@ export function CalendarPage() {
         monthItems={calendarStore.getMonthItems}
         status={snapshot.status}
         loadFailed={snapshot.loadFailed}
-        onRetry={() => {
-          void calendarStore.retry()
-        }}
-        onRangesChange={(ranges) => calendarStore.setRanges(ranges)}
-        onToggle={(item) => calendarStore.toggleItem(item)}
+        dataVersion={snapshot.version}
+        onViewChange={handleViewChange}
+        onRetry={handleRetry}
+        onRangesChange={handleRangesChange}
+        onToggle={handleToggle}
         onEdit={requestEdit}
         onDelete={requestDelete}
         onAdd={requestAdd}
@@ -131,53 +176,7 @@ export function CalendarPage() {
         monthTurn={effects.monthTurn}
         strike={effects.strike}
       />
-      {editing ? (
-        <EventSheet
-          key={`${editing.mode}-${editing.item?.eventId ?? 'new'}-${editing.item?.originalDate ?? editing.date}`}
-          mode={editing.mode}
-          date={editing.date}
-          item={editing.item}
-          today={today}
-          online={online}
-          categories={snapshot.categories}
-          onClose={() => setEditing(null)}
-          onSaved={(savedDate) => {
-            focusSeqRef.current += 1
-            setFocusRequest({ date: savedDate, key: focusSeqRef.current })
-          }}
-        />
-      ) : null}
-      {deleting ? (
-        <ScopeSheet
-          open
-          mode="delete"
-          date={deleting.originalDate}
-          onClose={() => setDeleting(null)}
-          onConfirm={(scope) => {
-            if (online) calendarStore.deleteItem(deleting, scope)
-            setDeleting(null)
-          }}
-        />
-      ) : null}
-      <UndoToast
-        open={toast !== null}
-        toastKey={toast?.key ?? 'calendar'}
-        message={toast?.message}
-        actionLabel={toast?.actionLabel}
-        actionDisabled={!online && toast?.action === 'undo'}
-        duration={5000}
-        onUndo={() => calendarStore.undoToast()}
-        onDismiss={(key) =>
-          calendarStore.dismissToast(
-            typeof key === 'number' ? key : undefined,
-          )
-        }
-        onConfirm={(key) =>
-          calendarStore.dismissToast(
-            typeof key === 'number' ? key : undefined,
-          )
-        }
-      />
+      {overlays}
     </>
   )
 }

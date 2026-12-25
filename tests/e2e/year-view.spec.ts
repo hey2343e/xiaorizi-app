@@ -1024,7 +1024,7 @@ test.describe('年视图（日历页）', () => {
     await gotoCalendar(page)
     await expect(page.locator('.hd-year')).toHaveCount(1)
     const viewGroup = page.getByRole('radiogroup', { name: '看哪种' })
-    for (const label of ['周', '日', '列表', '课表']) {
+    for (const label of ['周', '日', '课表']) {
       await viewGroup
         .getByRole('radio', { name: label, exact: true })
         .click()
@@ -1032,6 +1032,12 @@ test.describe('年视图（日历页）', () => {
       await expect(page.locator('.hd-year')).toHaveCount(0)
       await expect(page.locator('.hd-cal')).toHaveCount(0)
     }
+    await viewGroup
+      .getByRole('radio', { name: '列表', exact: true })
+      .click()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(page.locator('.hd-year')).toHaveCount(0)
+    await expect(page.locator('.hd-cal.hd-agenda')).toHaveCount(1)
     await viewGroup.getByRole('radio', { name: '月', exact: true }).click()
     await expect(heading(page, '12月')).toBeVisible()
     await expect(page.locator('.hd-year')).toHaveCount(1)
