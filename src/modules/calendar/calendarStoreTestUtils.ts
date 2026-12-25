@@ -1,3 +1,4 @@
+import { ApiError } from '../../lib/api.ts'
 import { monthSerial } from './calendarMath.ts'
 import { createCalendarStore } from './calendarStore.ts'
 import type { CalendarItem } from './types.ts'
@@ -6,6 +7,7 @@ import type {
   DeleteScope,
   EventDto,
   EventListResult,
+  GetEventResult,
   RestoreRequest,
 } from './calendarApi.ts'
 import type { CalendarStoreDeps } from './calendarStoreTypes.ts'
@@ -69,6 +71,10 @@ export function createHarness(options: Partial<CalendarStoreDeps> = {}) {
       (async () => ({ scope: 'all' as DeleteScope })),
     restoreHandler: options.restoreEvent ??
       (async () => ({ event: event({ id: 'x', date: '2026-12-24' }) })),
+    getEventHandler: options.getEvent ??
+      (async (): Promise<GetEventResult> => {
+        throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
+      }),
   }
   const calls = {
     list: [] as Array<{ from: string; to: string }>,
@@ -83,6 +89,7 @@ export function createHarness(options: Partial<CalendarStoreDeps> = {}) {
       occurrenceDate?: string
     }>,
     restore: [] as Array<{ eventId: string; body: RestoreRequest }>,
+    getEvent: [] as string[],
   }
   const deps: CalendarStoreDeps = {
     listEvents: (from, to) => {
@@ -101,6 +108,10 @@ export function createHarness(options: Partial<CalendarStoreDeps> = {}) {
     restoreEvent: (eventId, body) => {
       calls.restore.push({ eventId, body })
       return state.restoreHandler(eventId, body)
+    },
+    getEvent: (eventId) => {
+      calls.getEvent.push(eventId)
+      return state.getEventHandler(eventId)
     },
   }
   const store = createCalendarStore(deps)

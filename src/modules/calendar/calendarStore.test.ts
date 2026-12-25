@@ -544,13 +544,21 @@ describe('必现问题和断网翻月', () => {
   })
 })
 
-describe('保存编号：每月记下看到的编号、自己删除的编号跟着换', () => {
+describe('打开改日程时从服务器取最新的一份', () => {
   const NOV = [{ from: '2026-11-01', to: '2026-11-30' }]
   const DEC_RANGE = [{ from: '2026-12-01', to: '2026-12-31' }]
   const JAN_RANGE = [{ from: '2027-01-01', to: '2027-01-31' }]
 
-  it('有一个月没取到导致新旧不一：打开弹窗用旧的编号并标记要悄悄重取；自己存好后全换成新编号', async () => {
+  it('有一个月没取到导致本地是旧的：打开时取回最新编号和单次改动，并写进本地仓库', async () => {
     const base = weekly('e1', '2026-12-01')
+    const override: EventOverrideDto = {
+      id: 'o1',
+      eventId: 'e1',
+      occurrenceDate: '2027-01-05',
+      action: 'modify',
+      patch: { note: '服务器上的备注' },
+      completedAt: null,
+    }
     let mode: 'allA' | 'partialB' | 'allB' = 'allA'
     const h = createHarness({
       listEvents: async (from) => {
@@ -558,58 +566,58 @@ describe('保存编号：每月记下看到的编号、自己删除的编号跟�
           return { events: [{ ...base, saveId: 'A' }], overrides: [] }
         }
         if (mode === 'allB') {
-          return { events: [{ ...base, saveId: 'B' }], overrides: [] }
+          return { events: [{ ...base, saveId: 'B' }], overrides: [override] }
         }
         if (from === '2027-01-01') throw new NetworkError()
         return { events: [{ ...base, saveId: 'B' }], overrides: [] }
       },
+      getEvent: async () => ({
+        event: { ...base, saveId: 'B' },
+        overrides: [override],
+        deleted: false,
+      }),
     })
     h.store.setAuth('alice')
     h.store.setRanges([...NOV, ...DEC_RANGE, ...JAN_RANGE])
     await flush()
     expect(h.store.getEvent('e1')?.saveId).toBe('A')
-
     mode = 'partialB'
     await h.store.refresh()
     await flush()
     expect(h.store.getEvent('e1')?.saveId).toBe('B')
-    const opened = h.store.getOpenedSaveId(
-      'e1',
-      '2026-12-29',
-      '2027-01-05',
-    )
-    expect(opened).toEqual({ baseSaveId: 'A', stale: true })
+    expect(h.store.getOverride('e1', '2027-01-05')).toBeUndefined()
 
-    mode = 'allB'
-    await h.store.refresh()
+    const loaded = await h.store.loadEventForEdit('e1')
     await flush()
-    expect(
-      h.store.getOpenedSaveId('e1', '2026-12-29', '2027-01-05'),
-    ).toEqual({ baseSaveId: 'B', stale: false })
-
-    // 自己存好了：月份里等于原编号的都换成新编号。
-    h.store.applyServerEvent({ ...base, saveId: 'C' }, [], 'B')
-    expect(
-      h.store.getOpenedSaveId('e1', '2026-12-29', '2027-01-05'),
-    ).toEqual({ baseSaveId: 'C', stale: false })
+    expect(loaded.kind).toBe('ok')
+    if (loaded.kind !== 'ok') return
+    expect(loaded.event.saveId).toBe('B')
+    expect(loaded.overrides).toEqual([override])
+    expect(h.store.getEvent('e1')?.saveId).toBe('B')
+    expect(h.store.getOverride('e1', '2027-01-05')?.patch).toEqual({
+      note: '服务器上的备注',
+    })
+    expect(findItem(h.store, 'e1', '2027-01-05')?.title).toBe('e1')
   })
 
-  it('自己删掉或撤销「只这一次」后，弹窗原来的编号能顺着换到最新的', async () => {
+  it('取的动作排在这条日程已有的勾、删、撤销后面，等它们有结果再取', async () => {
     const base = weekly('e1', '2026-12-01')
+    const del = deferred<{ scope: 'one' }>()
+    let currentSaveId = 'A'
     const h = createHarness({
       listEvents: async () => ({
-        events: [{ ...base, saveId: 'A' }],
+        events: [{ ...base, saveId: currentSaveId }],
         overrides: [],
       }),
-      deleteEvent: async () => ({
-        scope: 'one',
-        previousSaveId: 'A',
-        saveId: 'D',
-      }),
-      restoreEvent: async () => ({
-        event: { ...base, saveId: 'E' },
-        previousSaveId: 'D',
-        saveId: 'E',
+      deleteEvent: async () => {
+        await del.promise
+        currentSaveId = 'D'
+        return { scope: 'one', previousSaveId: 'A', saveId: 'D' }
+      },
+      getEvent: async () => ({
+        event: { ...base, saveId: currentSaveId },
+        overrides: [],
+        deleted: false,
       }),
     })
     h.store.setAuth('alice')
@@ -619,9 +627,104 @@ describe('保存编号：每月记下看到的编号、自己删除的编号跟�
     if (!item) throw new Error('没找到日程')
     h.store.deleteItem(item, 'one')
     await flush()
-    expect(h.store.followSaveId('e1', 'A')).toBe('D')
+    const loading = h.store.loadEventForEdit('e1')
+    await flush()
+    expect(h.calls.getEvent).toHaveLength(0)
+    del.resolve({ scope: 'one' })
+    const loaded = await loading
+    expect(h.calls.getEvent).toEqual(['e1'])
+    expect(loaded.kind).toBe('ok')
+    if (loaded.kind !== 'ok') return
+    expect(loaded.event.saveId).toBe('D')
+  })
+
+  it('自己删掉再撤销以后打开：取回撤销后的最新编号；删掉或 404 说已经删掉了，取不到说网络问题', async () => {
+    const base = weekly('e1', '2026-12-01')
+    let saveId = 'A'
+    let deleted = false
+    let mode: 'ok' | 'network' | '404' = 'ok'
+    const h = createHarness({
+      listEvents: async () => ({
+        events: [{ ...base, saveId }],
+        overrides: [],
+      }),
+      deleteEvent: async () => {
+        saveId = 'D'
+        return { scope: 'one', previousSaveId: 'A', saveId: 'D' }
+      },
+      restoreEvent: async () => {
+        saveId = 'E'
+        return {
+          event: { ...base, saveId: 'E' },
+          previousSaveId: 'D',
+          saveId: 'E',
+        }
+      },
+      getEvent: async () => {
+        if (mode === 'network') throw new NetworkError()
+        if (mode === '404') throw new ApiError(404, 'NOT_FOUND', '找不到')
+        return {
+          event: { ...base, saveId },
+          overrides: [],
+          deleted,
+        }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-15')
+    if (!item) throw new Error('没找到日程')
+    h.store.deleteItem(item, 'one')
+    await flush()
     h.store.undoToast()
     await flush()
-    expect(h.store.followSaveId('e1', 'A')).toBe('E')
+    let loaded = await h.store.loadEventForEdit('e1')
+    expect(loaded.kind).toBe('ok')
+    if (loaded.kind === 'ok') expect(loaded.event.saveId).toBe('E')
+
+    mode = '404'
+    loaded = await h.store.loadEventForEdit('e1')
+    expect(loaded).toEqual({ kind: 'deleted' })
+    mode = 'ok'
+    deleted = true
+    loaded = await h.store.loadEventForEdit('e1')
+    expect(loaded).toEqual({ kind: 'deleted' })
+    expect(h.store.getEvent('e1')).toBeUndefined()
+    deleted = false
+    mode = 'network'
+    loaded = await h.store.loadEventForEdit('e1')
+    expect(loaded).toEqual({ kind: 'network' })
+  })
+
+  it('换了人登录以后才回来的取数不能再写进仓库', async () => {
+    const base = weekly('e1', '2026-12-01')
+    const pending = deferred<{
+      event: EventDto
+      overrides: EventOverrideDto[]
+      deleted: boolean
+    }>()
+    const h = createHarness({
+      listEvents: async () => ({
+        events: [{ ...base, saveId: 'A' }],
+        overrides: [],
+      }),
+      getEvent: () => pending.promise,
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const loading = h.store.loadEventForEdit('e1')
+    await flush()
+    h.store.signOut()
+    h.store.setAuth('bob')
+    pending.resolve({
+      event: { ...base, saveId: 'B', title: '别人的' },
+      overrides: [],
+      deleted: false,
+    })
+    const loaded = await loading
+    expect(loaded).toEqual({ kind: 'aborted' })
+    expect(h.store.getEvent('e1')).toBeUndefined()
   })
 })
