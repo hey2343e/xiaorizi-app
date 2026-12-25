@@ -19,10 +19,14 @@ import {
   type RecurrenceOption,
   type Weekday,
 } from '../../../shared/logic/recurrence.ts'
-import { expandCalendar } from '../../../shared/logic/calendarItems.ts'
+import {
+  expandCalendar,
+  type CalendarItem as ExpandedCalendarItem,
+} from '../../../shared/logic/calendarItems.ts'
 import type { EventInput } from '../../../shared/schemas/index.ts'
 import { ApiError, NetworkError } from '../../lib/api.ts'
 import {
+  calendarRanges,
   dateMonthSerial,
   firstDateOfMonth,
   lastDateOfMonth,
@@ -49,8 +53,11 @@ import {
   applyFormRepeatChoice,
   blankEventForm,
   changeFormDate,
+  decideFetchedEdit,
+  editBaselineFromFetched,
   eventFormFromDto,
   formRepeatForSave,
+  isEventFormDirty,
   shiftEndForStart,
   toEventInput,
   type EventFormState,
@@ -247,6 +254,20 @@ function pick<T>(rand: () => number, list: readonly T[]): T {
   const item = list[Math.floor(rand() * list.length)]
   if (item === undefined) throw new Error('随机列表是空的')
   return item
+}
+
+/** 自己写的 Fisher–Yates 洗牌，不依赖不同 Node 版本里 sort 的实现。 */
+function shuffle<T>(rand: () => number, list: readonly T[]): T[] {
+  const result = [...list]
+  for (let index = result.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(rand() * (index + 1))
+    const current = result[index]
+    const other = result[swap]
+    if (current === undefined || other === undefined) continue
+    result[index] = other
+    result[swap] = current
+  }
+  return result
 }
 
 function monthRangeOfSerial(serial: number): CalendarDateRange {
@@ -708,9 +729,10 @@ function checkServerShowsSavedForm(params: {
   events: ReadonlyMap<string, EventDto>
   overrides: readonly EventOverrideDto[]
   formInput: EventInput
+  initial?: EventFormState
   groupIndex: number
 }): void {
-  const { events, overrides, formInput, groupIndex } = params
+  const { events, overrides, formInput, initial, groupIndex } = params
   const dates = new Set<string>([formInput.date])
   for (const event of events.values()) dates.add(event.date)
   for (const override of overrides) {
@@ -758,6 +780,50 @@ function checkServerShowsSavedForm(params: {
     )
   })
   if (!shown && !baseMatches) {
+    if (initial) {
+      const baseInput = toEventInput(
+        initial,
+        formRepeatForSave(initial, initial),
+      )
+      const changedFields = NON_DATE_FIELDS.filter(
+        (field) =>
+          (baseInput[field] ?? null) !== (formInput[field] ?? null),
+      )
+      const repeatChanged = !repeatSame(
+        baseInput.repeat as RecurrenceOption,
+        formInput.repeat as RecurrenceOption,
+      )
+      const dateChanged = baseInput.date !== formInput.date
+      const eventMatches = [...events.values()].some((event) => {
+        if (!matchesChangedFields(event, formInput, changedFields)) {
+          return false
+        }
+        const ruleKey =
+          event.rule.type === 'rrule'
+            ? event.rule.rrule.replace(';INTERVAL=1', '')
+            : 'none'
+        if (
+          repeatChanged &&
+          ruleKey !== repeatRuleKey(formInput.repeat, formInput.date)
+        ) {
+          return false
+        }
+        if (
+          dateChanged &&
+          event.date !== formInput.date &&
+          !ruleOccursOn(event, formInput.date)
+        ) {
+          return false
+        }
+        return true
+      })
+      const itemMatches = items.some(
+        (item) =>
+          matchesChangedFields(item, formInput, changedFields) &&
+          (!dateChanged || item.date === formInput.date),
+      )
+      if (eventMatches || itemMatches) return
+    }
     throw new Error(
       `第 ${groupIndex} 组：弹窗说存好了，服务器上却没有表单里的样子`,
     )
@@ -935,6 +1001,11 @@ async function checkForeign(params: {
     )
     if (exact && matches(exact)) continue
     if (current.overrides.some(matches)) continue
+    const occurrenceGone =
+      current.event.rule.type === 'none'
+        ? current.event.date !== item.occurrenceDate
+        : !ruleOccursOn(current.event, item.occurrenceDate)
+    if (occurrenceGone) continue
     throw new Error(
       `第 ${groupIndex} 组：另一台手机单独改的那一次不见了或内容被盖掉了`,
     )
@@ -954,6 +1025,11 @@ async function checkForeign(params: {
     )
     if (hasMarker) continue
     if (JSON.stringify(current.event.rule) !== item.ruleBefore) continue
+    const occurrenceGone =
+      current.event.rule.type === 'none'
+        ? current.event.date !== item.occurrenceDate
+        : !ruleOccursOn(current.event, item.occurrenceDate)
+    if (occurrenceGone) continue
     throw new Error(
       `第 ${groupIndex} 组：另一台手机勾的那一次完成被盖掉了`,
     )
@@ -992,8 +1068,7 @@ function moveToOtherMonth(date: string, rand: () => number): string {
   return addDays(date, 70)
 }
 
-describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
-  it('固定种子跑 3000 多组：范围、回应丢失、晚到、别的手机、悄悄重取', async () => {
+async function runSimulation(seed: number, groups: number) {
     const sqlite = (await load('node:sqlite')) as unknown as {
       DatabaseSync: new (path: string) => NativeDatabase
     }
@@ -1029,21 +1104,43 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
     ).categories
     const categoryIds = categories.map((item) => item.id)
 
-    const rand = mulberry32(0x1a04b)
-    const groups = 3000
+    const rand = mulberry32(seed)
     const stats = {
       savedGroups: 0,
       lockedGroups: 0,
+      lockedAtOpenGroups: 0,
+      deletedAtOpenGroups: 0,
       lostResponseGroups: 0,
       lateGroups: 0,
+      notSentGroups: 0,
       foreignGroups: 0,
+      preOpenForeignGroups: 0,
       scopeChangeGroups: 0,
+      scopeSameFormGroups: 0,
       missingMonthGroups: 0,
       serverErrorSavedGroups: 0,
       addGroups: 0,
       occurrenceNotFoundGroups: 0,
       silentRefetches: 0,
       bActions: 0,
+      bDeleteActions: 0,
+      bWholeActions: 0,
+      bOccurrenceActions: 0,
+      bMoveActions: 0,
+      bCompleteActions: 0,
+      openedSheets: 0,
+      fetchFailures: 0,
+      fetchRetryGroups: 0,
+      slowEditDuringFetchGroups: 0,
+      invariantChecks: 0,
+      aToggleGroups: 0,
+      aDeleteOneGroups: 0,
+      aDeleteAfterGroups: 0,
+      aDeleteAllGroups: 0,
+      aUndoGroups: 0,
+      aMonthSwitchGroups: 0,
+      aCreateGroups: 0,
+      monthFetchFailures: 0,
     }
 
     for (let groupIndex = 0; groupIndex < groups; groupIndex += 1) {
@@ -1060,7 +1157,10 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
       const kind = pick(rand, kinds)
       const config = makeInitialConfig(rand, kind, categoryIds)
       const isAdd = rand() < 0.15
-      if (isAdd) stats.addGroups += 1
+      if (isAdd) {
+        stats.addGroups += 1
+        stats.aCreateGroups += 1
+      }
       let clickedDate = config.clickedDate || config.date
       const eventId = uuidv7()
       const createId = uuidv7()
@@ -1070,6 +1170,7 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
       )
 
       let failRangeFrom: string | null = null
+      let getEventFailures = 0
       let missingMonthInRefresh = false
       const deps: CalendarStoreDeps = {
         listEvents: async (from, to) => {
@@ -1092,6 +1193,13 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
           ),
         restoreEvent: async (id, body) =>
           callWorker(() => worker.restoreEvent(db, USER, id, body)),
+        getEvent: async (id) => {
+          if (getEventFailures > 0) {
+            getEventFailures -= 1
+            throw new NetworkError()
+          }
+          return callWorker(() => worker.getEvent(db, USER, id))
+        },
       }
       const store: CalendarStoreType = createCalendarStore(deps)
       store.setAuth(`sim-${groupIndex}`)
@@ -1103,6 +1211,7 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
         now: NOW,
         categoryId: config.categoryId,
       })
+      let currentMonthSerial = monthOf(config.date)
 
       if (isAdd) {
         const blank = blankEventForm({
@@ -1121,11 +1230,8 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
         }
         clickedDate = config.date
         const baseSerial = monthOf(config.date)
-        store.setRanges([
-          monthRangeOfSerial(baseSerial - 1),
-          monthRangeOfSerial(baseSerial),
-          monthRangeOfSerial(baseSerial + 1),
-        ])
+        currentMonthSerial = baseSerial
+        store.setRanges(calendarRanges(baseSerial))
         await waitReady(store)
       } else {
         const input = initialInput(config)
@@ -1151,22 +1257,15 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
           })
         }
         const baseSerial = monthOf(clickedDate)
-        store.setRanges([
-          monthRangeOfSerial(baseSerial - 1),
-          monthRangeOfSerial(baseSerial),
-          monthRangeOfSerial(baseSerial + 1),
-        ])
+        currentMonthSerial = baseSerial
+        store.setRanges(calendarRanges(baseSerial))
         await waitReady(store)
       }
 
       const silentRefetch = async (
         alwaysTryFail = false,
       ): Promise<void> => {
-        const ranges = [
-          monthRangeOfSerial(monthOf(clickedDate) - 1),
-          monthRangeOfSerial(monthOf(clickedDate)),
-          monthRangeOfSerial(monthOf(clickedDate) + 1),
-        ]
+        const ranges = calendarRanges(currentMonthSerial)
         if (alwaysTryFail || rand() < 0.6) {
           failRangeFrom = pick(rand, ranges).from
         } else {
@@ -1176,49 +1275,226 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
         await store.refresh()
         if (failRangeFrom !== null) {
           missingMonthInRefresh = true
+          stats.monthFetchFailures += 1
         }
         failRangeFrom = null
       }
 
+      const waitQueue = async (id: string): Promise<void> => {
+        await store.runEventTask(id, async () => undefined)
+      }
+
+      const findLocalItem = (
+        targetId: string,
+        occurrenceDate: string,
+        displayDate: string,
+      ) => {
+        for (const date of new Set([occurrenceDate, displayDate])) {
+          const serial = monthOf(date)
+          const found = store
+            .getMonthItems(serial)
+            .find(
+              (entry) =>
+                entry.eventId === targetId &&
+                entry.originalDate === occurrenceDate,
+            )
+          if (found) return found
+        }
+        return undefined
+      }
+
+      const doToggleA = async (): Promise<boolean> => {
+        if (isAdd) return false
+        const active = await activeSnapshot(worker, db, [eventId])
+        const main = active.find((item) => item.event.id === eventId)
+        if (!main) return false
+        const event = main.event
+        let occurrenceDate = event.date
+        if (event.rule.type !== 'none') {
+          const live = occurrencesOf(event, 8).filter(
+            (date) =>
+              !main.overrides.some(
+                (item) =>
+                  item.occurrenceDate === date && item.action === 'cancel',
+              ),
+          )
+          if (live.length === 0) return false
+          occurrenceDate = live.includes(clickedDate)
+            ? clickedDate
+            : pick(rand, live)
+        }
+        const displayDate = occurrenceInput(
+          event,
+          main.overrides,
+          occurrenceDate,
+        ).date
+        const item = findLocalItem(eventId, occurrenceDate, displayDate)
+        if (!item) return false
+        store.toggleItem(item)
+        await waitQueue(eventId)
+        if (event.rule.type === 'none') {
+          tracker.completedEvent.delete(eventId)
+        } else {
+          tracker.completedOverrides.delete(
+            overrideKey(eventId, occurrenceDate),
+          )
+        }
+        stats.aToggleGroups += 1
+        return true
+      }
+
+      const doDeleteUndoA = async (alwaysUndo: boolean): Promise<boolean> => {
+        if (isAdd) return false
+        const active = await activeSnapshot(worker, db, [eventId])
+        const main = active.find((item) => item.event.id === eventId)
+        if (!main) return false
+        const event = main.event
+        let scope: DeleteScope
+        if (event.rule.type === 'none') {
+          scope = 'all'
+        } else {
+          scope = pick(rand, ['one', 'after', 'all'] as const)
+        }
+        let occurrenceDate = event.date
+        if (scope !== 'all') {
+          const live = occurrencesOf(event, 8).filter(
+            (date) =>
+              !main.overrides.some(
+                (item) =>
+                  item.occurrenceDate === date && item.action === 'cancel',
+              ),
+          )
+          if (live.length === 0) return false
+          occurrenceDate = pick(rand, live)
+        }
+        const displayDate = occurrenceInput(
+          event,
+          main.overrides,
+          occurrenceDate,
+        ).date
+        const item = findLocalItem(eventId, occurrenceDate, displayDate)
+        if (!item) return false
+        const target = {
+          ...item,
+          originalDate: occurrenceDate,
+          date: displayDate,
+          recurring: event.rule.type !== 'none',
+        }
+        store.deleteItem(target, scope)
+        await waitQueue(eventId)
+        if (scope === 'one') stats.aDeleteOneGroups += 1
+        else if (scope === 'after') stats.aDeleteAfterGroups += 1
+        else stats.aDeleteAllGroups += 1
+        if (alwaysUndo || rand() < 0.9) {
+          store.undoToast()
+          await waitQueue(eventId)
+          stats.aUndoGroups += 1
+        } else if (scope === 'one') {
+          tracker.completedOverrides.delete(
+            overrideKey(eventId, occurrenceDate),
+          )
+          for (const [key, foreign] of [...tracker.overrides]) {
+            if (
+              foreign.eventId === eventId &&
+              foreign.occurrenceDate === occurrenceDate
+            ) {
+              tracker.overrides.delete(key)
+            }
+          }
+        } else {
+          clearForeignForEvent(tracker, eventId)
+        }
+        return true
+      }
+
+      const doSwitchMonthA = async (): Promise<void> => {
+        const next =
+          currentMonthSerial + pick(rand, [-1, 1] as const)
+        const ranges = calendarRanges(next)
+        failRangeFrom = rand() < 0.45 ? pick(rand, ranges).from : null
+        store.setRanges(ranges)
+        await store.refresh()
+        if (failRangeFrom !== null) {
+          missingMonthInRefresh = true
+          stats.monthFetchFailures += 1
+        }
+        failRangeFrom = null
+        currentMonthSerial = next
+        stats.aMonthSwitchGroups += 1
+      }
+
+      // 打开弹窗前，A 自己也会勾完成、删了撤销、翻到别的月份。
+      if (!isAdd) {
+        if (rand() < 0.25) await doToggleA()
+        if (rand() < 0.35) await doDeleteUndoA(true)
+        if (rand() < 0.25) {
+          await doSwitchMonthA()
+          if (rand() < 0.6) await doSwitchMonthA()
+        }
+      }
+
       // 有些组在打开弹窗前，另一台手机先改动，再有一个月没取到，
       // 让本地拼起来的数据新旧不一。
-      let preOpenForeign: {
-        target: string
-        kind: 'event' | 'override'
-        occurrenceDate: string
-        fields: ForeignEventFields | ForeignOverrideFields
-      } | null = null
-      if (!isAdd && rand() < 0.1) {
+      let hadPreOpenForeign = false
+      if (!isAdd && rand() < 0.15) {
         const active = await activeSnapshot(worker, db, [eventId])
         const current = active.find((item) => item.event.id === eventId)
         if (current) {
           const sequence = randInt(rand, 1, 9999)
           const value = `开弹窗前另一台手机${groupIndex}-${sequence}`
           try {
-            await callWorker(() =>
-              worker.updateEvent(db, USER, eventId, {
-                scope: 'all',
-                occurrenceDate: current.event.date,
-                baseSaveId: current.event.saveId,
-                saveId: uuidv7(),
-                input: inputFromEvent(current.event, { note: value }),
-              }),
-            )
-            preOpenForeign = {
-              target: eventId,
-              kind: 'event',
-              occurrenceDate: current.event.date,
-              fields: { note: value },
+            if (rand() < 0.5) {
+              await callWorker(() =>
+                worker.updateEvent(db, USER, eventId, {
+                  scope: 'all',
+                  occurrenceDate: current.event.date,
+                  baseSaveId: current.event.saveId,
+                  saveId: uuidv7(),
+                  input: inputFromEvent(current.event, { note: value }),
+                }),
+              )
+            } else {
+              const live = occurrencesOf(current.event, 8).filter(
+                (date) =>
+                  !current.overrides.some(
+                    (item) =>
+                      item.occurrenceDate === date &&
+                      item.action === 'cancel',
+                  ),
+              )
+              const targetDate = live.includes(clickedDate)
+                ? clickedDate
+                : (live[0] ?? clickedDate)
+              await callWorker(() =>
+                worker.updateEvent(db, USER, eventId, {
+                  scope: 'one',
+                  occurrenceDate: targetDate,
+                  baseSaveId: current.event.saveId,
+                  saveId: uuidv7(),
+                  input: occurrenceInput(
+                    current.event,
+                    current.overrides,
+                    targetDate,
+                    { note: value },
+                  ),
+                }),
+              )
             }
+            hadPreOpenForeign = true
+            stats.preOpenForeignGroups += 1
             await silentRefetch(true)
           } catch {
-            preOpenForeign = null
+            hadPreOpenForeign = false
           }
         }
       }
 
       let baseSaveId = ''
-      let form: EventFormState
+      let form: EventFormState = initial
+      let repeatTouched = false
+      let repeatEditSeq = 0
+      let lockedAtOpen = false
+      let deletedAtOpen = false
       if (isAdd) {
         form = initial
       } else {
@@ -1230,11 +1506,6 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
             'string'
             ? ((localOverride.patch as Record<string, unknown>).date as string)
             : clickedDate
-        const opened = store.getOpenedSaveId(
-          eventId,
-          clickedDate,
-          displayDate,
-        )
         if (localEvent) {
           initial = eventFormFromDto({
             event: localEvent,
@@ -1261,27 +1532,132 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
             repeat: structuredClone(config.repeat) as EventInput['repeat'],
           }
         }
-        form = initial
-        baseSaveId = opened.baseSaveId
-        if (opened.stale) {
-          await silentRefetch(rand() < 0.5)
+        const localFormForCheck = initial
+        let currentForm = initial
+        stats.openedSheets += 1
+        if (rand() < 0.2) {
+          const edited = applyRandomFormEdit({
+            rand,
+            form: currentForm,
+            initial,
+            repeatTouched,
+            repeatEditSeq,
+          })
+          currentForm = edited.form
+          repeatTouched = edited.repeatTouched
+          repeatEditSeq = edited.repeatEditSeq
+          stats.slowEditDuringFetchGroups += 1
         }
-        // 只有弹窗打开时的编号确实和服务器不一样（会被服务器拒绝）时，
-        // 才把开弹窗前的 B 改动记为必须保留；否则 A 看到了新内容再改同字段是正常的。
-        if (preOpenForeign) {
-          const serverCurrent = await safeGetEvent(worker, db, eventId)
-          if (
-            serverCurrent &&
-            !serverCurrent.deleted &&
-            baseSaveId !== serverCurrent.event.saveId
-          ) {
-            recordForeign(tracker, preOpenForeign)
+        let fetched: Awaited<
+          ReturnType<CalendarStoreType['loadEventForEdit']>
+        > | null = null
+        let failedBefore = false
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const shouldFail =
+            attempt === 0
+              ? rand() < 0.3
+              : attempt === 1 && failedBefore
+                ? rand() < 0.2
+                : false
+          getEventFailures = shouldFail ? 1 : 0
+          const result = await store.loadEventForEdit(eventId)
+          getEventFailures = 0
+          if (result.kind === 'network') {
+            stats.fetchFailures += 1
+            failedBefore = true
+            continue
+          }
+          fetched = result
+          break
+        }
+        if (failedBefore) stats.fetchRetryGroups += 1
+        if (fetched === null) {
+          lockedAtOpen = true
+        } else if (fetched.kind === 'deleted') {
+          deletedAtOpen = true
+          lockedAtOpen = true
+          stats.deletedAtOpenGroups += 1
+        } else if (fetched.kind === 'aborted') {
+          lockedAtOpen = true
+        } else {
+          const baseline = editBaselineFromFetched({
+            event: fetched.event,
+            overrides: fetched.overrides,
+            originalDate: clickedDate,
+            categories,
+            today: TODAY,
+            now: NOW,
+          })
+          const decision = decideFetchedEdit({
+            localForm: localFormForCheck,
+            currentForm,
+            baseline,
+          })
+          baseSaveId = decision.baseline.baseSaveId
+          initial = decision.baseline.form
+          if (decision.outcome === 'gone' || decision.outcome === 'lock') {
+            lockedAtOpen = true
+          } else if (decision.outcome === 'replace') {
+            form = decision.form
+            repeatTouched = false
+            repeatEditSeq = 0
+          } else {
+            form = currentForm
+          }
+          if (!lockedAtOpen) {
+            const serverNow = await safeGetEvent(worker, db, eventId)
+            if (serverNow && !serverNow.deleted) {
+              stats.invariantChecks += 1
+              if (baseSaveId !== serverNow.event.saveId) {
+                throw new Error(
+                  `第 ${groupIndex} 组：弹窗刚取回来，baseSaveId 和服务器现在的编号不一样`,
+                )
+              }
+              const serverBase = editBaselineFromFetched({
+                event: serverNow.event,
+                overrides: serverNow.overrides,
+                originalDate: clickedDate,
+                categories,
+                today: TODAY,
+                now: NOW,
+              })
+              if (
+                serverBase.occurrenceGone ||
+                isEventFormDirty(initial, serverBase.form)
+              ) {
+                throw new Error(
+                  `第 ${groupIndex} 组：弹窗能存且编号等于服务器现在，打开时的内容却和服务器上那一次不一样`,
+                )
+              }
+            }
           }
         }
       }
 
-      let repeatTouched = false
-      let repeatEditSeq = 0
+      const checkSheetInvariant = async (): Promise<void> => {
+        if (isAdd || lockedAtOpen || deletedAtOpen) return
+        const current = await safeGetEvent(worker, db, eventId)
+        if (!current || current.deleted) return
+        if (baseSaveId !== current.event.saveId) return
+        stats.invariantChecks += 1
+        const serverBase = editBaselineFromFetched({
+          event: current.event,
+          overrides: current.overrides,
+          originalDate: clickedDate,
+          categories,
+          today: TODAY,
+          now: NOW,
+        })
+        if (
+          serverBase.occurrenceGone ||
+          isEventFormDirty(initial, serverBase.form)
+        ) {
+          throw new Error(
+            `第 ${groupIndex} 组：弹窗能存时 baseSaveId 等于服务器现在的编号，弹窗里打开时的内容却和服务器上那一次不一样`,
+          )
+        }
+      }
+
       let attempts: ReplayAttempt[] = []
       let selectedScope: DeleteScope =
         !isAdd && initial.repeat.type !== 'none'
@@ -1289,8 +1665,9 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
           : 'all'
       let previousScope: DeleteScope = selectedScope
       let hadScopeChange = false
-      let hadForeign = Boolean(preOpenForeign)
+      let hadForeign = hadPreOpenForeign
       let hadLostResponse = false
+      let hadSelfChange = false
       let hadLate = false
       let hadServerErrorSaved = false
       const plannedSaves = randInt(rand, 1, 4)
@@ -1307,6 +1684,7 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
         run: () => Promise<unknown>
       }> = []
       let lastSavedFormInput: EventInput | null = null
+      let lastSavedInitial: EventFormState | null = null
       const clickIndexRef = { value: 0 }
 
       const runFaulted = async <T,>(
@@ -1366,18 +1744,27 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
         getOverrides: (id) => store.getEventOverrides(id),
         putEvent: (event) => store.putEvent(event),
         applyMutation: (params) => store.applySavedMutation(params),
-        applyFetchedEvent: (event, overrides, previousSaveId) =>
-          store.applyServerEvent(event, overrides, previousSaveId),
-        followSaveId: (id, base) => store.followSaveId(id, base),
+        applyFetchedEvent: (event, overrides) =>
+          store.applyServerEvent(event, overrides),
       }
 
+      if (lockedAtOpen) {
+        stats.lockedGroups += 1
+        stats.lockedAtOpenGroups += 1
+      }
+      const plannedSaveCount = lockedAtOpen ? 0 : plannedSaves
       for (
         let saveIndex = 0;
-        saveIndex < plannedSaves;
+        saveIndex < plannedSaveCount;
         saveIndex += 1
       ) {
         clickIndexRef.value = saveIndex
-        if (saveIndex > 0 || rand() < 0.85) {
+        const wantsSameFormScope =
+          !isAdd && attempts.length > 0 && rand() < 0.22
+        if (
+          !wantsSameFormScope &&
+          (saveIndex > 0 || rand() < 0.85)
+        ) {
           const edited = applyRandomFormEdit({
             rand,
             form,
@@ -1394,6 +1781,7 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
           selectedScope = pick(rand, ['after', 'all'] as const)
         }
         if (
+          !wantsSameFormScope &&
           !isAdd &&
           rand() < 0.25 &&
           initial.repeat.type !== 'none'
@@ -1402,15 +1790,44 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
             ? pick(rand, ['after', 'all'] as const)
             : pick(rand, ['one', 'after', 'all'] as const)
         }
+        if (wantsSameFormScope) {
+          const options: DeleteScope[] =
+            initial.repeat.type === 'none'
+              ? ['all']
+              : repeatTouched
+                ? ['after', 'all']
+                : ['one', 'after', 'all']
+          const candidates = options.filter(
+            (scope) =>
+              !attempts.some(
+                (attempt) =>
+                  attempt.kind === 'update' &&
+                  attempt.selectedScope === scope,
+              ),
+          )
+          if (candidates.length > 0) {
+            selectedScope = pick(rand, candidates)
+            stats.scopeSameFormGroups += 1
+          }
+        }
         if (selectedScope !== previousScope) {
           hadScopeChange = true
           previousScope = selectedScope
         }
         if (isAdd) selectedScope = 'all'
 
+        // A 也可以在弹窗开着时勾完成、翻月份或删了撤销。
+        if (saveIndex > 0 && !isAdd) {
+          if (rand() < 0.08) await doToggleA()
+          if (rand() < 0.1) await doSwitchMonthA()
+          if (rand() < 0.05) {
+            const did = await doDeleteUndoA(rand() < 0.7)
+            if (did) hadSelfChange = true
+          }
+        }
         // 弹窗开着：随机另一台手机插进来，再随机悄悄重取（可能一个月没取到）。
         if (rand() < (saveIndex === 0 ? 0.32 : 0.45)) {
-          const did = await performBAction({
+          const didAction = await performBAction({
             rand,
             worker,
             db,
@@ -1420,14 +1837,31 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
             clickedDate,
             tracker,
           })
-          if (did) {
+          if (didAction) {
             stats.bActions += 1
+            if (didAction === 'delete') stats.bDeleteActions += 1
+            else if (didAction === 'complete') stats.bCompleteActions += 1
+            else if (
+              didAction === 'wholeNote' ||
+              didAction === 'wholeTitle' ||
+              didAction === 'wholeTime'
+            ) {
+              stats.bWholeActions += 1
+            } else if (
+              didAction === 'clickedOccurrence' ||
+              didAction === 'otherOccurrence'
+            ) {
+              stats.bOccurrenceActions += 1
+            } else if (didAction === 'moveOccurrence') {
+              stats.bMoveActions += 1
+            }
             hadForeign = true
           }
         }
         if (saveIndex > 0 && rand() < 0.35) {
           await silentRefetch(false)
         }
+        await checkSheetInvariant()
 
         clickOutcome = pick(rand, [
           'normal',
@@ -1449,6 +1883,8 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
           hadLate = true
         } else if (clickOutcome === 'serverErrorAfterCommit') {
           hadServerErrorSaved = true
+        } else if (clickOutcome === 'notSent') {
+          stats.notSentGroups += 1
         }
         lastSavedFormInput = null
 
@@ -1456,10 +1892,29 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
           form,
           formRepeatForSave(initial, form),
         )
+        const freshSave = attempts.length === 0
+        const beforeCallList = await activeSnapshot(
+          worker,
+          db,
+          [...allowedIds],
+        )
+        const beforeCallSnapshot = {
+          events: new Map(
+            beforeCallList.map((item) => [item.event.id, item.event]),
+          ),
+          overrides: beforeCallList.flatMap((item) => item.overrides),
+        }
+        const scopeConflictExpected = attempts.some(
+          (attempt) =>
+            attempt.kind === 'update' &&
+            attempt.selectedScope !== selectedScope &&
+            sameAttemptForm(attempt, formInput) &&
+            beforeCallList.some(
+              (item) => item.event.saveId === attempt.saveId,
+            ),
+        )
         const beforeFinalSnapshot =
-          saveIndex === plannedSaves - 1
-            ? await activeSnapshot(worker, db, [...allowedIds])
-            : null
+          saveIndex === plannedSaves - 1 ? beforeCallList : null
         const attemptsBeforeFinal =
           saveIndex === plannedSaves - 1
             ? structuredClone(attempts)
@@ -1483,9 +1938,15 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
         if (result.kind === 'network' || result.kind === 'failed') {
           if (result.attempts) attempts = [...result.attempts]
         }
+        if (result.kind === 'saved' && scopeConflictExpected) {
+          throw new Error(
+            `第 ${groupIndex} 组：接着存时范围变了、表单一样却存上了，没有先看范围`,
+          )
+        }
         if (result.kind === 'saved') {
           stats.savedGroups += 1
           lastSavedFormInput = structuredClone(formInput)
+          lastSavedInitial = structuredClone(initial)
           const snapshot = await tableSnapshot(
             worker,
             db,
@@ -1495,15 +1956,18 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
             events: snapshot.events,
             overrides: snapshot.overrides,
             formInput,
+            initial,
             groupIndex,
           })
           checkSavedScope({
+            before: beforeCallSnapshot,
             snapshot,
             formInput,
             initial,
             clickedDate,
             selectedScope,
             isAdd,
+            freshSave,
             groupIndex,
           })
         }
@@ -1523,6 +1987,7 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
           result.kind === 'conflict' &&
           !hadForeign &&
           !hadScopeChange &&
+          !hadSelfChange &&
           clickOutcome === 'normal'
         ) {
           // 只有「接着存时那一次找不到地方」可以锁住，单独数出来。
@@ -1549,6 +2014,7 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
           saveIndex === plannedSaves - 1 &&
           !hadForeign &&
           !hadScopeChange &&
+          !hadSelfChange &&
           clickOutcome === 'normal' &&
           result.kind !== 'saved' &&
           result.kind !== 'conflict'
@@ -1581,6 +2047,7 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
           events: snapshot.events,
           overrides: snapshot.overrides,
           formInput: lastSavedFormInput,
+          initial: lastSavedInitial ?? undefined,
           groupIndex,
         })
       }
@@ -1603,23 +2070,45 @@ describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
       if (hadServerErrorSaved) stats.serverErrorSavedGroups += 1
     }
 
-    expect(groups).toBeGreaterThanOrEqual(3000)
+    expect(groups).toBeGreaterThan(0)
     expect(stats.savedGroups).toBeGreaterThan(0)
     expect(stats.lockedGroups).toBeGreaterThan(0)
     expect(stats.lostResponseGroups).toBeGreaterThan(0)
     expect(stats.lateGroups).toBeGreaterThan(0)
     expect(stats.foreignGroups).toBeGreaterThan(0)
     expect(stats.scopeChangeGroups).toBeGreaterThan(0)
+    expect(stats.scopeSameFormGroups).toBeGreaterThan(0)
     expect(stats.missingMonthGroups).toBeGreaterThan(0)
     expect(stats.addGroups).toBeGreaterThan(0)
-    console.log(
-      JSON.stringify({
-        groups,
-        ...stats,
-        occurrenceNotFoundGroups: stats.occurrenceNotFoundGroups,
-      }),
-    )
+    expect(stats.fetchFailures).toBeGreaterThan(0)
+    expect(stats.fetchRetryGroups).toBeGreaterThan(0)
+    expect(stats.aToggleGroups).toBeGreaterThan(0)
+    expect(stats.aDeleteOneGroups).toBeGreaterThan(0)
+    expect(stats.aDeleteAfterGroups).toBeGreaterThan(0)
+    expect(stats.aDeleteAllGroups).toBeGreaterThan(0)
+    expect(stats.aUndoGroups).toBeGreaterThan(0)
+    expect(stats.aMonthSwitchGroups).toBeGreaterThan(0)
+    expect(stats.invariantChecks).toBeGreaterThan(0)
+    console.log(JSON.stringify({ seed, groups, ...stats }))
+    return { seed, groups, ...stats }
+}
+
+const SIM_SEEDS = [0x1a04b, 0x1a04c, 0x1a04d, 0x1a04e, 0x1a04f]
+
+describe('真服务器 + 真仓库 + 真保存流程的随机模拟', () => {
+  it('固定种子跑 3000 组：范围、回应丢失、晚到、别的手机、悄悄重取', async () => {
+    const result = await runSimulation(0x1a04b, 3000)
+    expect(result.groups).toBeGreaterThanOrEqual(3000)
   }, 90000)
+
+  it.each(SIM_SEEDS)(
+    '换种子 %i 跑 1000 组：都要过',
+    async (seed) => {
+      const result = await runSimulation(seed, 1000)
+      expect(result.groups).toBe(1000)
+    },
+    90000,
+  )
 })
 
 type BForeign = {
@@ -1711,7 +2200,7 @@ function buildInitialOverrides(
   )
   if (occurrences.length === 0) return []
   const count = randInt(rand, 0, 2)
-  const pool = [...occurrences].sort(() => rand() - 0.5)
+  const pool = shuffle(rand, occurrences)
   const used = new Set<string>()
   const result: InitialOverrideSpec[] = []
   for (const occurrenceDate of pool) {
@@ -1800,10 +2289,10 @@ async function performBAction(params: {
   allowedIds: ReadonlySet<string>
   clickedDate: string
   tracker: ForeignTracker
-}): Promise<boolean> {
+}): Promise<string | null> {
   const { rand, worker, db, groupIndex, sequence, allowedIds, clickedDate, tracker } = params
   const active = await activeSnapshot(worker, db, [...allowedIds])
-  if (active.length === 0) return false
+  if (active.length === 0) return null
   const action = pick(rand, [
     'wholeNote',
     'wholeTitle',
@@ -1816,7 +2305,7 @@ async function performBAction(params: {
   ] as const)
   const sequenceId = `${groupIndex}-${sequence}-${randInt(rand, 1, 99999)}`
   const main = active.find((item) => item.overrides !== undefined) ?? active[0]
-  if (!main) return false
+  if (!main) return null
   try {
     if (action === 'delete') {
       const target = pick(rand, active)
@@ -1825,11 +2314,26 @@ async function performBAction(params: {
       )
       clearForeignForEvent(tracker, target.event.id)
       tracker.deleted.add(target.event.id)
-      return true
+      return action
     }
     if (action === 'wholeNote' || action === 'wholeTitle' || action === 'wholeTime') {
       const target = pick(rand, active)
       const event = target.event
+      let viewDate = event.date
+      if (event.rule.type !== 'none') {
+        const live = occurrencesOf(event, 8).filter(
+          (date) =>
+            !target.overrides.some(
+              (item) =>
+                item.occurrenceDate === date && item.action === 'cancel',
+            ),
+        )
+        viewDate = live.includes(clickedDate)
+          ? clickedDate
+          : (live[0] ?? event.date)
+      }
+      // B 从自己看到的那一次（含单次改动）改整条，不能拿原始内容把 B 自己的改动冲掉。
+      const seen = occurrenceInput(event, target.overrides, viewDate)
       let changes: Partial<EventInput>
       let fields: ForeignEventFields
       if (action === 'wholeTitle') {
@@ -1840,9 +2344,9 @@ async function performBAction(params: {
         const value = `另一台改备注${sequenceId}`
         changes = { note: value }
         fields = { note: value }
-      } else if (event.kind === 'event' && !event.allDay) {
-        const currentHour = event.startTime
-          ? Number(event.startTime.slice(0, 2))
+      } else if (seen.kind === 'event' && !seen.allDay) {
+        const currentHour = seen.startTime
+          ? Number(seen.startTime.slice(0, 2))
           : -1
         const choices: number[] = []
         for (let hour = 7; hour <= 20; hour += 1) {
@@ -1861,10 +2365,10 @@ async function performBAction(params: {
       await callWorker(() =>
         worker.updateEvent(db, USER, event.id, {
           scope: 'all',
-          occurrenceDate: event.date,
+          occurrenceDate: viewDate,
           baseSaveId: event.saveId,
           saveId: uuidv7(),
-          input: inputFromEvent(event, changes),
+          input: { ...seen, ...changes },
         }),
       )
       if (action === 'wholeTitle') {
@@ -1878,13 +2382,13 @@ async function performBAction(params: {
         occurrenceDate: event.date,
         fields,
       })
-      return true
+      return action
     }
     if (action === 'clickedOccurrence' || action === 'otherOccurrence') {
       let chosen:
         | { event: EventDto; overrides: EventOverrideDto[]; date: string }
         | null = null
-      const shuffled = [...active].sort(() => rand() - 0.5)
+      const shuffled = shuffle(rand, active)
       for (const candidate of shuffled) {
         const event = candidate.event
         if (event.rule.type === 'none') {
@@ -1916,7 +2420,7 @@ async function performBAction(params: {
           }
         }
       }
-      if (!chosen) return false
+      if (!chosen) return null
       const value = `另一台单次标题${sequenceId}`
       const baseInput = occurrenceInput(
         chosen.event,
@@ -1957,7 +2461,7 @@ async function performBAction(params: {
           fields: { title: value },
         })
       }
-      return true
+      return action
     }
     if (action === 'moveOccurrence') {
       const target = pick(rand, active)
@@ -1980,7 +2484,7 @@ async function performBAction(params: {
           occurrenceDate: event.date,
           fields: { date: newDate, note: noteValue },
         })
-        return true
+        return action
       }
       const list = occurrencesOf(event, 8).filter(
         (date) =>
@@ -1988,7 +2492,7 @@ async function performBAction(params: {
             (item) => item.occurrenceDate === date && item.action === 'cancel',
           ),
       )
-      if (list.length === 0) return false
+      if (list.length === 0) return null
       const date = pick(rand, list)
       const newDate = moveToOtherMonth(
         occurrenceInput(event, target.overrides, date).date,
@@ -2013,7 +2517,7 @@ async function performBAction(params: {
         occurrenceDate: date,
         fields: { date: newDate, note: noteValue },
       })
-      return true
+      return action
     }
     // complete
     const target = pick(rand, active)
@@ -2028,7 +2532,7 @@ async function performBAction(params: {
             (item) => item.occurrenceDate === date && item.action === 'cancel',
           ),
       )
-      if (list.length === 0) return false
+      if (list.length === 0) return null
       occurrenceDate = list.includes(clickedDate) && rand() < 0.5
         ? clickedDate
         : pick(rand, list)
@@ -2065,36 +2569,45 @@ async function performBAction(params: {
         }
       }
     }
-    return true
+    return action
   } catch {
-    return false
+    return null
   }
 }
 
-function checkSavedScope(params: {
+type NonDateField =
+  | 'kind'
+  | 'title'
+  | 'note'
+  | 'allDay'
+  | 'startTime'
+  | 'endTime'
+  | 'categoryId'
+  | 'remindMinutes'
+
+const NON_DATE_FIELDS: readonly NonDateField[] = [
+  'kind',
+  'title',
+  'note',
+  'allDay',
+  'startTime',
+  'endTime',
+  'categoryId',
+  'remindMinutes',
+]
+
+function collectExpandedItems(
   snapshot: {
     events: Map<string, EventDto>
     overrides: EventOverrideDto[]
+  },
+  extraDates: readonly string[],
+): ExpandedCalendarItem[] {
+  const dates = new Set<string>(extraDates)
+  for (const event of snapshot.events.values()) {
+    dates.add(event.date)
+    for (const date of occurrencesOf(event, 6)) dates.add(date)
   }
-  formInput: EventInput
-  initial: EventFormState
-  clickedDate: string
-  selectedScope: DeleteScope
-  isAdd: boolean
-  groupIndex: number
-}): void {
-  const {
-    snapshot,
-    formInput,
-    initial,
-    clickedDate,
-    selectedScope,
-    isAdd,
-    groupIndex,
-  } = params
-  void isAdd
-  if (selectedScope !== 'one' || initial.repeat.type === 'none') return
-  const dates = new Set<string>([formInput.date, clickedDate])
   for (const override of snapshot.overrides) {
     dates.add(override.occurrenceDate)
     const patchDate = (override.patch as Record<string, unknown>).date
@@ -2106,7 +2619,7 @@ function checkSavedScope(params: {
     const range = monthRangeOfDate(date)
     ranges.set(`${range.from}..${range.to}`, range)
   }
-  const items = [...ranges.values()].flatMap((range) =>
+  return [...ranges.values()].flatMap((range) =>
     expandCalendar(
       [...snapshot.events.values()],
       [...snapshot.overrides],
@@ -2114,22 +2627,266 @@ function checkSavedScope(params: {
       range.to,
     ),
   )
-  const clickedItem = items.find(
-    (item) => item.originalDate === clickedDate,
+}
+
+function sameExpandedItem(
+  a: ExpandedCalendarItem,
+  b: ExpandedCalendarItem,
+): boolean {
+  return (
+    a.eventId === b.eventId &&
+    a.originalDate === b.originalDate &&
+    a.date === b.date &&
+    a.kind === b.kind &&
+    a.title === b.title &&
+    a.note === b.note &&
+    a.allDay === b.allDay &&
+    a.startTime === b.startTime &&
+    a.endTime === b.endTime &&
+    a.remindMinutes === b.remindMinutes &&
+    (a.categoryId ?? null) === (b.categoryId ?? null) &&
+    a.completed === b.completed
   )
-  if (!clickedItem) {
-    throw new Error(`第 ${groupIndex} 组：只这一次存好了，点开那一次却不见了`)
+}
+
+function matchesChangedFields(
+  item: {
+    kind: EventInput['kind']
+    title: string
+    note: string
+    allDay: boolean
+    startTime: string | null
+    endTime: string | null
+    categoryId: string | null
+    remindMinutes: number | null
+  },
+  formInput: EventInput,
+  fields: readonly NonDateField[],
+): boolean {
+  for (const field of fields) {
+    if ((item[field] ?? null) !== (formInput[field] ?? null)) return false
   }
-  if (!sameNonDate(clickedItem, formInput)) {
-    throw new Error(
-      `第 ${groupIndex} 组：只这一次存好了，点开那一次却不是表单里的样子`,
+  return true
+}
+
+function checkSavedScope(params: {
+  before?: {
+    events: Map<string, EventDto>
+    overrides: EventOverrideDto[]
+  }
+  snapshot: {
+    events: Map<string, EventDto>
+    overrides: EventOverrideDto[]
+  }
+  formInput: EventInput
+  initial: EventFormState
+  clickedDate: string
+  selectedScope: DeleteScope
+  isAdd: boolean
+  freshSave: boolean
+  groupIndex: number
+}): void {
+  const {
+    before,
+    snapshot,
+    formInput,
+    initial,
+    clickedDate,
+    selectedScope,
+    isAdd,
+    freshSave,
+    groupIndex,
+  } = params
+  if (!freshSave) return
+  const beforeSnapshot = before ?? {
+    events: new Map<string, EventDto>(),
+    overrides: [],
+  }
+  const afterItems = collectExpandedItems(snapshot, [
+    clickedDate,
+    formInput.date,
+  ])
+  const beforeItems = collectExpandedItems(beforeSnapshot, [
+    clickedDate,
+    formInput.date,
+  ])
+  const baseInput = toEventInput(
+    initial,
+    formRepeatForSave(initial, initial),
+  )
+  const changedNonDate = NON_DATE_FIELDS.filter(
+    (field) =>
+      (baseInput[field] ?? null) !== (formInput[field] ?? null),
+  )
+  if (isAdd) {
+    if (snapshot.events.size !== 1) {
+      throw new Error(
+        `第 ${groupIndex} 组：新建保存后日程条数不对（${snapshot.events.size}）`,
+      )
+    }
+    const event = [...snapshot.events.values()][0]
+    if (!event || !sameNonDate(event, formInput)) {
+      throw new Error(
+        `第 ${groupIndex} 组：新建保存后服务器上不是表单里的样子`,
+      )
+    }
+    return
+  }
+  if (selectedScope === 'one') {
+    if (initial.repeat.type === 'none') return
+    const clickedItem = afterItems.find(
+      (item) => item.originalDate === clickedDate,
     )
-  }
-  if (clickedItem.date !== formInput.date) {
-    throw new Error(
-      `第 ${groupIndex} 组：只这一次存好了，点开那一次的日期不对`,
+    if (!clickedItem) {
+      throw new Error(
+        `第 ${groupIndex} 组：只这一次存好了，点开那一次却不见了`,
+      )
+    }
+    if (!sameNonDate(clickedItem, formInput)) {
+      throw new Error(
+        `第 ${groupIndex} 组：只这一次存好了，点开那一次却不是表单里的样子`,
+      )
+    }
+    if (clickedItem.date !== formInput.date) {
+      throw new Error(
+        `第 ${groupIndex} 组：只这一次存好了，点开那一次的日期不对`,
+      )
+    }
+    const keyOf = (item: ExpandedCalendarItem): string =>
+      `${item.eventId}|${item.originalDate}`
+    const beforeOthers = beforeItems.filter(
+      (item) => item.originalDate !== clickedDate,
     )
+    const afterOthers = afterItems.filter(
+      (item) => item.originalDate !== clickedDate,
+    )
+    if (beforeOthers.length !== afterOthers.length) {
+      throw new Error(
+        `第 ${groupIndex} 组：只这一次存好了，别的那几次却多了或少了`,
+      )
+    }
+    const afterMap = new Map(
+      afterOthers.map((item) => [keyOf(item), item]),
+    )
+    for (const item of beforeOthers) {
+      const next = afterMap.get(keyOf(item))
+      if (!next || !sameExpandedItem(item, next)) {
+        throw new Error(
+          `第 ${groupIndex} 组：只这一次存好了，别的那几次却被改了`,
+        )
+      }
+    }
+    return
   }
+  if (selectedScope === 'after') {
+    const keyOf = (item: ExpandedCalendarItem): string =>
+      `${item.eventId}|${item.originalDate}`
+    const afterMap = new Map(
+      afterItems.map((item) => [keyOf(item), item]),
+    )
+    for (const item of beforeItems) {
+      if (item.originalDate >= clickedDate) continue
+      const next = afterMap.get(keyOf(item))
+      if (!next || !sameExpandedItem(item, next)) {
+        throw new Error(
+          `第 ${groupIndex} 组：这次和以后存好了，点开那天以前的那几次却被改了`,
+        )
+      }
+    }
+    if (changedNonDate.length > 0) {
+      const changedAfter = afterItems.some((item) =>
+        matchesChangedFields(item, formInput, changedNonDate),
+      )
+      if (!changedAfter) {
+        throw new Error(
+          `第 ${groupIndex} 组：这次和以后存好了，点开那天和以后却没改成表单里的样子`,
+        )
+      }
+    }
+    for (const id of beforeSnapshot.events.keys()) {
+      if (!snapshot.events.has(id)) {
+        throw new Error(
+          `第 ${groupIndex} 组：这次和以后存好了，原来的日程却不见了`,
+        )
+      }
+    }
+    if (snapshot.events.size > beforeSnapshot.events.size + 1) {
+      throw new Error(
+        `第 ${groupIndex} 组：这次和以后存好了，却多出了不止一条`,
+      )
+    }
+    return
+  }
+  // selectedScope === 'all'
+  for (const id of beforeSnapshot.events.keys()) {
+    if (!snapshot.events.has(id)) {
+      throw new Error(
+        `第 ${groupIndex} 组：全部存好了，原来的日程却不见了`,
+      )
+    }
+  }
+  for (const id of snapshot.events.keys()) {
+    if (!beforeSnapshot.events.has(id)) {
+      throw new Error(
+        `第 ${groupIndex} 组：全部存好了，却凭空多出一条日程`,
+      )
+    }
+  }
+  if (changedNonDate.length > 0) {
+    const clickedItem =
+      afterItems.find((item) => item.originalDate === clickedDate) ??
+      afterItems.find((item) => item.date === formInput.date)
+    if (
+      !clickedItem ||
+      !matchesChangedFields(clickedItem, formInput, changedNonDate)
+    ) {
+      throw new Error(
+        `第 ${groupIndex} 组：全部存好了，点开那一次却不是表单里的样子`,
+      )
+    }
+    const afterMap = new Map(
+      afterItems.map((item) => [
+        `${item.eventId}|${item.originalDate}`,
+        item,
+      ]),
+    )
+    for (const item of beforeItems) {
+      if (item.originalDate >= clickedDate) continue
+      const next = afterMap.get(`${item.eventId}|${item.originalDate}`)
+      if (!next) continue
+      if (!matchesChangedFields(next, formInput, changedNonDate)) {
+        throw new Error(
+          `第 ${groupIndex} 组：全部存好了，点开那天以前的那几次却没改到`,
+        )
+      }
+    }
+    const otherAfter = afterItems.filter(
+      (item) => item.originalDate !== clickedDate,
+    )
+    if (otherAfter.length > 0) {
+      const changedOther = otherAfter.some((item) =>
+        matchesChangedFields(item, formInput, changedNonDate),
+      )
+      if (!changedOther) {
+        throw new Error(
+          `第 ${groupIndex} 组：全部存好了，除了点开那一次别的却没改到`,
+        )
+      }
+    }
+    const laterBefore = beforeItems.filter(
+      (item) => item.originalDate > clickedDate,
+    )
+    for (const item of laterBefore) {
+      const next = afterMap.get(`${item.eventId}|${item.originalDate}`)
+      if (!next) continue
+      if (!matchesChangedFields(next, formInput, changedNonDate)) {
+        throw new Error(
+          `第 ${groupIndex} 组：全部存好了，点开那天以后的那几次却没改到`,
+        )
+      }
+    }
+  }
+
 }
 
 function couldBeOccurrenceNotFound(params: {

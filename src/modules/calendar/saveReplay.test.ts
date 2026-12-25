@@ -3,6 +3,7 @@ import type { EventDto, EventOverrideDto } from './calendarApi.ts'
 import type { EventInput } from '../../../shared/schemas/index.ts'
 import {
   findAttemptBySaveId,
+  hasLaterAttempt,
   locateOccurrence,
   makeReplayAttempt,
   resolveContinueTarget,
@@ -78,6 +79,14 @@ describe('按保存编号认出自己发过的那一次', () => {
     expect(findAttemptBySaveId([first, second], 'A')?.saveId).toBe('A')
     expect(findAttemptBySaveId([first, second], 'B')?.saveId).toBe('B')
     expect(findAttemptBySaveId([first, second], 'C')).toBeUndefined()
+  })
+
+  it('后面还有没结果的发送：认得出后面还有，必须再发一次新的编号', () => {
+    const first = attempt({ saveId: 'A' })
+    const second = attempt({ saveId: 'B' })
+    expect(hasLaterAttempt([first], first)).toBe(false)
+    expect(hasLaterAttempt([first, second], first)).toBe(true)
+    expect(hasLaterAttempt([first, second], second)).toBe(false)
   })
 
   it('表单和那次一样：连发出去时被服务器改过的重复也算表单里的样子', () => {
@@ -157,6 +166,37 @@ describe('接着往下存的顺序和落点', () => {
     expect(resolution.target.baseSaveId).toBe('S1')
     expect(resolution.target.occurrenceDate).toBe('2026-12-15')
     expect(resolution.target.input.title).toBe('再改一次')
+  })
+
+  it('点开第一次选这次和以后：服务器存在原来那条上，接着存目标是原来那条、范围是全部', () => {
+    const matched = attempt({
+      scope: 'after',
+      selectedScope: 'after',
+      occurrenceDate: '2026-12-01',
+      newId: 'N1',
+      saveId: 'S1',
+      input: input({ date: '2026-12-01', title: '第一版' }),
+    })
+    const resolution = resolveContinueTarget({
+      matched,
+      serverEvent: event({
+        id: 'e1',
+        date: '2026-12-01',
+        saveId: 'S1',
+        title: '第一版',
+      }),
+      serverOverrides: [],
+      currentInput: input({ date: '2026-12-01', title: '第二版' }),
+      currentScope: 'after',
+      repeatEditSeq: 0,
+    })
+    expect(resolution.kind).toBe('target')
+    if (resolution.kind !== 'target') return
+    expect(resolution.target.eventId).toBe('e1')
+    expect(resolution.target.scope).toBe('all')
+    expect(resolution.target.baseSaveId).toBe('S1')
+    expect(resolution.target.occurrenceDate).toBe('2026-12-01')
+    expect(resolution.target.input.title).toBe('第二版')
   })
 
   it('单独挪过日子的那一次：还在原来那次上，occurrenceDate 不挪两回', () => {

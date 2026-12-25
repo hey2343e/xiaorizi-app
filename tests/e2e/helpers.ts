@@ -213,6 +213,27 @@ export async function mockCalendarApi(
       })
       return
     }
+    if (
+      method === 'GET' &&
+      /^\/api\/events\/[^/]+$/.test(url.pathname)
+    ) {
+      const id = decodeURIComponent(url.pathname.split('/')[3] ?? '')
+      const event = events.find((item) => item.id === id)
+      if (!event) {
+        await route.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          body: '{"error":{"code":"NOT_FOUND","message":"找不到这条安排"}}',
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ event, overrides: [], deleted: false }),
+      })
+      return
+    }
     if (url.pathname.endsWith('/completion') && method === 'PUT') {
       const parts = url.pathname.split('/')
       const id = decodeURIComponent(parts[parts.length - 2] ?? '')
