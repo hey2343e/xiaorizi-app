@@ -105,6 +105,7 @@ export interface EventDto {
   tz: string
   remindMinutes: number | null
   completedAt: string | null
+  saveId: string
   repeat: RecurrenceOption
   rule: RecurrenceRule
   createdAt: string
@@ -142,6 +143,7 @@ interface EventRow {
   remind_minutes: number | null
   quadrant: number | null
   completed_at: string | null
+  save_id: string
   visibility: string
   created_at: string
   updated_at: string
@@ -271,6 +273,7 @@ function toEventDto(row: EventRow, ctx: CategoryContext): EventDto {
     tz: row.tz,
     remindMinutes: row.remind_minutes,
     completedAt: row.completed_at,
+    saveId: row.save_id,
     repeat,
     rule,
     createdAt: row.created_at,
@@ -380,13 +383,41 @@ export async function listEvents(
   }
 }
 
+export async function getEvent(
+  db: Database,
+  userId: string,
+  eventId: string,
+): Promise<{
+  event: EventDto
+  overrides: EventOverrideDto[]
+  deleted: boolean
+}> {
+  if (!eventIdSchema.safeParse(eventId).success) {
+    throw notFoundError()
+  }
+  const row = await loadEventRowById(db, eventId, userId)
+  if (!row) throw notFoundError()
+  const ctx = await loadCategoryContext(db, userId)
+  const overrides = await loadOverrideRows(db, eventId, userId)
+  return {
+    event: toEventDto(row, ctx),
+    overrides: overrides.map((item) => toOverrideDto(item, ctx)),
+    deleted: row.deleted_at !== null,
+  }
+}
+
 const eventIdSchema = z.string().regex(UUID_V7_PATTERN, {
   message: '编号格式不对',
 })
 
+const saveIdSchema = z
+  .string({ message: '缺少保存编号' })
+  .min(1, { message: '缺少保存编号' })
+
 const createEventBodySchema = z
   .object({
     id: eventIdSchema,
+    saveId: saveIdSchema,
     ...eventInputShape,
   })
   .strict()
@@ -397,9 +428,10 @@ const patchEventBodySchema = z
       message: '范围只能是只这一次、这次和以后或全部',
     }),
     occurrenceDate: eventDateSchema,
-    updatedAt: z
-      .string({ message: '缺少更新时间' })
-      .min(1, { message: '缺少更新时间' }),
+    baseSaveId: z
+      .string({ message: '缺少打开时的编号' })
+      .min(1, { message: '缺少打开时的编号' }),
+    saveId: saveIdSchema,
     input: eventInputSchema,
     newId: eventIdSchema.optional(),
   })
@@ -823,29 +855,31 @@ export async function createEvent(
   rawBody: unknown,
 ): Promise<{ event: EventDto }> {
   const parsed = parseWithSchema(createEventBodySchema, rawBody)
-  const { id, ...rest } = parsed
+  const { id, saveId, ...rest } = parsed
   const input = parseWithSchema(eventInputSchema, rest)
   const rule = buildRuleFromInput(input)
   const serialized = serializeRule(rule)
+  const existing = await loadEventRowAnyUser(db, id)
+  if (existing) throw conflictError()
   const ctx = await loadCategoryContext(db, userId)
-
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const existing = await loadEventRowAnyUser(db, id)
-    if (existing && existing.user_id !== userId) {
-      throw conflictError()
-    }
-    const categoryId = resolveCategoryForWrite({
-      ctx,
-      input,
-      existingRow: existing ?? undefined,
-      currentVisibleCategory: existing?.category_id,
-    })
-    if (existing) {
-      const newTs = nextUpdatedAt(existing.updated_at)
-      const fields = [
-        input.kind,
+  const categoryId = resolveCategoryForWrite({ ctx, input })
+  const timestamp = nowIso()
+  const results = await batchRaw(db, [
+    {
+      sql: `INSERT INTO events (
+          id, user_id, title, note, kind, category_id, date, all_day,
+          start_time, end_time, tz, rule_type, rule_params,
+          remind_minutes, save_id, created_at, updated_at
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM events WHERE id = ?)
+        RETURNING id`,
+      params: [
+        id,
+        userId,
         input.title,
         input.note,
+        input.kind,
         categoryId,
         input.date,
         input.allDay ? 1 : 0,
@@ -855,66 +889,16 @@ export async function createEvent(
         serialized.ruleType,
         serialized.ruleParams,
         input.remindMinutes,
-        newTs,
+        saveId,
+        timestamp,
+        timestamp,
         id,
-        userId,
-        existing.updated_at,
-      ]
-      const results = await batchRaw(db, [
-        {
-          sql: `UPDATE events SET
-              kind = ?, title = ?, note = ?, category_id = ?, date = ?,
-              all_day = ?, start_time = ?, end_time = ?, tz = ?,
-              rule_type = ?, rule_params = ?, remind_minutes = ?,
-              updated_at = ?, deleted_at = NULL
-            WHERE id = ? AND user_id = ? AND updated_at = ?
-            RETURNING id`,
-          params: fields,
-        },
-      ])
-      const rows = (results[0]?.results ?? []) as Array<{ id: string }>
-      if (rows.length === 0) continue
-      return { event: await eventDtoById(db, id, userId, ctx) }
-    }
-
-    const timestamp = nowIso()
-    const results = await batchRaw(db, [
-      {
-        sql: `INSERT INTO events (
-            id, user_id, title, note, kind, category_id, date, all_day,
-            start_time, end_time, tz, rule_type, rule_params,
-            remind_minutes, created_at, updated_at
-          )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE NOT EXISTS (SELECT 1 FROM events WHERE id = ?)
-          RETURNING id`,
-        params: [
-          id,
-          userId,
-          input.title,
-          input.note,
-          input.kind,
-          categoryId,
-          input.date,
-          input.allDay ? 1 : 0,
-          input.startTime,
-          input.endTime,
-          DEFAULT_TZ,
-          serialized.ruleType,
-          serialized.ruleParams,
-          input.remindMinutes,
-          timestamp,
-          timestamp,
-          id,
-        ],
-      },
-    ])
-    const rows = (results[0]?.results ?? []) as Array<{ id: string }>
-    if (rows.length > 0) {
-      return { event: await eventDtoById(db, id, userId, ctx) }
-    }
-  }
-  throw staleError()
+      ],
+    },
+  ])
+  const rows = (results[0]?.results ?? []) as Array<{ id: string }>
+  if (rows.length === 0) throw conflictError()
+  return { event: await eventDtoById(db, id, userId, ctx) }
 }
 
 function mapPlanRangeError(error: unknown): never {
@@ -932,344 +916,299 @@ export async function updateEvent(
   userId: string,
   eventId: string,
   rawBody: unknown,
-): Promise<{ event: EventDto; newEvent?: EventDto; alreadySaved?: true }> {
+): Promise<{ event: EventDto; newEvent?: EventDto }> {
   const body = parseWithSchema(patchEventBodySchema, rawBody)
-  const requestedRow = await loadEventRowById(db, eventId, userId)
-  if (!requestedRow || requestedRow.deleted_at !== null) {
-    throw notFoundError()
-  }
+  const newId = body.newId
+  const MAX_RETRIES = 3
 
-  // 「这次和以后」已经拆好了再发一次：不再算、什么都不写，直接返回已存好的两条。
-  if (body.scope === 'after' && body.newId !== undefined) {
-    const existingNew = await loadEventRowAnyUser(db, body.newId)
-    if (existingNew) {
-      if (existingNew.user_id !== userId) throw conflictError()
-      if (existingNew.deleted_at !== null) throw staleError()
-      // 两个一样的请求几乎同时到：刚读到的原日程可能还是拆开前的样子，
-      // 发现 newId 已经存好以后，把原来那条再读一次再返回。
-      const freshRow = await loadEventRowById(db, eventId, userId)
-      if (!freshRow || freshRow.deleted_at !== null) {
-        throw notFoundError()
-      }
-      const ctx = await loadCategoryContext(db, userId)
-      return {
-        event: toEventDto(freshRow, ctx),
-        newEvent: toEventDto(existingNew, ctx),
-        alreadySaved: true,
-      }
+  for (let retry = 0; retry <= MAX_RETRIES; retry += 1) {
+    const requestedRow = await loadEventRowById(db, eventId, userId)
+    if (!requestedRow || requestedRow.deleted_at !== null) {
+      throw notFoundError()
     }
-  }
+    if (body.scope === 'after' && newId !== undefined) {
+      const existingNew = await loadEventRowAnyUser(db, newId)
+      if (existingNew) throw conflictError()
+    }
+    if (requestedRow.save_id !== body.baseSaveId) {
+      throw staleError()
+    }
 
-  const targetRow = requestedRow
-  const effectiveScope: 'one' | 'after' | 'all' = body.scope
+    const targetRow = requestedRow
+    const effectiveScope: 'one' | 'after' | 'all' = body.scope
+    const targetRuleInfo = parseStoredRule(targetRow)
+    if (effectiveScope !== 'all' && targetRuleInfo.rule.type === 'none') {
+      throw invalidInput('不重复的日程只能用全部')
+    }
+    const overridesRows = await loadOverrideRows(db, targetRow.id, userId)
 
-  if (requestedRow.updated_at !== body.updatedAt) {
-    throw staleError()
-  }
+    const occurrenceDate = body.occurrenceDate
+    if (
+      !isActualOccurrence(targetRow, targetRuleInfo.rule, occurrenceDate) ||
+      hasCancelOverride(overridesRows, occurrenceDate)
+    ) {
+      throw staleError()
+    }
 
-  const targetRuleInfo = parseStoredRule(targetRow)
-  if (effectiveScope !== 'all' && targetRuleInfo.rule.type === 'none') {
-    throw invalidInput('不重复的日程只能用全部')
-  }
-  const overridesRows = await loadOverrideRows(db, targetRow.id, userId)
-
-  const occurrenceDate = body.occurrenceDate
-  if (
-    !isActualOccurrence(targetRow, targetRuleInfo.rule, occurrenceDate) ||
-    hasCancelOverride(overridesRows, occurrenceDate)
-  ) {
-    throw staleError()
-  }
-
-  const ctx = await loadCategoryContext(db, userId)
-  const resolvedCategoryId = resolveCategoryForWrite({
-    ctx,
-    input: body.input,
-    existingRow: targetRow,
-    currentVisibleCategory: visibleRawCategory(
-      targetRow,
-      overridesRows,
-      occurrenceDate,
-    ),
-  })
-  const inputWithCategory: EventInput = {
-    ...body.input,
-    categoryId: resolvedCategoryId,
-  }
-
-  let plan: ReturnType<typeof planEventSeriesChange>
-  try {
-    plan = planEventSeriesChange({
-      event: seriesEventFromRow(targetRow, targetRuleInfo.rule),
-      overrides: seriesOverridesFromRows(overridesRows),
-      scope: effectiveScope,
-      occurrenceDate,
-      input: inputWithCategory,
-      normalizeCategory: (value) =>
-        normalizeCategoryForRead(value, ctx),
+    const ctx = await loadCategoryContext(db, userId)
+    const resolvedCategoryId = resolveCategoryForWrite({
+      ctx,
+      input: body.input,
+      existingRow: targetRow,
+      currentVisibleCategory: visibleRawCategory(
+        targetRow,
+        overridesRows,
+        occurrenceDate,
+      ),
     })
-  } catch (error) {
-    mapPlanRangeError(error)
-  }
+    const inputWithCategory: EventInput = {
+      ...body.input,
+      categoryId: resolvedCategoryId,
+    }
 
-  const guardUpdatedAt = nextUpdatedAt(targetRow.updated_at)
-  const oldFields = eventFieldsParams(plan.event).fields
+    let plan: ReturnType<typeof planEventSeriesChange>
+    try {
+      plan = planEventSeriesChange({
+        event: seriesEventFromRow(targetRow, targetRuleInfo.rule),
+        overrides: seriesOverridesFromRows(overridesRows),
+        scope: effectiveScope,
+        occurrenceDate,
+        input: inputWithCategory,
+        normalizeCategory: (value) =>
+          normalizeCategoryForRead(value, ctx),
+      })
+    } catch (error) {
+      mapPlanRangeError(error)
+    }
 
-  if (plan.scope === 'all' || plan.scope === 'one') {
-    const isOne = plan.scope === 'one'
-    const updateSql = isOne
-      ? `UPDATE events SET updated_at = ?
-         WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-           AND updated_at = ?
-         RETURNING id`
-      : `UPDATE events SET
-           kind = ?, title = ?, note = ?, category_id = ?, date = ?,
-           all_day = ?, start_time = ?, end_time = ?, rule_type = ?,
-           rule_params = ?, remind_minutes = ?, completed_at = ?,
-           updated_at = ?
-         WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-           AND updated_at = ?
-         RETURNING id`
-    const updateParams = isOne
-      ? [guardUpdatedAt, targetRow.id, userId, targetRow.updated_at]
-      : [
+    const guardUpdatedAt = nextUpdatedAt(targetRow.updated_at)
+    const oldFields = eventFieldsParams(plan.event).fields
+    const newSaveId = body.saveId
+
+    if (plan.scope === 'all' || plan.scope === 'one') {
+      const isOne = plan.scope === 'one'
+      const updateSql = isOne
+        ? `UPDATE events SET save_id = ?, updated_at = ?
+           WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+             AND updated_at = ?
+           RETURNING id`
+        : `UPDATE events SET
+             kind = ?, title = ?, note = ?, category_id = ?, date = ?,
+             all_day = ?, start_time = ?, end_time = ?, rule_type = ?,
+             rule_params = ?, remind_minutes = ?, completed_at = ?,
+             save_id = ?, updated_at = ?
+           WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+             AND updated_at = ?
+           RETURNING id`
+      const updateParams = isOne
+        ? [newSaveId, guardUpdatedAt, targetRow.id, userId, targetRow.updated_at]
+        : [
+            ...oldFields,
+            newSaveId,
+            guardUpdatedAt,
+            targetRow.id,
+            userId,
+            targetRow.updated_at,
+          ]
+      const statements: RawBatchStatement[] = [
+        { sql: updateSql, params: updateParams },
+      ]
+      if (isOne) {
+        const desired = plan.overrides.find(
+          (item) => item.occurrenceDate === occurrenceDate,
+        )
+        const existing = overridesRows.find(
+          (item) => item.occurrence_date === occurrenceDate,
+        )
+        if (desired) {
+          statements.push({
+            sql: `INSERT INTO event_overrides (
+                id, event_id, user_id, occurrence_date, action, patch,
+                completed_at
+              )
+              SELECT ?, ?, ?, ?, ?, ?, ?
+              WHERE ${guardEventSql()}
+              ON CONFLICT(event_id, occurrence_date) DO UPDATE SET
+                action = excluded.action,
+                patch = excluded.patch,
+                completed_at = excluded.completed_at`,
+            params: [
+              existing?.id ?? newUuidV7(),
+              targetRow.id,
+              userId,
+              occurrenceDate,
+              desired.action,
+              JSON.stringify(desired.patch),
+              desired.completedAt ?? null,
+              targetRow.id,
+              userId,
+              guardUpdatedAt,
+            ],
+          })
+        } else {
+          statements.push({
+            sql: `DELETE FROM event_overrides
+              WHERE event_id = ? AND user_id = ? AND occurrence_date = ?
+                AND ${guardEventSql()}`,
+            params: [
+              targetRow.id,
+              userId,
+              occurrenceDate,
+              targetRow.id,
+              userId,
+              guardUpdatedAt,
+            ],
+          })
+        }
+      } else {
+        statements.push(
+          ...rewriteOverridesStatements({
+            eventId: targetRow.id,
+            userId,
+            guardUpdatedAt,
+            overrides: plan.overrides,
+            oldRows: overridesRows,
+          }),
+        )
+      }
+      const results = await batchRaw(db, statements)
+      const updatedRows = (results[0]?.results ?? []) as Array<{ id: string }>
+      if (updatedRows.length === 0) continue
+      return { event: await eventDtoById(db, targetRow.id, userId, ctx) }
+    }
+
+    // scope === 'after' 拆分
+    if (!plan.newEvent || newId === undefined) throw staleError()
+    const newCreatedAt = nowIso()
+    const statements: RawBatchStatement[] = [
+      {
+        sql: `UPDATE events SET
+            kind = ?, title = ?, note = ?, category_id = ?, date = ?,
+            all_day = ?, start_time = ?, end_time = ?, rule_type = ?,
+            rule_params = ?, remind_minutes = ?, completed_at = ?,
+            save_id = ?, updated_at = ?
+          WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+            AND updated_at = ?
+          RETURNING id`,
+        params: [
           ...oldFields,
+          newSaveId,
           guardUpdatedAt,
           targetRow.id,
           userId,
           targetRow.updated_at,
-        ]
-    const statements: RawBatchStatement[] = [
-      { sql: updateSql, params: updateParams },
+        ],
+      },
+      ...rewriteOverridesStatements({
+        eventId: targetRow.id,
+        userId,
+        guardUpdatedAt,
+        overrides: plan.overrides,
+        oldRows: overridesRows,
+      }),
     ]
-    if (isOne) {
-      const desired = plan.overrides.find(
-        (item) => item.occurrenceDate === occurrenceDate,
-      )
-      const existing = overridesRows.find(
-        (item) => item.occurrence_date === occurrenceDate,
-      )
-      if (desired) {
-        statements.push({
-          sql: `INSERT INTO event_overrides (
-              id, event_id, user_id, occurrence_date, action, patch,
-              completed_at
-            )
-            SELECT ?, ?, ?, ?, ?, ?, ?
-            WHERE ${guardEventSql()}
-            ON CONFLICT(event_id, occurrence_date) DO UPDATE SET
-              action = excluded.action,
-              patch = excluded.patch,
-              completed_at = excluded.completed_at`,
-          params: [
-            existing?.id ?? newUuidV7(),
-            targetRow.id,
-            userId,
-            occurrenceDate,
-            desired.action,
-            JSON.stringify(desired.patch),
-            desired.completedAt ?? null,
-            targetRow.id,
-            userId,
-            guardUpdatedAt,
-          ],
-        })
-      } else {
-        statements.push({
-          sql: `DELETE FROM event_overrides
-            WHERE event_id = ? AND user_id = ? AND occurrence_date = ?
-              AND ${guardEventSql()}`,
-          params: [
-            targetRow.id,
-            userId,
-            occurrenceDate,
-            targetRow.id,
-            userId,
-            guardUpdatedAt,
-          ],
-        })
-      }
-    } else {
-      statements.push(
-        ...rewriteOverridesStatements({
-          eventId: targetRow.id,
-          userId,
-          guardUpdatedAt,
-          overrides: plan.overrides,
-          oldRows: overridesRows,
-        }),
-      )
-    }
-    const results = await batchRaw(db, statements)
-    const updatedRows = (results[0]?.results ?? []) as Array<{ id: string }>
-    if (updatedRows.length === 0) throw staleError()
-    return { event: await eventDtoById(db, targetRow.id, userId, ctx) }
-  }
-
-  // scope === 'after' 拆分
-  if (!plan.newEvent || body.newId === undefined) throw staleError()
-  const newCreatedAt = nowIso()
-  const newId = body.newId
-  const statements: RawBatchStatement[] = [
-    {
-      sql: `UPDATE events SET
-          kind = ?, title = ?, note = ?, category_id = ?, date = ?,
-          all_day = ?, start_time = ?, end_time = ?, rule_type = ?,
-          rule_params = ?, remind_minutes = ?, completed_at = ?,
-          updated_at = ?
-        WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-          AND updated_at = ?
-        RETURNING id`,
-      params: [
-        ...oldFields,
+    const newEventInsertIndex = statements.length
+    const newParams = (() => {
+      const fields = plan.newEvent
+      const serialized = serializeRule(fields.rule)
+      return [
+        newId,
+        userId,
+        fields.title,
+        fields.note,
+        fields.kind,
+        fields.categoryId,
+        fields.date,
+        fields.allDay ? 1 : 0,
+        fields.startTime,
+        fields.endTime,
+        DEFAULT_TZ,
+        serialized.ruleType,
+        serialized.ruleParams,
+        fields.remindMinutes,
+        fields.completedAt,
+        newSaveId,
+        newCreatedAt,
         guardUpdatedAt,
         targetRow.id,
         userId,
-        targetRow.updated_at,
-      ],
-    },
-    ...rewriteOverridesStatements({
-      eventId: targetRow.id,
-      userId,
-      guardUpdatedAt,
-      overrides: plan.overrides,
-      oldRows: overridesRows,
-    }),
-  ]
-  const newEventInsertIndex = statements.length
-  const newParams = (() => {
-    const fields = plan.newEvent
-    const serialized = serializeRule(fields.rule)
-    return [
-      newId,
-      userId,
-      fields.title,
-      fields.note,
-      fields.kind,
-      fields.categoryId,
-      fields.date,
-      fields.allDay ? 1 : 0,
-      fields.startTime,
-      fields.endTime,
-      DEFAULT_TZ,
-      serialized.ruleType,
-      serialized.ruleParams,
-      fields.remindMinutes,
-      fields.completedAt,
-      newCreatedAt,
-      guardUpdatedAt,
-      targetRow.id,
-      userId,
-      guardUpdatedAt,
-      newId,
-    ]
-  })()
-  statements.push({
-    sql: `INSERT INTO events (
-        id, user_id, title, note, kind, category_id, date, all_day,
-        start_time, end_time, tz, rule_type, rule_params,
-        remind_minutes, completed_at, created_at, updated_at
-      )
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE ${guardEventSql()}
-        AND NOT EXISTS (SELECT 1 FROM events WHERE id = ?)
-      RETURNING id`,
-    params: newParams,
-  })
-  const newOverrides = plan.newOverrides ?? []
-  if (newOverrides.length > 0) {
-    const records = newOverrides.map((override) => ({
-      id: newUuidV7(),
-      occurrenceDate: override.occurrenceDate,
-      action: override.action,
-      patch: JSON.stringify(override.patch),
-      completedAt: override.completedAt ?? null,
-    }))
-    statements.push({
-      sql: `INSERT INTO event_overrides (
-          id, event_id, user_id, occurrence_date, action, patch, completed_at
-        )
-        SELECT
-          json_extract(value, '$.id'),
-          ?, ?,
-          json_extract(value, '$.occurrenceDate'),
-          json_extract(value, '$.action'),
-          json_extract(value, '$.patch'),
-          json_extract(value, '$.completedAt')
-        FROM json_each(?)
-        WHERE EXISTS (
-          SELECT 1 FROM events
-          WHERE id = ? AND user_id = ? AND updated_at = ?
-            AND deleted_at IS NULL
-        )`,
-      params: [
-        newId,
-        userId,
-        JSON.stringify(records),
-        newId,
-        userId,
         guardUpdatedAt,
-      ],
+      ]
+    })()
+    statements.push({
+      sql: `INSERT INTO events (
+          id, user_id, title, note, kind, category_id, date, all_day,
+          start_time, end_time, tz, rule_type, rule_params,
+          remind_minutes, completed_at, save_id, created_at, updated_at
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE ${guardEventSql()}
+        RETURNING id`,
+      params: newParams,
     })
-  }
+    const newOverrides = plan.newOverrides ?? []
+    if (newOverrides.length > 0) {
+      const records = newOverrides.map((override) => ({
+        id: newUuidV7(),
+        occurrenceDate: override.occurrenceDate,
+        action: override.action,
+        patch: JSON.stringify(override.patch),
+        completedAt: override.completedAt ?? null,
+      }))
+      statements.push({
+        sql: `INSERT INTO event_overrides (
+            id, event_id, user_id, occurrence_date, action, patch, completed_at
+          )
+          SELECT
+            json_extract(value, '$.id'),
+            ?, ?,
+            json_extract(value, '$.occurrenceDate'),
+            json_extract(value, '$.action'),
+            json_extract(value, '$.patch'),
+            json_extract(value, '$.completedAt')
+          FROM json_each(?)
+          WHERE EXISTS (
+            SELECT 1 FROM events
+            WHERE id = ? AND user_id = ? AND updated_at = ?
+              AND deleted_at IS NULL
+          )`,
+        params: [
+          newId,
+          userId,
+          JSON.stringify(records),
+          newId,
+          userId,
+          guardUpdatedAt,
+        ],
+      })
+    }
 
-  let results
-  try {
-    results = await batchRaw(db, statements)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : ''
-    if (message.includes('UNIQUE constraint failed')) {
-      const existingNew = await loadEventRowAnyUser(db, newId)
-      if (existingNew && existingNew.user_id !== userId) {
+    let results
+    try {
+      results = await batchRaw(db, statements)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ''
+      if (message.includes('UNIQUE constraint failed')) {
         throw conflictError()
       }
-      if (
-        existingNew &&
-        existingNew.user_id === userId &&
-        existingNew.deleted_at === null
-      ) {
-        return updateEvent(db, userId, eventId, rawBody)
-      }
+      throw error
+    }
+    const oldUpdatedRows = (results[0]?.results ?? []) as Array<{ id: string }>
+    if (oldUpdatedRows.length === 0) continue
+    const newRows = (results[newEventInsertIndex]?.results ?? []) as Array<{
+      id: string
+    }>
+    if (newRows.length === 0) {
+      const existingNew = await loadEventRowAnyUser(db, newId)
+      if (existingNew) throw conflictError()
       throw staleError()
     }
-    throw error
-  }
-  const oldUpdatedRows = (results[0]?.results ?? []) as Array<{ id: string }>
-  if (oldUpdatedRows.length === 0) {
-    const existingNew = await loadEventRowAnyUser(db, newId)
-    if (
-      existingNew &&
-      existingNew.user_id === userId &&
-      existingNew.deleted_at === null
-    ) {
-      return updateEvent(db, userId, eventId, rawBody)
+    return {
+      event: await eventDtoById(db, targetRow.id, userId, ctx),
+      newEvent: await eventDtoById(db, newId, userId, ctx),
     }
-    if (existingNew && existingNew.user_id !== userId) {
-      throw conflictError()
-    }
-    throw staleError()
   }
-  const newRows = (results[newEventInsertIndex]?.results ?? []) as Array<{
-    id: string
-  }>
-  if (newRows.length === 0) {
-    const existingNew = await loadEventRowAnyUser(db, newId)
-    if (existingNew && existingNew.user_id !== userId) {
-      throw conflictError()
-    }
-    if (
-      existingNew &&
-      existingNew.user_id === userId &&
-      existingNew.deleted_at === null
-    ) {
-      return updateEvent(db, userId, eventId, rawBody)
-    }
-    throw staleError()
-  }
-  return {
-    event: await eventDtoById(db, targetRow.id, userId, ctx),
-    newEvent: await eventDtoById(db, newId, userId, ctx),
-  }
+  throw staleError()
 }
 
 export async function deleteEvent(
@@ -1277,7 +1216,12 @@ export async function deleteEvent(
   userId: string,
   eventId: string,
   query: { scope?: string; occurrenceDate?: string },
-): Promise<{ scope: 'one' | 'after' | 'all'; previousRrule?: string }> {
+): Promise<{
+  scope: 'one' | 'after' | 'all'
+  previousRrule?: string
+  previousSaveId: string
+  saveId: string
+}> {
   const scope = query.scope
   if (scope !== 'one' && scope !== 'after' && scope !== 'all') {
     throw invalidInput('范围只能是只这一次、这次和以后或全部')
@@ -1290,6 +1234,8 @@ export async function deleteEvent(
   }
   const row = await loadEventRowById(db, eventId, userId)
   if (!row || row.deleted_at !== null) throw notFoundError()
+  const previousSaveId = row.save_id
+  const saveId = newUuidV7()
   const ruleInfo = parseStoredRule(row)
   const overridesRows = await loadOverrideRows(db, row.id, userId)
 
@@ -1334,16 +1280,23 @@ export async function deleteEvent(
     const newTs = nextUpdatedAt(row.updated_at)
     const results = await batchRaw(db, [
       {
-        sql: `UPDATE events SET deleted_at = ?, updated_at = ?
+        sql: `UPDATE events SET deleted_at = ?, save_id = ?, updated_at = ?
           WHERE id = ? AND user_id = ? AND deleted_at IS NULL
             AND updated_at = ?
           RETURNING id`,
-        params: [timestamp, newTs, row.id, userId, row.updated_at],
+        params: [
+          timestamp,
+          saveId,
+          newTs,
+          row.id,
+          userId,
+          row.updated_at,
+        ],
       },
     ])
     const rows = (results[0]?.results ?? []) as Array<{ id: string }>
     if (rows.length === 0) throw staleError()
-    return { scope: 'all' }
+    return { scope: 'all', previousSaveId, saveId }
   }
 
   const newTs = nextUpdatedAt(row.updated_at)
@@ -1351,11 +1304,11 @@ export async function deleteEvent(
     if (occurrenceDate === null) throw staleError()
     const results = await batchRaw(db, [
       {
-        sql: `UPDATE events SET updated_at = ?
+        sql: `UPDATE events SET save_id = ?, updated_at = ?
           WHERE id = ? AND user_id = ? AND deleted_at IS NULL
             AND updated_at = ?
           RETURNING id`,
-        params: [newTs, row.id, userId, row.updated_at],
+        params: [saveId, newTs, row.id, userId, row.updated_at],
       },
       {
         sql: `INSERT INTO event_overrides (
@@ -1379,7 +1332,7 @@ export async function deleteEvent(
     ])
     const rows = (results[0]?.results ?? []) as Array<{ id: string }>
     if (rows.length === 0) throw staleError()
-    return { scope: 'one' }
+    return { scope: 'one', previousSaveId, saveId }
   }
 
   // actualScope === 'after'
@@ -1394,27 +1347,36 @@ export async function deleteEvent(
     const timestamp = nowIso()
     const results = await batchRaw(db, [
       {
-        sql: `UPDATE events SET deleted_at = ?, updated_at = ?
+        sql: `UPDATE events SET deleted_at = ?, save_id = ?, updated_at = ?
           WHERE id = ? AND user_id = ? AND deleted_at IS NULL
             AND updated_at = ?
           RETURNING id`,
-        params: [timestamp, newTs, row.id, userId, row.updated_at],
+        params: [
+          timestamp,
+          saveId,
+          newTs,
+          row.id,
+          userId,
+          row.updated_at,
+        ],
       },
     ])
     const rows = (results[0]?.results ?? []) as Array<{ id: string }>
     if (rows.length === 0) throw staleError()
-    return { scope: 'all' }
+    return { scope: 'all', previousSaveId, saveId }
   }
   const beforeSerialized = serializeRule(split.before.rule)
   const results = await batchRaw(db, [
     {
-      sql: `UPDATE events SET rule_type = ?, rule_params = ?, updated_at = ?
+      sql: `UPDATE events SET rule_type = ?, rule_params = ?, save_id = ?,
+          updated_at = ?
         WHERE id = ? AND user_id = ? AND deleted_at IS NULL
           AND updated_at = ?
         RETURNING id`,
       params: [
         beforeSerialized.ruleType,
         beforeSerialized.ruleParams,
+        saveId,
         newTs,
         row.id,
         userId,
@@ -1424,7 +1386,7 @@ export async function deleteEvent(
   ])
   const rows = (results[0]?.results ?? []) as Array<{ id: string }>
   if (rows.length === 0) throw staleError()
-  return { scope: 'after', previousRrule }
+  return { scope: 'after', previousRrule, previousSaveId, saveId }
 }
 
 export async function restoreEvent(
@@ -1432,25 +1394,35 @@ export async function restoreEvent(
   userId: string,
   eventId: string,
   rawBody: unknown,
-): Promise<{ event: EventDto }> {
+): Promise<{
+  event: EventDto
+  previousSaveId: string
+  saveId: string
+}> {
   const body = parseWithSchema(restoreBodySchema, rawBody)
   const row = await loadEventRowById(db, eventId, userId)
   if (!row) throw notFoundError()
+  const previousSaveId = row.save_id
+  const saveId = newUuidV7()
   const ctx = await loadCategoryContext(db, userId)
 
   if (body.scope === 'all') {
     const newTs = nextUpdatedAt(row.updated_at)
     const results = await batchRaw(db, [
       {
-        sql: `UPDATE events SET deleted_at = NULL, updated_at = ?
+        sql: `UPDATE events SET deleted_at = NULL, save_id = ?, updated_at = ?
           WHERE id = ? AND user_id = ? AND updated_at = ?
           RETURNING id`,
-        params: [newTs, row.id, userId, row.updated_at],
+        params: [saveId, newTs, row.id, userId, row.updated_at],
       },
     ])
     const rows = (results[0]?.results ?? []) as Array<{ id: string }>
     if (rows.length === 0) throw staleError()
-    return { event: await eventDtoById(db, row.id, userId, ctx) }
+    return {
+      event: await eventDtoById(db, row.id, userId, ctx),
+      previousSaveId,
+      saveId,
+    }
   }
 
   if (row.deleted_at !== null) throw staleError()
@@ -1471,7 +1443,11 @@ export async function restoreEvent(
       )
     }
     if (override.action !== 'cancel') {
-      return { event: await eventDtoById(db, row.id, userId, ctx) }
+      return {
+        event: await eventDtoById(db, row.id, userId, ctx),
+        previousSaveId,
+        saveId: previousSaveId,
+      }
     }
     const patch = parsePatchForPlan(override.patch)
     const shouldDelete =
@@ -1479,11 +1455,11 @@ export async function restoreEvent(
     const newTs = nextUpdatedAt(row.updated_at)
     const statements: RawBatchStatement[] = [
       {
-        sql: `UPDATE events SET updated_at = ?
+        sql: `UPDATE events SET save_id = ?, updated_at = ?
           WHERE id = ? AND user_id = ? AND deleted_at IS NULL
             AND updated_at = ?
           RETURNING id`,
-        params: [newTs, row.id, userId, row.updated_at],
+        params: [saveId, newTs, row.id, userId, row.updated_at],
       },
     ]
     if (shouldDelete) {
@@ -1504,7 +1480,11 @@ export async function restoreEvent(
     const results = await batchRaw(db, statements)
     const rows = (results[0]?.results ?? []) as Array<{ id: string }>
     if (rows.length === 0) throw staleError()
-    return { event: await eventDtoById(db, row.id, userId, ctx) }
+    return {
+      event: await eventDtoById(db, row.id, userId, ctx),
+      previousSaveId,
+      saveId,
+    }
   }
 
   // scope === 'after'
@@ -1518,13 +1498,15 @@ export async function restoreEvent(
   const newTs = nextUpdatedAt(row.updated_at)
   const results = await batchRaw(db, [
     {
-      sql: `UPDATE events SET rule_type = ?, rule_params = ?, updated_at = ?
+      sql: `UPDATE events SET rule_type = ?, rule_params = ?, save_id = ?,
+          updated_at = ?
         WHERE id = ? AND user_id = ? AND deleted_at IS NULL
           AND updated_at = ?
         RETURNING id`,
       params: [
         serialized.ruleType,
         serialized.ruleParams,
+        saveId,
         newTs,
         row.id,
         userId,
@@ -1534,7 +1516,11 @@ export async function restoreEvent(
   ])
   const rows = (results[0]?.results ?? []) as Array<{ id: string }>
   if (rows.length === 0) throw staleError()
-  return { event: await eventDtoById(db, row.id, userId, ctx) }
+  return {
+    event: await eventDtoById(db, row.id, userId, ctx),
+    previousSaveId,
+    saveId,
+  }
 }
 
 export async function setEventCompletion(

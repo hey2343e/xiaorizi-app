@@ -108,6 +108,7 @@ interface EventDtoLike {
   completedAt: string | null
   repeat?: unknown
   rule?: unknown
+  saveId?: string
   updatedAt?: string
 }
 
@@ -146,18 +147,30 @@ async function createEvent(
   token: string,
   overrides: Record<string, unknown> = {},
   id: string = newUuidV7(),
-): Promise<{ id: string; res: Response; updatedAt: string }> {
+  explicitSaveId?: string,
+): Promise<{
+  id: string
+  res: Response
+  updatedAt: string
+  saveId: string
+}> {
+  const saveId = explicitSaveId ?? newUuidV7()
   const res = await request('POST', '/api/events', token, {
     id,
+    saveId,
     ...input(overrides),
   })
   let updatedAt = '2000-01-01T00:00:00.000Z'
+  let returnedSaveId = saveId
   if (res.status === 201) {
     const clone = res.clone()
-    const body = (await clone.json()) as { event?: { updatedAt?: string } }
+    const body = (await clone.json()) as {
+      event?: { updatedAt?: string; saveId?: string }
+    }
     if (body.event?.updatedAt) updatedAt = body.event.updatedAt
+    if (body.event?.saveId) returnedSaveId = body.event.saveId
   }
-  return { id, res, updatedAt }
+  return { id, res, updatedAt, saveId: returnedSaveId }
 }
 
 async function getEvents(
@@ -209,22 +222,28 @@ async function patchEvent(
   id: string,
   body: unknown,
 ): Promise<Response> {
-  // 旧用例只关心各自的改动；没写 updatedAt 时取数据库里当前那条，相当于
-  // 打开弹窗时 GET 到的值。新加的用例会显式传 updatedAt 验证比对逻辑。
+  // 旧用例只关心各自的改动；没写 baseSaveId 时取数据库里当前那条，相当于
+  // 打开弹窗时 GET 到的值。新加的用例会显式传 baseSaveId 验证比对逻辑。
   let payload = body
   if (
     body !== null &&
     typeof body === 'object' &&
     !Array.isArray(body) &&
-    !Object.prototype.hasOwnProperty.call(body, 'updatedAt')
+    (!Object.prototype.hasOwnProperty.call(body, 'baseSaveId') ||
+      !Object.prototype.hasOwnProperty.call(body, 'saveId'))
   ) {
-    const rows = await queryAll<{ updated_at: string }>(
-      `SELECT updated_at FROM events WHERE id = ?`,
+    const rows = await queryAll<{ save_id: string }>(
+      `SELECT save_id FROM events WHERE id = ?`,
       [id],
     )
     payload = {
+      ...(Object.prototype.hasOwnProperty.call(body, 'saveId')
+        ? {}
+        : { saveId: newUuidV7() }),
       ...(body as Record<string, unknown>),
-      updatedAt: rows[0]?.updated_at ?? '2000-01-01T00:00:00.000Z',
+      ...(Object.prototype.hasOwnProperty.call(body, 'baseSaveId')
+        ? {}
+        : { baseSaveId: rows[0]?.save_id || newUuidV7() }),
     }
   }
   return request('PATCH', `/api/events/${id}`, token, payload)
@@ -278,8 +297,8 @@ describe('日程接口权限与入参', () => {
     const eventId = newUuidV7()
     for (const [method, path, body] of [
       ['GET', '/api/events?from=2026-12-01&to=2026-12-31', undefined],
-      ['POST', '/api/events', { id: eventId, ...input() }],
-      ['PATCH', `/api/events/${eventId}`, { scope: 'all', occurrenceDate: '2026-12-15', input: input() }],
+      ['POST', '/api/events', { id: eventId, saveId: newUuidV7(), ...input() }],
+      ['PATCH', `/api/events/${eventId}`, { scope: 'all', occurrenceDate: '2026-12-15', baseSaveId: newUuidV7(), input: input() }],
       ['DELETE', `/api/events/${eventId}?scope=all`, undefined],
       ['POST', `/api/events/${eventId}/restore`, { scope: 'all' }],
       ['PUT', `/api/events/${eventId}/completion`, { occurrenceDate: '2026-12-15', completed: true }],
@@ -289,8 +308,8 @@ describe('日程接口权限与入参', () => {
     }
     const token = await createSession('u1')
     for (const [method, path, body] of [
-      ['POST', '/api/events', { id: eventId, ...input() }],
-      ['PATCH', `/api/events/${eventId}`, { scope: 'all', occurrenceDate: '2026-12-15', input: input() }],
+      ['POST', '/api/events', { id: eventId, saveId: newUuidV7(), ...input() }],
+      ['PATCH', `/api/events/${eventId}`, { scope: 'all', occurrenceDate: '2026-12-15', baseSaveId: newUuidV7(), input: input() }],
       ['DELETE', `/api/events/${eventId}?scope=all`, undefined],
       ['POST', `/api/events/${eventId}/restore`, { scope: 'all' }],
       ['PUT', `/api/events/${eventId}/completion`, { occurrenceDate: '2026-12-15', completed: true }],
@@ -311,6 +330,7 @@ describe('日程接口权限与入参', () => {
       (
         await request('POST', '/api/events', token, {
           id: newUuidV7(),
+          saveId: newUuidV7(),
           ...input(),
           extra: true,
         })
@@ -495,6 +515,7 @@ describe('甲看不到、改不了、删不了、勾不了、撤销不了乙的�
 
     const useB = await request('POST', '/api/events', tokenA, {
       id: newUuidV7(),
+      saveId: newUuidV7(),
       ...input({ categoryId: categoryB }),
     })
     expect(useB.status).toBe(400)
@@ -806,7 +827,14 @@ describe('改、删、撤销与 expandCalendar 展开对日期', () => {
       token,
     )
     expect(delAll.status).toBe(200)
-    expect(await json(delAll)).toEqual({ scope: 'all' })
+    const delAllBody = await json<{
+      scope: string
+      previousSaveId: string
+      saveId: string
+    }>(delAll)
+    expect(delAllBody).toMatchObject({ scope: 'all' })
+    expect(delAllBody.previousSaveId).toBe(single.saveId)
+    expect(delAllBody.saveId).not.toBe(delAllBody.previousSaveId)
     expect((await getEvents(token)).events).toHaveLength(0)
     const restoredAll = await request(
       'POST',
@@ -943,26 +971,49 @@ describe('改、删、撤销与 expandCalendar 展开对日期', () => {
       token,
     )
     expect(fromFirst.status).toBe(200)
-    expect(await json(fromFirst)).toEqual({ scope: 'all' })
+    const fromFirstBody = await json<{
+      scope: string
+      previousSaveId: string
+      saveId: string
+    }>(fromFirst)
+    expect(fromFirstBody).toMatchObject({ scope: 'all' })
+    expect(fromFirstBody.saveId).not.toBe(fromFirstBody.previousSaveId)
     expect((await getEvents(token)).events).toHaveLength(1)
   })
 })
 
 describe('同一个 id、同一个 newId 重发', () => {
-  it('POST 同一个 id 先后到和同时到都不多出一条；别人的 id 是 409', async () => {
+  it('POST 同一个 id 已经有了返回 409、不覆盖也不恢复；别人的 id 是 409', async () => {
     const tokenA = await createSession('u1')
     const tokenB = await createSession('u2')
     const id = newUuidV7()
     const first = await createEvent(tokenA, { title: '第一次' }, id)
     expect(first.res.status).toBe(201)
     const second = await createEvent(tokenA, { title: '第二次' }, id)
-    expect(second.res.status).toBe(201)
+    expect(second.res.status).toBe(409)
     const rows = await queryAll<{ count: number; title: string }>(
       `SELECT count(*) AS count, max(title) AS title FROM events WHERE id = ?`,
       [id],
     )
     expect(Number(rows[0].count)).toBe(1)
-    expect(rows[0].title).toBe('第二次')
+    expect(rows[0].title).toBe('第一次')
+
+    const removed = await createEvent(tokenA, { title: '删掉' })
+    expect(removed.res.status).toBe(201)
+    const del = await request(
+      'DELETE',
+      `/api/events/${removed.id}?scope=all`,
+      tokenA,
+    )
+    expect(del.status).toBe(200)
+    const recreate = await createEvent(tokenA, { title: '想恢复' }, removed.id)
+    expect(recreate.res.status).toBe(409)
+    const removedRows = await queryAll<{ deleted_at: string | null; title: string }>(
+      `SELECT deleted_at, title FROM events WHERE id = ?`,
+      [removed.id],
+    )
+    expect(removedRows[0]?.deleted_at).not.toBeNull()
+    expect(removedRows[0]?.title).toBe('删掉')
 
     const other = await createEvent(tokenB, { title: '乙' }, id)
     expect(other.res.status).toBe(409)
@@ -975,7 +1026,7 @@ describe('同一个 id、同一个 newId 重发', () => {
       createEvent(tokenA, { title: '并发' }, concurrentId),
       createEvent(tokenA, { title: '并发' }, concurrentId),
     ])
-    expect([one.res.status, two.res.status]).toEqual([201, 201])
+    expect([one.res.status, two.res.status].sort()).toEqual([201, 409])
     const concurrentRows = await queryAll<{ count: number }>(
       `SELECT count(*) AS count FROM events WHERE id = ?`,
       [concurrentId],
@@ -983,7 +1034,7 @@ describe('同一个 id、同一个 newId 重发', () => {
     expect(Number(concurrentRows[0].count)).toBe(1)
   })
 
-  it('PATCH after 同一个 newId 先后到和同时到都只拆一次', async () => {
+  it('PATCH after 同一个 newId 已经有了返回 409，不拆第二次也不重复写', async () => {
     const token = await createSession('u1')
     const created = await createEvent(token, {
       date: '2026-12-01',
@@ -1004,7 +1055,7 @@ describe('同一个 id、同一个 newId 重发', () => {
     const first = await patchEvent(token, created.id, body)
     expect(first.status).toBe(200)
     const second = await patchEvent(token, created.id, body)
-    expect(second.status).toBe(200)
+    expect(second.status).toBe(409)
     const rows = await queryAll<{ count: number }>(
       `SELECT count(*) AS count FROM events WHERE user_id = 'u1'`,
     )
@@ -1038,7 +1089,7 @@ describe('同一个 id、同一个 newId 重发', () => {
       patchEvent(token, created2.id, concurrentBody),
       patchEvent(token, created2.id, concurrentBody),
     ])
-    expect(responses.map((res) => res.status).sort()).toEqual([200, 200])
+    expect(responses.map((res) => res.status).sort()).toEqual([200, 409])
     const rows2 = await queryAll<{ count: number }>(
       `SELECT count(*) AS count FROM events WHERE user_id = 'u1'`,
     )
@@ -1313,7 +1364,8 @@ describe('完成、边界和批量', () => {
         body: JSON.stringify({
           scope: 'all',
           occurrenceDate: '2026-12-15',
-          updatedAt: created.updatedAt,
+          baseSaveId: created.saveId,
+          saveId: newUuidV7(),
           input: input({ title: '先读到的' }),
         }),
       },
@@ -1406,8 +1458,8 @@ describe('完成、边界和批量', () => {
   })
 })
 
-describe('返工新增：updatedAt、同一天保留、第一次删一次、范围查询、分类和只写改动', () => {
-  it('PATCH 必须带 updatedAt；和数据库不一致返回 409；同一个 newId 重发不比对 updatedAt 且不再挪日期', async () => {
+describe('返工新增：baseSaveId、同一天保留、第一次删一次、范围查询、分类和只写改动', () => {
+  it('PATCH 必须带 baseSaveId；和数据库不一致返回 409；newId 已存在返回 409 且不再改', async () => {
     const token = await createSession('u1')
     const created = await createEvent(token, {
       date: '2026-12-01',
@@ -1415,7 +1467,7 @@ describe('返工新增：updatedAt、同一天保留、第一次删一次、范�
     })
     expect(created.res.status).toBe(201)
     const eventId = created.id
-    const currentUpdatedAt = created.updatedAt
+    const currentSaveId = created.saveId
 
     const missing = await request('PATCH', `/api/events/${eventId}`, token, {
       scope: 'all',
@@ -1427,7 +1479,7 @@ describe('返工新增：updatedAt、同一天保留、第一次删一次、范�
     const wrong = await patchEvent(token, eventId, {
       scope: 'all',
       occurrenceDate: '2026-12-15',
-      updatedAt: '2000-01-01T00:00:00.000Z',
+      baseSaveId: '2000-01-01T00:00:00.000Z',
       input: input({ title: '不该改成', date: '2026-12-15', repeat: { type: 'daily' } }),
     })
     expect(wrong.status).toBe(409)
@@ -1438,7 +1490,7 @@ describe('返工新增：updatedAt、同一天保留、第一次删一次、范�
     const ok = await patchEvent(token, eventId, {
       scope: 'all',
       occurrenceDate: '2026-12-15',
-      updatedAt: currentUpdatedAt,
+      baseSaveId: currentSaveId,
       input: input({ title: '改一次', date: '2026-12-15', repeat: { type: 'daily' } }),
     })
     expect(ok.status).toBe(200)
@@ -1446,7 +1498,7 @@ describe('返工新增：updatedAt、同一天保留、第一次删一次、范�
     const oldAgain = await patchEvent(token, eventId, {
       scope: 'all',
       occurrenceDate: '2026-12-15',
-      updatedAt: currentUpdatedAt,
+      baseSaveId: currentSaveId,
       input: input({ title: '旧版本再存', date: '2026-12-15', repeat: { type: 'daily' } }),
     })
     expect(oldAgain.status).toBe(409)
@@ -1460,7 +1512,7 @@ describe('返工新增：updatedAt、同一天保留、第一次删一次、范�
     const body = {
       scope: 'after',
       occurrenceDate: '2026-12-15',
-      updatedAt: daily.updatedAt,
+      baseSaveId: daily.saveId,
       newId,
       input: input({ date: '2026-12-14', repeat: { type: 'daily' } }),
     }
@@ -1483,7 +1535,7 @@ describe('返工新增：updatedAt、同一天保留、第一次删一次、范�
     expect(freshAfter).toBe('2026-12-14')
 
     const second = await patchEvent(token, daily.id, body)
-    expect(second.status).toBe(200)
+    expect(second.status).toBe(409)
     const rowsAfterSecond = await queryAll<{ id: string; date: string }>(
       `SELECT id, date FROM events WHERE user_id = 'u1' AND id <> ? ORDER BY date`,
       [eventId],
@@ -1513,7 +1565,14 @@ describe('返工新增：updatedAt、同一天保留、第一次删一次、范�
       token,
     )
     expect(del.status).toBe(200)
-    expect(await json(del)).toEqual({ scope: 'one' })
+    const delBody = await json<{
+      scope: string
+      previousSaveId: string
+      saveId: string
+    }>(del)
+    expect(delBody).toMatchObject({ scope: 'one' })
+    expect(delBody.previousSaveId).toBe(created.saveId)
+    expect(delBody.saveId).not.toBe(created.saveId)
     const afterDelete = await expandFromApi(token)
     expect(afterDelete.items.map((item) => item.date)).toEqual([
       '2026-12-08',
@@ -1829,12 +1888,12 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
       }))
   }
 
-  it('E29 四种「这次和以后」各发三次，每次结果都和第一次一样，第二次起不再写', async () => {
+  it('E29 四种「这次和以后」各发三次，第一次存好两条写同一个编号，后面再发 409 不再写', async () => {
     const token = await createSession('u1')
     const scenarios: Array<{
       name: string
       create: Record<string, unknown>
-      body: (updatedAt: string, newId: string, eventId: string) => Record<string, unknown>
+      body: (baseSaveId: string, newId: string, saveId: string) => Record<string, unknown>
       range: [string, string]
     }> = [
       {
@@ -1849,10 +1908,11 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
             end: { type: 'count', count: 5 },
           },
         },
-        body: (updatedAt, newId) => ({
+        body: (baseSaveId, newId, saveId) => ({
           scope: 'after',
           occurrenceDate: '2026-12-15',
-          updatedAt,
+          baseSaveId,
+          saveId,
           newId,
           input: input({
             date: '2026-12-15',
@@ -1880,10 +1940,11 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
             end: { type: 'never' },
           },
         },
-        body: (updatedAt, newId) => ({
+        body: (baseSaveId, newId, saveId) => ({
           scope: 'after',
           occurrenceDate: '2026-12-15',
-          updatedAt,
+          baseSaveId,
+          saveId,
           newId,
           input: input({
             date: '2026-12-16',
@@ -1910,10 +1971,11 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
             end: { type: 'until', date: '2026-12-29' },
           },
         },
-        body: (updatedAt, newId) => ({
+        body: (baseSaveId, newId, saveId) => ({
           scope: 'after',
           occurrenceDate: '2026-12-29',
-          updatedAt,
+          baseSaveId,
+          saveId,
           newId,
           input: input({
             date: '2026-12-30',
@@ -1934,10 +1996,11 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
           date: '2026-12-01',
           repeat: { type: 'daily' },
         },
-        body: (updatedAt, newId) => ({
+        body: (baseSaveId, newId, saveId) => ({
           scope: 'after',
           occurrenceDate: '2026-12-16',
-          updatedAt,
+          baseSaveId,
+          saveId,
           newId,
           input: input({
             date: '2026-12-16',
@@ -1958,24 +2021,32 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
       const created = await createEvent(token, scenario.create)
       expect(created.res.status, scenario.name).toBe(201)
       const newId = newUuidV7()
-      const body = scenario.body(created.updatedAt, newId, created.id)
-      const responses: Array<{
-        event: EventDtoLike & { updatedAt?: string }
-        newEvent: EventDtoLike & { updatedAt?: string }
-        alreadySaved?: boolean
-      }> = []
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      const saveId = newUuidV7()
+      const body = scenario.body(created.saveId, newId, saveId)
+      const first = await request(
+        'PATCH',
+        `/api/events/${created.id}`,
+        token,
+        body,
+      )
+      expect(first.status, scenario.name).toBe(200)
+      const firstBody = await json<{
+        event: EventDtoLike
+        newEvent: EventDtoLike
+      }>(first)
+      expect(firstBody, scenario.name).not.toHaveProperty('alreadySaved')
+      expect(firstBody.newEvent, scenario.name).toBeTruthy()
+      expect(firstBody.event.saveId, scenario.name).toBe(saveId)
+      expect(firstBody.newEvent.saveId, scenario.name).toBe(saveId)
+      for (let attempt = 2; attempt <= 3; attempt += 1) {
         const res = await request(
           'PATCH',
           `/api/events/${created.id}`,
           token,
           body,
         )
-        expect(res.status, `${scenario.name} 第 ${attempt + 1} 次`).toBe(200)
-        responses.push(await json(res))
+        expect(res.status, `${scenario.name} 第 ${attempt} 次`).toBe(409)
       }
-      expect(responses[0], scenario.name).not.toHaveProperty('alreadySaved')
-      expect(responses[0].newEvent, scenario.name).toBeTruthy()
       const firstSnapshot = await expandIdsFromApi(
         token,
         [created.id, newId],
@@ -1983,11 +2054,6 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
         scenario.range[1],
       )
       expect(firstSnapshot.length, scenario.name).toBeGreaterThan(0)
-      for (const later of responses.slice(1)) {
-        expect(later.alreadySaved, scenario.name).toBe(true)
-        expect(later.event, scenario.name).toEqual(responses[0].event)
-        expect(later.newEvent, scenario.name).toEqual(responses[0].newEvent)
-      }
       const finalSnapshot = await expandIdsFromApi(
         token,
         [created.id, newId],
@@ -2003,7 +2069,7 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
       expect(Number(rows[0].count), scenario.name).toBe(2)
     }
 
-    // 两个一样的「这次和以后」同时到：后到的那个也走已经存好，不再算。
+    // 两个一样的「这次和以后」同时到：只有一个成功，另一个 409。
     const concurrent = await createEvent(token, {
       date: '2026-12-01',
       repeat: {
@@ -2018,7 +2084,8 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
     const concurrentBody = {
       scope: 'after',
       occurrenceDate: '2026-12-15',
-      updatedAt: concurrent.updatedAt,
+      baseSaveId: concurrent.saveId,
+      saveId: newUuidV7(),
       newId: concurrentNewId,
       input: input({
         date: '2026-12-15',
@@ -2036,26 +2103,9 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
       request('PATCH', `/api/events/${concurrent.id}`, token, concurrentBody),
       request('PATCH', `/api/events/${concurrent.id}`, token, concurrentBody),
     ])
-    expect([concurrentOne.status, concurrentTwo.status]).toEqual([200, 200])
-    const concurrentBodies = [
-      await json<{
-        event: EventDtoLike
-        newEvent: EventDtoLike
-        alreadySaved?: boolean
-      }>(concurrentOne),
-      await json<{
-        event: EventDtoLike
-        newEvent: EventDtoLike
-        alreadySaved?: boolean
-      }>(concurrentTwo),
-    ]
-    expect(
-      concurrentBodies
-        .map((item) => item.alreadySaved === true)
-        .sort(),
-    ).toEqual([false, true])
-    expect(concurrentBodies[1].event).toEqual(concurrentBodies[0].event)
-    expect(concurrentBodies[1].newEvent).toEqual(concurrentBodies[0].newEvent)
+    expect([concurrentOne.status, concurrentTwo.status].sort()).toEqual([
+      200, 409,
+    ])
   })
 
   it('E26 从单独改成全天的那一次点开改提醒：只改它自己，别的一点不变', async () => {
@@ -2268,6 +2318,7 @@ describe('第 2 次返工：重发、星期几、特殊提醒、结束日期、m
     const id = newUuidV7()
     const createdRes = await request('POST', '/api/events', token, {
       id,
+      saveId: newUuidV7(),
       ...input({
         date: '2026-01-22',
         repeat: { type: 'monthly' },
@@ -2459,7 +2510,8 @@ describe('第 3 次返工：newId 冲突、删除和 E31–E36', () => {
       {
         scope: 'after',
         occurrenceDate: '2026-12-15',
-        updatedAt: own.updatedAt,
+        baseSaveId: own.saveId,
+        saveId: newUuidV7(),
         newId: other.id,
         input: input({
           date: '2026-12-15',
@@ -2502,7 +2554,8 @@ describe('第 3 次返工：newId 冲突、删除和 E31–E36', () => {
       {
         scope: 'after',
         occurrenceDate: '2026-12-15',
-        updatedAt: own.updatedAt,
+        baseSaveId: own.saveId,
+        saveId: newUuidV7(),
         newId: removedEvent.id,
         input: input({
           date: '2026-12-15',
@@ -2591,7 +2644,7 @@ describe('第 3 次返工：newId 冲突、删除和 E31–E36', () => {
     ])
   })
 
-  it('两个一样的「这次和以后」几乎同时到：后到的那条也返回拆开后的原日程', async () => {
+  it('两个一样的「这次和以后」几乎同时到：只成功一个，另一个 409', async () => {
     const token = await createSession('u1')
     const created = await createEvent(token, {
       date: '2026-12-01',
@@ -2608,7 +2661,8 @@ describe('第 3 次返工：newId 冲突、删除和 E31–E36', () => {
     const body = {
       scope: 'after',
       occurrenceDate: '2026-12-15',
-      updatedAt: created.updatedAt,
+      baseSaveId: created.saveId,
+      saveId: newUuidV7(),
       newId,
       input: input({
         date: '2026-12-15',
@@ -2642,33 +2696,35 @@ describe('第 3 次返工：newId 冲突、删除和 E31–E36', () => {
         customEnv,
       )
     const [one, two] = await Promise.all([send(), send()])
-    expect([one.status, two.status]).toEqual([200, 200])
-    const bodies = [
-      await json<{
-        event: EventDtoLike & {
-          rule?: { type: string; rrule?: string }
-          updatedAt?: string
-        }
-        newEvent: EventDtoLike
-      }>(one),
-      await json<{
-        event: EventDtoLike & {
-          rule?: { type: string; rrule?: string }
-          updatedAt?: string
-        }
-        newEvent: EventDtoLike
-      }>(two),
-    ]
-    expect(bodies[1].event).toEqual(bodies[0].event)
-    expect(bodies[1].newEvent).toEqual(bodies[0].newEvent)
-    expect(bodies[0].event.rule).toEqual({
+    expect([one.status, two.status].sort()).toEqual([200, 409])
+    const successBody =
+      one.status === 200
+        ? await json<{
+            event: EventDtoLike & {
+              rule?: { type: string; rrule?: string }
+              updatedAt?: string
+            }
+            newEvent: EventDtoLike
+          }>(one)
+        : await json<{
+            event: EventDtoLike & {
+              rule?: { type: string; rrule?: string }
+              updatedAt?: string
+            }
+            newEvent: EventDtoLike
+          }>(two)
+    expect(successBody.event.rule).toEqual({
       type: 'rrule',
       rrule:
         'FREQ=WEEKLY;INTERVAL=1;BYDAY=TU;WKST=MO;UNTIL=20261214',
     })
-    expect(bodies[0].event.updatedAt).not.toBe(created.updatedAt)
-    expect(bodies[1].event.updatedAt).not.toBe(created.updatedAt)
+    expect(successBody.event.updatedAt).not.toBe(created.updatedAt)
+    const rows = await queryAll<{ count: number }>(
+      `SELECT count(*) AS count FROM events WHERE user_id = 'u1'`,
+    )
+    expect(Number(rows[0].count)).toBe(2)
   })
+
 })
 
 describe('第 4 次返工：E37、E40、E41、E50 接口走一遍再取一次核对', () => {
@@ -2930,7 +2986,8 @@ describe('第 4 次返工：E37、E40、E41、E50 接口走一遍再取一次核
     const body: Record<string, unknown> = {
       scope,
       occurrenceDate: spec.occurrenceDate,
-      updatedAt: created.updatedAt,
+      baseSaveId: created.saveId,
+      saveId: newUuidV7(),
       input: input({
         date: spec.formDate,
         repeat: spec.repeat,
@@ -3185,5 +3242,274 @@ describe('第 5 次返工：E53、E55 接口走一遍再取一次核对', () => 
     const newItems = afterItems.filter((item) => item.date !== '2025-12-28')
     expect(oldItem?.title).toBe('写作业')
     expect(newItems.every((item) => item.title === '新标题')).toBe(true)
+  })
+})
+
+describe('第 6 次返工：保存编号 save_id、GET 单条、勾完成与修改同时到', () => {
+  async function snapshotAll(): Promise<{
+    events: unknown[]
+    overrides: unknown[]
+  }> {
+    return {
+      events: await queryAll(`SELECT * FROM events ORDER BY id`),
+      overrides: await queryAll(`SELECT * FROM event_overrides ORDER BY id`),
+    }
+  }
+
+  async function getOne(
+    token: string,
+    id: string,
+  ): Promise<Response> {
+    return request('GET', `/api/events/${id}`, token)
+  }
+
+  it('baseSaveId 对不上返回 409 且数据库一个字不变；勾完成不换编号、之后还能用原编号改', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      title: '原标题',
+      date: '2026-12-15',
+    })
+    expect(created.res.status).toBe(201)
+    const before = await snapshotAll()
+    const wrong = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      baseSaveId: '不是这个编号',
+      saveId: newUuidV7(),
+      input: input({ title: '不该写进去', date: '2026-12-15' }),
+    })
+    expect(wrong.status).toBe(409)
+    expect(
+      (await json<{ error: { message: string } }>(wrong)).error.message,
+    ).toBe('这条安排已经变了，刷新一下再改')
+    expect(await snapshotAll()).toEqual(before)
+
+    const completed = await request(
+      'PUT',
+      `/api/events/${created.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-15', completed: true },
+    )
+    expect(completed.status).toBe(200)
+    expect(
+      (await json<{ event: { saveId: string } }>(completed)).event.saveId,
+    ).toBe(created.saveId)
+    const unchecked = await request(
+      'PUT',
+      `/api/events/${created.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-15', completed: false },
+    )
+    expect(unchecked.status).toBe(200)
+    expect(
+      (await json<{ event: { saveId: string } }>(unchecked)).event.saveId,
+    ).toBe(created.saveId)
+
+    await request(
+      'PUT',
+      `/api/events/${created.id}/completion`,
+      token,
+      { occurrenceDate: '2026-12-15', completed: true },
+    )
+    const nextSaveId = newUuidV7()
+    const ok = await patchEvent(token, created.id, {
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      baseSaveId: created.saveId,
+      saveId: nextSaveId,
+      input: input({ title: '改成新标题', date: '2026-12-15' }),
+    })
+    expect(ok.status).toBe(200)
+    const okBody = await json<{ event: EventDtoLike & { completedAt: string | null } }>(
+      ok,
+    )
+    expect(okBody.event.saveId).toBe(nextSaveId)
+    expect(okBody.event.title).toBe('改成新标题')
+    expect(okBody.event.completedAt).not.toBeNull()
+  })
+
+  it('新建同一个 id 内容一模一样也 409', async () => {
+    const token = await createSession('u1')
+    const id = newUuidV7()
+    const first = await createEvent(token, { title: '一样', date: '2026-12-15' }, id)
+    expect(first.res.status).toBe(201)
+    const before = await snapshotAll()
+    const again = await createEvent(token, { title: '一样', date: '2026-12-15' }, id)
+    expect(again.res.status).toBe(409)
+    expect(await snapshotAll()).toEqual(before)
+  })
+
+  it('删除和撤销删除都换编号，并返回改之前和改之后的编号', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      title: '编号',
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    expect(created.res.status).toBe(201)
+    const del = await request(
+      'DELETE',
+      `/api/events/${created.id}?scope=one&occurrenceDate=2026-12-15`,
+      token,
+    )
+    expect(del.status).toBe(200)
+    const delBody = await json<{
+      scope: string
+      previousSaveId: string
+      saveId: string
+    }>(del)
+    expect(delBody.previousSaveId).toBe(created.saveId)
+    expect(delBody.saveId).not.toBe(created.saveId)
+
+    const restore = await request(
+      'POST',
+      `/api/events/${created.id}/restore`,
+      token,
+      { scope: 'one', occurrenceDate: '2026-12-15' },
+    )
+    expect(restore.status).toBe(200)
+    const restoreBody = await json<{
+      event: { saveId: string }
+      previousSaveId: string
+      saveId: string
+    }>(restore)
+    expect(restoreBody.previousSaveId).toBe(delBody.saveId)
+    expect(restoreBody.saveId).not.toBe(delBody.saveId)
+    expect(restoreBody.event.saveId).toBe(restoreBody.saveId)
+  })
+
+  it('勾完成和修改同时到：修改自动重读重算仍然存上，完成记录也在', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      title: '同时改',
+      date: '2026-12-15',
+    })
+    expect(created.res.status).toBe(201)
+    let release = (): void => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let reached = (): void => undefined
+    const reachedPromise = new Promise<void>((resolve) => {
+      reached = resolve
+    })
+    const gatedDb = createGatedBatchDb(1, reached, gate)
+    const customEnv = testEnv({ DB: gatedDb })
+    const saveId = newUuidV7()
+    const patchPromise = app.request(
+      `${BASE}/api/events/${created.id}`,
+      {
+        method: 'PATCH',
+        headers: {
+          cookie: cookie(token),
+          origin: BASE,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          scope: 'all',
+          occurrenceDate: '2026-12-15',
+          baseSaveId: created.saveId,
+          saveId,
+          input: input({ title: '同时改好了', date: '2026-12-15' }),
+        }),
+      },
+      customEnv,
+    )
+    await reachedPromise
+    const completion = await app.request(
+      `${BASE}/api/events/${created.id}/completion`,
+      {
+        method: 'PUT',
+        headers: {
+          cookie: cookie(token),
+          origin: BASE,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          occurrenceDate: '2026-12-15',
+          completed: true,
+        }),
+      },
+      testEnv(),
+    )
+    expect(completion.status).toBe(200)
+    release()
+    const patch = await patchPromise
+    expect(patch.status).toBe(200)
+    const saved = await json<{
+      event: EventDtoLike & { saveId: string; completedAt: string | null }
+    }>(patch)
+    expect(saved.event.title).toBe('同时改好了')
+    expect(saved.event.saveId).toBe(saveId)
+    expect(saved.event.completedAt).not.toBeNull()
+    const row = (
+      await queryAll<{ title: string; completed_at: string | null; save_id: string }>(
+        `SELECT title, completed_at, save_id FROM events WHERE id = ?`,
+        [created.id],
+      )
+    )[0]
+    expect(row?.title).toBe('同时改好了')
+    expect(row?.completed_at).not.toBeNull()
+    expect(row?.save_id).toBe(saveId)
+  })
+
+  it('GET /api/events/:id 返回全部单次改动、删掉的也返回、没有或别人的 404', async () => {
+    const tokenA = await createSession('u1')
+    const tokenB = await createSession('u2')
+    const created = await createEvent(tokenA, {
+      title: '单条',
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    expect(created.res.status).toBe(201)
+    const firstSave = newUuidV7()
+    const one = await patchEvent(tokenA, created.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-15',
+      baseSaveId: created.saveId,
+      saveId: firstSave,
+      input: input({
+        title: '单次改',
+        date: '2026-12-15',
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(one.status).toBe(200)
+    const active = await getOne(tokenA, created.id)
+    expect(active.status).toBe(200)
+    const activeBody = await json<{
+      event: EventDtoLike & { saveId: string }
+      overrides: OverrideDtoLike[]
+      deleted: boolean
+    }>(active)
+    expect(activeBody.deleted).toBe(false)
+    expect(activeBody.event.id).toBe(created.id)
+    expect(activeBody.event.saveId).toBe(firstSave)
+    expect(activeBody.overrides).toHaveLength(1)
+    expect(activeBody.overrides[0]?.occurrenceDate).toBe('2026-12-15')
+    expect(activeBody.overrides[0]?.patch.title).toBe('单次改')
+
+    const byB = await getOne(tokenB, created.id)
+    expect(byB.status).toBe(404)
+    const missing = await getOne(tokenA, newUuidV7())
+    expect(missing.status).toBe(404)
+
+    const del = await request(
+      'DELETE',
+      `/api/events/${created.id}?scope=all`,
+      tokenA,
+    )
+    expect(del.status).toBe(200)
+    const deleted = await getOne(tokenA, created.id)
+    expect(deleted.status).toBe(200)
+    const deletedBody = await json<{
+      event: EventDtoLike & { saveId: string }
+      overrides: OverrideDtoLike[]
+      deleted: boolean
+    }>(deleted)
+    expect(deletedBody.deleted).toBe(true)
+    expect(deletedBody.event.id).toBe(created.id)
+    expect(deletedBody.event.saveId).not.toBe(firstSave)
+    expect(deletedBody.overrides).toHaveLength(1)
   })
 })

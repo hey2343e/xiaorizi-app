@@ -5,6 +5,7 @@ import { createDb } from '../platform/db.ts'
 import {
   createEvent,
   deleteEvent,
+  getEvent,
   listEvents,
   restoreEvent,
   setEventCompletion,
@@ -39,6 +40,12 @@ export async function createEventHandler(c: Context): Promise<Response> {
   const db = createDb(c.env)
   const body = await readBody(c)
   return c.json(await createEvent(db, user.id, body), 201)
+}
+
+export async function getEventHandler(c: Context): Promise<Response> {
+  const user = c.get('authUser')
+  const db = createDb(c.env)
+  return c.json(await getEvent(db, user.id, c.req.param('id') ?? ''))
 }
 
 export async function updateEventHandler(c: Context): Promise<Response> {

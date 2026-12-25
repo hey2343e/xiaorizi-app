@@ -319,6 +319,7 @@ export const events = sqliteTable(
     remindMinutes: integer('remind_minutes'),
     quadrant: integer('quadrant'),
     completedAt: text('completed_at'),
+    saveId: text('save_id').notNull().default(''),
     visibility: text('visibility').notNull().default('private'),
     createdAt: text('created_at').notNull().default(timestampDefault()),
     updatedAt: text('updated_at').notNull().default(timestampDefault()),

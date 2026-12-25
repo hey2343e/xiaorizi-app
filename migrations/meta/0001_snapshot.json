@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "170c22cd-4fa7-43c3-bae9-5557ba069e4b",
+  "id": "35a3218a-d720-40c1-a9ac-9cff3944e911",
   "prevId": "9e863b1f-dd0f-43be-a53c-9baecd41050f",
   "tables": {
     "alerts": {
@@ -441,6 +441,14 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "save_id": {
+          "name": "save_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
         },
         "visibility": {
           "name": "visibility",

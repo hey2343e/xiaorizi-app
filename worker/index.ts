@@ -24,6 +24,7 @@ import {
 import {
   createEventHandler,
   deleteEventHandler,
+  getEventHandler,
   listEventsHandler,
   restoreEventHandler,
   setEventCompletionHandler,
@@ -62,6 +63,7 @@ app.post('/api/categories', createCategoryHandler)
 app.patch('/api/categories/:id', updateCategoryHandler)
 app.delete('/api/categories/:id', deleteCategoryHandler)
 app.get('/api/events', listEventsHandler)
+app.get('/api/events/:id', getEventHandler)
 app.post('/api/events', createEventHandler)
 app.patch('/api/events/:id', updateEventHandler)
 app.delete('/api/events/:id', deleteEventHandler)
