@@ -210,6 +210,7 @@ useLayoutEffect(() => {
 样子和文字见 02 第 8.3 节，整页可以照 `docs/原型/外观和提醒/settings.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.home` 是预览外壳，不要搬。没有新图标。
 
 - **打卡横线小样**：现有的 `ListRow`（`dot`、`type="checkin"`、`strikeKind`）+ `Checkbox`，勾选只在这一页有效，不存。
+- **列表样子**（2026-12-24 加，在「换月效果」下面）：写法和换月效果一样，弹窗里的示例见下面「列表视图」。
 - **预览 ›**：`.hd-row.hd-row--pick` > 名字 + `.hd-row__pick`（选项组 + `button.hd-row__more` > `span.hd-text-sub`「预览」+ `chevron-right` 图标）。`aria-label` 写「预览换月效果」「预览打卡横线」。点开用 `BottomSheet`。
 - **换月小样**：`BottomSheet` 里放 `.hd-book`，三页的写法见上面「月历翻页」。日期不能选，格子用 `div.hd-day` 加 `cursor: default`，不用 `button`，也不要用 `span`（会被当成星期，颜色变淡）。
 - **特殊日子的图标**是图片，不是 `Icon`：`span.hd-flower.hd-flower--pink.hd-flower--row`，对读屏隐藏，放在 `.hd-row__icon` 的位置。`ListRow` 的 `icon` 现在只收图标名，要让它也能收这个；分割线照样从文字左缘开始。
@@ -298,6 +299,32 @@ zoom.destroy()              // 换到周、日等别的视图时
 - `data-view`、`data-near`、`data-zooming`、`--hd-title`、`--hd-month`、`--hd-others` 由它写，组件不要碰。
 - 只有月视图放 `.hd-year`，换到别的视图就拿掉。
 - 年历里没有要去的那个月时，会直接切换，不放动画。所以年份范围一定要包含正在看的月份。
+
+## 列表视图、今天页的日程
+
+样子和文字见 02 第 9.8、8.2 节，可以照 `docs/原型/列表和今天页/list.tsx.txt` 搬（`EntryRow`、`LateRows`、`DaySection`、`Agenda`、`Today`、`ListSample`）。没有新图标。
+
+```
+.hd-cal.hd-agenda[data-style="card|side"]（放在 .hd-zoom__stage 里，和月历的 .hd-cal 同一个位置）
+  hr.hd-divider
+  .hd-agenda__scroll（只有它滚，tabIndex=0）
+    section.hd-agenda__day[data-day="2026-12-24"]
+      card：h2.hd-agenda__head > b.hd-text-headline + span.hd-text-sub，下面 Card list
+      side：.hd-agenda__date > （放假时 svg.hd-hl）+ b（数字，今天加 today-circle）+ span（周几）
+            div > p.hd-text-sub.hd-agenda__note + 安排
+    h2.hd-agenda__month（只有 side：换月时）
+    p.hd-agenda__end
+```
+
+- 安排每行：`SwipeRow` > `ListRow` + `Checkbox`，行和行之间手动放 `hr.hd-divider`。和「点开一天」是同一种行，请抽成一个组件共用；「外观」小样里的行不套 `SwipeRow`、不能点开。
+- `data-style` 跟用户在「外观 → 列表样子」里选的，默认 `card`，换设备登录也要一致。
+- 「以前没做完的」在 side 里，左边那一列放 `alert` 图标，不写日期。
+- 勾、改、删都用那一次的日期（`at`），不是「今天」：以前没做完的、昨天跨过半夜的，日期都不是今天。
+- 正在看哪个月：滚动时找第一个底边还在列表顶边 24px 以下的 `[data-day]`。加长天数时，已有的日子用日期做 `key`，位置不会跳。
+- 滑到某一天：没列到那么远时先加长，再滚过去；「减少动态效果」时直接跳。
+- 今天的手绘圈现在用 `today-circle` 图标，日视图定稿后可能统一换成新的画法，以那时的说明为准。
+
+顺带修了两处，已经在用的列表也会变：能左滑的列表卡片上下多留 6px，不再盖住手绘框弯下来的一角；`.hd-swipe` 改成 `overflow: clip`，点勾选框时整行不会再往左挪 11px。
 
 ## 分类页
 
