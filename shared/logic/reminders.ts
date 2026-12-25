@@ -1,0 +1,858 @@
+/**
+ * 提醒的计算（纯函数，不碰网络、数据库和系统时间）。
+ *
+ * 规则见 docs/01 第 0.6 节、docs/02 第 8.3 节、docs/04 的 events / push_log、
+ * docs/05 第 7、8 节、docs/07 第 5、5.5 节，以及任务 1a-09 的说明。
+ * 时间一律按北京时间（Asia/Shanghai，固定 UTC+8）计算。
+ */
+
+import type { CalendarItem } from './calendarItems.ts'
+import {
+  NOTIFY_TEXT_META,
+  NOTIFY_TEXT_PREFIX,
+  findBannedWord,
+  normalizeNotifyText,
+  renderNotifyText,
+} from './notifyText.ts'
+import type { Notify } from '../schemas/notify.ts'
+import {
+  ALL_DAY_REMINDER_MAX,
+  ALL_DAY_REMINDER_MIN,
+} from '../schemas/event.ts'
+
+export type ReminderKind =
+  | 'summary'
+  | 'deadline'
+  | 'event'
+  | 'habit'
+  | 'holiday'
+  | 'backup'
+
+export interface ReminderDueItem {
+  key: string
+  kind: ReminderKind
+  /** 应发时刻（毫秒时间戳） */
+  dueAt: number
+  /** 正文，不含固定开头「【小日子】」 */
+  text: string
+}
+
+export interface ReminderResult {
+  due: ReminderDueItem[]
+  /** 过了补发时间、不再发的 dedupe_key */
+  skipped: string[]
+  /** 把 due 合成的一条推送正文；没有要发的就是 null */
+  message: string | null
+}
+
+export interface ReminderInput {
+  /** 现在（毫秒时间戳） */
+  now: number
+  /** 这个人的提醒设置 */
+  notify: Notify
+  /** 调用方用 expandCalendar 展开好的日程与截止 */
+  items: readonly CalendarItem[]
+  /** 今天有几节课；不传当 0 */
+  courseCount?: number
+  /** 没打卡的习惯名字；不传当没有 */
+  habitsPending?: readonly string[]
+  /** 已经发过或跳过的 dedupe_key */
+  sentKeys?: Iterable<string>
+  /** 备份功能做好之前默认 false，false 时备份提醒不发 */
+  backupReady?: boolean
+}
+
+export interface ReminderDateRange {
+  from: string
+  to: string
+}
+
+const MINUTE_MS = 60 * 1000
+const HOUR_MS = 60 * MINUTE_MS
+const DAY_MS = 24 * HOUR_MS
+const BEIJING_OFFSET_MS = 8 * HOUR_MS
+/** 补发窗口：应发时刻到现在正好 10 分钟也发，超过才算晚。 */
+const GRACE_MS = 10 * MINUTE_MS
+/** 只看最近 24 小时，再早的不管。 */
+const LOOKBACK_MS = 24 * HOUR_MS
+const OVERDUE_DAYS = 30
+
+const DEFAULT_SUMMARY_MINUTES = 7 * 60 + 30
+const DEFAULT_DEADLINE_MINUTES = 20 * 60
+const DEFAULT_HABIT_MINUTES = 21 * 60
+
+const PRIORITY_SUMMARY = 0
+const PRIORITY_EVENT = 1
+const PRIORITY_DEADLINE = 2
+const PRIORITY_HABIT = 3
+const PRIORITY_HOLIDAY = 4
+const PRIORITY_BACKUP = 5
+
+const HOLIDAY_TEXT = '📅 明年的放假安排该更新了'
+const BACKUP_TEXT = '💾 本月该导出一次备份了'
+
+const MAX_CACHE_SIZE = 20000
+const dateToDayCache = new Map<string, number | null>()
+const dayToDateCache = new Map<number, string>()
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return isLeapYear(year) ? 29 : 28
+  if (month === 4 || month === 6 || month === 9 || month === 11) return 30
+  return 31
+}
+
+/** 公历日期 → 1970-01-01 起的天数（Howard Hinnant 的算法）。 */
+function daysFromCivil(year: number, month: number, day: number): number {
+  const adjustedYear = year - (month <= 2 ? 1 : 0)
+  const era = Math.floor(adjustedYear / 400)
+  const yearOfEra = adjustedYear - era * 400
+  const adjustedMonth = month + (month > 2 ? -3 : 9)
+  const dayOfYear =
+    Math.floor((153 * adjustedMonth + 2) / 5) + day - 1
+  const dayOfEra =
+    yearOfEra * 365 +
+    Math.floor(yearOfEra / 4) -
+    Math.floor(yearOfEra / 100) +
+    dayOfYear
+  return era * 146097 + dayOfEra - 719468
+}
+
+function civilFromDays(dayNumber: number): {
+  year: number
+  month: number
+  day: number
+} {
+  const shifted = dayNumber + 719468
+  const era = Math.floor(shifted / 146097)
+  const dayOfEra = shifted - era * 146097
+  const yearOfEra = Math.floor(
+    (dayOfEra -
+      Math.floor(dayOfEra / 1460) +
+      Math.floor(dayOfEra / 36524) -
+      Math.floor(dayOfEra / 146096)) /
+      365,
+  )
+  const year = yearOfEra + era * 400
+  const dayOfYear =
+    dayOfEra -
+    (365 * yearOfEra +
+      Math.floor(yearOfEra / 4) -
+      Math.floor(yearOfEra / 100))
+  const monthPrime = Math.floor((5 * dayOfYear + 2) / 153)
+  const day = dayOfYear - Math.floor((153 * monthPrime + 2) / 5) + 1
+  const month = monthPrime + (monthPrime < 10 ? 3 : -9)
+  return {
+    year: year + (month <= 2 ? 1 : 0),
+    month,
+    day,
+  }
+}
+
+function twoDigits(value: string, start: number): number | null {
+  const first = value.charCodeAt(start) - 48
+  const second = value.charCodeAt(start + 1) - 48
+  if (first < 0 || first > 9 || second < 0 || second > 9) return null
+  return first * 10 + second
+}
+
+function fourDigits(value: string, start: number): number | null {
+  const first = value.charCodeAt(start) - 48
+  const second = value.charCodeAt(start + 1) - 48
+  const third = value.charCodeAt(start + 2) - 48
+  const fourth = value.charCodeAt(start + 3) - 48
+  if (
+    first < 0 ||
+    first > 9 ||
+    second < 0 ||
+    second > 9 ||
+    third < 0 ||
+    third > 9 ||
+    fourth < 0 ||
+    fourth > 9
+  ) {
+    return null
+  }
+  return first * 1000 + second * 100 + third * 10 + fourth
+}
+
+/** YYYY-MM-DD → 天数；不合格返回 null。缓存不可变字符串的解析结果。 */
+function parseDayNumber(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null
+  const cached = dateToDayCache.get(raw)
+  if (cached !== undefined) return cached
+  let result: number | null = null
+  if (
+    raw.length === 10 &&
+    raw.charCodeAt(4) === 45 &&
+    raw.charCodeAt(7) === 45
+  ) {
+    const year = fourDigits(raw, 0)
+    const month = twoDigits(raw, 5)
+    const day = twoDigits(raw, 8)
+    if (
+      year !== null &&
+      month !== null &&
+      day !== null &&
+      month >= 1 &&
+      month <= 12 &&
+      day >= 1 &&
+      day <= daysInMonth(year, month)
+    ) {
+      result = daysFromCivil(year, month, day)
+    }
+  }
+  if (dateToDayCache.size < MAX_CACHE_SIZE) {
+    dateToDayCache.set(raw, result)
+  }
+  return result
+}
+
+function formatDay(dayNumber: number): string {
+  const cached = dayToDateCache.get(dayNumber)
+  if (cached !== undefined) return cached
+  const parts = civilFromDays(dayNumber)
+  const text = `${String(parts.year).padStart(4, '0')}-${pad2(parts.month)}-${pad2(parts.day)}`
+  if (dayToDateCache.size < MAX_CACHE_SIZE) {
+    dayToDateCache.set(dayNumber, text)
+  }
+  return text
+}
+
+function beijingDayNumber(instant: number): number {
+  return Math.floor((instant + BEIJING_OFFSET_MS) / DAY_MS)
+}
+
+/** 北京时间某天某分钟对应的毫秒时间戳。 */
+function epochAt(dayNumber: number, minutesOfDay: number): number {
+  return dayNumber * DAY_MS + minutesOfDay * MINUTE_MS - BEIJING_OFFSET_MS
+}
+
+/** HH:mm → 当天第几分钟；不合格返回 null。 */
+function parseMinutes(raw: unknown): number | null {
+  if (typeof raw !== 'string' || raw.length !== 5) return null
+  if (raw.charCodeAt(2) !== 58) return null
+  const hour = twoDigits(raw, 0)
+  const minute = twoDigits(raw, 3)
+  if (
+    hour === null ||
+    minute === null ||
+    hour > 23 ||
+    minute > 59
+  ) {
+    return null
+  }
+  return hour * 60 + minute
+}
+
+type UnknownRecord = Record<string, unknown>
+
+function asRecord(value: unknown): UnknownRecord | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null
+  }
+  return value as UnknownRecord
+}
+
+function isSectionEnabled(section: unknown): boolean {
+  const record = asRecord(section)
+  return record !== null && record.enabled === true
+}
+
+function readTimeMinutes(section: unknown, fallback: number): number {
+  const record = asRecord(section)
+  if (record === null) return fallback
+  const parsed = parseMinutes(record.time)
+  return parsed === null ? fallback : parsed
+}
+
+function readDaysBefore(section: unknown, fallback: number): number {
+  const record = asRecord(section)
+  if (record === null) return fallback
+  const value = record.daysBefore
+  if (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= 30
+  ) {
+    return value
+  }
+  return fallback
+}
+
+function readText(section: unknown): string | undefined {
+  const record = asRecord(section)
+  if (record === null) return undefined
+  const raw = record.text
+  if (typeof raw !== 'string') return undefined
+  const normalized = normalizeNotifyText(raw)
+  return normalized.length > 0 ? normalized : undefined
+}
+
+function countPendingHabits(raw: unknown): number {
+  if (!Array.isArray(raw)) return 0
+  let count = 0
+  for (const name of raw) {
+    if (typeof name === 'string' && name.length > 0) count += 1
+  }
+  return count
+}
+
+function collectPendingHabits(raw: unknown): string[] {
+  const names: string[] = []
+  if (!Array.isArray(raw)) return names
+  for (const name of raw) {
+    if (typeof name === 'string' && name.length > 0) names.push(name)
+  }
+  return names
+}
+
+function toSentSet(raw: Iterable<string> | undefined): ReadonlySet<string> | null {
+  if (raw === undefined || raw === null) return null
+  if (raw instanceof Set) return raw as ReadonlySet<string>
+  if (
+    typeof raw === 'object' &&
+    typeof (raw as { [Symbol.iterator]?: unknown })[Symbol.iterator] ===
+      'function'
+  ) {
+    const set = new Set<string>()
+    for (const key of raw as Iterable<unknown>) {
+      if (typeof key === 'string') set.add(key)
+    }
+    return set
+  }
+  return null
+}
+
+function formatDuration(minutes: number): string {
+  if (minutes % 1440 === 0) return `${minutes / 1440} 天`
+  if (minutes % 60 === 0) return `${minutes / 60} 小时`
+  return `${minutes} 分钟`
+}
+
+function cleanSpaces(text: string): string {
+  return text.replace(/[ \t]{2,}/g, ' ').trim()
+}
+
+function renderDeadlineText(
+  title: string,
+  daysBefore: number,
+  customText: string | undefined,
+): string {
+  const when = daysBefore === 1 ? '明天' : `${daysBefore} 天后`
+  const template = customText ?? NOTIFY_TEXT_META.deadline.defaultText
+  let text = renderNotifyText(template, { 几天后: when, 名字: title })
+  if (findBannedWord(text) !== null) {
+    text = `📌 ${when}有一个截止`
+  }
+  return text
+}
+
+function renderItemReminderText(
+  title: string,
+  labelBase: string,
+  labelAfter: string,
+  customText: string | undefined,
+): string {
+  const template = customText ?? NOTIFY_TEXT_META.itemReminder.defaultText
+  // 「{多久}后」先整个换掉，0 分钟、全天分别换成「现在」「明天」「今天」。
+  const prepared = template.split('{多久}后').join(labelAfter)
+  let text = renderNotifyText(prepared, {
+    多久: labelBase,
+    名字: title,
+    地点: '',
+  })
+  text = cleanSpaces(text)
+  if (findBannedWord(text) !== null) {
+    text = `⏰ ${labelAfter}有一个日程`
+  }
+  return text
+}
+
+function renderHabitText(
+  names: readonly string[],
+  customText: string | undefined,
+): string {
+  const count = names.length
+  const template = customText ?? NOTIFY_TEXT_META.habit.defaultText
+  let text = renderNotifyText(template, {
+    几个: String(count),
+    习惯: names.join('、'),
+  })
+  if (findBannedWord(text) !== null) {
+    text = `🌙 还有 ${count} 个习惯未打卡`
+  }
+  return text
+}
+
+function renderSummaryText(
+  targetDay: number,
+  items: readonly unknown[],
+  courseCountRaw: unknown,
+  habitsCount: number,
+  summarySection: unknown,
+): string {
+  const courseCount =
+    typeof courseCountRaw === 'number' &&
+    Number.isFinite(courseCountRaw) &&
+    courseCountRaw > 0
+      ? Math.floor(courseCountRaw)
+      : 0
+  let events = 0
+  let deadlinesToday = 0
+  let overdue = 0
+  for (const rawItem of items) {
+    try {
+      if (typeof rawItem !== 'object' || rawItem === null) continue
+      const item = rawItem as Partial<CalendarItem>
+      if (item.completed === true) continue
+      if (item.kind !== 'event' && item.kind !== 'deadline') continue
+      const itemDay = parseDayNumber(item.date)
+      if (itemDay === null) continue
+      if (item.kind === 'event') {
+        if (itemDay === targetDay) {
+          events += 1
+        } else if (itemDay === targetDay - 1 && item.allDay === false) {
+          const start = parseMinutes(item.startTime)
+          const end = parseMinutes(item.endTime)
+          if (start !== null && end !== null && end < start) events += 1
+        }
+      } else if (itemDay === targetDay) {
+        deadlinesToday += 1
+      } else if (
+        itemDay < targetDay &&
+        targetDay - itemDay <= OVERDUE_DAYS
+      ) {
+        overdue += 1
+      }
+    } catch {
+      // 一条坏数据不影响整条汇总。
+    }
+  }
+
+  const parts: string[] = []
+  if (courseCount > 0) parts.push(`${courseCount} 节课`)
+  if (events > 0) parts.push(`${events} 个日程`)
+  if (deadlinesToday > 0) parts.push(`${deadlinesToday} 个截止`)
+  if (overdue > 0) parts.push(`${overdue} 个过期没做`)
+  if (habitsCount > 0) parts.push(`${habitsCount} 个习惯待打卡`)
+  const joined = parts.join(' · ')
+  const allZero = parts.length === 0
+  const customText = readText(summarySection)
+  let text: string
+  if (allZero) {
+    text =
+      customText === undefined
+        ? '今天没有安排'
+        : renderNotifyText(customText, { 今天的安排: '没有安排' })
+  } else {
+    const template = customText ?? NOTIFY_TEXT_META.summary.defaultText
+    text = renderNotifyText(template, { 今天的安排: joined })
+  }
+  if (findBannedWord(text) !== null) {
+    text = allZero ? '今天没有安排' : `今天：${joined}`
+  }
+  return text
+}
+
+function sortDueBucket(bucket: ReminderDueItem[]): void {
+  if (bucket.length <= 1) return
+  bucket.sort((first, second) => {
+    if (first.dueAt !== second.dueAt) return first.dueAt - second.dueAt
+    if (first.key < second.key) return -1
+    if (first.key > second.key) return 1
+    return 0
+  })
+}
+
+interface SkippedEntry {
+  key: string
+  priority: number
+  dueAt: number
+}
+
+function emptyResult(): ReminderResult {
+  return { due: [], skipped: [], message: null }
+}
+
+/**
+ * 算出「现在」这一刻该给这个人发什么。
+ *
+ * 纯函数，不读系统时间，不抛错：坏的一条设置或一条日程只影响它自己。
+ */
+export function computeReminders(input: ReminderInput): ReminderResult {
+  if (input === null || typeof input !== 'object') return emptyResult()
+  const now = input.now
+  if (typeof now !== 'number' || !Number.isFinite(now)) return emptyResult()
+  const notifyRecord = asRecord(input.notify)
+  if (notifyRecord === null || notifyRecord.master === false) return emptyResult()
+
+  const rawItems: readonly unknown[] = Array.isArray(input.items)
+    ? input.items
+    : []
+  const sent = toSentSet(input.sentKeys)
+  const todayDay = beijingDayNumber(now)
+  const yesterdayDay = todayDay - 1
+  const todayDate = formatDay(todayDay)
+  const yesterdayDate = formatDay(yesterdayDay)
+
+  const summaryDue: ReminderDueItem[] = []
+  const eventDue: ReminderDueItem[] = []
+  const deadlineDue: ReminderDueItem[] = []
+  const habitDue: ReminderDueItem[] = []
+  const holidayDue: ReminderDueItem[] = []
+  const backupDue: ReminderDueItem[] = []
+  const skippedEntries: SkippedEntry[] = []
+  let emitted: Set<string> | null = null
+
+  const summarySection = notifyRecord.summary
+  const deadlineSection = notifyRecord.deadline
+  const itemReminderSection = notifyRecord.itemReminder
+  const habitSection = notifyRecord.habit
+  const holidaySection = notifyRecord.holiday
+  const backupSection = notifyRecord.backup
+
+  // 每日汇总
+  if (isSectionEnabled(summarySection)) {
+    const minutes = readTimeMinutes(summarySection, DEFAULT_SUMMARY_MINUTES)
+    for (let offset = -1; offset <= 0; offset += 1) {
+      const dateText = offset === -1 ? yesterdayDate : todayDate
+      const key = `summary:${dateText}`
+      if (sent !== null && sent.has(key)) continue
+      if (emitted !== null && emitted.has(key)) continue
+      const dayNumber = todayDay + offset
+      const dueAt = epochAt(dayNumber, minutes)
+      const lag = now - dueAt
+      if (lag < 0 || lag >= LOOKBACK_MS) continue
+      if (lag <= GRACE_MS) {
+        const text = renderSummaryText(
+          dayNumber,
+          rawItems,
+          input.courseCount,
+          countPendingHabits(input.habitsPending),
+          summarySection,
+        )
+        summaryDue.push({ key, kind: 'summary', dueAt, text })
+        if (emitted === null) emitted = new Set<string>()
+        emitted.add(key)
+      } else {
+        skippedEntries.push({
+          key,
+          priority: PRIORITY_SUMMARY,
+          dueAt,
+        })
+        if (emitted === null) emitted = new Set<string>()
+        emitted.add(key)
+      }
+    }
+  }
+
+  // 单独提醒（只有日程）
+  if (isSectionEnabled(itemReminderSection)) {
+    for (const rawItem of rawItems) {
+      try {
+        if (typeof rawItem !== 'object' || rawItem === null) continue
+        const item = rawItem as Partial<CalendarItem>
+        if (item.kind !== 'event' || item.completed === true) continue
+        if (
+          typeof item.eventId !== 'string' ||
+          item.eventId.length === 0 ||
+          typeof item.originalDate !== 'string' ||
+          item.originalDate.length === 0 ||
+          typeof item.title !== 'string'
+        ) {
+          continue
+        }
+        const remind = item.remindMinutes
+        if (typeof remind !== 'number' || !Number.isInteger(remind)) {
+          continue
+        }
+        const key = `event:${item.eventId}:${item.originalDate}`
+        if (sent !== null && sent.has(key)) continue
+        if (emitted !== null && emitted.has(key)) continue
+        const itemDay = parseDayNumber(item.date)
+        if (itemDay === null) continue
+
+        let dueAt: number
+        let labelBase: string
+        let labelAfter: string
+        if (item.allDay === true) {
+          if (remind < ALL_DAY_REMINDER_MIN || remind > ALL_DAY_REMINDER_MAX) {
+            continue
+          }
+          dueAt = epochAt(itemDay, 0) - remind * MINUTE_MS
+          if (remind > 0) {
+            labelBase = '明天'
+            labelAfter = '明天'
+          } else {
+            labelBase = '今天'
+            labelAfter = '今天'
+          }
+        } else {
+          if (remind < 0) continue
+          const startMinutes = parseMinutes(item.startTime)
+          if (startMinutes === null) continue
+          dueAt = epochAt(itemDay, startMinutes) - remind * MINUTE_MS
+          if (remind === 0) {
+            labelBase = '现在'
+            labelAfter = '现在'
+          } else {
+            labelBase = formatDuration(remind)
+            labelAfter = `${labelBase}后`
+          }
+        }
+
+        const lag = now - dueAt
+        if (lag < 0 || lag >= LOOKBACK_MS) continue
+        if (lag <= GRACE_MS) {
+          const text = renderItemReminderText(
+            item.title,
+            labelBase,
+            labelAfter,
+            readText(itemReminderSection),
+          )
+          eventDue.push({ key, kind: 'event', dueAt, text })
+          if (emitted === null) emitted = new Set<string>()
+          emitted.add(key)
+        } else {
+          skippedEntries.push({
+            key,
+            priority: PRIORITY_EVENT,
+            dueAt,
+          })
+          if (emitted === null) emitted = new Set<string>()
+          emitted.add(key)
+        }
+      } catch {
+        // 坏的一条日程只影响它自己。
+      }
+    }
+  }
+
+  // 截止日期
+  if (isSectionEnabled(deadlineSection)) {
+    const daysBefore = readDaysBefore(deadlineSection, 1)
+    const minutes = readTimeMinutes(deadlineSection, DEFAULT_DEADLINE_MINUTES)
+    for (const rawItem of rawItems) {
+      try {
+        if (typeof rawItem !== 'object' || rawItem === null) continue
+        const item = rawItem as Partial<CalendarItem>
+        if (item.kind !== 'deadline' || item.completed === true) continue
+        if (
+          typeof item.eventId !== 'string' ||
+          item.eventId.length === 0 ||
+          typeof item.originalDate !== 'string' ||
+          item.originalDate.length === 0 ||
+          typeof item.title !== 'string'
+        ) {
+          continue
+        }
+        const key = `deadline:${item.eventId}:${item.originalDate}`
+        if (sent !== null && sent.has(key)) continue
+        if (emitted !== null && emitted.has(key)) continue
+        const itemDay = parseDayNumber(item.date)
+        if (itemDay === null) continue
+        const dueAt = epochAt(itemDay - daysBefore, minutes)
+        const lag = now - dueAt
+        if (lag < 0 || lag >= LOOKBACK_MS) continue
+        if (lag <= GRACE_MS) {
+          const text = renderDeadlineText(
+            item.title,
+            daysBefore,
+            readText(deadlineSection),
+          )
+          deadlineDue.push({ key, kind: 'deadline', dueAt, text })
+          if (emitted === null) emitted = new Set<string>()
+          emitted.add(key)
+        } else {
+          skippedEntries.push({
+            key,
+            priority: PRIORITY_DEADLINE,
+            dueAt,
+          })
+          if (emitted === null) emitted = new Set<string>()
+          emitted.add(key)
+        }
+      } catch {
+        // 坏的一条截止只影响它自己。
+      }
+    }
+  }
+
+  // 打卡
+  if (isSectionEnabled(habitSection)) {
+    const minutes = readTimeMinutes(habitSection, DEFAULT_HABIT_MINUTES)
+    for (let offset = -1; offset <= 0; offset += 1) {
+      const dateText = offset === -1 ? yesterdayDate : todayDate
+      const key = `habit:${dateText}`
+      if (sent !== null && sent.has(key)) continue
+      if (emitted !== null && emitted.has(key)) continue
+      const dayNumber = todayDay + offset
+      const dueAt = epochAt(dayNumber, minutes)
+      const lag = now - dueAt
+      if (lag < 0 || lag >= LOOKBACK_MS) continue
+      const pendingCount = countPendingHabits(input.habitsPending)
+      if (pendingCount === 0) continue
+      if (lag <= GRACE_MS) {
+        const names = collectPendingHabits(input.habitsPending)
+        const text = renderHabitText(names, readText(habitSection))
+        habitDue.push({ key, kind: 'habit', dueAt, text })
+        if (emitted === null) emitted = new Set<string>()
+        emitted.add(key)
+      } else {
+        skippedEntries.push({
+          key,
+          priority: PRIORITY_HABIT,
+          dueAt,
+        })
+        if (emitted === null) emitted = new Set<string>()
+        emitted.add(key)
+      }
+    }
+  }
+
+  // 更新放假安排：每年 12 月 1 日，时间跟每日汇总一样；汇总关着也照样发。
+  const sharedSummaryMinutes = readTimeMinutes(
+    summarySection,
+    DEFAULT_SUMMARY_MINUTES,
+  )
+  if (isSectionEnabled(holidaySection)) {
+    for (let offset = -1; offset <= 0; offset += 1) {
+      const dateText = offset === -1 ? yesterdayDate : todayDate
+      if (dateText.slice(5) !== '12-01') continue
+      const key = `holiday-data:${dateText.slice(0, 4)}`
+      if (sent !== null && sent.has(key)) continue
+      if (emitted !== null && emitted.has(key)) continue
+      const dayNumber = todayDay + offset
+      const dueAt = epochAt(dayNumber, sharedSummaryMinutes)
+      const lag = now - dueAt
+      if (lag < 0 || lag >= LOOKBACK_MS) continue
+      if (lag <= GRACE_MS) {
+        holidayDue.push({
+          key,
+          kind: 'holiday',
+          dueAt,
+          text: HOLIDAY_TEXT,
+        })
+        if (emitted === null) emitted = new Set<string>()
+        emitted.add(key)
+      } else {
+        skippedEntries.push({
+          key,
+          priority: PRIORITY_HOLIDAY,
+          dueAt,
+        })
+        if (emitted === null) emitted = new Set<string>()
+        emitted.add(key)
+      }
+    }
+  }
+
+  // 备份：每月 1 日；备份功能还没做，backupReady 为 false 时不发。
+  if (input.backupReady === true && isSectionEnabled(backupSection)) {
+    for (let offset = -1; offset <= 0; offset += 1) {
+      const dateText = offset === -1 ? yesterdayDate : todayDate
+      if (dateText.slice(8) !== '01') continue
+      const key = `backup:${dateText.slice(0, 7)}`
+      if (sent !== null && sent.has(key)) continue
+      if (emitted !== null && emitted.has(key)) continue
+      const dayNumber = todayDay + offset
+      const dueAt = epochAt(dayNumber, sharedSummaryMinutes)
+      const lag = now - dueAt
+      if (lag < 0 || lag >= LOOKBACK_MS) continue
+      if (lag <= GRACE_MS) {
+        backupDue.push({
+          key,
+          kind: 'backup',
+          dueAt,
+          text: BACKUP_TEXT,
+        })
+        if (emitted === null) emitted = new Set<string>()
+        emitted.add(key)
+      } else {
+        skippedEntries.push({
+          key,
+          priority: PRIORITY_BACKUP,
+          dueAt,
+        })
+        if (emitted === null) emitted = new Set<string>()
+        emitted.add(key)
+      }
+    }
+  }
+
+  sortDueBucket(summaryDue)
+  sortDueBucket(eventDue)
+  sortDueBucket(deadlineDue)
+  sortDueBucket(habitDue)
+  sortDueBucket(holidayDue)
+  sortDueBucket(backupDue)
+  const due: ReminderDueItem[] = [
+    ...summaryDue,
+    ...eventDue,
+    ...deadlineDue,
+    ...habitDue,
+    ...holidayDue,
+    ...backupDue,
+  ]
+
+  skippedEntries.sort((first, second) => {
+    if (first.priority !== second.priority) {
+      return first.priority - second.priority
+    }
+    if (first.dueAt !== second.dueAt) return first.dueAt - second.dueAt
+    if (first.key < second.key) return -1
+    if (first.key > second.key) return 1
+    return 0
+  })
+  const skipped = skippedEntries.map((entry) => entry.key)
+  const message =
+    due.length === 0
+      ? null
+      : `${NOTIFY_TEXT_PREFIX}${due.map((item) => item.text).join('\n')}`
+  return { due, skipped, message }
+}
+
+/**
+ * 告诉调用方用 expandCalendar 展开哪几天才够用（含首尾）。
+ *
+ * - 最早：补发窗口会看昨天，所以至少昨天；每日汇总开着时，补发昨天的汇总
+ *   还要数昨天以前最近 30 天的过期截止，最早是今天往前 31 天。
+ * - 最晚：今天；截止提醒往前数 N 天，最晚要展开到「今天 + N」；
+ *   日程单独提醒最多提前 1 天（全天前一天、定时提前 1440 分钟），要展开到明天。
+ */
+export function reminderDateRange(
+  now: number,
+  notify: Notify,
+): ReminderDateRange {
+  const safeNow =
+    typeof now === 'number' && Number.isFinite(now) ? now : 0
+  const todayDay = beijingDayNumber(safeNow)
+  const notifyRecord = asRecord(notify)
+  if (notifyRecord === null || notifyRecord.master === false) {
+    const dateText = formatDay(todayDay)
+    return { from: dateText, to: dateText }
+  }
+
+  let fromDay = todayDay - 1
+  let toDay = todayDay
+  if (isSectionEnabled(notifyRecord.summary)) {
+    fromDay = Math.min(fromDay, todayDay - (OVERDUE_DAYS + 1))
+  }
+  if (isSectionEnabled(notifyRecord.deadline)) {
+    const daysBefore = readDaysBefore(notifyRecord.deadline, 1)
+    toDay = Math.max(toDay, todayDay + daysBefore)
+  }
+  if (isSectionEnabled(notifyRecord.itemReminder)) {
+    toDay = Math.max(toDay, todayDay + 1)
+  }
+  return { from: formatDay(fromDay), to: formatDay(toDay) }
+}
