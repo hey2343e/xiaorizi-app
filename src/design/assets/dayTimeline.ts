@@ -1,6 +1,7 @@
 /**
  * 日视图、周视图的时间刻度（docs/02 §9.6、§9.7），由设计窗口维护，请不要修改数值。
- * 管这几件事：两指放大缩小、按钮放大缩小、三页滚到同一个钟点、滚到某个钟点、看不见的安排有几个。
+ * 管这几件事：两指放大缩小、按钮放大缩小、三页滚到同一个钟点、滚到某个钟点、看不见的安排有几个；
+ * 日视图同一时间安排太多、一屏放不下时，手指左右拖着看，拖到头了再滑才翻到另一天。
  * 每条安排放在哪由组件写 --hd-from、--hd-to（从 0 点起第几分钟），样式按 --hd-hour 算出位置，
  * 所以放大缩小时不用重新渲染。
  *
@@ -16,13 +17,15 @@ const MAX = 180;
 const ZOOM_MS = 260;
 const AIR = 14; // 停在最上面时留一点空，钟点的字才不会被切掉
 const DAY = 24 * 60;
+const LOCK = 8; // 和 monthPager.ts 一样：手指移动超过它，才决定是左右还是上下
+const THROW = 180; // 松手时还有速度，就顺着多滑一段：速度（px/毫秒）乘它
 
 export interface TimelineOptions {
   /** 一开始一个钟头多高，传用户上次用的 */
   hour: number;
   /** 停在新的一档时调用，把它存起来 */
   onHour: (height: number) => void;
-  /** 两指刚按下时：把正在左右翻的页停住 */
+  /** 两指刚按下、或手指开始左右拖画布时：把正在左右翻的页停住 */
   before: () => void;
   /** 屏幕里一条都看不见时，上面、下面各有几条；看得见时都是 0 */
   onHidden: (above: number, below: number) => void;
@@ -50,6 +53,7 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
   let known: HTMLElement | null = null; // 上一次的那一页
   let last = 0; // 它滚到了哪
   const fingers = new Map<number, [number, number]>();
+  let pan: { id: number; x: number; y: number; view: HTMLElement; left: number; on: boolean; lastX: number; lastT: number; speed: number } | null = null;
 
   const views = (): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('.hd-scroll')];
   const now = (): HTMLElement | null => root.querySelector<HTMLElement>('.hd-page[data-at="now"] .hd-scroll');
@@ -154,13 +158,59 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     const ys = [...fingers.values()].map((f) => f[1]);
     return ys.reduce((a, b) => a + b, 0) / Math.max(1, ys.length) - view.getBoundingClientRect().top;
   };
+  /* ---------- 一屏放不下时，左右拖 ---------- */
+  const wide = (e: PointerEvent): void => {
+    pan = null;
+    const view = now()?.querySelector<HTMLElement>('.hd-cols');
+    if (!view || !e.isPrimary || e.button !== 0 || !view.contains(e.target as Node) || view.scrollWidth - view.clientWidth < 2) return;
+    pan = { id: e.pointerId, x: e.clientX, y: e.clientY, view, left: view.scrollLeft, on: false, lastX: e.clientX, lastT: e.timeStamp, speed: 0 };
+  };
+  /** 返回 true：这一下归画布，不翻页 */
+  const drag = (e: PointerEvent): boolean => {
+    if (!pan || e.pointerId !== pan.id) return false;
+    const dx = e.clientX - pan.x;
+    if (!pan.on) {
+      const dy = Math.abs(e.clientY - pan.y);
+      if (Math.max(Math.abs(dx), dy) < LOCK) return false;
+      const room = dx < 0 ? pan.view.scrollWidth - pan.view.clientWidth - pan.view.scrollLeft : pan.view.scrollLeft;
+      // 上下滑，或者那一边已经到头了：交给滚动和翻页
+      if (dy >= Math.abs(dx) || room < 2) {
+        pan = null;
+        return false;
+      }
+      options.before();
+      pan.on = true;
+      pan.x = e.clientX;
+      pan.left = pan.view.scrollLeft;
+      pan.view.setPointerCapture(e.pointerId);
+      return true;
+    }
+    const dt = e.timeStamp - pan.lastT;
+    if (dt > 0) pan.speed = 0.6 * ((e.clientX - pan.lastX) / dt) + 0.4 * pan.speed;
+    pan.lastX = e.clientX;
+    pan.lastT = e.timeStamp;
+    pan.view.scrollLeft = pan.left - dx;
+    return true;
+  };
+  const drop = (e: PointerEvent): boolean => {
+    if (!pan || e.pointerId !== pan.id) return false;
+    const { on, view, speed, lastT } = pan;
+    pan = null;
+    if (!on) return false;
+    quietUntil = e.timeStamp + 350;
+    if (e.type === 'pointerup' && e.timeStamp - lastT < 120 && !still()) view.scrollBy({ left: -speed * THROW, behavior: 'smooth' });
+    return true;
+  };
+
   const down = (e: PointerEvent): void => {
+    wide(e);
     if (e.pointerType === 'mouse') return;
     if (e.isPrimary) fingers.clear();
     fingers.set(e.pointerId, [e.clientX, e.clientY]);
     const view = now();
     if (pinch) return e.stopPropagation();
     if (fingers.size !== 2 || !view?.contains(e.target as Node)) return;
+    pan = null;
     options.before();
     cancelAnimationFrame(raf);
     raf = 0;
@@ -168,6 +218,7 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     pinch = { gap: Math.max(24, gap()), hour, minute: minuteAt(view, middle(view)) };
   };
   const move = (e: PointerEvent): void => {
+    if (drag(e)) e.stopPropagation();
     if (!fingers.has(e.pointerId)) return;
     fingers.set(e.pointerId, [e.clientX, e.clientY]);
     if (!pinch) return;
@@ -177,6 +228,7 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     resize(Math.max(MIN, Math.min(MAX, (pinch.hour * gap()) / pinch.gap)), pinch.minute, middle(view));
   };
   const up = (e: PointerEvent): void => {
+    if (drop(e)) e.stopPropagation();
     if (!fingers.has(e.pointerId)) return;
     const view = now();
     const y = view ? middle(view) : 0;
@@ -228,6 +280,7 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
       cancelAnimationFrame(raf);
       fingers.clear();
       pinch = null;
+      pan = null;
       root.style.removeProperty('--hd-hour');
       root.style.removeProperty('--hd-rows');
       if (root.getAttribute('style') === '') root.removeAttribute('style');
