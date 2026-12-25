@@ -1,11 +1,11 @@
 /**
  * 日视图、周视图的时间刻度（docs/02 §9.6、§9.7），由设计窗口维护，请不要修改数值。
  * 管这几件事：两指放大缩小（电脑上是触摸板两指捏，或按住 Ctrl 滚滚轮）、三页滚到同一个钟点、滚到某个钟点、看不见的安排有几个；
- * 日视图里手指左右滑只拖画布，不换天，免得误触；换天点右下角的箭头，或点上面的日期。
+ * 日视图里手指左右滑先拖画布。换天用按钮时只拖画布，免得误触；用翻页或平移时，画布已经到头了再滑一次才换天。
  * 每条安排放在哪由组件写 --hd-from、--hd-to（从 0 点起第几分钟），样式按 --hd-hour 算出位置，
  * 所以放大缩小时不用重新渲染。
  *
- * 结构见同目录 README.md「日视图、周视图」。周视图左右滑换周、日视图点箭头换天的翻页动画，仍由 monthPager.ts 处理。
+ * 结构见同目录 README.md「日视图、周视图」。周视图换周、日视图换天的翻页动画，仍由 monthPager.ts 处理。
  */
 
 /** 一个钟头多高（px）。都是 18 的倍数，和纸上的点对齐 */
@@ -19,6 +19,7 @@ const AIR = 14; // 停在最上面时留一点空，钟点的字才不会被切�
 const DAY = 24 * 60;
 const LOCK = 8; // 和 monthPager.ts 一样：手指移动超过它，才决定是左右还是上下
 const SPARE = 120; // 画布只宽出这么多以内，算「只多一小列」
+const EDGE = 12; // 离头只剩这么一点，就当已经到头
 const THROW = 180; // 松手时还有速度，就顺着多滑一段：速度（px/毫秒）乘它
 
 export interface TimelineOptions {
@@ -28,6 +29,8 @@ export interface TimelineOptions {
   onHour: (height: number) => void;
   /** 两指刚按下、或手指开始左右拖画布时：把正在左右翻的页停住 */
   before: () => void;
+  /** 日视图：画布到头后再左右滑，能不能换天。用户选「按钮」时返回 false，不写也是 false */
+  swipe?: () => boolean;
   /** 屏幕里一条都看不见时，上面、下面各有几条；看得见时都是 0 */
   onHidden: (above: number, below: number) => void;
 }
@@ -162,7 +165,7 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     const ys = [...fingers.values()].map((f) => f[1]);
     return ys.reduce((a, b) => a + b, 0) / Math.max(1, ys.length) - view.getBoundingClientRect().top;
   };
-  /* ---------- 日视图：左右滑只拖画布，不换天 ---------- */
+  /* ---------- 日视图：左右滑先拖画布 ---------- */
   const touch = (e: PointerEvent): void => {
     pan = null;
     const page = now()?.closest<HTMLElement>('.hd-page');
@@ -179,6 +182,12 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
       if (Math.max(Math.abs(dx), dy) < LOCK) return false;
       if (dy >= Math.abs(dx)) {
         pan = null; // 上下滑，交给滚动
+        return false;
+      }
+      const { view } = pan;
+      const room = dx > 0 ? view.scrollLeft : view.scrollWidth - view.clientWidth - view.scrollLeft;
+      if (room <= EDGE && options.swipe?.()) {
+        pan = null; // 按下时画布已经到头：交给翻页，换一天
         return false;
       }
       options.before();
