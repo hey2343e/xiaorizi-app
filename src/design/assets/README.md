@@ -1,6 +1,6 @@
 # 手绘组件样式 · 接入说明
 
-由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`yearView.ts`、`dayTimeline.ts`、`todayCircle.ts`、`stickyNote.ts`、`flowers/`、`icons/`、`decor/`。
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`yearView.ts`、`dayTimeline.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`flowers/`、`icons/`、`decor/`。
 样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
 
 ## 接入
