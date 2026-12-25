@@ -8,12 +8,12 @@ import { ball, bat, block, bow, bubble, cornCandy, crumb, egg, envelope, fishLam
 
 /** 挂在线上的一件：lit 是一明一暗的那一层，back 是翻过来的那一面 */
 export interface Hang { art: Art; lit?: Art; back?: Art }
-/** 堆在卡片和导航上沿的：snow 是连成片的雪，card、nav 是最多多厚（px）；bits 是一个一个的小东西，size 是放大几倍；float 是拨一下往天上飘，不往下掉 */
-export type PileKind = { snow: Art; card: number; nav: number } | { bits: readonly Art[]; size: number; float?: boolean }
+/** 堆在卡片和导航上沿的：snow 是连成片的雪，card、nav 是最多多厚（px）；bits 是一个一个的小东西，size 是放大几倍 */
+export type PileKind = { snow: Art; card: number; nav: number } | { bits: readonly Art[]; size: number }
 export interface HolidayKit {
   /** 顶上一串：middle 从正中间往两边排，屏幕宽就在两头补 more */
   line: { gap: number; middle: readonly Hang[]; more: readonly Hang[]; arcs: number; sag: number }
-  /** 飘的：arts 里重复写就是多一些，size 是图案放大几倍。tumble 是像纸片那样翻，rise 是从下往上升 */
+  /** 飘的：arts 里重复写就是多一些，size 是图案放大几倍。tumble 是像纸片那样翻，rise 是从下往上升，点一下空白处再放飞一个 */
   air: { arts: readonly Art[]; count: number; size: readonly [number, number]; seconds: readonly [number, number]; tumble?: boolean; rise?: boolean }
   /** 放烟花的颜色；不写就不放 */
   fireworks?: readonly string[]
@@ -21,6 +21,7 @@ export interface HolidayKit {
   greeting?: string
   /** 戴在大标题左上角的 */
   hat?: Art
+  /** 不写就不堆 */
   pile?: PileKind
 }
 
@@ -69,9 +70,8 @@ export const springFestival: HolidayKit = {
 /* ---------- 元宵 ---------- */
 export const lanternFestival: HolidayKit = {
   line: { gap: 54, arcs: 2, sag: 7, middle: [plain(lantern(GOLD)), plain(rabbitLamp), plain(lantern(PINK)), plain(lantern(RED)), plain(fishLamp), plain(lantern(BLUE)), plain(rabbitLamp)], more: [plain(lantern(RED))] },
-  air: { arts: [skyLantern(ORANGE), skyLantern(RED), speck(GOLD), skyLantern(GOLD)], count: 13, size: [.5, 1], seconds: [20, 34], rise: true },
+  air: { arts: [skyLantern(ORANGE), skyLantern(RED), speck(GOLD), skyLantern(GOLD)], count: 16, size: [.5, 1.15], seconds: [18, 32], rise: true },
   hat: skyLantern(RED),
-  pile: { bits: [skyLantern(ORANGE), skyLantern(RED), skyLantern(GOLD)], size: .66, float: true },
 }
 
 /* ---------- 情人节 ---------- */
