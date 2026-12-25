@@ -1,5 +1,5 @@
 /**
- * 节日装扮：顶上挂一串、背后慢慢飘、标题上戴一个、导航上沿落一点。由设计窗口维护，请不要修改数值。
+ * 节日装扮：顶上挂一串、背后慢慢飘、标题上戴一个，卡片和导航上沿慢慢堆起来、手指能拨飞。由设计窗口维护，请不要修改数值。
  * 图案在 kits.ts。平常日子不要加载这个文件夹。
  *
  * 每个位置给一个空元素，都要写 aria-hidden="true"。返回的函数负责清理，调用后元素恢复成空的。
@@ -8,9 +8,9 @@
 import './holiday.css'
 import type { Art } from './art'
 import type { HolidayKit } from './kits'
-import { attachSnowPile } from './snowPile'
+import { attachPile } from './pile'
 
-export type HolidayPart = 'line' | 'air' | 'hat' | 'ground'
+export type HolidayPart = 'line' | 'air' | 'hat'
 export interface HolidayOptions {
   /** 飘的多少，1 是正好 */
   amount?: number
@@ -37,7 +37,7 @@ const node = (cls: string, vars: Record<string, string> = {}, html = ''): HTMLEl
 export function attachHoliday(el: HTMLElement, part: HolidayPart, kit: HolidayKit, options: HolidayOptions = {}): HolidayPiece {
   const cls = ['hd-fest', `hd-fest-${part}`]
   el.classList.add(...cls)
-  const stop = part === 'line' ? line(el, kit) : part === 'air' ? air(el, kit, options.amount ?? 1, options.over ?? false) : part === 'hat' ? hat(el, kit) : ground(el, kit)
+  const stop = part === 'line' ? line(el, kit) : part === 'air' ? air(el, kit, options.amount ?? 1, options.over ?? false) : hat(el, kit)
   return {
     celebrate: () => stop.celebrate?.(),
     destroy: () => {
@@ -107,8 +107,6 @@ function hat(el: HTMLElement, kit: HolidayKit): Part {
   return { destroy: () => el.removeAttribute('style') }
 }
 
-const ground = (el: HTMLElement, kit: HolidayKit): Part => ({ destroy: onWidth(el, (w) => { el.innerHTML = kit.ground?.(w) ?? '' }) })
-
 /** 一朵烟花：先窜上去，炸开成一圈手绘的线，外面一圈小点晚一点散开，往下沉着淡掉 */
 function firework(layer: HTMLElement, color: string, x: number, y: number, size: number): void {
   const n = 12, ring = (from: number, to: number, w: number, dot: boolean): string => Array.from({ length: n }, (_, k) => {
@@ -153,15 +151,14 @@ function air(el: HTMLElement, kit: HolidayKit, amount: number, over: boolean): P
     el.append(...Array.from({ length: n }, (_, i) => bit(arts[i % arts.length] ?? arts[0]!, ((((i * 7) % n) + Math.random()) / n) * w - 8, false)))
   })
   addEventListener('resize', setHeight)
-  // 能积雪的边：这一页的卡片、便利贴，还有底部导航
+  // 能堆东西的边：这一页的卡片、便利贴，还有底部导航
   const page = el.parentElement
-  const find = function* (): Generator<readonly [HTMLElement, number, number]> {
-    if (!kit.pile) return
-    for (const c of page?.querySelectorAll<HTMLElement>(':scope > main :is(.hd-card, .hd-alert, .hd-note):not(.hd-dayview)') ?? []) yield [c, kit.pile.card, 0.5]
+  const find = function* (): Generator<readonly [HTMLElement, 'card' | 'nav']> {
+    for (const c of page?.querySelectorAll<HTMLElement>(':scope > main :is(.hd-card, .hd-alert, .hd-note):not(.hd-dayview)') ?? []) yield [c, 'card']
     const nav = document.querySelector<HTMLElement>('.hd-nav')
-    if (nav) yield [nav, kit.pile.nav, 0.85]
+    if (nav) yield [nav, 'nav']
   }
-  const pile = kit.pile ? attachSnowPile(el, find, kit.pile.grain, still, amount) : null
+  const pile = kit.pile ? attachPile(el, find, kit.pile, still, amount) : null
   const colors = kit.fireworks ?? []
   const shoot = (x: number, y: number, s: number): void => { const c = pick(colors); if (c && !document.hidden) firework(el, c, x, y, s) }
   const loop = (): void => {
@@ -169,23 +166,25 @@ function air(el: HTMLElement, kit: HolidayKit, amount: number, over: boolean): P
     later(rand(2400, 4200) / Math.max(0.5, amount), loop)
   }
   if (colors.length && !still) later(700, loop)
+  let front: HTMLElement | null = null
   return {
     celebrate: () => {
       // 这一阵画在最前面，几秒就散，不挡点按
-      const front = document.createElement('div')
-      front.className = 'hd-fest hd-fest-air'
-      front.dataset.front = ''
-      front.toggleAttribute('data-tumble', !!tumble)
-      front.setAttribute('aria-hidden', 'true')
-      front.style.setProperty('--fest-h', `${el.clientHeight + 10}px`)
-      el.after(front)
-      const greet = (): void => { if (kit.greeting) front.append(node('hd-fest-greeting', {}, kit.greeting)) }
-      if (still) { greet(); later(4000, () => front.remove()); return }
+      front?.remove()
+      const top = (front = document.createElement('div'))
+      top.className = 'hd-fest hd-fest-air'
+      top.dataset.front = ''
+      top.toggleAttribute('data-tumble', !!tumble)
+      top.setAttribute('aria-hidden', 'true')
+      top.style.setProperty('--fest-h', `${el.clientHeight + 10}px`)
+      el.after(top)
+      const greet = (): void => { if (kit.greeting) top.append(node('hd-fest-greeting', {}, kit.greeting)) }
+      if (still) { greet(); later(4000, () => top.remove()); return }
       const w = el.clientWidth, h = el.clientHeight, n = Math.round(w / 9)
-      for (let i = 0; i < n; i++) { const b = bit(pick(arts) ?? arts[0]!, ((i + Math.random()) / n) * w - 8, true); b.style.animationIterationCount = '1'; b.style.animationFillMode = 'both'; front.append(b) }
-      for (let i = 0; i < 11; i++) later(300 + i * rand(380, 460), () => firework(front, pick(colors) ?? 'currentColor', w * rand(0.12, 0.88), h * rand(0.12, 0.62), rand(110, 190)))
+      for (let i = 0; i < n; i++) { const b = bit(pick(arts) ?? arts[0]!, ((i + Math.random()) / n) * w - 8, true); b.style.animationIterationCount = '1'; b.style.animationFillMode = 'both'; top.append(b) }
+      for (let i = 0; i < 11; i++) later(300 + i * rand(380, 460), () => firework(top, pick(colors) ?? 'currentColor', w * rand(0.12, 0.88), h * rand(0.12, 0.62), rand(110, 190)))
       later(5900, greet) // 最后一朵快散完时开始写
-      later(12600, () => front.remove())
+      later(12600, () => top.remove())
     },
     destroy: () => {
       pile?.destroy()
@@ -195,7 +194,7 @@ function air(el: HTMLElement, kit: HolidayKit, amount: number, over: boolean): P
       el.removeAttribute('data-tumble')
       el.removeAttribute('data-over')
       el.style.removeProperty('--fest-h')
-      if (el.nextElementSibling?.matches('.hd-fest-air[data-front]')) el.nextElementSibling.remove()
+      front?.remove()
     },
   }
 }

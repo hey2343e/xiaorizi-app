@@ -10,6 +10,8 @@
     --fest-pink: #F3A3B8;
     --fest-white: #FFFDF8;
     --fest-brown: #D9A066;
+    --fest-purple: #A58AD2;
+    --fest-navy: #4A6187;
     --fest-dark: #1F1D1A;
     --fest-snow: #A9C6E3;
     --fest-drift: #FFFFFF;
@@ -27,6 +29,8 @@
     --fest-pink: #D98AA2;
     --fest-white: #EDE8DC;
     --fest-brown: #B98553;
+    --fest-purple: #8D75BC;
+    --fest-navy: #51698F;
     --fest-snow: #66788F;
     --fest-drift: #C3CEDA;
     --fest-shade: #92A5B9;
@@ -81,12 +85,14 @@
   .hd-fest-hat { position: absolute; z-index: 1; }
   .hd-topbar__titles h1:has(> .hd-fest-hat) { position: relative; }
 
-  /* 底部导航上沿 */
-  .hd-fest-ground { position: absolute; inset: 0 0 auto; height: 0; }
-
-  /* 积雪：贴在卡片、导航的上沿外面，见 snowPile.ts */
+  /* 堆着的：贴在卡片、导航的上沿外面，见 pile.ts */
   .hd-fest-pile { position: absolute; z-index: 3; top: 0; left: 0; display: block; }
+  .hd-fest-pile > i > svg, .hd-fest-loose > svg { width: 100%; height: 100%; }
+  .hd-paper:has(> .hd-fest-air), .hd-nav:has(> .hd-fest-pile) { touch-action: pan-y pinch-zoom; } /* 横着划去拨的时候，浏览器别当成「返回上一页」；上下滑和放大照常 */
   .hd-card > .hd-fest-pile, .hd-alert > .hd-fest-pile { top: -2px; left: -2px; } /* 从 2px 边框的外沿算起 */
+  /* 日历页左右滑是翻月：从导航上沿这一窄条起手的算拨东西，不翻月。只有这 14px 接手指，别处都不挡 */
+  .hd-nav > .hd-fest-pile { width: 100%; }
+  body:has(.hd-pages) .hd-nav > .hd-fest-pile::before { content: ""; position: absolute; inset: -14px 0 auto; height: 14px; pointer-events: auto; }
   .hd-card:has(> .hd-fest-pile), .hd-alert:has(> .hd-fest-pile) { position: relative; }
 
   /* 来回好几趟写在一轮里：每轮结束都要叫醒一次主线程，一轮长一点，手机更省电 */

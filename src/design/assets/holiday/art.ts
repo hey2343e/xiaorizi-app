@@ -23,6 +23,8 @@ export const PINK = 'var(--fest-pink)'
 export const WHITE = 'var(--fest-white)'
 export const BROWN = 'var(--fest-brown)'
 export const ORANGE = 'var(--fest-orange)'
+export const PURPLE = 'var(--fest-purple)'
+export const NAVY = 'var(--fest-navy)'
 export const DARK = 'var(--fest-dark)' // 压在彩色上面的字和线，两种底色都是深的
 const SNOW = 'var(--fest-snow)'
 
@@ -82,13 +84,6 @@ export const fu = art(34, 44, `<path d="M17 1v6"/><path d="M17.100 6.300 31.500 
 export const plum = art(24, 24, `<g fill="${PINK}" stroke="none">${[0, 72, 144, 216, 288].map((a) => `<path transform="rotate(${a} 12 12)" d="M12 11.500C8.600 9.700 8.500 4.200 12 3.500c3.600.7 3.400 6.200 0 8Z"/>`).join('')}</g><circle cx="12" cy="12" r="2" fill="${GOLD}" stroke="none"/>`)
 export const osmanthus = art(20, 20, `<g fill="${GOLD}" stroke="none">${[0, 90, 180, 270].map((a) => `<path transform="rotate(${a + 20} 10 10)" d="M10 10C6.700 8.500 7 4 10 3.500c3.100.5 3.300 5 0 6.500Z"/>`).join('')}</g><circle cx="10" cy="10" r="1.500" fill="${WHITE}" stroke="none"/>`)
 export const star = (color: string): Art => art(24, 32, `<path d="M12 1v8"/><path d="m12 8.300 3 6 6.500.9-4.700 4.600 1.200 6.600-5.900-3.200-5.800 3.200 1.100-6.600-4.800-4.600 6.500-.9Z" fill="${color}"/>`)
-
-/** 平均撒在一条横边上的小东西，用在底部导航上沿 */
-export const scatter = (w: number, gap: number, arts: readonly Art[]): string =>
-  Array.from({ length: Math.floor(w / gap) }, (_, i) => {
-    const a = arts[(i * 5 + (i >> 1)) % arts.length]
-    return a ? `<i style="left:${Math.round(i * gap + ((i * 37) % 17))}px;top:${((i * 13) % 4) - a.h / 2 + 1}px;transform:rotate(${((i * 67) % 150) - 75}deg) scale(.8)">${a.svg}</i>` : ''
-  }).join('')
 
 /** 手写的「Happy 2027年」：每一笔是 [笔画, 颜色, 横着挪, 竖着挪, 放大几倍]，按顺序一笔一笔写出来 */
 const HAPPY: readonly (readonly [string, readonly string[]])[] = [

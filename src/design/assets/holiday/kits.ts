@@ -3,10 +3,13 @@
  * 由设计窗口维护，请不要修改数值。哪天用哪一套由程序决定，见 README。
  */
 import type { Art } from './art'
-import { BLUE, GOLD, GREEN, ORANGE, PINK, RED, WHITE, art, bulb, candy, cane, flag, flake, fu, gift, gingerbread, happyYear, lantern, osmanthus, paper, plum, ribbon, scatter, snowDot, speck, star, stocking } from './art'
+import { BLUE, DARK, GOLD, GREEN, ORANGE, PINK, PURPLE, RED, WHITE, art, bulb, candy, cane, flag, flake, fu, gift, gingerbread, happyYear, lantern, osmanthus, paper, plum, ribbon, snowDot, speck, star, stocking } from './art'
+import { ball, bat, block, bow, bowl, bubble, cornCandy, crumb, egg, envelope, fishLamp, ghost, heart, heartHang, ingot, kite, leaf, lollipop, loveLetter, magpie, magpieHang, maple, moon, mooncake, pennant, peony, pinwheel, plane, propellerCap, pumpkin, pumpkinBit, rabbitLamp, rosette, sachet, tangyuan, tinyStar, witchHat, wormwood, zongzi, zongziFace } from './figures'
 
 /** 挂在线上的一件：lit 是一明一暗的那一层，back 是翻过来的那一面 */
 export interface Hang { art: Art; lit?: Art; back?: Art }
+/** 堆在卡片和导航上沿的：snow 是连成片的雪，card、nav 是最多多厚（px）；bits 是一个一个的小东西，size 是放大几倍 */
+export type PileKind = { snow: Art; card: number; nav: number } | { bits: readonly Art[]; size: number }
 export interface HolidayKit {
   /** 顶上一串：middle 从正中间往两边排，屏幕宽就在两头补 more */
   line: { gap: number; middle: readonly Hang[]; more: readonly Hang[]; arcs: number; sag: number }
@@ -18,13 +21,12 @@ export interface HolidayKit {
   greeting?: string
   /** 戴在大标题左上角的 */
   hat?: Art
-  /** 积雪：卡片和导航上沿最多积多厚（px），grain 是落下来的一粒 */
-  pile?: { card: number; nav: number; grain: string }
-  /** 底部导航上沿，w 是导航的宽 */
-  ground?: (w: number) => string
+  pile?: PileKind
 }
 
 const plain = (a: Art): Hang => ({ art: a })
+/** 左右对称地挂：写出从中间到右边的，左边自动照着来 */
+const mirror = (center: Art, ...right: readonly Art[]): Hang[] => [...[...right].reverse(), center, ...right].map(plain)
 const light = (color: string): Hang => { const b = bulb(color); return { art: b.off, lit: b.lit } }
 
 /* ---------- 圣诞 ---------- */
@@ -34,12 +36,12 @@ export const christmas: HolidayKit = {
   line: { gap: 28.5, arcs: 2, sag: 13, middle: [r, y, g, plain(cane), b, r, plain(star(GOLD)), g, plain(gingerbread), b, plain(stocking), y, plain(gift)], more: [g, b, r, y] },
   air: { arts: [flake, snowDot, flake, snowDot, snowDot, flake, candy], count: 20, size: [.5, .95], seconds: [15, 28] },
   hat: santaHat,
-  pile: { card: 13, nav: 18, grain: snowDot.svg },
+  pile: { snow: snowDot, card: 13, nav: 18 },
 }
 
 /* ---------- 跨年、元旦：旗子上写年份 ---------- */
 const partyHat = art(34, 38, `<path d="M4.500 31.500C9 23 13 15 16.700 7.500c4 7.300 8.200 15 12.800 23-8.300 3.300-16.600 3.700-25 1Z" fill="${RED}"/><path d="M12.200 16.700c3 1.600 6 1.700 9 .2M8.300 24.300c5.700 2.500 11.400 2.400 17.100-.4" stroke="${GOLD}" stroke-width="2.800"/><path d="M16.700 7.500 13 3.300M16.700 7.500V1.500M16.700 7.500l4-4M16.700 7.500l5.500-.6M16.700 7.500l-5.600-.4" stroke="${GOLD}" stroke-width="2.200"/>`)
-const bits = [paper(RED), paper(GOLD), ribbon(BLUE), speck(PINK), paper(PINK), ribbon(RED), speck(GOLD), paper(GREEN)]
+const confetti = [paper(RED), paper(GOLD), ribbon(BLUE), speck(PINK), paper(PINK), ribbon(RED), speck(GOLD), paper(GREEN)]
 /** from 是现在旗子上的年份；to 写了，过零点时就翻成 to */
 export function newYear(from: number, to = from): HolidayKit {
   const next = String(to), colors = [GOLD, PINK, GOLD, PINK]
@@ -47,27 +49,85 @@ export function newYear(from: number, to = from): HolidayKit {
   const side = [plain(flag(BLUE)), plain(flag(RED)), plain(flag(GREEN))]
   return {
     line: { gap: 40, arcs: 1, sag: 9, middle: [...side, ...digits, ...side].slice(1, -1), more: side },
-    air: { arts: bits, count: 20, size: [.7, 1.1], seconds: [12, 22], tumble: true },
+    air: { arts: confetti, count: 20, size: [.7, 1.1], seconds: [12, 22], tumble: true },
     fireworks: [RED, GOLD, BLUE, PINK],
     greeting: happyYear(to),
     hat: partyHat,
-    ground: (w) => scatter(w, 26, bits),
+    pile: { bits: confetti, size: 1 },
   }
 }
 
 /* ---------- 春节 ---------- */
 export const springFestival: HolidayKit = {
-  line: { gap: 52, arcs: 2, sag: 7, middle: [plain(lantern(RED)), plain(fu), plain(lantern(RED)), plain(lantern(RED)), plain(lantern(RED)), plain(fu), plain(lantern(RED))], more: [plain(lantern(RED))] },
+  line: { gap: 52, arcs: 2, sag: 7, middle: mirror(lantern(RED), lantern(RED), fu, lantern(RED)), more: [plain(lantern(RED))] },
   air: { arts: [plum, speck(GOLD), plum, paper(RED), plum, paper(GOLD)], count: 18, size: [.5, .9], seconds: [14, 25] },
   fireworks: [RED, GOLD],
-  ground: (w) => scatter(w, 34, [plum, speck(GOLD), plum]),
+  hat: envelope,
+  pile: { bits: [plum, plum, ingot, plum, speck(GOLD)], size: .78 },
+}
+
+/* ---------- 元宵 ---------- */
+export const lanternFestival: HolidayKit = {
+  line: { gap: 54, arcs: 2, sag: 7, middle: [plain(lantern(GOLD)), plain(rabbitLamp), plain(lantern(PINK)), plain(lantern(RED)), plain(fishLamp), plain(lantern(BLUE)), plain(rabbitLamp)], more: [plain(lantern(RED))] },
+  air: { arts: [plum, speck(GOLD), speck(PINK), speck(GOLD)], count: 16, size: [.5, .85], seconds: [15, 26] },
+  hat: bowl,
+  pile: { bits: [tangyuan], size: .78 },
+}
+
+/* ---------- 情人节 ---------- */
+export const valentine: HolidayKit = {
+  line: { gap: 36, arcs: 2, sag: 11, middle: mirror(loveLetter, heartHang(RED), heartHang(PINK), heartHang(RED), heartHang(PINK)), more: [plain(heartHang(RED)), plain(heartHang(PINK))] },
+  air: { arts: [heart(PINK), heart(RED), heart(PINK)], count: 16, size: [.35, .75], seconds: [15, 26] },
+  hat: bow,
+  pile: { bits: [heart(RED), heart(PINK), heart(PINK)], size: .6 },
+}
+
+/* ---------- 七夕 ---------- */
+export const qixi: HolidayKit = {
+  line: { gap: 42, arcs: 1, sag: 13, middle: [plain(star(GOLD)), plain(magpieHang), plain(star(WHITE)), plain(moon), plain(magpieHang), plain(star(GOLD)), plain(magpieHang), plain(star(WHITE))], more: [plain(star(GOLD))] },
+  air: { arts: [tinyStar(GOLD), speck(BLUE), tinyStar(WHITE), speck(GOLD)], count: 18, size: [.35, .75], seconds: [18, 30] },
+  hat: magpie,
+  pile: { bits: [tinyStar(GOLD), tinyStar(WHITE), tinyStar(BLUE)], size: .66 },
+}
+
+/* ---------- 儿童节 ---------- */
+export const childrensDay: HolidayKit = {
+  line: { gap: 44, arcs: 2, sag: 8, middle: [plain(plane), plain(pinwheel), plain(lollipop), plain(kite), plain(pinwheel), plain(plane), plain(lollipop), plain(kite)], more: [plain(pinwheel)] },
+  air: { arts: [bubble], count: 16, size: [.45, 1.25], seconds: [16, 28] },
+  hat: propellerCap,
+  pile: { bits: [block(RED), candy, ball, block(GREEN), candy, block(GOLD)], size: .76 },
+}
+
+/* ---------- 端午 ---------- */
+export const dragonBoat: HolidayKit = {
+  line: { gap: 44, arcs: 2, sag: 8, middle: mirror(sachet, zongzi, wormwood, zongzi), more: [plain(sachet)] },
+  air: { arts: [leaf(GREEN)], count: 14, size: [.5, .9], seconds: [15, 26], tumble: true },
+  hat: zongziFace,
+  pile: { bits: [zongziFace, leaf(GREEN), egg, leaf(GREEN)], size: .62 },
 }
 
 /* ---------- 中秋 ---------- */
-const rabbit = art(40, 36, `<path d="M25 3c8.500 0 14.300 5.800 14.200 14-.1 8.400-6 14.300-14.500 14.200C16.500 31.100 10.800 25.200 10.900 17 11 8.800 16.700 3.100 25 3Z" fill="${GOLD}"/><path d="M11.200 17.500C8.500 13.500 7.900 8 10 7.400c2-.3 3.700 4 4 8.800M14.600 16.300c.2-4.800 2.200-9 4.100-8.400 2 .8.900 6-1.800 9.800" fill="${WHITE}"/><path d="M14 16c4.200-.1 7 2.300 6.900 5.300 0 1.500-.7 2.700-1.800 3.600 2.500 1.400 3.900 3.900 3.900 7.400l-17.300.2c-.1-3.700 1.300-6.300 3.700-7.700-1.200-.9-1.900-2.100-1.900-3.600 0-3 2.600-5.100 6.500-5.200Z" fill="${WHITE}"/><path d="M11.700 20.500v.8M16.500 20.500v.8" stroke-width="2"/>`)
+const rabbit = art(40, 36, `<path d="M25 3c8.500 0 14.300 5.800 14.200 14-.1 8.400-6 14.300-14.500 14.200C16.500 31.100 10.800 25.200 10.900 17 11 8.800 16.700 3.100 25 3Z" fill="${GOLD}"/><path d="M11.200 17.500C8.500 13.500 7.900 8 10 7.400c2-.3 3.700 4 4 8.800M14.600 16.300c.2-4.800 2.200-9 4.100-8.400 2 .8.900 6-1.800 9.800" fill="${WHITE}"/><path d="M14 16c4.200-.1 7 2.300 6.900 5.300 0 1.500-.7 2.700-1.800 3.600 2.500 1.400 3.900 3.900 3.900 7.400l-17.300.2c-.1-3.700 1.300-6.300 3.700-7.700-1.200-.9-1.900-2.100-1.900-3.600 0-3 2.600-5.100 6.500-5.200Z" fill="${WHITE}"/><path d="M11.700 20.500v.8M16.500 20.500v.8" stroke="${DARK}" stroke-width="2"/>`)
 export const midAutumn: HolidayKit = {
-  line: { gap: 48, arcs: 2, sag: 8, middle: [plain(star(GOLD)), plain(lantern(ORANGE)), plain(star(WHITE)), plain(star(GOLD)), plain(star(WHITE)), plain(lantern(ORANGE)), plain(star(GOLD))], more: [plain(star(WHITE))] },
+  line: { gap: 48, arcs: 2, sag: 8, middle: mirror(star(GOLD), star(WHITE), lantern(ORANGE), star(GOLD)), more: [plain(star(WHITE))] },
   air: { arts: [osmanthus], count: 18, size: [.5, .85], seconds: [16, 28] },
   hat: rabbit,
-  ground: (w) => scatter(w, 34, [osmanthus]),
+  pile: { bits: [osmanthus, osmanthus, mooncake, osmanthus], size: .82 },
+}
+
+/* ---------- 国庆 ---------- */
+export const nationalDay: HolidayKit = {
+  line: { gap: 41, arcs: 2, sag: 8, middle: mirror(peony, pennant(RED, GOLD), lantern(RED), pennant(GOLD, RED), lantern(RED)), more: [plain(pennant(RED, GOLD))] },
+  air: { arts: [paper(RED), speck(GOLD), ribbon(GOLD), paper(GOLD), ribbon(RED)], count: 18, size: [.7, 1.1], seconds: [12, 22], tumble: true },
+  fireworks: [RED, GOLD],
+  hat: rosette,
+  pile: { bits: [paper(RED), paper(GOLD), ribbon(RED), speck(GOLD)], size: 1 },
+}
+
+/* ---------- 万圣夜 ---------- */
+export const halloween: HolidayKit = {
+  line: { gap: 46, arcs: 2, sag: 9, middle: mirror(ghost, bat, pumpkin, ghost), more: [plain(pumpkin)] },
+  air: { arts: [maple(ORANGE), crumb(PURPLE), maple(RED), maple(GOLD)], count: 15, size: [.4, .8], seconds: [15, 26], tumble: true },
+  hat: witchHat,
+  pile: { bits: [pumpkinBit, candy, cornCandy, maple(ORANGE), cornCandy], size: .62 },
 }
