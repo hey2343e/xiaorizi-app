@@ -172,15 +172,12 @@ export function agendaVisibleDays(
   today: string,
   days: number,
   itemsByDate: ReadonlyMap<string, readonly CalendarItem[]>,
-  options: { skipToday?: boolean } = {},
 ): string[] {
   const future: string[] = []
   for (let index = 1; index <= days; index += 1) {
     const date = addDays(today, index)
     if ((itemsByDate.get(date)?.length ?? 0) > 0) future.push(date)
   }
-  // 自动往后看找到了远处的安排时，从找到的那一天开始列，不再先挂一张空的今天
-  if (options.skipToday === true) return future
   return [today, ...future]
 }
 

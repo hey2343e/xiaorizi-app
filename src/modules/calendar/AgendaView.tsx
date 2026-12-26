@@ -107,7 +107,6 @@ function AgendaViewInner({
   const [kept, setKept] = useState<Set<string>>(() => new Set())
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [renderLimit, setRenderLimit] = useState<number | null>(null)
-  const [lookahead, setLookahead] = useState(false)
   const previousTodayRef = useRef(today)
   const todayRef = useRef(today)
   const daysRef = useRef(days)
@@ -187,10 +186,12 @@ function AgendaViewInner({
         ? NO_ITEMS
         : reuse(lateRef.current, lateList)
     lateRef.current = nextLate
-    const visibleDates = agendaVisibleDays(today, days, dayOwn, {
-      skipToday:
-        (lookahead || failed) && (dayOwn.get(today)?.length ?? 0) === 0,
-    })
+    const baseVisibleDates = agendaVisibleDays(today, days, dayOwn)
+    // 取数失败时数据不全，不能把空着的今天写成「今天没有安排」
+    const visibleDates =
+      failed && (dayOwn.get(today)?.length ?? 0) === 0
+        ? baseVisibleDates.filter((date) => date !== today)
+        : baseVisibleDates
     const previousChunks = chunkCacheRef.current
     const nextChunks = new Map<string, AgendaDayChunkData>()
     const dayChunks: AgendaDayChunkData[] = []
@@ -224,7 +225,7 @@ function AgendaViewInner({
       lateCandidates: nextLate,
       todayItems: dayOwn.get(today) ?? NO_ITEMS,
     }
-  }, [status, today, days, monthItems, items, dataVersion, lookahead, failed])
+  }, [status, today, days, monthItems, items, dataVersion, failed])
 
   const targetChunks =
     status === 'ready' ? data.dayChunks.length : 0
@@ -375,16 +376,11 @@ function AgendaViewInner({
     days <= AGENDA_MAX_DAYS &&
     (pending || days < AGENDA_MAX_DAYS)
 
-  useEffect(() => {
-    setLookahead(false)
-  }, [today])
-
   // 60 天里什么都没有时自动往后看，一直看到一年
   useEffect(() => {
     if (status !== 'ready' || pending || failed) return
     if (!todayEmpty || hasFutureDay) return
     if (days >= AGENDA_MAX_DAYS) return
-    setLookahead(true)
     setDays(AGENDA_MAX_DAYS)
   }, [
     status,

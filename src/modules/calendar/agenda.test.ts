@@ -51,19 +51,17 @@ describe('列表列哪些日子', () => {
     ])
   })
 
-  it('自动往后看找到远处安排时跳过空的今天，从有安排的那天开始列', () => {
+  it('找到远处安排也一直先列今天，后面接着有安排的那天', () => {
     const map = new Map<string, readonly CalendarItem[]>([
       ['2027-03-09', [item({ eventId: 'far', date: '2027-03-09' })]],
     ])
-    expect(
-      agendaVisibleDays('2026-12-24', 120, map, { skipToday: true }),
-    ).toEqual(['2027-03-09'])
-    expect(
-      agendaVisibleDays('2026-12-24', 60, new Map(), { skipToday: true }),
-    ).toEqual([])
-    expect(
-      agendaVisibleDays('2026-12-24', 120, map, { skipToday: false }),
-    ).toEqual(['2026-12-24', '2027-03-09'])
+    expect(agendaVisibleDays('2026-12-24', 120, map)).toEqual([
+      '2026-12-24',
+      '2027-03-09',
+    ])
+    expect(agendaVisibleDays('2026-12-24', 60, new Map())).toEqual([
+      '2026-12-24',
+    ])
   })
 
   it('按固定日期分组：中间删掉一天，其他日子的组号不变', () => {

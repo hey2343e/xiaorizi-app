@@ -1367,7 +1367,7 @@ test('15.2 原有 18 天：加在最后面和中间空着的日子都滑到那�
   await checkAddAtEndAndMiddle(page, 18)
 })
 
-test('16.1 只有一条在第 75 天：自动往后看时骨架屏，找到后从那天列、页头月份跟着变', async ({
+test('16.1 只有一条在第 75 天：自动往后看时骨架屏，找到后今天仍在最上面、页头是今天的月份', async ({
   page,
 }) => {
   await installClock(page)
@@ -1403,15 +1403,33 @@ test('16.1 只有一条在第 75 天：自动往后看时骨架屏，找到后�
   await expect(day(page, '2027-03-09')).toContainText('七十五天后', {
     timeout: 10000,
   })
-  await expect(page.getByRole('heading', { name: '3月', level: 1 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '12月', level: 1 })).toBeVisible()
   await expect(page.locator('.hd-topbar__titles .hd-text-sub')).toHaveText(
-    '2027年',
+    '2026年',
   )
-  await expect(day(page, '2026-12-24')).toHaveCount(0)
+  await expect(day(page, '2026-12-24')).toBeVisible()
+  await expect(day(page, '2026-12-24')).toContainText('今天没有安排')
+  expect(
+    await page
+      .locator('.hd-agenda__scroll')
+      .evaluate((element) => Math.round(element.scrollTop)),
+  ).toBe(0)
+  await page.getByRole('button', { name: '今天', exact: true }).click()
+  await expect
+    .poll(() =>
+      page
+        .locator('.hd-agenda__scroll')
+        .evaluate((element) => Math.round(element.scrollTop)),
+    )
+    .toBe(0)
+  await expect(page.getByRole('heading', { name: '12月', level: 1 })).toBeVisible()
+  await expect(page.locator('.hd-topbar__titles .hd-text-sub')).toHaveText(
+    '2026年',
+  )
   await page.unrouteAll({ behavior: 'ignoreErrors' })
 })
 
-test('16.2 只有一条在第 300 天：自动往后看找到后从那天列，页头跟着变', async ({
+test('16.2 只有一条在第 300 天：自动往后看找到后今天仍在最上面，页头是今天的月份', async ({
   page,
 }) => {
   await installClock(page)
@@ -1425,13 +1443,14 @@ test('16.2 只有一条在第 300 天：自动往后看找到后从那天列，�
     timeout: 15000,
   })
   await expect(
-    page.getByRole('heading', { name: '10月', level: 1 }),
+    page.getByRole('heading', { name: '12月', level: 1 }),
   ).toBeVisible()
   await expect(page.locator('.hd-topbar__titles .hd-text-sub')).toHaveText(
-    '2027年',
+    '2026年',
   )
   await expect(page.getByText('接下来没有安排')).toHaveCount(0)
-  await expect(day(page, '2026-12-24')).toHaveCount(0)
+  await expect(day(page, '2026-12-24')).toBeVisible()
+  await expect(day(page, '2026-12-24')).toContainText('今天没有安排')
   await page.unrouteAll({ behavior: 'ignoreErrors' })
 })
 
@@ -1493,6 +1512,122 @@ test('16.4 往后看的那一段没取到：写没加载出来，不写没有安
   await expect(day(page, '2027-03-09')).toContainText('七十五天后', {
     timeout: 10000,
   })
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('16.5 找到远处安排后页头跟着滚动变，点今天回到最上面', async ({
+  page,
+}) => {
+  await installClock(page)
+  const events: FakeCalendarEvent[] = [
+    {
+      id: 'far',
+      kind: 'event',
+      title: '七十五天后',
+      date: '2027-03-09',
+      startTime: '09:00',
+      endTime: '10:00',
+    },
+    ...Array.from({ length: 45 }, (_, index) => ({
+      id: `later-${index}`,
+      kind: 'event' as const,
+      title: `后面的${index}`,
+      date: dateAfter('2027-03-10', index),
+      startTime: '09:00',
+      endTime: '10:00',
+    })),
+  ]
+  await mockAccount(page, events)
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect(day(page, '2027-03-09')).toContainText('七十五天后', {
+    timeout: 15000,
+  })
+  await expect(day(page, '2027-04-05')).toHaveCount(1, { timeout: 10000 })
+  const scroll = page.locator('.hd-agenda__scroll')
+  await scroll.evaluate((element) => {
+    const target = element.querySelector<HTMLElement>('[data-day="2027-04-05"]')
+    element.scrollTop = (target?.offsetTop ?? 0) - 20
+    element.dispatchEvent(new Event('scroll'))
+  })
+  await expect(page.getByRole('heading', { name: '4月', level: 1 })).toBeVisible()
+  await expect(page.locator('.hd-topbar__titles .hd-text-sub')).toHaveText(
+    '2027年',
+  )
+  await page.getByRole('button', { name: '今天', exact: true }).click()
+  await expect
+    .poll(() => scroll.evaluate((element) => Math.round(element.scrollTop)))
+    .toBe(0)
+  await expect(page.getByRole('heading', { name: '12月', level: 1 })).toBeVisible()
+  await expect(page.locator('.hd-topbar__titles .hd-text-sub')).toHaveText(
+    '2026年',
+  )
+  await expect(day(page, '2026-12-24')).toBeVisible()
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('16.6 找到远处安排后在今天加一条、再删掉，今天和远处都还在', async ({
+  page,
+}, testInfo) => {
+  await prepareEditUser(page, testInfo, 16)
+  await createEvent(page, { title: '七十五天后', date: '2027-03-09' })
+  await gotoList(page)
+  await expect(day(page, '2027-03-09')).toContainText('七十五天后', {
+    timeout: 15000,
+  })
+  await expect(day(page, '2026-12-24')).toContainText('今天没有安排')
+
+  const sheet = await openAdd(page)
+  await fillEventTitle(sheet, '今天加的')
+  await saveSheet(sheet)
+  await expect(day(page, '2026-12-24')).toContainText('今天加的', {
+    timeout: 10000,
+  })
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+
+  await swipeDelete(page, day(page, '2026-12-24'), '今天加的')
+  await expect(undoToast(page)).toContainText('已删除')
+  await expect(
+    day(page, '2026-12-24').locator('.hd-row').filter({ hasText: '今天加的' }),
+  ).toHaveCount(0)
+  await expect(day(page, '2026-12-24')).toBeVisible()
+  await expect(day(page, '2026-12-24')).toContainText('今天没有安排')
+  await expect(day(page, '2027-03-09')).toContainText('七十五天后')
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(
+    page.getByRole('heading', { name: '12月', level: 1 }),
+  ).toBeVisible()
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('16.7 只有一条以前没做完的：显示以前没做完的、今天没有安排和最后一行，不写接下来没有安排', async ({
+  page,
+}) => {
+  await installClock(page)
+  await mockAccount(page, [
+    {
+      id: 'late',
+      kind: 'deadline',
+      title: '没做完',
+      date: '2026-12-22',
+      startTime: '18:00',
+      endTime: null,
+    },
+  ])
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect(lateSection(page)).toContainText('没做完')
+  await expect(page.getByText('一年以后的，在月历里看')).toBeVisible({
+    timeout: 15000,
+  })
+  await expect(day(page, '2026-12-24')).toBeVisible()
+  await expect(day(page, '2026-12-24')).toContainText('今天没有安排')
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(
+    page.getByRole('heading', { name: '12月', level: 1 }),
+  ).toBeVisible()
   await page.unrouteAll({ behavior: 'ignoreErrors' })
 })
 
