@@ -78,3 +78,4 @@ npm run e2e -- tests/e2e/agenda.spec.ts --repeat-each=2 --trace off
 4. 改坏试验 5 条，各自是哪条测试抓到的
 5. 旧测试改了哪里，为什么没有变弱
 6. 没做完、没把握的；规则里没写清、你自己定的。没有就写「无」
+
