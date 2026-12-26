@@ -1,15 +1,15 @@
 /**
- * 月视图和一天的卡片上的文字（纯函数）：星期、格内小字、aria-label、一天的小字。
+ * 需要农历的文字（纯函数）：格内小字、aria-label、一天的小字、列表日期小字。
+ * 不用农历的星期、截止、钟点在 calendarPlainText.ts；这里重新导出以保持原来的引用不变。
  * 超出 lunar.ts 支持范围（1900-01-31 之前、2100-12-31 之后）时不给农历小字，不报错。
  */
 
 import {
   addDays,
   parseDateParts,
-  parseTimeParts,
-  weekdayIndexMonday,
 } from '../../../shared/logic/dateTime'
 import { getHoliday, isMakeupWorkday } from '../../../shared/logic/holidays'
+import { holidayDayLabel, weekdayLabel } from './calendarPlainText'
 import {
   getCalendarCellNote,
   getFestivals,
@@ -20,21 +20,16 @@ import {
 import type { CalendarCellNote } from '../../../shared/logic/lunar'
 import type { CalendarItem } from './types'
 
-export const WEEKDAY_LABELS = [
-  '一',
-  '二',
-  '三',
-  '四',
-  '五',
-  '六',
-  '日',
-] as const
-
-export function weekdayLabel(date: string): string {
-  const parts = parseDateParts(date)
-  if (!parts) return ''
-  return `周${WEEKDAY_LABELS[weekdayIndexMonday(date)] ?? ''}`
-}
+export {
+  WEEKDAY_LABELS,
+  formatItemTime,
+  holidayDayLabel,
+  isNextDayItem,
+  isOverdueDeadline,
+  nextDeadlineUpdate,
+  weekdayLabel,
+} from './calendarPlainText'
+export type { DeadlineClock, ItemTimeLines } from './calendarPlainText'
 
 function isRangeError(error: unknown): boolean {
   return error instanceof RangeError
@@ -96,14 +91,6 @@ function safeSolarTerm(date: string): string {
     if (isRangeError(error)) return ''
     throw error
   }
-}
-
-/** 假期的文字：国庆放假 第 3 天，共 7 天；只放一天的不写第几天。 */
-export function holidayDayLabel(date: string): string {
-  const holiday = getHoliday(date)
-  if (!holiday) return ''
-  if (holiday.total === 1) return `${holiday.name}放假`
-  return `${holiday.name}放假 第 ${holiday.day} 天，共 ${holiday.total} 天`
 }
 
 /**
@@ -189,91 +176,45 @@ export function buildCellAriaLabel({
     .join('，')
 }
 
-export interface DeadlineClock {
+
+/** 列表视图日期旁边的小字：放假、调休上班、节日、节气。 */
+export function agendaDayNote(date: string): string {
+  return buildAgendaDayNote(date)
+}
+
+export interface AgendaDayHeading {
+  /** 今天 / 明天，其他日子是空字符串 */
+  near: string
+  /** 12月24日 周四；不是今年的前面加年份 */
   date: string
-  time: string
+  note: string
+  /** 日期标题：今天 / 明天，其他日子是 date */
+  title: string
+  /** 标题右边的小字 */
+  subtitle: string
+  /** 这一段的读屏名字 */
+  ariaLabel: string
 }
 
-/**
- * 截止没勾才算过期：全天的到第二天才算；有钟点的过了北京时间那个钟点就算，
- * 正好在截止那一分钟不算。
- */
-export function isOverdueDeadline(
-  item: CalendarItem,
-  clock: DeadlineClock,
-): boolean {
-  if (item.kind !== 'deadline' || item.completed) return false
-  if (item.date < clock.date) return true
-  if (item.date > clock.date) return false
-  if (item.allDay || item.startTime === null) return false
-  const deadline = parseTimeParts(item.startTime)
-  const now = parseTimeParts(clock.time)
-  if (!deadline || !now) return false
-  return now.hour * 60 + now.minute > deadline.hour * 60 + deadline.minute
-}
-
-const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
-
-/** 截止变成过期的那一刻（UTC 毫秒）：有钟点的是下一分钟，全天的是第二天零点。 */
-function deadlineOverdueAt(item: CalendarItem): number | null {
-  if (item.kind !== 'deadline' || item.completed) return null
-  if (item.allDay || item.startTime === null) {
-    const next = parseDateParts(addDays(item.date, 1))
-    if (!next) return null
-    return Date.UTC(next.year, next.month - 1, next.day) - SHANGHAI_OFFSET_MS
+/** 一天卡片的日期标题、小字和读屏名字。 */
+export function agendaDayHeading(
+  date: string,
+  today: string,
+): AgendaDayHeading {
+  const parts = parseDateParts(date)
+  const todayParts = parseDateParts(today)
+  const near =
+    date === today ? '今天' : date === addDays(today, 1) ? '明天' : ''
+  const dateText = parts
+    ? `${todayParts && parts.year !== todayParts.year ? `${parts.year}年` : ''}${parts.month}月${parts.day}日 ${weekdayLabel(date)}`
+    : date
+  const note = agendaDayNote(date)
+  return {
+    near,
+    date: dateText,
+    note,
+    title: near || dateText,
+    subtitle: [near ? dateText : '', note].filter(Boolean).join(' · '),
+    ariaLabel: [near, dateText, note].filter(Boolean).join('，'),
   }
-  const date = parseDateParts(item.date)
-  const time = parseTimeParts(item.startTime)
-  if (!date || !time) return null
-  return (
-    Date.UTC(
-      date.year,
-      date.month - 1,
-      date.day,
-      time.hour,
-      time.minute,
-    ) -
-    SHANGHAI_OFFSET_MS +
-    60 * 1000
-  )
-}
-
-/** 下一次截止状态会变化的时间；没有就返回 null。 */
-export function nextDeadlineUpdate(
-  items: readonly CalendarItem[],
-  now: number,
-): number | null {
-  let next: number | null = null
-  for (const item of items) {
-    const boundary = deadlineOverdueAt(item)
-    if (boundary === null || boundary <= now) continue
-    if (next === null || boundary < next) next = boundary
-  }
-  return next
-}
-
-/** 非全天、非截止，结束时间比开始时间早 = 到第二天。 */
-export function isNextDayItem(item: CalendarItem): boolean {
-  if (item.allDay || item.kind === 'deadline') return false
-  if (item.startTime === null || item.endTime === null) return false
-  return item.endTime < item.startTime
-}
-
-export interface ItemTimeLines {
-  first: string
-  second?: string
-}
-
-/** 卡片里左边的时间：全天写「全天」，跨半夜的只写开始时间（下面写「到第二天」）。 */
-export function formatItemTime(item: CalendarItem): ItemTimeLines {
-  if (item.allDay) return { first: '全天' }
-  const first = item.startTime ?? ''
-  if (
-    item.kind === 'deadline' ||
-    isNextDayItem(item) ||
-    item.endTime === null
-  ) {
-    return { first }
-  }
-  return { first, second: item.endTime }
 }

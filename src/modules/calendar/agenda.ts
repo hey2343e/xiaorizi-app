@@ -1,6 +1,7 @@
 /**
  * 日历列表视图的纯计算：列哪些天、每天的顺序、昨天跨半夜还没结束的、
- * 以前没做完的截止、日期小字和需要的取数月份。不读写 DOM，不依赖当前时间。
+ * 以前没做完的截止和需要的取数月份。不读写 DOM，不依赖当前时间。
+ * 日期小字（要农历）分在 calendarText.ts，这里不引用农历。
  */
 import {
   addDays,
@@ -10,7 +11,6 @@ import {
 import type { CalendarItem } from './types'
 import { dateMonthSerial, sortCalendarItems } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
-import { buildAgendaDayNote, weekdayLabel } from './calendarText'
 import {
   AGENDA_LATE_DAYS,
   agendaRangeForDays,
@@ -114,48 +114,6 @@ export function lateDeadlines(params: {
     .sort((first, second) =>
       lateSortKey(second).localeCompare(lateSortKey(first)),
     )
-}
-
-/** 列表视图日期旁边的小字：放假、调休上班、节日、节气。 */
-export function agendaDayNote(date: string): string {
-  return buildAgendaDayNote(date)
-}
-
-export interface AgendaDayHeading {
-  /** 今天 / 明天，其他日子是空字符串 */
-  near: string
-  /** 12月24日 周四；不是今年的前面加年份 */
-  date: string
-  note: string
-  /** 日期标题：今天 / 明天，其他日子是 date */
-  title: string
-  /** 标题右边的小字 */
-  subtitle: string
-  /** 这一段的读屏名字 */
-  ariaLabel: string
-}
-
-/** 一天卡片的日期标题、小字和读屏名字。 */
-export function agendaDayHeading(
-  date: string,
-  today: string,
-): AgendaDayHeading {
-  const parts = parseDateParts(date)
-  const todayParts = parseDateParts(today)
-  const near =
-    date === today ? '今天' : date === addDays(today, 1) ? '明天' : ''
-  const dateText = parts
-    ? `${todayParts && parts.year !== todayParts.year ? `${parts.year}年` : ''}${parts.month}月${parts.day}日 ${weekdayLabel(date)}`
-    : date
-  const note = agendaDayNote(date)
-  return {
-    near,
-    date: dateText,
-    note,
-    title: near || dateText,
-    subtitle: [near ? dateText : '', note].filter(Boolean).join(' · '),
-    ariaLabel: [near, dateText, note].filter(Boolean).join('，'),
-  }
 }
 
 /** 从今天到 today + days（含两端）的日期。 */

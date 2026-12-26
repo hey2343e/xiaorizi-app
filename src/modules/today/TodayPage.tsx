@@ -25,17 +25,12 @@ import { calendarStore } from '../calendar/calendarStore'
 import type { CalendarItem } from '../calendar/types'
 import { useCalendarEditing } from '../calendar/useCalendarEditing'
 import type { CalendarEditingSaved } from '../calendar/useCalendarEditing'
-import type * as TodayScheduleModule from './TodaySchedule'
-
-type LoadedSchedule = {
-  status: 'loading' | 'ready' | 'error'
-  module?: typeof TodayScheduleModule
-}
+import { TodaySchedule } from './TodaySchedule'
 
 /**
  * 今天页：日期、以前没做完的、日程。
- * 农历相关的代码（日期小字和安排行）都放在 TodaySchedule 这个动态模块里，
- * 主包不包含；没加载好先只显示日期，加载失败也照常显示日期和「+」。
+ * 两块内容直接写进首页，不依赖农历；只有日期后面的小字（节日、节气等）
+ * 单独动态加载。小字没加载到只不写小字，不出提示条。
  */
 export function TodayPage() {
   const today = useShanghaiToday()
@@ -58,22 +53,26 @@ export function TodayPage() {
     (date: string, moved: boolean) => void
   >(() => undefined)
 
-  const [moduleState, setModuleState] = useState<LoadedSchedule>({
-    status: 'loading',
+  const [dateNote, setDateNote] = useState({
+    date: '',
+    note: '',
+    loaded: false,
   })
-  const [moduleAttempt, setModuleAttempt] = useState(0)
-  const [dateNote, setDateNote] = useState({ date: '', note: '' })
   const [noteAttempt, setNoteAttempt] = useState(0)
+  const noteLoadedRef = useRef(false)
+  const enteredKeyRef = useRef('')
   const [presence, setPresence] = useState<{
     today: string
     hasContent: boolean
   } | null>(null)
   const [refreshToken, setRefreshToken] = useState(0)
 
-  // 只要今天前 30 天到今天这一段。
+  // 只要今天前 30 天到今天这一段；每进一次页面都悄悄取一次（严格模式也只取一次）。
   useEffect(() => {
-    calendarStore.setRanges(todayRanges)
-  }, [todayRanges])
+    if (enteredKeyRef.current === requiredKey) return
+    enteredKeyRef.current = requiredKey
+    calendarStore.enterRanges(todayRanges)
+  }, [requiredKey, todayRanges])
 
   // 切回前台、恢复联网时安静刷新。
   useEffect(() => {
@@ -93,41 +92,46 @@ export function TodayPage() {
     }
   }, [])
 
-  useEffect(() => {
-    let cancelled = false
-    setModuleState({ status: 'loading' })
-    import('./TodaySchedule').then(
-      (module) => {
-        if (!cancelled) setModuleState({ status: 'ready', module })
-      },
-      () => {
-        if (!cancelled) setModuleState({ status: 'error' })
-      },
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [moduleAttempt])
+  noteLoadedRef.current = dateNote.date === today && dateNote.loaded
 
   useEffect(() => {
     let cancelled = false
+    const fail = (): void => {
+      if (!cancelled) setDateNote({ date: today, note: '', loaded: false })
+    }
     import('./todayNote').then(
-      ({ todayDateNote }) => {
-        if (cancelled) return
+      async ({ todayDateNote }) => {
         try {
-          setDateNote({ date: today, note: todayDateNote(today) })
+          const note = await todayDateNote(today)
+          if (cancelled) return
+          setDateNote({ date: today, note, loaded: true })
         } catch {
-          setDateNote({ date: today, note: '' })
+          fail()
         }
       },
-      () => {
-        if (!cancelled) setDateNote({ date: today, note: '' })
-      },
+      fail,
     )
     return () => {
       cancelled = true
     }
   }, [today, noteAttempt])
+
+  // 小字没下载到时，恢复联网、切回前台再试一次；不弹提示条。
+  useEffect(() => {
+    const retryNote = (): void => {
+      if (noteLoadedRef.current) return
+      setNoteAttempt((value) => value + 1)
+    }
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') retryNote()
+    }
+    window.addEventListener('online', retryNote)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('online', retryNote)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
 
   const handleSaved = useCallback((info: CalendarEditingSaved) => {
     if (!info.changedDate) return
@@ -184,20 +188,13 @@ export function TodayPage() {
   const rangeStatus = rangeMatches ? snapshot.rangeLoad.status : 'loading'
   const rangeFailed = rangeStatus === 'failed'
   const rangeLoaded = rangeMatches && rangeStatus === 'loaded'
-  const moduleFailed = moduleState.status === 'error'
-  const failed = rangeFailed || moduleFailed
-  const loadedModule =
-    moduleState.status === 'ready' ? moduleState.module : undefined
-  const moduleReady = loadedModule !== undefined
-  const Schedule = loadedModule?.TodaySchedule
-  const loading = !failed && (!rangeLoaded || !moduleReady)
+  const failed = rangeFailed
+  const loading = !failed && !rangeLoaded
   const knownPresence =
     presence && presence.today === today ? presence.hasContent : undefined
-  const nothing =
-    rangeLoaded && moduleReady && knownPresence === false && !failed
+  const nothing = rangeLoaded && knownPresence === false && !failed
 
   const handleRetry = (): void => {
-    if (moduleFailed) setModuleAttempt((value) => value + 1)
     setNoteAttempt((value) => value + 1)
     if (rangeFailed) void calendarStore.retry()
   }
@@ -245,8 +242,8 @@ export function TodayPage() {
       {loading ? (
         <Skeleton delay={0} rows={4} label="正在加载安排" />
       ) : null}
-      {Schedule && (rangeLoaded || failed) ? (
-        <Schedule
+      {rangeLoaded || failed ? (
+        <TodaySchedule
           today={today}
           monthItems={calendarStore.getMonthItems}
           dataVersion={snapshot.version}

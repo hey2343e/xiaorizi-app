@@ -14,8 +14,8 @@ import {
   itemKey,
   yearMonthOf,
 } from './calendarMath'
+import { WEEKDAY_LABELS } from './calendarPlainText'
 import {
-  WEEKDAY_LABELS,
   buildCellAriaLabel,
   safeCellNote,
   safeIsoWeekNumber,

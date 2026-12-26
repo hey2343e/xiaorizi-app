@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { shanghaiClock } from '../../../shared/logic/dateTime'
 import type { ShanghaiClock } from '../../../shared/logic/dateTime'
-import { nextDeadlineUpdate } from './calendarText'
+import { nextDeadlineUpdate } from './calendarPlainText'
 import type { CalendarItem } from './types'
 
 const MAX_TIMEOUT_MS = 2_147_000_000

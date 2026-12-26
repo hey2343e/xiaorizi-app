@@ -1,13 +1,13 @@
 /**
  * 今天页的「以前没做完的」和「日程」两块。
  * 和日历列表视图共用 agenda.ts 的算法、AgendaRows / LateRows 和 ItemRow；
- * 只有这里会用到农历那一块代码，所以今天页动态加载本文件。
+ * 这里不引用农历，直接随首页加载。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { addDays, shanghaiClock } from '../../../shared/logic/dateTime'
 import { List } from '../../components/ui/List'
 import type { StrikeKind } from '../../design/assets/strike'
-import { AgendaRows, LateRows } from '../calendar/AgendaDay'
+import { AgendaRows, LateRows } from '../calendar/ItemRow'
 import {
   AGENDA_LATE_DAYS,
   agendaEntriesForDay,

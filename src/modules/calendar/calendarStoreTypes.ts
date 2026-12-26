@@ -182,6 +182,9 @@ export interface CalendarStoreType {
   setAuth: (userKey: string) => void
   signOut: () => void
   setRanges: (ranges: readonly CalendarDateRange[]) => void
+  /** 进今天页或日历页时调用：同一段也悄悄刷新一次（分类同在）。
+   *  这次登录后这段每个月都成功取过时，先按已取好显示，不先清空成骨架屏。 */
+  enterRanges: (ranges: readonly CalendarDateRange[]) => void
   refresh: () => Promise<boolean>
   retry: () => Promise<boolean>
   verifyRanges: (extraRanges?: readonly CalendarDateRange[]) => Promise<VerifiedData>

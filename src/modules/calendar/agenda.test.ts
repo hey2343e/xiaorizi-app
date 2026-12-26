@@ -3,8 +3,6 @@ import {
   agendaDates,
   agendaDayGroupKey,
   agendaDayGroups,
-  agendaDayHeading,
-  agendaDayNote,
   agendaEntriesForDay,
   agendaEntryKey,
   agendaOccurrenceKey,
@@ -14,6 +12,7 @@ import {
   lateDeadlines,
   nextTailEnd,
 } from './agenda'
+import { agendaDayHeading, agendaDayNote } from './calendarText'
 import type { CalendarItem } from './types'
 
 function item(patch: Partial<CalendarItem> & { eventId: string }): CalendarItem {

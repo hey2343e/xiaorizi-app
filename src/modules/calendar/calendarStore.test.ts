@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiError, NetworkError } from '../../lib/api.ts'
 import type { EventDto, EventListResult, EventOverrideDto } from './calendarApi.ts'
 import {
+  CATEGORIES,
   DEC,
   JAN,
   RANGE_DEC,
@@ -367,6 +368,101 @@ describe('现在要的这些段取完了没有', () => {
     expect(h.store.getSnapshot().loadFailed).toBe(false)
     expect(h.store.getSnapshot().status).toBe('ready')
     expect(findItem(h.store, 'dec', '2026-12-24')).toBeDefined()
+  })
+
+
+  it('进页面同一段也取一次，分类同批取；先按已取好显示，回来再换', async () => {
+    const second = deferred<EventListResult>()
+    let listCalls = 0
+    let categoryCalls = 0
+    const h = createHarness({
+      listEvents: () => {
+        listCalls += 1
+        if (listCalls === 1) {
+          return Promise.resolve({
+            events: [event({ id: 'old', date: '2026-12-24' })],
+            overrides: [],
+          })
+        }
+        return second.promise
+      },
+      listCategories: async () => {
+        categoryCalls += 1
+        return { categories: CATEGORIES }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.enterRanges(RANGE_DEC)
+    await flush()
+    expect(listCalls).toBe(1)
+    expect(categoryCalls).toBe(1)
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: DEC_KEY,
+      status: 'loaded',
+    })
+    h.store.enterRanges(RANGE_DEC)
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: DEC_KEY,
+      status: 'loaded',
+    })
+    expect(listCalls).toBe(2)
+    expect(categoryCalls).toBe(2)
+    expect(findItem(h.store, 'old', '2026-12-24')).toBeDefined()
+    second.resolve({
+      events: [event({ id: 'new', date: '2026-12-24' })],
+      overrides: [],
+    })
+    await flush()
+    expect(findItem(h.store, 'new', '2026-12-24')).toBeDefined()
+  })
+
+  it('这次登录后段里的每个月都成功取过才算取好；少一个月仍是骨架屏，安静刷新失败也不打扰', async () => {
+    let fail = false
+    let listCalls = 0
+    const h = createHarness({
+      listEvents: async () => {
+        listCalls += 1
+        if (fail) throw new NetworkError()
+        return {
+          events: [event({ id: 'dec', date: '2026-12-24' })],
+          overrides: [],
+        }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: DEC_KEY,
+      status: 'loaded',
+    })
+    // 十一月、十二月、一月都取过：只要十一月到十二月这一段立刻算取好
+    fail = true
+    h.store.enterRanges([{ from: '2026-11-01', to: '2026-12-31' }])
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: '2026-11-01..2026-12-31',
+      status: 'loaded',
+    })
+    await flush()
+    expect(listCalls).toBe(2)
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: '2026-11-01..2026-12-31',
+      status: 'loaded',
+    })
+    expect(h.store.getSnapshot().loadFailed).toBe(false)
+    expect(findItem(h.store, 'dec', '2026-12-24')).toBeDefined()
+    // 二月没取过：不能当成取过
+    fail = false
+    h.store.enterRanges([{ from: '2027-01-01', to: '2027-02-28' }])
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: '2027-01-01..2027-02-28',
+      status: 'loading',
+    })
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: '2027-01-01..2027-02-28',
+      status: 'loaded',
+    })
   })
 
   it('分类没取到、安排取到了：列表不算没取完，也不一直转', async () => {

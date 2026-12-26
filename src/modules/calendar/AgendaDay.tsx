@@ -1,10 +1,10 @@
-import { Fragment, memo, useMemo, useState } from 'react'
-import { Button } from '../../components/ui/Button'
+import { memo, useMemo } from 'react'
 import { Card } from '../../components/ui/Card'
 import type { StrikeKind } from '../../design/assets/strike'
-import { agendaDayHeading, agendaEntriesForDay, agendaEntryKey } from './agenda'
+import { agendaEntriesForDay } from './agenda'
 import type { AgendaEntry } from './agenda'
-import { ItemRow } from './ItemRow'
+import { agendaDayHeading } from './calendarText'
+import { AgendaRows, LateRows } from './ItemRow'
 import type { CalendarItem } from './types'
 
 const NO_ITEMS: readonly CalendarItem[] = []
@@ -18,36 +18,6 @@ interface RowActions {
   onToggle: (item: CalendarItem) => void
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void
-}
-
-export function AgendaRows({
-  entries,
-  late = false,
-  ...actions
-}: RowActions & { entries: readonly AgendaEntry[]; late?: boolean }) {
-  return (
-    <>
-      {entries.map((entry, index) => (
-        <Fragment key={agendaEntryKey(entry)}>
-          {index > 0 ? <hr className="hd-divider" /> : null}
-          <ItemRow
-            item={entry.item}
-            agenda
-            tail={entry.tail}
-            late={late}
-            today={actions.today}
-            clockDate={actions.clockDate}
-            clockTime={actions.clockTime}
-            strike={actions.strike}
-            online={actions.online}
-            onToggle={actions.onToggle}
-            onEdit={actions.onEdit}
-            onDelete={actions.onDelete}
-          />
-        </Fragment>
-      ))}
-    </>
-  )
 }
 
 export interface AgendaDayProps extends RowActions {
@@ -177,52 +147,6 @@ export interface LateSectionProps extends RowActions {
   clockDate: string
   clockTime: string
 }
-
-/** 「以前没做完的」的行和展开按钮：列表视图和今天页共用。 */
-export const LateRows = memo(function LateRows({
-  late,
-  today,
-  clockDate,
-  clockTime,
-  strike,
-  online,
-  onToggle,
-  onEdit,
-  onDelete,
-}: LateSectionProps) {
-  const [all, setAll] = useState(false)
-  const many = late.length > 3
-  const shown = many && !all ? late.slice(0, 2) : late
-  return (
-    <>
-      <AgendaRows
-        entries={shown}
-        late
-        today={today}
-        clockDate={clockDate}
-        clockTime={clockTime}
-        strike={strike}
-        online={online}
-        onToggle={onToggle}
-        onEdit={onEdit}
-        onDelete={onDelete}
-      />
-      {many ? (
-        <>
-          <hr className="hd-divider" />
-          <Button
-            variant="text"
-            className="-ml-3"
-            aria-expanded={all}
-            onClick={() => setAll((value) => !value)}
-          >
-            {all ? '收起' : `还有 ${late.length - 2} 个`}
-          </Button>
-        </>
-      ) : null}
-    </>
-  )
-})
 
 /** 「以前没做完的」：超过 3 条先露 2 条，下面「还有 N 个」。 */
 export const LateSection = memo(function LateSection({

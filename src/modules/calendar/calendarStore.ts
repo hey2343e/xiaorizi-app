@@ -2,6 +2,7 @@
  * 日历数据仓库：不依赖 React。按范围取日程和分类，按 id 合并原始数据，
  * 只展开要看的月份；勾完成、删除、撤销分别在同目录的模块里。
  */
+import { dateMonthSerial } from './calendarMath.ts'
 import type { CalendarDateRange } from './calendarMath.ts'
 import {
   applyLocalCompletionTo,
@@ -91,7 +92,8 @@ export function createCalendarStore(
   let currentBatch: Batch | null = null
   let activeKey = ''
   let rangeLoad: RangeLoadState = { key: '', status: 'loaded' }
-  let loadedSegments = new Set<string>()
+  /** 这次登录以后，哪些月份成功取过数；换人、退出时清掉。 */
+  const fetchedMonths = new Set<number>()
   let opSeq = 0
   let toastSeq = 0
   let everLoaded = false
@@ -104,8 +106,24 @@ export function createCalendarStore(
   }
   const rangeKeyOf = (ranges: readonly CalendarDateRange[]): string =>
     ranges.map((range) => `${range.from}..${range.to}`).join(',')
-  const segmentKeyOf = (range: CalendarDateRange): string =>
-    `${range.from}..${range.to}`
+  const markRangeFetched = (range: CalendarDateRange): void => {
+    const first = dateMonthSerial(range.from)
+    const last = dateMonthSerial(range.to)
+    for (let serial = first; serial <= last; serial += 1) {
+      fetchedMonths.add(serial)
+    }
+  }
+  const rangesFetched = (ranges: readonly CalendarDateRange[]): boolean => {
+    if (ranges.length === 0) return true
+    for (const range of ranges) {
+      const first = dateMonthSerial(range.from)
+      const last = dateMonthSerial(range.to)
+      for (let serial = first; serial <= last; serial += 1) {
+        if (!fetchedMonths.has(serial)) return false
+      }
+    }
+    return true
+  }
   /** 只改状态，不发通知；调用方紧接着一起通知。返回是否真的变了。 */
   const setRangeLoad = (next: RangeLoadState): boolean => {
     if (rangeLoad.key === next.key && rangeLoad.status === next.status) {
@@ -207,9 +225,7 @@ export function createCalendarStore(
     }
     const current = rangeKeyOf(batch.ranges) === activeKey
     const allRangesLoaded =
-      current &&
-      activeRanges.length > 0 &&
-      loadedSegments.size >= activeRanges.length
+      current && activeRanges.length > 0 && rangesFetched(activeRanges)
     if (batch.failed) {
       if (current && !allRangesLoaded) {
         // 当前这些段还没全部成功过：哪怕这次是安静刷新接手的，失败也算没取到
@@ -281,12 +297,10 @@ export function createCalendarStore(
         (result) => {
           if (stale()) return
           everLoaded = true
+          markRangeFetched(range)
           let loadChanged = false
-          if (batchKey === activeKey) {
-            loadedSegments.add(segmentKeyOf(range))
-            if (loadedSegments.size >= activeRanges.length) {
-              loadChanged = setRangeLoad({ key: activeKey, status: 'loaded' })
-            }
+          if (batchKey === activeKey && rangesFetched(activeRanges)) {
+            loadChanged = setRangeLoad({ key: activeKey, status: 'loaded' })
           }
           if (seq >= lastAppliedSeq) {
             lastAppliedSeq = seq
@@ -346,8 +360,8 @@ export function createCalendarStore(
     deleteOps.length = 0
     eventQueues.clear()
     activeRanges.length = 0
+    fetchedMonths.clear()
     activeKey = ''
-    loadedSegments = new Set()
     rangeLoad = { key: '', status: 'loaded' }
     everLoaded = false
     lastAppliedSeq = 0
@@ -385,27 +399,51 @@ export function createCalendarStore(
     emit()
   }
 
-  const setRanges = (ranges: readonly CalendarDateRange[]): void => {
-    if (!authActive) return
+  const applyRanges = (
+    ranges: readonly CalendarDateRange[],
+    options: { includeCategories: boolean; forceRefresh: boolean },
+  ): void => {
     const key = rangeKeyOf(ranges)
-    if (key === activeKey) return
+    if (key === activeKey) {
+      if (!options.forceRefresh || activeRanges.length === 0) return
+      // 同一段再进页面：先显示已有的，悄悄再取一次。
+      void startBatch(activeRanges, {
+        silent: true,
+        includeCategories: options.includeCategories,
+      })
+      return
+    }
     activeRanges.length = 0
     for (const range of ranges) activeRanges.push({ ...range })
     activeKey = key
-    loadedSegments = new Set()
+    const known = activeRanges.length === 0 || rangesFetched(activeRanges)
     if (
       setRangeLoad({
         key,
-        status: activeRanges.length === 0 ? 'loaded' : 'loading',
+        status: known ? 'loaded' : 'loading',
       })
     ) {
       emit()
     }
     if (activeRanges.length === 0) return
     void startBatch(activeRanges, {
-      silent: false,
-      includeCategories: categories.length === 0,
+      silent: known,
+      includeCategories: options.includeCategories,
     })
+  }
+
+  const setRanges = (ranges: readonly CalendarDateRange[]): void => {
+    if (!authActive) return
+    applyRanges(ranges, {
+      includeCategories: categories.length === 0,
+      forceRefresh: false,
+    })
+  }
+
+  /** 每进一次页面：段没变也悄悄取一次；段变了按新段取一次，分类跟着同一批取。 */
+  const enterRanges = (ranges: readonly CalendarDateRange[]): void => {
+    if (!authActive) return
+    applyRanges(ranges, { includeCategories: true, forceRefresh: true })
   }
 
   const refresh = (): Promise<boolean> => {
@@ -417,8 +455,7 @@ export function createCalendarStore(
     if (!authActive || activeRanges.length === 0) return Promise.resolve(false)
     setRangeLoad({
       key: activeKey,
-      status:
-        loadedSegments.size >= activeRanges.length ? 'loaded' : 'loading',
+      status: rangesFetched(activeRanges) ? 'loaded' : 'loading',
     })
     snapshot = { ...snapshot, status: 'loading', loadFailed: false }
     emit()
@@ -494,6 +531,7 @@ export function createCalendarStore(
         )
       }
       everLoaded = true
+      for (const range of copiedRanges) markRangeFetched(range)
       if (seq >= lastAppliedSeq) {
         lastAppliedSeq = seq
         for (const { range, result } of results) {
@@ -584,7 +622,7 @@ export function createCalendarStore(
         listeners.delete(listener)
       }
     },
-    setAuth, signOut, setRanges, refresh, retry, verifyRanges, getMonthItems,
+    setAuth, signOut, setRanges, enterRanges, refresh, retry, verifyRanges, getMonthItems,
     toggleItem: toggleActions.toggleItem,
     deleteItem: deleteActions.deleteItem,
     undoToast: deleteActions.undoToast,
