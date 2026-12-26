@@ -93,6 +93,7 @@ async function newSignedInContext(
   const context = await browser.newContext({
     baseURL: origin,
     viewport: { width: 390, height: 844 },
+    timezoneId: FEST_TZ,
   })
   const page = await context.newPage()
   await loginApi(context.request, origin, user)
@@ -111,8 +112,15 @@ function nav(page: Page): Locator {
 
 async function waitFestival(page: Page): Promise<void> {
   await expect(page.locator('.hd-fest-line')).toBeVisible({ timeout: 15000 })
-  await expect(page.locator('.hd-paper > .hd-fest-air')).toHaveCount(1)
+  // 堆积效果会在后面再加一层 data-front 的前景层，这里只数 air 自己的那个空位置。
+  await expect(
+    page.locator('.hd-paper > .hd-fest-air:not([data-front])'),
+  ).toHaveCount(1)
   await expect(page.locator('h1 .hd-fest-hat')).toHaveCount(1)
+}
+
+async function frontLayers(page: Page): Promise<number> {
+  return page.locator('.hd-paper > .hd-fest-air[data-front]').count()
 }
 
 async function expectNoFestival(page: Page): Promise<void> {
@@ -163,8 +171,12 @@ function isHolidayRequest(url: string): boolean {
 }
 
 const CHRISTMAS = '2026-12-25T10:00:00+08:00'
+/** 故意用和北京时间不同的时区，确认日期都按北京时间算。 */
+const FEST_TZ = 'America/Los_Angeles'
 
 test.describe('节日装扮', () => {
+  test.use({ timezoneId: FEST_TZ })
+
   test('平常日子不请求节日代码；12月19日、20日、26日、27日的边界', async ({
     browser,
     browserName,
@@ -172,10 +184,11 @@ test.describe('节日装扮', () => {
     const [user] = usersFor(browserName, 0, testInfo.repeatEachIndex)
     const origin = baseUrl(testInfo)
     const cases: [string, boolean][] = [
-      ['2026-12-19T10:00:00+08:00', false],
-      ['2026-12-20T10:00:00+08:00', true],
-      ['2026-12-26T10:00:00+08:00', true],
-      ['2026-12-27T10:00:00+08:00', false],
+      // 取北京时间刚过零点的时刻：电脑时区（洛杉矶）还是前一天。
+      ['2026-12-19T00:30:00+08:00', false],
+      ['2026-12-20T00:30:00+08:00', true],
+      ['2026-12-26T23:30:00+08:00', true],
+      ['2026-12-27T00:30:00+08:00', false],
     ]
     for (const [time, decorated] of cases) {
       const { context, page } = await newSignedInContext(
@@ -213,23 +226,35 @@ test.describe('节日装扮', () => {
     const positions = await page.evaluate(() => {
       const paper = document.querySelector('.hd-paper')!
       const line = paper.querySelector(':scope > .hd-fest-line')
-      const air = paper.querySelector(':scope > .hd-fest-air')
+      const airs = [
+        ...paper.querySelectorAll(':scope > .hd-fest-air'),
+      ]
+      const air = airs.find((el) => !el.hasAttribute('data-front'))
       const h1 = document.querySelector('h1')!
       const hat = h1.lastElementChild
+      const children = [...paper.children]
+      const airIndex = air ? children.indexOf(air) : -1
+      const afterAir = airIndex >= 0 ? children.slice(airIndex + 1) : []
       return {
         lineFirst: paper.firstElementChild === line,
-        airLast: paper.lastElementChild === air,
+        airSlotCount: airs.filter((el) => !el.hasAttribute('data-front'))
+          .length,
+        airLast: air !== undefined && afterAir.every((el) =>
+          el.classList.contains('hd-fest-air') &&
+          el.hasAttribute('data-front'),
+        ),
+        airAfterNav: air?.previousElementSibling?.matches('nav.hd-nav') ?? false,
         hatLast: hat?.classList.contains('hd-fest-hat') ?? false,
         lineCount: document.querySelectorAll('.hd-paper > .hd-fest-line').length,
-        airCount: document.querySelectorAll('.hd-paper > .hd-fest-air').length,
       }
     })
     expect(positions).toEqual({
       lineFirst: true,
+      airSlotCount: 1,
       airLast: true,
+      airAfterNav: true,
       hatLast: true,
       lineCount: 1,
-      airCount: 1,
     })
 
     await page.evaluate(() => {
@@ -308,18 +333,20 @@ test.describe('节日装扮', () => {
         __hang?: Element | null
       }
       state.__line = document.querySelector('.hd-fest-line')
-      state.__air = document.querySelector('.hd-paper > .hd-fest-air')
+      state.__air = document.querySelector(
+        '.hd-paper > .hd-fest-air:not([data-front])',
+      )
       state.__hang = document.querySelector('.hd-fest-hang')
     })
 
-    await page.clock.fastForward('00:00:20')
+    // 从 23:59:50 走到 00:00:01：日期已经变了，但装扮不能拆掉重挂。
+    await page.clock.fastForward(11_000)
     await expect(page.getByText('1月1日 周五', { exact: true })).toBeVisible()
     await expect(
       page.locator('.hd-fest-turn[data-turned]').first(),
     ).toBeVisible()
-    await expect(
-      page.locator('.hd-paper > .hd-fest-air[data-front]'),
-    ).toHaveCount(1)
+    // 前景层从 1 层（堆积自己的）变成 2 层（加上了零点那一阵）。
+    await expect.poll(() => frontLayers(page)).toBe(2)
 
     const same = await page.evaluate(() => {
       const state = window as unknown as {
@@ -330,22 +357,76 @@ test.describe('节日装扮', () => {
       return {
         line: state.__line === document.querySelector('.hd-fest-line'),
         air:
-          state.__air === document.querySelector('.hd-paper > .hd-fest-air'),
+          state.__air ===
+          document.querySelector(
+            '.hd-paper > .hd-fest-air:not([data-front])',
+          ),
         hang: state.__hang === document.querySelector('.hd-fest-hang'),
       }
     })
     expect(same).toEqual({ line: true, air: true, hang: true })
-
-    // 放一阵最后写出「Happy 2027年」。
-    await expect(page.locator('.hd-fest-greeting')).toBeVisible({
-      timeout: 10000,
-    })
+    // 开始放的那一刻就悄悄记下，进度条都没弹；这时还没到写字的时刻。
     await expect
       .poll(async () => (await serverEffects(page)).festivalNewYear)
       .toBe(2027)
     await expect(page.locator('.hd-toast')).toHaveCount(0)
+
+    // 放一阵，最后写出「Happy New Year」。
+    await page.clock.runFor(6500)
+    await expect(page.locator('.hd-fest-greeting')).toBeVisible()
+    await expect(page.locator('.hd-fest-greeting svg')).toHaveCount(1)
     // 记了年份也不能换成 newYear(2027)（那套没有可翻的旗子）。
     await expect(page.locator('.hd-fest-turn[data-turned]').first()).toBeVisible()
+
+    // 放完以后这一阵收掉，但装扮本身还在，也没有拆掉重挂。
+    await page.clock.runFor(7000)
+    await expect(page.locator('.hd-fest-greeting')).toHaveCount(0)
+    await expect.poll(() => frontLayers(page)).toBe(1)
+    await expect(page.locator('.hd-fest-line')).toBeVisible()
+    const stillSame = await page.evaluate(() => {
+      const state = window as unknown as {
+        __line?: Element | null
+        __air?: Element | null
+        __hang?: Element | null
+      }
+      return {
+        line: state.__line === document.querySelector('.hd-fest-line'),
+        air:
+          state.__air ===
+          document.querySelector(
+            '.hd-paper > .hd-fest-air:not([data-front])',
+          ),
+        hang: state.__hang === document.querySelector('.hd-fest-hang'),
+      }
+    })
+    expect(stillSame).toEqual({ line: true, air: true, hang: true })
+  })
+
+  test('选了过元旦一辈子：别的日子用 newYear(今年)，12月30日到1月3日换成带翻面的那一套', async ({
+    page,
+    browserName,
+  }, testInfo) => {
+    const [user] = usersFor(browserName, 13, testInfo.repeatEachIndex)
+    const origin = baseUrl(testInfo)
+    await openSignedIn(
+      page,
+      origin,
+      user,
+      '2026-12-29T10:00:00+08:00',
+      { ...DEFAULT_EFFECTS, festivalForever: 'newyear' },
+    )
+    await waitFestival(page)
+    await expect(page.locator('.hd-fest-turn')).toHaveCount(0)
+
+    await page.clock.setFixedTime(new Date('2026-12-30T10:00:00+08:00'))
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByText('12月30日 周三', { exact: true })).toBeVisible()
+    await expect(page.locator('.hd-fest-turn')).toHaveCount(1, {
+      timeout: 15000,
+    })
+    await expect(page.locator('.hd-fest-line')).toBeVisible()
   })
 
   test('1月3日到4日自己收掉，页面上一个 .hd-fest 都不剩', async ({
@@ -378,10 +459,12 @@ test.describe('节日装扮', () => {
     let firstPage = first.page
     await firstPage.goto('/')
     await waitFestival(firstPage)
+    await expect.poll(() => frontLayers(firstPage)).toBe(1)
     await firstPage.clock.runFor(1200)
     await expect(
       firstPage.locator('.hd-fest-turn[data-turned]').first(),
     ).toBeVisible()
+    await expect.poll(() => frontLayers(firstPage)).toBe(2)
     await expect
       .poll(async () => (await serverEffects(firstPage)).festivalNewYear)
       .toBe(2027)
@@ -391,9 +474,8 @@ test.describe('节日装扮', () => {
     await waitFestival(firstPage)
     await expect(firstPage.locator('.hd-fest-turn')).toHaveCount(0)
     await firstPage.clock.runFor(2000)
-    await expect(
-      firstPage.locator('.hd-paper > .hd-fest-air[data-front]'),
-    ).toHaveCount(0)
+    await expect.poll(() => frontLayers(firstPage)).toBe(1)
+    await expect(firstPage.locator('.hd-fest-greeting')).toHaveCount(0)
 
     // 换一个浏览器（新上下文）登录同一个账号也不放。
     const second = await newSignedInContext(browser, origin, userA!, jan1)
@@ -401,9 +483,8 @@ test.describe('节日装扮', () => {
     await waitFestival(second.page)
     await expect(second.page.locator('.hd-fest-turn')).toHaveCount(0)
     await second.page.clock.runFor(2000)
-    await expect(
-      second.page.locator('.hd-paper > .hd-fest-air[data-front]'),
-    ).toHaveCount(0)
+    await expect.poll(() => frontLayers(second.page)).toBe(1)
+    await expect(second.page.locator('.hd-fest-greeting')).toHaveCount(0)
 
     // 换另一个账号会放。
     const third = await newSignedInContext(browser, origin, userB!, jan1)
@@ -413,6 +494,7 @@ test.describe('节日装扮', () => {
     await expect(
       third.page.locator('.hd-fest-turn[data-turned]').first(),
     ).toBeVisible()
+    await expect.poll(() => frontLayers(third.page)).toBe(2)
     await expect
       .poll(async () => (await serverEffects(third.page)).festivalNewYear)
       .toBe(2027)
@@ -523,11 +605,18 @@ test.describe('节日装扮', () => {
     await expect(heading(page, '节日装扮')).toBeVisible()
     await waitFestival(page)
 
+    let releaseFailure!: () => void
+    const firstFailureGate = new Promise<void>((resolve) => {
+      releaseFailure = resolve
+    })
+    let patchCount = 0
     await page.route('**/api/prefs', async (route) => {
       if (route.request().method() !== 'PATCH') {
         await route.continue()
         return
       }
+      patchCount += 1
+      if (patchCount === 1) await firstFailureGate
       await route.fulfill({
         status: 500,
         contentType: 'application/json',
@@ -538,6 +627,7 @@ test.describe('节日装扮', () => {
     const sway = page.getByRole('switch', { name: '挂饰晃动' })
     await sway.click()
     await expect(sway).not.toBeChecked()
+    releaseFailure()
     await expect(sway).toBeChecked()
     await expect(page.locator('.hd-toast')).toContainText('没存上，已经改回来了')
     await page.locator('.hd-toast').getByRole('button', { name: '知道了' }).click()
@@ -837,7 +927,13 @@ test.describe('节日装扮', () => {
     await left.page.goto('/')
     await expect(heading(left.page, '今天')).toBeVisible({ timeout: 15000 })
     await requested
-    await left.page.goto('/settings/appearance')
+    // 不刷新页面，从有装扮的页面切到别的设置页。
+    await left.page
+      .getByRole('navigation', { name: '主导航' })
+      .getByRole('link', { name: '我的', exact: true })
+      .click()
+    await expect(heading(left.page, '我的')).toBeVisible()
+    await left.page.locator('.hd-note a[href="/settings/appearance"]').click()
     await expect(heading(left.page, '外观')).toBeVisible()
     releaseHoliday()
     await left.page.waitForTimeout(300)
@@ -876,6 +972,48 @@ test.describe('节日装扮', () => {
     await changed.page.waitForTimeout(300)
     await expectNoFestival(changed.page)
     await changed.context.close()
+
+    // 4) 加载还没回来就退出登录。
+    const out = await newSignedInContext(browser, origin, user, CHRISTMAS)
+    let releaseOut!: () => void
+    const outGate = new Promise<void>((resolve) => {
+      releaseOut = resolve
+    })
+    let outRequested!: () => void
+    const outReady = new Promise<void>((resolve) => {
+      outRequested = resolve
+    })
+    await out.page.route(
+      /\/design\/assets\/holiday\/(holiday|kits)(\.ts|\.js)?(\?|$)/,
+      async (route) => {
+        outRequested()
+        await outGate
+        await route.continue()
+      },
+    )
+    await out.page.goto('/')
+    await expect(heading(out.page, '今天')).toBeVisible({ timeout: 15000 })
+    await outReady
+    await out.page
+      .getByRole('navigation', { name: '主导航' })
+      .getByRole('link', { name: '我的', exact: true })
+      .click()
+    await expect(heading(out.page, '我的')).toBeVisible()
+    await out.page.locator('.hd-note a[href="/settings/account-data"]').click()
+    await expect(heading(out.page, '账号和数据')).toBeVisible()
+    await out.page.locator('a[href="/settings/account"]').click()
+    await expect(heading(out.page, '账号与安全')).toBeVisible()
+    await out.page
+      .getByRole('button', { name: '退出登录', exact: true })
+      .click()
+    await expect(out.page).toHaveURL('/login')
+    await expect(
+      out.page.getByRole('button', { name: '登录', exact: true }),
+    ).toBeVisible()
+    releaseOut()
+    await out.page.waitForTimeout(300)
+    await expectNoFestival(out.page)
+    await out.context.close()
   })
 
   test('减少动态效果：节日装扮里没有东西在动', async ({

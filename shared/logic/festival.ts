@@ -268,7 +268,7 @@ function occurrencesForDate(
       }
     }
     // 除夕按「初一的前一天」算：腊月只有廿九或三十，看后面 1 到 4 天哪天是正月初一。
-    if (lunar.month === 12) {
+    if (lunar.month === 12 && !lunar.isLeapMonth) {
       for (let gap = 1; gap <= 4; gap += 1) {
         const nextDate = addDays(date, gap)
         const next = lookupLunar(lunarLookup, nextDate)

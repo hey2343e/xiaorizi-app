@@ -328,7 +328,9 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
       !active ||
       !plan ||
       plan.id !== 'newyear' ||
-      plan.newYearPhase !== 'pinned'
+      // 零点那一下刚放完、年份还没记回来时，这一轮仍是 afterFirst，
+      // 不能在同一轮提交的 effect 里把刚记下的旧套清掉。
+      (plan.newYearPhase !== 'pinned' && plan.newYearPhase !== 'afterFirst')
     ) {
       pinRef.current = null
     }
