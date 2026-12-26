@@ -17,6 +17,8 @@ export const AGENDA_STEP = 60
 export const AGENDA_MAX_DAYS = 365
 /** 「以前没做完的」往前找多少天（含第 30 天）。 */
 export const AGENDA_LATE_DAYS = 30
+/** 列表一天一组，每组最多几天（按日期固定分组，不看它在第几个）。 */
+export const AGENDA_CHUNK_DAYS = 2
 
 /** 列表里的一条安排。日期 = 它显示在哪一天（昨天跨半夜的这条显示在今天）。 */
 export interface AgendaEntry {
@@ -170,13 +172,42 @@ export function agendaVisibleDays(
   today: string,
   days: number,
   itemsByDate: ReadonlyMap<string, readonly CalendarItem[]>,
+  options: { skipToday?: boolean } = {},
 ): string[] {
-  const result = [today]
+  const future: string[] = []
   for (let index = 1; index <= days; index += 1) {
     const date = addDays(today, index)
-    if ((itemsByDate.get(date)?.length ?? 0) > 0) result.push(date)
+    if ((itemsByDate.get(date)?.length ?? 0) > 0) future.push(date)
   }
-  return result
+  // 自动往后看找到了远处的安排时，从找到的那一天开始列，不再先挂一张空的今天
+  if (options.skipToday === true) return future
+  return [today, ...future]
+}
+
+export interface AgendaDayGroup {
+  /** 按固定日期算出来的组号；别的日子插进来或删掉都不变 */
+  key: string
+  dates: string[]
+}
+
+/** 某一天属于哪一组：以 1970-01-01 为固定起点，每两天一组。 */
+export function agendaDayGroupKey(date: string): string {
+  const ms = Date.parse(`${date}T00:00:00Z`)
+  if (!Number.isFinite(ms)) return date
+  const dayNumber = Math.floor(ms / 86_400_000)
+  return String(Math.floor(dayNumber / AGENDA_CHUNK_DAYS))
+}
+
+/** 把要列的日子按固定日期分组；中间多一天、少一天，其他组不变。 */
+export function agendaDayGroups(dates: readonly string[]): AgendaDayGroup[] {
+  const groups = new Map<string, string[]>()
+  for (const date of dates) {
+    const key = agendaDayGroupKey(date)
+    const existing = groups.get(key)
+    if (existing) existing.push(date)
+    else groups.set(key, [date])
+  }
+  return [...groups].map(([key, list]) => ({ key, dates: list }))
 }
 
 /** 列表要取数的月份：从（今天 − 30 天）那个月到（今天 + 正在列的天数）那个月。 */

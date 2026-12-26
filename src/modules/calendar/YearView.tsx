@@ -57,7 +57,6 @@ export const YearView = memo(function YearView({
   const rootRef = useRef<HTMLDivElement>(null)
   const minisRef = useRef<MiniMonths | null>(null)
   const wasActiveRef = useRef(false)
-  const topYearRef = useRef<number | null>(null)
   const todayRef = useRef(today)
   const inkRef = useRef<HolidayInk>(holidayInk)
   todayRef.current = today
@@ -109,29 +108,10 @@ export const YearView = memo(function YearView({
       if (section) root.scrollTop = section.offsetTop
     }
     const off = attachYearTitle(root, (nextYear) => {
-      topYearRef.current = nextYear
       onTopYear(nextYear)
     })
     return off
   }, [built, active, inYear, range.from, range.to, year, onTopYear])
-
-  // React 重新渲染时不会主动删掉 data-top，这里在渲染后再兜一下底，确保小标题样式不丢
-  useLayoutEffect(() => {
-    if (!built || !active) return
-    const top = topYearRef.current
-    const root = rootRef.current
-    if (top === null || !root) return
-    const section = root.querySelector<HTMLElement>(
-      `section[aria-label="${top}年"]`,
-    )
-    if (!section) return
-    if (!section.hasAttribute('data-top')) {
-      for (const old of root.querySelectorAll('[data-top]')) {
-        old.removeAttribute('data-top')
-      }
-      section.setAttribute('data-top', '')
-    }
-  })
 
   // 换了今天、换了放假颜色，都让小月历重画；换底色由 attachMiniMonths 自己处理
   useEffect(() => {

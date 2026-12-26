@@ -2587,6 +2587,22 @@ test.describe('年视图（日历页）', () => {
     await expect(live).toHaveText('2015年，年历')
   })
 
+  test('往后滚到 2036 年：页头写的年份和贴在顶上的那一年都对', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    await enterYear(page)
+    await scrollYearTo(page, 2036)
+    await expect(heading(page, '2036年')).toBeVisible()
+    const state = await yearHeadingState(page, 2036)
+    expect(state.top).toBe(true)
+    expect(state.opacities).toEqual(['0', '1'])
+    expect(await yearTopInView(page)).toBe(2036)
+    await expect(page.locator('.hd-zoom__stage > [aria-live="polite"]')).toHaveText(
+      '2036年，年历',
+    )
+  })
+
   test('年份范围变了会拆掉旧的页头重新接，标题和小标题对到新的第一年', async ({
     page,
   }) => {

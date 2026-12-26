@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   agendaDates,
+  agendaDayGroupKey,
+  agendaDayGroups,
   agendaDayHeading,
   agendaDayNote,
   agendaEntriesForDay,
@@ -47,6 +49,43 @@ describe('列表列哪些日子', () => {
       '2026-12-24',
       '2026-12-26',
     ])
+  })
+
+  it('自动往后看找到远处安排时跳过空的今天，从有安排的那天开始列', () => {
+    const map = new Map<string, readonly CalendarItem[]>([
+      ['2027-03-09', [item({ eventId: 'far', date: '2027-03-09' })]],
+    ])
+    expect(
+      agendaVisibleDays('2026-12-24', 120, map, { skipToday: true }),
+    ).toEqual(['2027-03-09'])
+    expect(
+      agendaVisibleDays('2026-12-24', 60, new Map(), { skipToday: true }),
+    ).toEqual([])
+    expect(
+      agendaVisibleDays('2026-12-24', 120, map, { skipToday: false }),
+    ).toEqual(['2026-12-24', '2027-03-09'])
+  })
+
+  it('按固定日期分组：中间删掉一天，其他日子的组号不变', () => {
+    const dates = agendaDates('2026-12-24', 30)
+    expect(dates).toHaveLength(31)
+    const before = new Map(
+      dates.map((date) => [date, agendaDayGroupKey(date)]),
+    )
+    const groups = agendaDayGroups(dates)
+    expect(groups.flatMap((group) => group.dates)).toEqual(dates)
+    expect(new Set(groups.map((group) => group.key)).size).toBe(groups.length)
+    const removed = dates[2] ?? ''
+    const afterDates = dates.filter((date) => date !== removed)
+    for (const date of afterDates) {
+      expect(agendaDayGroupKey(date)).toBe(before.get(date))
+    }
+    const afterGroups = new Map(
+      agendaDayGroups(afterDates).map((group) => [group.key, group.dates]),
+    )
+    for (const date of afterDates) {
+      expect(afterGroups.get(before.get(date) ?? '')).toContain(date)
+    }
   })
 
   it('列到哪一天：今天 + 天数，最多一年', () => {

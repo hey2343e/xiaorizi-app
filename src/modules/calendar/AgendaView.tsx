@@ -17,6 +17,7 @@ import {
   AGENDA_LATE_DAYS,
   AGENDA_MAX_DAYS,
   AGENDA_STEP,
+  agendaDayGroups,
   agendaMonths,
   agendaOccurrenceKey,
   agendaVisibleDays,
@@ -44,6 +45,8 @@ export interface AgendaViewProps {
   status: 'loading' | 'ready' | 'error'
   /** 列表范围正在取数（用仓库的 status 看不出来时由外面补上） */
   pending: boolean
+  /** 列表要的某一段没取到 */
+  failed?: boolean
   monthItems?: (monthSerial: number) => readonly CalendarItem[]
   items: readonly CalendarItem[]
   dataVersion?: number
@@ -58,8 +61,6 @@ export interface AgendaViewProps {
 }
 
 const NO_ITEMS: readonly CalendarItem[] = []
-/** 加长天数时每批先补几天，避免一次挂上太多行卡住 */
-const RENDER_CHUNK_DAYS = 2
 
 interface AgendaData {
   dayOwn: Map<string, readonly CalendarItem[]>
@@ -84,6 +85,7 @@ function AgendaViewInner({
   setDays,
   status,
   pending,
+  failed = false,
   monthItems,
   items,
   dataVersion,
@@ -105,6 +107,7 @@ function AgendaViewInner({
   const [kept, setKept] = useState<Set<string>>(() => new Set())
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [renderLimit, setRenderLimit] = useState<number | null>(null)
+  const [lookahead, setLookahead] = useState(false)
   const previousTodayRef = useRef(today)
   const todayRef = useRef(today)
   const daysRef = useRef(days)
@@ -112,6 +115,7 @@ function AgendaViewInner({
   const chunkingRef = useRef(false)
   const wasChunkingRef = useRef(false)
   const onMonthRef = useRef(onMonth)
+  const shownChunkKeysRef = useRef<Set<string>>(new Set())
   todayRef.current = today
   daysRef.current = days
   pendingRef.current = pending
@@ -183,18 +187,16 @@ function AgendaViewInner({
         ? NO_ITEMS
         : reuse(lateRef.current, lateList)
     lateRef.current = nextLate
-    const visibleDates = agendaVisibleDays(today, days, dayOwn)
+    const visibleDates = agendaVisibleDays(today, days, dayOwn, {
+      skipToday:
+        (lookahead || failed) && (dayOwn.get(today)?.length ?? 0) === 0,
+    })
     const previousChunks = chunkCacheRef.current
     const nextChunks = new Map<string, AgendaDayChunkData>()
     const dayChunks: AgendaDayChunkData[] = []
-    for (
-      let index = 0;
-      index < visibleDates.length;
-      index += RENDER_CHUNK_DAYS
-    ) {
-      const dates = visibleDates.slice(index, index + RENDER_CHUNK_DAYS)
-      const key = dates[0] ?? ''
-      const days = dates.map((date) => ({
+    for (const group of agendaDayGroups(visibleDates)) {
+      const { key } = group
+      const days = group.dates.map((date) => ({
         date,
         ownItems: dayOwn.get(date) ?? NO_ITEMS,
       }))
@@ -222,7 +224,7 @@ function AgendaViewInner({
       lateCandidates: nextLate,
       todayItems: dayOwn.get(today) ?? NO_ITEMS,
     }
-  }, [status, today, days, monthItems, items, dataVersion])
+  }, [status, today, days, monthItems, items, dataVersion, lookahead, failed])
 
   const targetChunks =
     status === 'ready' ? data.dayChunks.length : 0
@@ -237,6 +239,28 @@ function AgendaViewInner({
     renderLimit !== null &&
     renderLimit < targetChunks
   chunkingRef.current = chunking
+  const shownDayChunks =
+    status === 'ready'
+      ? data.dayChunks.filter(
+          (chunk, index) =>
+            index < shownChunks || shownChunkKeysRef.current.has(chunk.key),
+        )
+      : []
+
+  useLayoutEffect(() => {
+    if (status !== 'ready') {
+      shownChunkKeysRef.current = new Set()
+      return
+    }
+    shownChunkKeysRef.current = new Set(
+      data.dayChunks
+        .filter(
+          (chunk, index) =>
+            index < shownChunks || shownChunkKeysRef.current.has(chunk.key),
+        )
+        .map((chunk) => chunk.key),
+    )
+  }, [status, data.dayChunks, shownChunks])
 
   useEffect(() => {
     if (status !== 'ready') return
@@ -261,6 +285,11 @@ function AgendaViewInner({
   const clockTime = clock.time
 
   const nowTime = shanghaiClock(nowMs).time
+
+  // 新数据取回来时，用取到的这一刻重新算「现在」，不能沿用打开页面时的时间
+  useLayoutEffect(() => {
+    setNowMs(Date.now())
+  }, [data])
 
   useEffect(() => {
     if (previousTodayRef.current === today) return
@@ -333,30 +362,56 @@ function AgendaViewInner({
     return false
   }, [data.yesterdayItems, today, nowTime])
 
+  const hasFutureDay = data.visibleDates.some((date) => date !== today)
+  const todayEmpty = data.todayItems.length === 0 && !todayHasTail
   const nothing =
     late.length === 0 &&
-    data.visibleDates.length === 1 &&
-    data.todayItems.length === 0 &&
-    !todayHasTail
+    !hasFutureDay &&
+    todayEmpty
+  const searching =
+    !failed &&
+    todayEmpty &&
+    !hasFutureDay &&
+    days <= AGENDA_MAX_DAYS &&
+    (pending || days < AGENDA_MAX_DAYS)
 
-  const scrollToDate = useCallback((date: string): void => {
+  useEffect(() => {
+    setLookahead(false)
+  }, [today])
+
+  // 60 天里什么都没有时自动往后看，一直看到一年
+  useEffect(() => {
+    if (status !== 'ready' || pending || failed) return
+    if (!todayEmpty || hasFutureDay) return
+    if (days >= AGENDA_MAX_DAYS) return
+    setLookahead(true)
+    setDays(AGENDA_MAX_DAYS)
+  }, [
+    status,
+    pending,
+    failed,
+    todayEmpty,
+    hasFutureDay,
+    days,
+    setDays,
+  ])
+
+  const scrollToDate = useCallback((date: string): boolean => {
     const box = boxRef.current
-    if (!box) return
+    if (!box) return false
     const calm = window.matchMedia(
       '(prefers-reduced-motion: reduce)',
     ).matches
     if (date === todayRef.current) {
       onMonthRef.current(date)
       box.scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' })
-      return
+      return true
     }
     const section = box.querySelector<HTMLElement>(
       `[data-day="${date}"]`,
     )
-    if (!section) {
-      box.scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' })
-      return
-    }
+    // 那一天还没挂上就先不滚，等真的挂上了再滑；找不到时留在原处，不能滚到顶
+    if (!section) return false
     const top =
       box.scrollTop +
       section.getBoundingClientRect().top -
@@ -366,6 +421,7 @@ function AgendaViewInner({
       top: Math.max(0, top),
       behavior: calm ? 'auto' : 'smooth',
     })
+    return true
   }, [])
 
   const track = useCallback((): void => {
@@ -395,6 +451,7 @@ function AgendaViewInner({
       const todayNow = todayRef.current
       if (!isAgendaListDate(date, todayNow)) return
       if (date === todayNow) {
+        pendingScrollRef.current = null
         scrollToDate(date)
         return
       }
@@ -409,7 +466,7 @@ function AgendaViewInner({
         setDays((current) => Math.max(current, needed))
         return
       }
-      scrollToDate(date)
+      if (!scrollToDate(date)) pendingScrollRef.current = date
     },
     [scrollToDate, setDays],
   )
@@ -418,9 +475,10 @@ function AgendaViewInner({
 
   useLayoutEffect(() => {
     if (status !== 'ready') return
+    if (failed || searching) return
     if (pending && nothing) return
     track()
-  }, [data, status, pending, nothing, track])
+  }, [data, status, pending, nothing, failed, searching, track])
 
   useLayoutEffect(() => {
     const wasChunking = wasChunkingRef.current
@@ -438,21 +496,38 @@ function AgendaViewInner({
     if (!box.querySelector(`[data-day="${pendingDate}"]`)) return
     pendingScrollRef.current = null
     scrollToDate(pendingDate)
-  }, [data, shownChunks, scrollToDate])
+  }, [data, shownChunks, status, searching, chunking, scrollToDate])
 
   if (status === 'error') {
     return <div className="hd-cal hd-agenda" data-style="card" />
   }
-  if (status === 'loading' || (pending && nothing)) {
+  const showSkeleton =
+    status === 'loading' ||
+    searching ||
+    (!failed && pending && nothing)
+  if (showSkeleton && late.length === 0) {
     return (
       <div className="hd-cal hd-agenda" data-style="card">
         <div className="hd-agenda__scroll">
+          {late.length > 0 ? (
+            <LateSection
+              late={late}
+              today={today}
+              clockDate={today}
+              clockTime="00:00"
+              strike={strike}
+              online={online}
+              onToggle={handleToggle}
+              onEdit={onEdit}
+              onDelete={onDelete}
+            />
+          ) : null}
           <Skeleton rows={4} label="正在加载安排" />
         </div>
       </div>
     )
   }
-  if (nothing) {
+  if (nothing && !failed) {
     return (
       <div className="hd-cal hd-agenda" data-style="card">
         <EmptyState
@@ -469,6 +544,9 @@ function AgendaViewInner({
         />
       </div>
     )
+  }
+  if (nothing && failed) {
+    return <div className="hd-cal hd-agenda" data-style="card" />
   }
 
   return (
@@ -495,9 +573,10 @@ function AgendaViewInner({
             onDelete={onDelete}
           />
         ) : null}
-        {data.dayChunks
-          .slice(0, shownChunks)
-          .map((chunk) => {
+        {showSkeleton ? (
+          <Skeleton rows={4} label="正在加载安排" />
+        ) : (
+          shownDayChunks.map((chunk) => {
             const hasToday = chunk.days.some(
               (entry) => entry.date === today,
             )
@@ -519,10 +598,13 @@ function AgendaViewInner({
                 onDelete={onDelete}
               />
             )
-          })}
-        <p className="hd-text-sub hd-agenda__end">
-          {days < AGENDA_MAX_DAYS ? ' ' : '一年以后的，在月历里看'}
-        </p>
+          })
+        )}
+        {showSkeleton ? null : (
+          <p className="hd-text-sub hd-agenda__end">
+            {days < AGENDA_MAX_DAYS ? ' ' : '一年以后的，在月历里看'}
+          </p>
+        )}
       </div>
     </div>
   )

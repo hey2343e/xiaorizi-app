@@ -57,6 +57,42 @@ function checkbox(scope: Locator, title: string): Locator {
   return scope.getByRole('checkbox', { name: `完成：${title}` })
 }
 
+function dateAfter(start: string, days: number): string {
+  const ms = Date.parse(`${start}T00:00:00Z`) + days * 86_400_000
+  return new Date(ms).toISOString().slice(0, 10)
+}
+
+function dailyEvents(count: number): FakeCalendarEvent[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `day-${index}`,
+    kind: 'event' as const,
+    title: `第${index + 1}天`,
+    date: dateAfter('2026-12-24', index),
+    startTime: '09:00',
+    endTime: '10:00',
+  }))
+}
+
+function eventDto(event: FakeCalendarEvent): Record<string, unknown> {
+  const stamp = '2026-12-01T00:00:00.000Z'
+  return {
+    note: '',
+    categoryId: null,
+    allDay: false,
+    startTime: null,
+    endTime: null,
+    tz: 'Asia/Shanghai',
+    remindMinutes: null,
+    completedAt: null,
+    repeat: { type: 'none' },
+    rule: { type: 'none' },
+    saveId: `save-${event.id}`,
+    createdAt: stamp,
+    updatedAt: stamp,
+    ...event,
+  }
+}
+
 async function openAdd(page: Page): Promise<Locator> {
   await topAddButton(page).click()
   const sheet = dialog(page, '添加日程')
@@ -418,10 +454,10 @@ test('4. 以前没做完的：顺序、30 天上限、展开收起、勾掉留�
   await expect(lateSection(page)).not.toContainText('乙')
 })
 
-test('5. 存好以后滑到那一天：日期没变不滑、改日期滑过去、90 天后加长再滑、以前的日子提示去看看', async ({
+test('5.1 存好以后滑到那一天：日期没变不滑、改日期滑过去、90 天后加长再滑', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 4)
+  await prepareEditUser(page, testInfo, 12)
   await createEvent(page, {
     title: '每天',
     date: '2026-12-24',
@@ -430,7 +466,6 @@ test('5. 存好以后滑到那一天：日期没变不滑、改日期滑过去�
     repeat: { type: 'daily' },
   })
   await createEvent(page, { title: '远处', date: '2027-01-15' })
-  await createEvent(page, { title: '要挪', date: '2026-12-26' })
   await gotoList(page)
   const scroll = page.locator('.hd-agenda__scroll')
 
@@ -483,6 +518,15 @@ test('5. 存好以后滑到那一天：日期没变不滑、改日期滑过去�
       return box && t ? t.y - box.y : 999
     })
     .toBeLessThan(120)
+})
+
+test('5.2 加到以前提示去看看，改日期挪到以前写挪到', async ({
+  page,
+}, testInfo) => {
+  await prepareEditUser(page, testInfo, 13)
+  await createEvent(page, { title: '今天', date: '2026-12-24' })
+  await createEvent(page, { title: '要挪', date: '2026-12-26' })
+  await gotoList(page)
 
   // 加到以前的日子：底部提示「加到 … 了 · 去看看」，点了去月历选中那天
   const pastAdd = await openAdd(page)
@@ -504,8 +548,16 @@ test('5. 存好以后滑到那一天：日期没变不滑、改日期滑过去�
   await setDateField(page, movePast, '日期', '2026-12-19')
   await saveSheet(movePast)
   await expect(undoToast(page)).toContainText('挪到 12月19日 周六 了')
+})
 
-  // 存到一年以后也在列表里看不到，提示后点「去看看」去月历
+test('5.3 存到一年以后提示去看看，点了去月历选中那天', async ({
+  page,
+}, testInfo) => {
+  await prepareEditUser(page, testInfo, 14)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await createEvent(page, { title: '今天', date: '2026-12-24' })
+  await gotoList(page)
+
   const future = await openAdd(page)
   await fillEventTitle(future, '一年以后')
   await setDateField(page, future, '日期', '2027-12-25')
@@ -866,4 +918,452 @@ test('13. 列满 365 天、每天 3 条时，加长那一次的最长任务', as
       description: `chromium 最长任务 ${longest}ms，长任务 ${count} 个`,
     })
   }
+})
+
+test('14.1 列表两段：前一段好、后一段慢，取完前用骨架屏不写没有安排', async ({
+  page,
+}) => {
+  await installClock(page)
+  await mockAccount(page, [
+    { id: 'feb', kind: 'event', title: '二月安排', date: '2027-02-10' },
+  ])
+  let release = (): void => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let requested = false
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2027-02-01'
+    ) {
+      requested = true
+      await gate
+    }
+    await route.fallback()
+  })
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect.poll(() => requested).toBe(true)
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+  release()
+  await expect(day(page, '2027-02-10')).toContainText('二月安排', {
+    timeout: 10000,
+  })
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('14.2 前一段好、后一段 500：写没加载出来可重试，不写没有安排', async ({
+  page,
+}) => {
+  await installClock(page)
+  await mockAccount(page, [
+    { id: 'feb', kind: 'event', title: '二月安排', date: '2027-02-10' },
+  ])
+  let fail = true
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2027-02-01' &&
+      url.searchParams.get('to') === '2027-02-28' &&
+      fail
+    ) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.fallback()
+  })
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect(page.getByText('安排没加载出来')).toBeVisible({
+    timeout: 15000,
+  })
+  await expect(
+    page.getByRole('button', { name: '重试', exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+
+  fail = false
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(day(page, '2027-02-10')).toContainText('二月安排', {
+    timeout: 10000,
+  })
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('14.3 前一段 500、后一段好：也写没加载出来，不写没有安排', async ({
+  page,
+}) => {
+  await installClock(page)
+  await mockAccount(page, [
+    { id: 'feb', kind: 'event', title: '二月安排', date: '2027-02-10' },
+  ])
+  let fail = false
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2026-11-01' &&
+      url.searchParams.get('to') === '2027-01-31' &&
+      fail
+    ) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.fallback()
+  })
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await page.waitForLoadState('networkidle')
+  fail = true
+  await switchView(page, '列表')
+  await expect(page.getByText('安排没加载出来')).toBeVisible({
+    timeout: 15000,
+  })
+  await expect(
+    page.getByRole('button', { name: '重试', exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+  await expect(day(page, '2027-02-10')).toContainText('二月安排')
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+async function checkAddAtEndAndMiddle(
+  page: Page,
+  existingDays: number,
+): Promise<void> {
+  await installClock(page)
+  await mockAccount(page, dailyEvents(existingDays))
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect(day(page, '2026-12-24')).toContainText('第1天')
+  const scroll = page.locator('.hd-agenda__scroll')
+  await scroll.evaluate((element) => {
+    element.scrollTop = element.scrollHeight / 2
+  })
+  await expect
+    .poll(() => scroll.evaluate((element) => Math.round(element.scrollTop)))
+    .toBeGreaterThan(0)
+
+  const addAt = async (date: string, title: string): Promise<void> => {
+    const sheet = await openAdd(page)
+    await fillEventTitle(sheet, title)
+    await setDateField(page, sheet, '日期', date)
+    await saveSheet(sheet)
+    const target = day(page, date)
+    await expect(target).toContainText(title, { timeout: 10000 })
+    await expect
+      .poll(async () => {
+        const box = await scroll.boundingBox()
+        const t = await target.boundingBox()
+        if (!box || !t) return false
+        return t.y >= box.y - 1 && t.y + t.height <= box.y + box.height + 1
+      })
+      .toBe(true)
+    expect(
+      await scroll.evaluate((element) => Math.round(element.scrollTop)),
+    ).toBeGreaterThan(0)
+  }
+
+  // 最后面：第 28 天
+  await addAt(dateAfter('2026-12-24', 28), '最后面')
+  // 中间没有安排的日子：第 22 天
+  await addAt(dateAfter('2026-12-24', 22), '中间空着')
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+}
+
+test('15.1 原有 17 天：加在最后面和中间空着的日子都滑到那一天，不跳回最上面', async ({
+  page,
+}) => {
+  await checkAddAtEndAndMiddle(page, 17)
+})
+
+test('15.2 原有 18 天：加在最后面和中间空着的日子都滑到那一天，不跳回最上面', async ({
+  page,
+}) => {
+  await checkAddAtEndAndMiddle(page, 18)
+})
+
+test('16.1 只有一条在第 75 天：自动往后看时骨架屏，找到后从那天列、页头月份跟着变', async ({
+  page,
+}) => {
+  await installClock(page)
+  await mockAccount(page, [
+    { id: 'far', kind: 'event', title: '七十五天后', date: '2027-03-09' },
+  ])
+  let release = (): void => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let requested = false
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2027-02-01' &&
+      url.searchParams.get('to') === '2027-04-30'
+    ) {
+      requested = true
+      await gate
+    }
+    await route.fallback()
+  })
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect.poll(() => requested).toBe(true)
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  release()
+  await expect(day(page, '2027-03-09')).toContainText('七十五天后', {
+    timeout: 10000,
+  })
+  await expect(page.getByRole('heading', { name: '3月', level: 1 })).toBeVisible()
+  await expect(page.locator('.hd-topbar__titles .hd-text-sub')).toHaveText(
+    '2027年',
+  )
+  await expect(day(page, '2026-12-24')).toHaveCount(0)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('16.2 只有一条在第 300 天：自动往后看找到后从那天列，页头跟着变', async ({
+  page,
+}) => {
+  await installClock(page)
+  await mockAccount(page, [
+    { id: 'far', kind: 'event', title: '三百天后', date: '2027-10-20' },
+  ])
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect(day(page, '2027-10-20')).toContainText('三百天后', {
+    timeout: 15000,
+  })
+  await expect(
+    page.getByRole('heading', { name: '10月', level: 1 }),
+  ).toBeVisible()
+  await expect(page.locator('.hd-topbar__titles .hd-text-sub')).toHaveText(
+    '2027年',
+  )
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(day(page, '2026-12-24')).toHaveCount(0)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('16.3 往后看满一年都没有：才写接下来没有安排', async ({ page }) => {
+  await installClock(page)
+  await mockAccount(page, [])
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect(page.getByText('接下来没有安排')).toBeVisible({
+    timeout: 20000,
+  })
+  await expect(page.getByText('好好休息吧')).toBeVisible()
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+  await expect(page.getByText('安排没加载出来')).toHaveCount(0)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('16.4 往后看的那一段没取到：写没加载出来，不写没有安排；重试后找到', async ({
+  page,
+}) => {
+  await installClock(page)
+  await mockAccount(page, [
+    { id: 'far', kind: 'event', title: '七十五天后', date: '2027-03-09' },
+  ])
+  let fail = true
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2027-02-01' &&
+      url.searchParams.get('to') === '2027-04-30' &&
+      fail
+    ) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.fallback()
+  })
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect(page.getByText('安排没加载出来')).toBeVisible({
+    timeout: 15000,
+  })
+  await expect(
+    page.getByRole('button', { name: '重试', exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+  fail = false
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(day(page, '2027-03-09')).toContainText('七十五天后', {
+    timeout: 10000,
+  })
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('17. 取回新数据时按那一刻重算：过了结束时间的昨天跨半夜不再显示', async ({
+  page,
+}) => {
+  await installClock(page, new Date('2026-12-25T00:05:00+08:00'))
+  await mockAccount(page, [
+    {
+      id: 'today',
+      kind: 'event',
+      title: '今天的事',
+      date: '2026-12-25',
+      startTime: '09:00',
+      endTime: '10:00',
+    },
+  ])
+  const tail: FakeCalendarEvent = {
+    id: 'tail',
+    kind: 'event',
+    title: '跨年',
+    date: '2026-12-24',
+    startTime: '22:00',
+    endTime: '00:30',
+  }
+  const refreshed: FakeCalendarEvent = {
+    id: 'fresh',
+    kind: 'event',
+    title: '刷新来的',
+    date: '2026-12-25',
+    startTime: '11:00',
+    endTime: '12:00',
+  }
+  let serveExtra = false
+  let served = 0
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      serveExtra
+    ) {
+      served += 1
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          events: [
+            eventDto(tail),
+            eventDto({
+              id: 'today',
+              kind: 'event',
+              title: '今天的事',
+              date: '2026-12-25',
+              startTime: '09:00',
+              endTime: '10:00',
+            }),
+            eventDto(refreshed),
+          ],
+          overrides: [],
+        }),
+      })
+      return
+    }
+    await route.fallback()
+  })
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect(day(page, '2026-12-25')).toContainText('今天的事', {
+    timeout: 10000,
+  })
+  await page.clock.fastForward(50 * 60 * 1000)
+  serveExtra = true
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'))
+  })
+  await expect(day(page, '2026-12-25')).toContainText('刷新来的', {
+    timeout: 10000,
+  })
+  await expect.poll(() => served).toBeGreaterThanOrEqual(2)
+  await expect(day(page, '2026-12-25')).not.toContainText('跨年')
+  await expect(page.getByText('昨天')).toHaveCount(0)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('18. 删掉一天的安排，别的日子的卡片还是原来那些元素', async ({
+  page,
+}) => {
+  await installClock(page)
+  await mockAccount(page, dailyEvents(31))
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect(day(page, '2026-12-24')).toContainText('第1天')
+  await expect(page.locator('.hd-agenda__day[data-day]')).toHaveCount(31)
+  await page.evaluate(() => {
+    const map = new Map<string, Element>()
+    for (const node of document.querySelectorAll(
+      '.hd-agenda__day[data-day]',
+    )) {
+      const date = node.getAttribute('data-day')
+      if (date) map.set(date, node)
+    }
+    ;(
+      window as unknown as { __agendaDayNodes?: Map<string, Element> }
+    ).__agendaDayNodes = map
+  })
+  await swipeDelete(page, day(page, '2026-12-26'), '第3天')
+  await expect(undoToast(page)).toContainText('已删除')
+  await expect(day(page, '2026-12-26')).toHaveCount(0)
+  const changed = await page.evaluate(() => {
+    const map = (
+      window as unknown as { __agendaDayNodes?: Map<string, Element> }
+    ).__agendaDayNodes
+    if (!map) return ['没有记下元素']
+    const result: string[] = []
+    for (const [date, node] of map) {
+      if (date === '2026-12-26') continue
+      if (!node.isConnected) {
+        result.push(date)
+        continue
+      }
+      const now = document.querySelector(
+        `.hd-agenda__day[data-day="${date}"]`,
+      )
+      if (now !== node) result.push(date)
+    }
+    return result
+  })
+  expect(changed).toEqual([])
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
 })

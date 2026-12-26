@@ -275,6 +275,22 @@ export async function mockCalendarApi(
       })
       return
     }
+    if (method === 'DELETE' && /^\/api\/events\/[^/]+$/.test(url.pathname)) {
+      const id = decodeURIComponent(url.pathname.split('/')[3] ?? '')
+      const index = events.findIndex((item) => item.id === id)
+      const current = index >= 0 ? events[index] : undefined
+      if (index >= 0) events.splice(index, 1)
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          scope: 'all',
+          previousSaveId: current?.saveId ?? 'save-deleted',
+          saveId: 'save-deleted',
+        }),
+      })
+      return
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
