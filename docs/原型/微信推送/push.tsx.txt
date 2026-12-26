@@ -1,0 +1,213 @@
+/* 设置里的「微信推送」：两种方式选一种（微信ClawBot 扫码、Server酱 填 SendKey）、发一条测试、断开后重新绑。预览稿，内容都是示例。 */
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router'
+import { AlertBar } from '../../xiaorizi/src/components/ui/AlertBar'
+import { BottomSheet } from '../../xiaorizi/src/components/ui/BottomSheet'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { ErrorState } from '../../xiaorizi/src/components/ui/ErrorState'
+import { Icon } from '../../xiaorizi/src/components/ui/Icon'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { Input } from '../../xiaorizi/src/components/ui/Input'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { OfflineBar } from '../../xiaorizi/src/components/ui/OfflineBar'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { RadioOptions } from '../../xiaorizi/src/components/ui/RadioOptions'
+import { Skeleton } from '../../xiaorizi/src/components/ui/Skeleton'
+import { QR } from './qr'
+import t1 from './t1.webp?inline'
+import t2 from './t2.webp?inline'
+import t3 from './t3.webp?inline'
+import t4 from './t4.webp?inline'
+import t5 from './t5.webp?inline'
+import t6 from './t6.webp?inline'
+import list from './list.webp?inline'
+import shot from './msg.webp?inline'
+import shot2 from './msg2.webp?inline'
+import './push.css'
+
+const q = new URLSearchParams(location.search)
+const INIT = { page: 'push', way: 'split', now: 'none', kind: 'claw', scan: 'wait', state: 'ok', reply: 'ok', paper: 'light', marker: 'yellow' }
+type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+
+const Back = ({ to }: { to: () => void }) => <IconButton icon="back" variant="sketch" aria-label="返回" onClick={to} />
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+const N = ({ n, className = '' }: { n: number; className?: string }) => <span className={`${className} hd-text-strong hd-num text-center leading-7`}>{n}</span>
+const Waiting = ({ children }: { children: string }) => <p className="hd-text-sub flex items-center justify-center gap-2" role="status">{children}<span className="hd-dots" aria-hidden="true"><i /><i /><i /></span></p>
+
+function CopyLink({ block, off }: { block?: boolean; off: boolean }) {
+  const [ok, setOk] = useState(false)
+  useEffect(() => { if (!ok) return; const t = setTimeout(() => setOk(false), 2500); return () => clearTimeout(t) }, [ok])
+  return <Button variant={block ? 'primary' : 'secondary'} block disabled={off} onClick={() => setOk(true)}><span className="inline-flex items-center gap-2"><Icon name={ok ? 'check-small' : 'copy'} className="hd-btn__icon" />{ok ? '复制好了，去微信吧' : '复制链接'}</span></Button>
+}
+const Code = ({ old, fresh }: { old: boolean; fresh: () => void }) => <div className="hd-card hd-qr" data-paper="light" data-old={old ? '' : undefined}>
+  <svg viewBox={`0 0 ${QR.n} ${QR.n}`} role="img" aria-label="绑定微信的二维码"><path d={QR.d} fill="currentColor" /></svg>
+  {old ? <div className="hd-qr__over"><p className="hd-text-strong">这张过期了</p><Button variant="secondary" onClick={fresh}>换一张</Button></div> : null}</div>
+const PHONE = <List><ListRow setting icon={<N n={1} />} title="复制下面的链接" /><ListRow setting icon={<N n={2} />} title="发到微信「文件传输助手」" /><ListRow setting icon={<N n={3} />} title="点开它，再点确认" /></List>
+
+function Bind({ o, set, off }: { o: Opt; set: SetO; off: boolean }) {
+  const [on, setOn] = useState(q.get('on') ?? 'this'), [num, setNum] = useState(''), [err, setErr] = useState(q.get('err') ?? '')
+  const old = o.scan === 'old', fresh = () => set('scan')('wait')
+  if (o.scan === 'none') return <ErrorState message="微信没有给二维码，过一会儿再试" onRetry={fresh} />
+  if (o.scan === 'num') return <><Input label="微信上显示的数字" inputMode="numeric" autoComplete="off" value={num} error={err || undefined} note="看一眼微信，把数字填到这里" onChange={(e) => { setNum(e.target.value.replace(/\D/g, '')); setErr('') }} />
+    <Button variant="primary" block disabled={off} loadingLabel="正在核对" onClick={async () => { if (!num) { setErr('还没填数字'); return } await wait(900); set('kind')('claw'); set('now')('say') }}>填好了</Button></>
+  if (o.scan === 'got') return <><AlertBar tone="success">扫到了，在微信里点确认</AlertBar><Waiting>连好以后，这里会自己变</Waiting></>
+  const link = old ? <div className="hd-card flex flex-col items-center gap-3"><p className="hd-text-strong">链接过期了</p><Button variant="secondary" onClick={fresh}>换一个</Button></div> : <>{PHONE}<CopyLink block off={off} /></>
+  const tip = <AlertBar tone="info">这个微信要是连着别的 AI 程序，绑了以后那边可能会断开</AlertBar>
+  if (o.way === 'split') return <>{old ? null : tip}<RadioOptions label="微信在哪" value={on} onValueChange={setOn} options={[{ value: 'this', label: '微信在这台手机' }, { value: 'other', label: '在另一台' }]} />
+    {on === 'this' ? link : <><Code old={old} fresh={fresh} /><p className="hd-text-body text-center">用微信扫一扫，再点确认</p></>}
+    {old || off ? null : <Waiting>连好以后，这里会自己变</Waiting>}</>
+  return <>{old ? null : tip}<Code old={old} fresh={fresh} /><p className="hd-text-body text-center">用微信扫一扫，再点确认</p>
+    {old ? null : <><List title="微信就在这台手机？"><ListRow setting title="把链接发到「文件传输助手」" subtitle="在微信里点开，再点确认" /></List><CopyLink off={off} />{off ? null : <Waiting>连好以后，这里会自己变</Waiting>}</>}</>
+}
+
+/* 微信那边的限制：他说一句，之后大约只能收 10 条 */
+const Ten = () => <AlertBar tone="info">你回一句，它最多发你约 10 条，发完就停，再回一句才能接着发。记得时不时回一下</AlertBar>
+/* 价钱照 Server酱 官网写的，它会变，所以带上「以官网为准」 */
+const Cost = () => <section className="flex min-w-0 flex-col gap-2"><List title="费用">
+    <ListRow setting title="免费" subtitle="每天 5 条，一直能用" end={<span className="hd-text-strong hd-num">0 元</span>} />
+    <ListRow setting title="付费" subtitle="每天 1000 条" end={<span className="hd-text-strong hd-num text-right">8 元一个月<br />39 元一年</span>} /></List>
+  <p className="hd-text-sub">新用户头 7 天，免费也有每天 1000 条。付费到期不会自动扣钱，付了不能退。钱是付给 Server酱 的，价钱以它的官网为准。</p></section>
+
+/* Server酱：填之前先看一眼，空的、不像的，不用发出去就能告诉他 */
+const LAST = 'x7Kd'
+const WHY: Record<string, string> = { full: '没发出去，今天的条数用完了，明天再试', down: '没发出去，过一会儿再试' }
+function look(key: string): string {
+  const k = key.trim()
+  if (!k) return '还没填 SendKey'
+  if (/^(sctp|scx-)/i.test(k)) return '这是 Server酱 Max 的，发不到微信，要 SCT 开头的那种'
+  if (!/^SCT\w{10,}$/.test(k)) return '不太像，SendKey 是 SCT 开头的一长串，重新复制一遍'
+  return ''
+}
+/* 绑好以后才用得上，放在绑好那一页 */
+const Miss = () => <List title="微信里没收到？"><ListRow setting title="去「服务号」里找" subtitle="它收在微信聊天列表的「服务号」里" /><ListRow setting title="看看有没有关注「方糖Connect」" subtitle="取消关注或者屏蔽了，就收不到" /><ListRow setting title="关掉它的「消息免打扰」" subtitle="一开始是开着的。点右上角的小人，再点「…」，在「设置」里关。顺手把它置顶更好" /></List>
+/* 「提醒长什么样」：平时只有一行，点「预览」才弹出两张原图，不裁不改 */
+const Shot = ({ src, cap, alt }: { src: string; cap: string; alt: string }) => <figure className="hd-shot"><figcaption className="hd-text-strong">{cap}</figcaption><img src={src} alt={alt} width={840} height={1867} /></figure>
+const Msg = ({ show, close }: { show: boolean; close: () => void }) => <BottomSheet open={show} onOpenChange={(x) => !x && close()} title="提醒长什么样，往下滑有 2 张" footer={<Button variant="primary" block onClick={close}>看好了</Button>}>
+  <div className="flex flex-col gap-6">
+    <Shot src={shot} cap="微信里收到的，看最下面那张卡片" alt="微信「方糖Connect」的截图。上面一条是「登录已确认」，下面一张「设备通知」卡片就是提醒，写着「小日子：今天有 3 件事」" />
+    <Shot src={shot2} cap="点「查看详情」，看到全文" alt="点开以后的截图。标题是「小日子：今天有 3 件事」，下面列着 09:00 买菜、14:00 取快递、20:00 倒垃圾" /></div></BottomSheet>
+/* 选方式那页的「预览」：两种在微信聊天列表里各长什么样。原图不改，圈是页面画上去的，位置按图的百分比 */
+const Where = ({ show, close }: { show: boolean; close: () => void }) => <BottomSheet open={show} onOpenChange={(x) => !x && close()} title="在微信里长这样" footer={<Button variant="primary" block onClick={close}>看好了</Button>}>
+  <div className="flex flex-col gap-4">
+    <List><ListRow setting icon={<N n={1} />} title="微信ClawBot" subtitle="像一个聊天的人。头像和名字可以自己改，图里是改过的" /><ListRow setting icon={<N n={2} />} title="Server酱" subtitle="收在「服务号」里，写着「方糖Connect」" /></List>
+    <figure className="hd-shot"><div className="hd-shot__pic"><img src={list} alt="微信聊天列表的截图。圈 1 是 ClawBot，像一个普通聊天，名字后面有 AI 标记。圈 2 是「服务号」，下面写着「方糖Connect：设备通知」。别的聊天都打了码" width={840} height={1867} />
+      <i data-paper="light" style={{ top: '25.9%', height: '8.8%' }}><b>1</b></i><i data-paper="light" style={{ top: '52.9%', height: '8.8%' }}><b>2</b></i></div></figure></div></BottomSheet>
+/* 「怎么拿 SendKey」：照真手机走过一遍的顺序。每步点「看图」弹出那一步的截图，黄框圈出点哪里。box 是黄框的左、上、宽、高，按图的百分比。
+   截图里的二维码和 SendKey 已经遮掉：二维码留着会有人去长按它 */
+const STEPS: { t: string; sub: string; img?: string; box?: [number, number, number, number]; alt?: string }[] = [
+  { t: '微信里搜「方糖」，点进去', sub: '再点底部的「服务入口」', img: t1, box: [12.5, 93.6, 28.5, 6], alt: '「方糖」公众号的聊天页，底部左边是「服务入口」' },
+  { t: '长按网页上的二维码', sub: '点「前往图中包含的公众号」，别点「搜一搜」', img: t2, box: [24, 62, 52, 30], alt: 'Server酱 的首页，中间有一张二维码，写着「长按上方二维码识别」' },
+  { t: '关注「方糖Connect」', sub: '点绿色的「关注服务号」。以后提醒就是它发的', img: t3, box: [3.5, 25.4, 93, 6.2], alt: '「方糖Connect」的资料页，有一个绿色按钮「关注服务号」' },
+  { t: '点它发来的「点此继续」', sub: '那条写着「微信已确认」', img: t4, box: [17, 26.6, 63.5, 6.2], alt: '「方糖Connect」发来「微信已确认」，手机端那行有蓝色的「点此继续，10 秒获得 SendKey」' },
+  { t: '点「新用户注册」', sub: '以前用过的，点「老用户登录」', img: t5, box: [9, 47.6, 82, 12.8], alt: '网页上有两个按钮，上面蓝色的是「新用户注册」，下面是「老用户登录」' },
+  { t: '点蓝色的「复制 SendKey」', sub: '它也会在聊天里发给你，长按就能复制', img: t6, box: [57.5, 31, 33.5, 5.6], alt: '注册好的页面，SendKey 右边有蓝色按钮「复制 SendKey」' },
+  { t: '关掉「消息免打扰」', sub: '不关就没有声音。在「方糖Connect」里点右上角的小人，再点「…」，进「设置」关' },
+]
+const PICS = STEPS.filter((x) => x.img).length
+function Guide({ at, go }: { at: number; go: (n: number) => void }) {
+  const x = STEPS[at], last = at === PICS - 1, box = x?.box, body = useRef<HTMLDivElement>(null)
+  useEffect(() => { body.current?.scrollIntoView({ block: 'start' }) }, [at])
+  return <BottomSheet open={at >= 0} onOpenChange={(v) => !v && go(-1)} title={`第 ${at + 1} 步，共 ${STEPS.length} 步`} footer={<><Button variant="secondary" block disabled={at === 0} onClick={() => go(at - 1)}>上一步</Button><Button variant="primary" block onClick={() => go(last ? -1 : at + 1)}>{last ? '看好了' : '下一步'}</Button></>}>
+    {x && box ? <div ref={body} className="flex flex-col gap-3"><div><p className="hd-text-strong">{x.t}</p><p className="hd-text-sub">{x.sub}</p></div>
+      <div className="hd-shot"><div className="hd-shot__pic" data-fit><img src={x.img} alt={x.alt} width={840} height={1867} /><i data-paper="light" style={{ left: `${box[0]}%`, top: `${box[1]}%`, right: 'auto', width: `${box[2]}%`, height: `${box[3]}%` }} /></div></div></div> : null}</BottomSheet>
+}
+function Key({ o, off, done }: { o: Opt; off: boolean; done: (said: string) => void }) {
+  const [key, setKey] = useState(''), [err, setErr] = useState(q.get('err') ?? ''), box = useRef<HTMLInputElement>(null), [show, setShow] = useState(q.has('show')), [at, setAt] = useState(Number(q.get('step') ?? 0) - 1)
+  const go = async () => {
+    const bad = look(key); if (bad) { setErr(bad); box.current?.focus(); return }
+    await wait(1000)
+    if (o.reply === 'wrong') { setErr('这个 SendKey 不对，回去重新复制一遍'); box.current?.focus(); return }
+    done(o.reply)
+  }
+  return <><Cost /><section className="flex min-w-0 flex-col gap-3"><List title="怎么拿 SendKey">
+      {STEPS.map((x, i) => <ListRow key={x.t} setting icon={<N n={i + 1} />} title={x.t} subtitle={x.sub} end={x.img ? <span className="hd-text-sub">看图</span> : undefined} arrow={!!x.img} onClick={x.img ? () => setAt(i) : undefined} />)}</List>
+    <p className="hd-text-sub">用电脑的，打开 sct.ftqq.com 扫码，后面一样。</p><Guide at={at} go={setAt} /></section>
+    <section className="flex min-w-0 flex-col gap-3"><h3 className="hd-text-headline">回到这里，粘贴</h3>
+      <Input ref={box} label="SendKey" placeholder="SCT 开头的一长串" value={key} error={err || undefined} note="它像密码一样，别发给别人。存好以后只显示最后 4 位" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={off} onChange={(e) => { setKey(e.target.value); if (err && !look(e.target.value)) setErr('') }} />
+      <Button variant="primary" block disabled={off} loadingLabel="正在发" onClick={go}>绑定，发一条试试</Button></section>
+    <List><ListRow setting icon="image" title="提醒长什么样" subtitle="绑好以后，微信里收到的样子" end={<span className="hd-text-sub">预览</span>} arrow onClick={() => setShow(true)} /></List>
+    <Msg show={show} close={() => setShow(false)} /></>
+}
+
+function Push({ o, set }: { o: Opt; set: SetO }) {
+  const off = o.state === 'off', now = o.now, sc = o.kind === 'sc'
+  const [said, setSaid] = useState(q.get('said') ?? ''), [sheet, setSheet] = useState(q.get('sheet') ?? ''), path = useRef<string[]>([]), [where, setWhere] = useState(q.has('where'))
+  const close = () => setSheet('')
+  const go = (v: string) => { path.current.push(now); setSaid(''); set('scan')('wait'); set('now')(v) }
+  const test = async () => { setSaid(''); await wait(1000); setSaid(o.reply === 'wrong' || (!sc && o.reply === 'full') ? 'down' : o.reply) }
+  const inner = now === 'bind' || now === 'key' || now === 'pick'
+  const back = () => { if (!inner) return set('page')('remind'); set('now')(path.current.pop() ?? 'none') }
+  const pick = (cur: string) => <List>
+    <ListRow setting icon="send" title="微信ClawBot" subtitle="扫码就行。每收约 10 条就会停，要时不时随手回它一下，才能接着收" end={cur === 'claw' ? <span className="hd-text-sub">在用</span> : undefined} arrow={!off} onClick={off ? undefined : () => go('bind')} />
+    <ListRow setting icon="key" title="Server酱" subtitle="免费每天 5 条，想多发要付费" end={cur === 'sc' ? <span className="hd-text-sub">在用</span> : undefined} arrow={!off} onClick={off ? undefined : () => go('key')} /></List>
+  const see = <><List><ListRow setting icon="image" title="在微信里长什么样" end={<span className="hd-text-sub">预览</span>} arrow onClick={() => setWhere(true)} /></List><Where show={where} close={() => setWhere(false)} /></>
+  const swap = <ListRow setting icon="refresh" title="换微信，或换一种方式" arrow={!off} onClick={off ? undefined : () => go('pick')} />
+  const drop = <Button variant="danger" block disabled={off} onClick={() => setSheet('drop')}>解除绑定</Button>
+  return <main className="main"><PageHeader title={now === 'bind' ? '绑定微信' : now === 'key' ? 'Server酱' : now === 'pick' ? '换绑' : '微信推送'} actions={[<Back key="b" to={back} />]} />
+    {o.state === 'load' ? <Skeleton delay={0} rows={3} /> : o.state === 'error' ? <ErrorState message="加载失败，请稍后重试" onRetry={() => set('state')('ok')} /> : now === 'none' ? <>
+      <p className="hd-text-body">选一种，提醒会发到你的微信</p>{pick('')}{see}
+    </> : now === 'pick' ? <>{pick(o.kind)}<p className="hd-text-sub">新的绑好了，才会换掉原来的</p>{see}</>
+    : now === 'bind' ? <Bind o={o} set={set} off={off} />
+    : now === 'key' ? <Key o={o} off={off} done={(x) => { path.current = []; set('kind')('sc'); setSaid(x); set('now')('ok') }} /> : now === 'say' ? <>
+      <AlertBar tone="success">连上了，还差一句话</AlertBar>
+      <List><ListRow setting icon={<N n={1} />} title="打开微信里的「微信ClawBot」" /><ListRow setting icon={<N n={2} />} title="跟它说一句「你好」" subtitle="它收到了，才能给你发提醒" /></List><Ten />
+      {off ? null : <Waiting>说完以后，这里会自己变</Waiting>}
+    </> : now === 'quiet' ? <>
+      <AlertBar tone="warning">提醒停了，去微信里说一句就好</AlertBar>
+      <List><ListRow setting icon={<N n={1} />} title="打开微信里的「微信ClawBot」" /><ListRow setting icon={<N n={2} />} title="随便说一句" subtitle="就能继续收到提醒，不用重新绑" /></List><Ten />
+      {off ? null : <Waiting>说完以后，这里会自己变</Waiting>}
+      <List>{swap}</List>{drop}
+    </> : now === 'lost' ? <>
+      <AlertBar>{sc ? 'SendKey 用不了了，提醒发不出去' : '微信断开了，提醒发不出去'}</AlertBar>
+      <List><ListRow setting icon="send" title={sc ? '要重新填一次' : '要重新绑一次'} subtitle="设好的提醒都还在" />{swap}</List>
+      <Button variant="primary" block disabled={off} onClick={() => go(sc ? 'key' : 'bind')}>{sc ? '重新填 SendKey' : '重新绑定'}</Button>
+    </> : <>
+      {said === 'ok' ? <AlertBar tone="success">发出去了，去微信看看</AlertBar> : said ? <AlertBar>{WHY[said] ?? WHY.down}</AlertBar> : null}
+      <List><ListRow setting icon={sc ? 'key' : 'send'} title={sc ? '已经绑好 Server酱' : '已经绑好微信ClawBot'} subtitle={<span className="hd-num">{sc ? `SendKey 最后 4 位是 ${LAST}` : '12月24日绑的'}</span>} />{swap}</List>
+      <Button variant="primary" block disabled={off} loadingLabel="正在发" onClick={test}>发一条测试</Button>
+      <p className="hd-text-sub text-center">测试也算一条</p>
+      {sc ? <><Miss /><Cost /></> : <Ten />}{drop}
+    </>}
+    {sheet === 'drop' ? <BottomSheet open onOpenChange={(x) => !x && close()} title="解除绑定？" footer={<><Button variant="danger" block onClick={() => { close(); setSaid(''); path.current = []; set('now')('none') }}>解除</Button><Button variant="primary" block onClick={close}>先留着</Button></>}>
+      <p className="hd-text-body">提醒就发不到微信了。设好的提醒都还在，重新绑上就能接着发。</p></BottomSheet> : null}
+  </main>
+}
+const TAG: Record<string, string> = { none: '还没绑定', bind: '还没绑定', key: '还没绑定', pick: '已绑定', say: '还差一步', ok: '已绑定', lost: '断开了', quiet: '要说句话' }
+const Remind = ({ o, set }: { o: Opt; set: SetO }) => <main className="main"><PageHeader title="提醒" actions={[<Back key="b" to={() => {}} />]} />
+  <List><ListRow setting icon="send" title="微信推送" end={<span className="hd-text-sub">{o.now === 'lost' && o.kind === 'sc' ? '要重新填' : TAG[o.now]}</span>} arrow onClick={() => set('page')('push')} /><ListRow setting icon="bell" title="消息提醒" arrow onClick={() => {}} /></List></main>
+
+/* ===== 预览外壳 ===== */
+function App() {
+  const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold')), scroll = useRef<HTMLDivElement>(null), phone = useRef<HTMLDivElement>(null)
+  const set: SetO = (k) => (v) => setO((x) => ({ ...x, [k]: v }))
+  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper; d.marker = o.marker }, [o.paper, o.marker])
+  useLayoutEffect(() => { scroll.current?.scrollTo(0, 0) }, [o.page, o.now])
+  useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
+  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, string][] }) =>
+    <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => set(k)(v)}>{t}</button>)}</div></div>
+  return <>
+    <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
+      <div className="top"><strong>小日子 · 0-12 微信推送</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
+      <G k="now" label="现在" items={[['none', '没绑'], ['bind', '扫码中'], ['key', '填 SendKey'], ['say', '差一句话'], ['ok', '绑好了'], ['quiet', '提醒停了'], ['lost', '用不了了']]} />
+      {o.now === 'ok' || o.now === 'lost' ? <G k="kind" label="用的是" items={[['claw', '微信ClawBot'], ['sc', 'Server酱']]} /> : null}
+      {o.now === 'bind' ? <><G k="way" label="排法" items={[['split', '分两种情况（我的建议）'], ['one', '放在一起']]} />
+        <G k="scan" label="扫码时" items={[['wait', '等着扫'], ['got', '扫到了'], ['num', '要填数字'], ['old', '过期了'], ['none', '没拿到']]} /></> : null}
+      {o.now === 'ok' || o.now === 'key' ? <G k="reply" label="点发送后" items={[['ok', '发出去了'], ['down', '没发出去'], ...(o.now === 'key' || o.kind === 'sc' ? [['full', '条数用完']] as [string, string][] : []), ...(o.now === 'key' ? [['wrong', 'SendKey 不对']] as [string, string][] : [])]} /> : null}
+      <G k="state" label="情况" items={[['ok', '平时'], ['load', '加载中'], ['error', '出错'], ['off', '断网']]} />
+      <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
+      <G k="marker" label="马克笔" items={[['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']]} />
+      <p>都是假的，不会真的绑和发。不要填真的 SendKey，填 SCT1234567890 就能试。</p>
+    </aside>
+    <div className="phone" ref={phone}>
+      <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
+      {o.state === 'off' ? <OfflineBar online={false} /> : null}
+      <div className="scroll" ref={scroll}><div className="hd-paper">
+        {o.page === 'remind' ? <Remind o={o} set={set} /> : <Push key={o.state} o={o} set={set} />}
+      </div></div>
+      <div className="home" aria-hidden="true" />
+    </div>
+  </>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><App /></MemoryRouter>)

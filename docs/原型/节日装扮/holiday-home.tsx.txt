@@ -1,0 +1,159 @@
+/* 今天页、我的页、设置便利贴、二级菜单、「即将推出」页。用户 2026-12-23 定稿，规范见 docs/02 第 8.2 节。
+   打包前要先在 Icon.tsx 登记新图标：refresh、tag、lock、nav-bar、note、key、send。 */
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { Link } from 'react-router'
+import { AlertBar } from '../../xiaorizi/src/components/ui/AlertBar'
+import { BottomNav } from '../../xiaorizi/src/components/ui/BottomNav'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { Checkbox } from '../../xiaorizi/src/components/ui/Checkbox'
+import { ErrorState } from '../../xiaorizi/src/components/ui/ErrorState'
+import { Icon } from '../../xiaorizi/src/components/ui/Icon'
+import type { IconName } from '../../xiaorizi/src/components/ui/Icon'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { OfflineBar } from '../../xiaorizi/src/components/ui/OfflineBar'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { RadioOptions } from '../../xiaorizi/src/components/ui/RadioOptions'
+import { Skeleton } from '../../xiaorizi/src/components/ui/Skeleton'
+import { Switch } from '../../xiaorizi/src/components/ui/Switch'
+import dog from '../../xiaorizi/src/design/assets/holiday/single-dog.svg?raw'
+import { attachStickyNote } from '../../xiaorizi/src/design/assets/stickyNote'
+
+
+type Opt = { page: string; paper: string; marker: string; today: string; admin: string; long: string; flat: string }
+type Set = (k: keyof Opt) => (v: string) => void
+const q = new URLSearchParams(location.search)
+const INIT: Opt = { page: 'me', paper: 'light', marker: 'yellow', today: 'empty', admin: '1', long: '', flat: '' }
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+
+const NAV = [
+  { key: 'today', to: '/', label: '今天', icon: 'nav-today' },
+  { key: 'calendar', to: '/calendar', label: '日历', icon: 'calendar' },
+  { key: 'study', to: '/study', label: '学习', icon: 'study' },
+  { key: 'social', to: '/social', label: '社交', icon: 'friends' },
+  { key: 'me', to: '/me', label: '我的', icon: 'me' },
+] as const
+const SOON: Record<string, string> = { calendar: '日历', study: '学习', social: '社交', category: '分类' }
+
+/* 设置分类：便利贴上只有大类，点进去才是具体的设置。第三个：现在就能用 */
+type Item = [IconName, string, boolean?]
+const CATS: Record<string, { icon: IconName; items: Item[] }> = {
+  外观: { icon: 'palette', items: [['nav-bar', '导航栏']] },
+  提醒: { icon: 'bell', items: [['send', '微信推送'], ['bell', '消息提醒']] },
+  日历和课表: { icon: 'calendar', items: [['clock', '学期与作息'], ['study', '课表导入'], ['calendar', '放假标记']] },
+  账号和数据: { icon: 'lock', items: [['lock', '账号与安全', true], ['export', '数据导出']] },
+  管理: { icon: 'key', items: [['friends', '邀请码和用户'], ['image', '组件展示页', true]] },
+}
+
+const Empty = ({ art, title, children }: { art: ReactNode; title?: string; children: ReactNode }) =>
+  <div className="hd-empty">{art}<div>{title ? <h2 className="hd-text-title">{title}</h2> : null}{children}</div></div>
+
+export function Today({ o, day }: { o: Opt; day: string }) {
+  const [warn, setWarn] = useState(true)
+  const [done, setDone] = useState<Record<string, boolean>>({ 背单词: true })
+  const box = (k: string) => <Checkbox aria-label={k} checked={!!done[k]} onCheckedChange={(v) => setDone((d) => ({ ...d, [k]: v === true }))} />
+  const full = o.today === 'full', H: [string, string][] = [['背单词', '连续 12 天'], ['刷题', '连续 3 天'], ['阅读 30 分钟', '还没开始']]
+  return <main className="main" data-nav="" data-center={full || o.today === 'load' ? undefined : ''}>
+    <PageHeader title="今天" subtitle={full ? day : '12月24日 周四'}
+      actions={full ? [<IconButton key="r" icon="refresh" variant="sketch" aria-label="刷新" />] : []} />
+    {o.today === 'load' ? <Skeleton delay={0} rows={4} />
+      : o.today === 'error' ? <ErrorState message="加载失败，请稍后重试" />
+      : !full ? <Empty art={<Icon name="sun-doodle" className="hd-empty__art" />}><p className="hd-text-body">今天很轻松</p></Empty>
+      : <>
+        {warn ? <AlertBar tone="warning" onDismiss={() => setWarn(false)}>昨天的自动备份失败</AlertBar> : null}
+        <List title="课程">
+          <ListRow time="08:00" dot type="class" title="高等数学" subtitle="A301" tag="1-2 节" />
+          <ListRow time="10:00" dot type="class" title="大学英语" subtitle="B205" tag="3-4 节" />
+        </List>
+        <List title="日程">
+          <ListRow time="14:00" dot type="event" title={o.long ? '和上次一起做小组作业的同学去图书馆把剩下的部分全部写完再检查一遍' : '社团例会'} tag="日程" />
+          <ListRow time="23:59" dot type="deadline" title="高数作业" tag="今天截止" done={!!done['高数作业']} control={box('高数作业')} />
+        </List>
+        <List title="待打卡">{H.map(([t, s]) => <ListRow key={t} dot type="checkin" title={t} subtitle={s} done={!!done[t]} control={box(t)} />)}</List>
+      </>}
+  </main>
+}
+
+/* 便利贴：卷角、影子、胶带、拨动的按钮都由 attachStickyNote 加进去 */
+function StickyNote({ title, flat, children, open, behind }: { title: string; flat: boolean; children: ReactNode; open?: boolean; behind?: ReactNode }) {
+  const [off, setOff] = useState(open ? 420 : 0), [again, setAgain] = useState(false) // off：掉下来以后，露出来的那块要多高
+  const note = useRef<HTMLDivElement>(null), found = useRef<HTMLHeadingElement>(null)
+  useLayoutEffect(() => { if (!off && note.current) return attachStickyNote(note.current, { onFall: setOff }) }, [off])
+  useEffect(() => { if (off) found.current?.focus({ preventScroll: true }) }, [off])
+  return <div className="hd-stick" data-off={off ? '' : undefined}>
+    <div className="hd-behind" inert={!off} style={off ? { minHeight: off } : undefined}>
+      {off ? <><Icon name="sun-doodle" className="hd-empty__art" />
+        <h3 className="hd-text-title outline-none" tabIndex={-1} ref={found}>被你发现了</h3>
+        {behind}
+        <Button variant="secondary" disabled>开发者模式（先留着）</Button>
+        <Button variant="text" onClick={() => { setAgain(true); setOff(0) }}>把便利贴贴回去</Button></>
+        : <Icon name="sun-doodle" className="hd-behind__peek" />}
+    </div>
+    {off ? null : <div className="hd-note" ref={note} data-again={again || undefined} data-flat={flat ? '' : undefined}>
+      <div className="hd-note__body">
+        <h3 className="hd-note__title hd-text-headline">{title}<svg viewBox="0 0 60 6" preserveAspectRatio="none" aria-hidden="true"><path d="M1 3.500C14 1 24 5 36 3S52 2 59 3.500" /></svg></h3>
+        {children}
+      </div>
+    </div>}
+  </div>
+}
+
+/** 彩蛋：选一个节日，一直过下去 */
+export interface Forever { value: string; options: { value: string; label: string }[]; pick: (v: string) => void; solo: boolean; protect: (v: boolean) => void }
+function Egg({ value, options, pick, solo, protect }: Forever) {
+  const [choosing, setChoosing] = useState(false), name = options.find((x) => x.value === value)?.label
+  if (choosing) return <div className="flex w-full flex-col items-center gap-3">
+    <p className="hd-text-strong">我要过哪个节日一辈子？</p>
+    <div className="egg"><RadioOptions label="我要过哪个节日一辈子" value={value} onValueChange={(v) => { pick(v); setChoosing(false) }} options={options} /></div>
+    <Button variant="text" onClick={() => setChoosing(false)}>算了</Button></div>
+  const life = name ? <div className="flex flex-col items-center gap-1" role="status">
+    <p className="hd-text-strong">我要过{name}一辈子！</p>
+    <div className="flex gap-2"><Button variant="text" onClick={() => setChoosing(true)}>换一个</Button><Button variant="text" onClick={() => pick('')}>不过了，恢复正常</Button></div></div>
+    : <Button variant="secondary" onClick={() => setChoosing(true)}>我要过 xx 节日一辈子！</Button>
+  return <>{life}{solo ? <div className="flex flex-col items-center gap-1 text-center" role="status">
+    <span className="egg-dog" aria-hidden="true" dangerouslySetInnerHTML={{ __html: dog }} />
+    <p className="hd-text-strong">单身狗保护计划已启动</p><p className="hd-text-sub">情人节和七夕都和平常一样</p>
+    <Button variant="text" onClick={() => protect(false)}>退出计划</Button></div>
+    : <Button variant="secondary" onClick={() => protect(true)}>单身狗保护计划</Button>}</>
+}
+
+export function Me({ o, set, forever, open }: { o: Opt; set: Set; forever?: Forever; open?: boolean }) {
+  return <main className="main" data-nav="">
+    <PageHeader title="我的" />
+    <div className="flex min-w-0 items-center gap-4">
+      <Icon name="avatar-default" className="size-15 flex-none" />
+      <div className="min-w-0"><p className="hd-text-title wrap-anywhere">{o.long ? '一个名字特别特别长的朋友小满同学' : '小满'}</p>{o.admin ? <p className="hd-text-sub">管理员</p> : null}</div>
+    </div>
+    <section className="flex flex-col gap-2"><h3 className="hd-text-headline">功能</h3>
+      <div className="hd-tiles">
+        <Link to="/" onClick={() => set('page')('category')} className="hd-card hd-tile hd-press">
+          <Icon name="tag" /><span><span className="hd-text-strong block">分类</span><span className="hd-text-sub block">即将推出</span></span></Link>
+      </div></section>
+    <StickyNote title="设置" flat={o.flat === '1'} open={open} behind={forever ? <Egg {...forever} /> : null}>
+      {Object.entries(CATS).filter(([c]) => c !== '管理' || o.admin).map(([c, { icon }]) => <ListRow key={c} setting icon={icon} title={c} arrow onClick={() => set('page')('set:' + c)} />)}
+    </StickyNote>
+  </main>
+}
+
+function CatPage({ o, cat, set }: { o: Opt; cat: string; set: Set }) {
+  const pick = (label: string, k: 'paper' | 'marker', options: [string, string][]) => <div className="hd-row hd-row--pick"><span className="hd-text-strong">{label}</span>
+    <RadioOptions label={label} value={o[k]} onValueChange={set(k)} options={options.map(([value, label]) => ({ value, label }))} /></div>
+  return <main className="main">
+    <PageHeader title={cat} actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回我的" onClick={() => set('page')('me')} />]} />
+    <List>
+      {cat === '外观' ? <>{pick('底色', 'paper', [['light', '浅色纸'], ['dark', '夜间手账'], ['system', '跟随系统']])}{pick('马克笔', 'marker', [['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']])}</> : null}
+      {CATS[cat]!.items.map(([icon, t, ok]) => <ListRow key={t} setting icon={icon} title={t} end={ok ? undefined : <span className="hd-text-sub">即将推出</span>} arrow
+        onClick={() => { if (!ok) set('page')('other:' + t + ':' + cat) }} />)}
+      {cat === '外观' ? <ListRow setting icon="note" title="粘住便利贴的角" control={<Switch aria-label="粘住便利贴的角" checked={o.flat === '1'} onCheckedChange={(v) => set('flat')(v ? '1' : '')} />} /> : null}
+    </List>
+  </main>
+}
+
+export function Soon({ name, back }: { name: string; back?: () => void }) {
+  return <main className="main" data-nav={back ? undefined : ''} data-center="">
+    <PageHeader title={name} actions={back ? [<IconButton key="b" icon="back" variant="sketch" aria-label="返回" onClick={back} />] : []} />
+    <Empty title="即将推出" art={<span className="hd-flower hd-empty__art" aria-hidden="true" />}><p className="hd-text-body">{name}还在做，做好就能用</p></Empty>
+  </main>
+}
+
