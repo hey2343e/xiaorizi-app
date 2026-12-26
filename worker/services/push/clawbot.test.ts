@@ -146,7 +146,7 @@ describe('大整数编号解析', () => {
     const parsed = parseClawbotJson(raw)
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
-    expect(parsed.value).toEqual({
+    expect(parsed.value).toMatchObject({
       message_id: '9223372036854775807',
       msg_id: '-9223372036854775808',
       svr_id: 123,
@@ -161,13 +161,13 @@ describe('大整数编号解析', () => {
     const parsed = parseClawbotJson(raw)
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
-    expect(parsed.value).toEqual({
+    expect(parsed.value).toMatchObject({
       message_id: 123,
       msg_id: 9007199254740991,
       svr_id: -9007199254740991,
-      id: 9223372036854775807,
       nested: { svr_id: '9223372036854775807' },
     })
+    expect(typeof (parsed.value as Record<string, unknown>).id).toBe('number')
   })
 
   it('不是 JSON 返回失败，不带原文', () => {

@@ -23,9 +23,7 @@ function splitGraphemes(text: string): string[] {
 }
 
 function graphemeLength(text: string): number {
-  let count = 0
-  for (const _part of graphemeSegmenter.segment(text)) count += 1
-  return count
+  return Array.from(graphemeSegmenter.segment(text)).length
 }
 
 export interface FittedPushTitle {
