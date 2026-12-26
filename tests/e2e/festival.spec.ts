@@ -1359,4 +1359,114 @@ test.describe('节日装扮', () => {
       page.locator('.hd-row').filter({ hasText: '我要过春节一辈子！' }),
     ).toHaveCount(0)
   })
+
+  test('圣诞装扮开着：日历翻月、点开一天收起、进年历点月份回来、按返回，每步都停稳、不横向滚动，最后今天页还有装扮', async ({
+    page,
+    browserName,
+  }, testInfo) => {
+    const [user] = usersFor(browserName, 17, testInfo.repeatEachIndex)
+    const origin = baseUrl(testInfo)
+    await openSignedIn(page, origin, user!, CHRISTMAS)
+    await waitFestival(page)
+    await expectNoHorizontalOverflow(page)
+
+    await nav(page).getByRole('link', { name: '日历', exact: true }).click()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await waitFestival(page)
+    await expectNoHorizontalOverflow(page)
+
+    const pages = page.locator('.hd-cal .hd-pages')
+    const dragMonth = async (direction: 'left' | 'right'): Promise<void> => {
+      const box = await pages.boundingBox()
+      if (!box) throw new Error('找不到月历')
+      const y = box.y + box.height / 2
+      const startX =
+        direction === 'left' ? box.x + box.width * 0.82 : box.x + box.width * 0.18
+      const endX =
+        direction === 'left' ? box.x + box.width * 0.18 : box.x + box.width * 0.82
+      await page.mouse.move(startX, y)
+      await page.mouse.down()
+      for (let step = 1; step <= 8; step += 1) {
+        await page.mouse.move(startX + ((endX - startX) * step) / 8, y)
+        await page.waitForTimeout(6)
+      }
+      await page.mouse.up()
+    }
+    const waitPagerSettled = async (): Promise<void> => {
+      await expect
+        .poll(() => pages.getAttribute('data-moving'), { timeout: 5000 })
+        .toBeNull()
+    }
+
+    await dragMonth('left')
+    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+    await waitPagerSettled()
+    await expectNoHorizontalOverflow(page)
+    await dragMonth('right')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitPagerSettled()
+    await expectNoHorizontalOverflow(page)
+
+    const cell = page.locator('.hd-cell[data-date="2026-12-24"]')
+    await cell.click()
+    await expect(cell).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.locator('.hd-dayview')).toBeVisible()
+    await expect(page.locator('.hd-page[data-at="now"] .hd-days')).toHaveAttribute(
+      'data-shown',
+      '',
+    )
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-days'),
+    ).not.toHaveAttribute('data-moving', '')
+    await expectNoHorizontalOverflow(page)
+    await cell.click()
+    await expect(cell).toHaveAttribute('aria-expanded', 'false')
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-days'),
+    ).not.toHaveAttribute('data-shown', '')
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const state = window.history.state as Record<string, unknown> | null
+          if (state === null) return null
+          const value = state.__hdBackGuard
+          return typeof value === 'number' ? value : null
+        }),
+      )
+      .toBeNull()
+
+    const zoom = page.locator('.hd-zoom')
+    const waitZoomSettled = async (
+      view: 'month' | 'year',
+    ): Promise<void> => {
+      await expect
+        .poll(
+          () =>
+            zoom.evaluate((element) => ({
+              view: element.getAttribute('data-view'),
+              near: element.getAttribute('data-near'),
+              zooming: element.hasAttribute('data-zooming'),
+            })),
+          { timeout: 8000 },
+        )
+        .toEqual({ view, near: view, zooming: false })
+    }
+    await page
+      .getByRole('button', { name: '看 2026 年的年历', exact: true })
+      .click()
+    await expect(heading(page, '2026年')).toBeVisible({ timeout: 8000 })
+    await waitZoomSettled('year')
+    await expectNoHorizontalOverflow(page)
+
+    await page.locator('.hd-mini[data-ym="2026-5"]').click()
+    await expect(heading(page, '5月')).toBeVisible({ timeout: 8000 })
+    await waitZoomSettled('month')
+    await expectNoHorizontalOverflow(page)
+
+    await page.goBack()
+    await expect(page).toHaveURL('/')
+    await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
+    await waitFestival(page)
+    await expectNoHorizontalOverflow(page)
+  })
 })
