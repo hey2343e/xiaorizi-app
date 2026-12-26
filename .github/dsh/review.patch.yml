@@ -1,0 +1,5 @@
+# 检查代码：Kimi K3.2 Flash
+- id: agent-default-model
+  config:
+    provider: opendesign-kimi
+    model: kimi-k3.2-flash
