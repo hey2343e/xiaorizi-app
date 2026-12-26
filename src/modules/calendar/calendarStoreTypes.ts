@@ -14,6 +14,15 @@ import type {
 
 export type CalendarStatus = 'loading' | 'ready' | 'error'
 export type ToastAction = 'none' | 'undo'
+export type RangeLoadStatus = 'loading' | 'loaded' | 'failed'
+
+/** 现在要的这些段的取数情况。 */
+export interface RangeLoadState {
+  /** 这些段按顺序拼成的键；还没要过是空字符串 */
+  key: string
+  /** 正在取 / 每一段都成功过 / 有一段没取到（而且还没全部成功过） */
+  status: RangeLoadStatus
+}
 
 export interface CalendarToast {
   key: number
@@ -30,6 +39,8 @@ export interface CalendarSnapshot {
   toast: CalendarToast | null
   /** 已经取成功过以后，某次取数失败要显示提示条和重试，但不清空已有内容。 */
   loadFailed: boolean
+  /** 现在要的这些段有没有取完，页面只看这个显示骨架屏、提示条和重试 */
+  rangeLoad: RangeLoadState
 }
 
 export interface VerifiedData {

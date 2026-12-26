@@ -163,6 +163,7 @@ export function CalendarPage() {
         status={snapshot.status}
         loadFailed={snapshot.loadFailed}
         dataVersion={snapshot.version}
+        rangeLoad={snapshot.rangeLoad}
         onViewChange={handleViewChange}
         onRetry={handleRetry}
         onRangesChange={handleRangesChange}

@@ -140,6 +140,268 @@ describe('取数的范围和缓存', () => {
   })
 })
 
+describe('现在要的这些段取完了没有', () => {
+  const TWO = [
+    { from: '2026-11-01', to: '2027-01-31' },
+    { from: '2027-02-01', to: '2027-02-28' },
+  ]
+  const TWO_KEY = '2026-11-01..2027-01-31,2027-02-01..2027-02-28'
+  const DEC_KEY = '2026-11-01..2027-01-31'
+
+  it('安静刷新顶掉还没取完的一批：新的这一批成功就算取完', async () => {
+    const initial = [deferred<EventListResult>(), deferred<EventListResult>()]
+    const refreshed = [deferred<EventListResult>(), deferred<EventListResult>()]
+    let calls = 0
+    const h = createHarness({
+      listEvents: () => {
+        calls += 1
+        const batch = calls <= 2 ? initial : refreshed
+        return batch[(calls - 1) % 2]!.promise
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(TWO)
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loading',
+    })
+    const refreshDone = h.store.refresh()
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loading',
+    })
+    refreshed[0]!.resolve({ events: [], overrides: [] })
+    refreshed[1]!.resolve({
+      events: [event({ id: 'far', date: '2027-02-10' })],
+      overrides: [],
+    })
+    await refreshDone
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loaded',
+    })
+    expect(h.store.getSnapshot().loadFailed).toBe(false)
+    initial[0]!.resolve({
+      events: [event({ id: 'old', date: '2026-12-24' })],
+      overrides: [],
+    })
+    initial[1]!.resolve({ events: [], overrides: [] })
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loaded',
+    })
+    expect(findItem(h.store, 'far', '2027-02-10')).toBeDefined()
+    expect(findItem(h.store, 'old', '2026-12-24')).toBeUndefined()
+  })
+
+  it('安静刷新顶掉还没取完的一批：新的这一批失败要显示没加载出来和重试', async () => {
+    let calls = 0
+    const h = createHarness({
+      listEvents: () => {
+        calls += 1
+        // 先取好别的内容（everLoaded 为真），再换一组两段
+        if (calls === 1) {
+          return Promise.resolve({
+            events: [event({ id: 'dec', date: '2026-12-24' })],
+            overrides: [],
+          })
+        }
+        // 换段后的两段还没回来就被安静刷新顶掉，安静刷新的两段都失败
+        if (calls <= 3) return new Promise<EventListResult>(() => undefined)
+        return Promise.reject(new NetworkError())
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    expect(h.store.getSnapshot().status).toBe('ready')
+    h.store.setRanges(TWO)
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loading',
+    })
+    const ok = await h.store.refresh()
+    await flush()
+    expect(ok).toBe(false)
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'failed',
+    })
+    expect(h.store.getSnapshot().status).toBe('ready')
+    expect(h.store.getSnapshot().loadFailed).toBe(true)
+  })
+
+  it('取数途中勾完成、删除、撤销、分类先回来，都不会提前算取完', async () => {
+    let listCalls = 0
+    const h = createHarness({
+      listEvents: (_from, to) => {
+        listCalls += 1
+        if (to === '2027-02-28') {
+          // 后一段一直慢着没回来
+          return new Promise<EventListResult>(() => undefined)
+        }
+        return Promise.resolve({
+          events: [
+            event({ id: 'e1', date: '2026-12-24' }),
+            event({ id: 'e2', date: '2026-12-25' }),
+          ],
+          overrides: [],
+        })
+      },
+      setCompletion: async (eventId, occurrenceDate, completed) => ({
+        event: event({
+          id: eventId,
+          date: occurrenceDate,
+          completedAt: completed ? '2026-12-24T01:00:00.000Z' : null,
+        }),
+      }),
+      deleteEvent: async () => ({ scope: 'all' }),
+      restoreEvent: async () => ({
+        event: event({ id: 'e2', date: '2026-12-25' }),
+      }),
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(TWO)
+    await flush()
+    expect(listCalls).toBeGreaterThanOrEqual(2)
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loading',
+    })
+    const e1 = findItem(h.store, 'e1', '2026-12-24')
+    const e2 = findItem(h.store, 'e2', '2026-12-25')
+    if (!e1 || !e2) throw new Error('缺少测试日程')
+
+    // 分类先回来
+    expect(h.store.getSnapshot().categories.length).toBeGreaterThan(0)
+    expect(h.store.getSnapshot().rangeLoad.status).toBe('loading')
+
+    // 勾完成再取消
+    h.store.toggleItem(e1)
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad.status).toBe('loading')
+    h.store.toggleItem(e1)
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad.status).toBe('loading')
+
+    // 删除后再撤销
+    h.store.deleteItem(e2, 'all')
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad.status).toBe('loading')
+    h.store.undoToast()
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad.status).toBe('loading')
+    expect(h.store.getSnapshot().toast).toBeNull()
+  })
+
+  it('换一组段就重新算，不沿用上一组段成功过的记录', async () => {
+    const second = deferred<EventListResult>()
+    let calls = 0
+    const h = createHarness({
+      listEvents: (_from, to) => {
+        calls += 1
+        if (to === '2027-02-28') return second.promise
+        return Promise.resolve({
+          events: [event({ id: 'dec', date: '2026-12-24' })],
+          overrides: [],
+        })
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: DEC_KEY,
+      status: 'loaded',
+    })
+    h.store.setRanges(TWO)
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loading',
+    })
+    await flush()
+    // 第一段已经回来了，第二段还没回来：仍然不算取完
+    expect(calls).toBe(3)
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loading',
+    })
+    second.resolve({ events: [], overrides: [] })
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loaded',
+    })
+  })
+
+  it('同一组段都成功过以后，安静刷新失败不变，也不打扰已有内容', async () => {
+    let fail = false
+    const h = createHarness({
+      listEvents: async () => {
+        if (fail) throw new NetworkError()
+        return {
+          events: [event({ id: 'dec', date: '2026-12-24' })],
+          overrides: [],
+        }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(TWO)
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loaded',
+    })
+    fail = true
+    const ok = await h.store.refresh()
+    await flush()
+    expect(ok).toBe(false)
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loaded',
+    })
+    expect(h.store.getSnapshot().loadFailed).toBe(false)
+    expect(h.store.getSnapshot().status).toBe('ready')
+    expect(findItem(h.store, 'dec', '2026-12-24')).toBeDefined()
+  })
+
+  it('分类没取到、安排取到了：列表不算没取完，也不一直转', async () => {
+    let categoriesFail = true
+    const h = createHarness({
+      listEvents: async () => ({
+        events: [event({ id: 'dec', date: '2026-12-24' })],
+        overrides: [],
+      }),
+      listCategories: async () => {
+        if (categoriesFail) throw new NetworkError()
+        return { categories: [] }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(TWO)
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loaded',
+    })
+    expect(h.store.getSnapshot().status).toBe('ready')
+    expect(h.store.getSnapshot().loadFailed).toBe(true)
+    expect(findItem(h.store, 'dec', '2026-12-24')).toBeDefined()
+    categoriesFail = false
+    await h.store.retry()
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: TWO_KEY,
+      status: 'loaded',
+    })
+    expect(h.store.getSnapshot().loadFailed).toBe(false)
+  })
+})
+
 describe('勾完成', () => {
   it('先改界面再发请求；连点按顺序、中间可省；重取不冲掉没存完的勾', async () => {
     const completion = deferred<{ event: EventDto }>()

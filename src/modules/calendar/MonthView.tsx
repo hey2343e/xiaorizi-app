@@ -40,16 +40,6 @@ function rangesKey(ranges: readonly CalendarDateRange[]): string {
   return ranges.map((range) => `${range.from}..${range.to}`).join(',')
 }
 
-interface RangeLoad {
-  key: string
-  /** 这次要取几段 */
-  expected: number
-  /** 开始取时的仓库版本号 */
-  startVersion: number
-  /** 要的每一段都成功取回来过 */
-  done: boolean
-}
-
 /** 日历页的内容：标题、今天、+、分段切换、月视图、列表、点开一天。不发请求，数据由外面传。 */
 export function MonthCalendar({
   items,
@@ -64,6 +54,7 @@ export function MonthCalendar({
   onAdd,
   focusRequest,
   dataVersion,
+  rangeLoad,
   onViewChange,
   online,
   today,
@@ -84,7 +75,6 @@ export function MonthCalendar({
   const [agendaMonth, setAgendaMonth] = useState(() =>
     dateMonthSerial(today),
   )
-  const [rangeLoad, setRangeLoad] = useState<RangeLoad | null>(null)
   const [height, setHeight] = useState(0)
   const [rem, setRem] = useState(16)
   const [yearBuilt, setYearBuilt] = useState(false)
@@ -110,10 +100,6 @@ export function MonthCalendar({
   const onViewChangeRef = useRef(onViewChange)
   const agendaRef = useRef<AgendaHandle | null>(null)
   const activeRangeKeyRef = useRef('')
-  const rangeLoadRef = useRef<RangeLoad | null>(null)
-  const loadFailedRef = useRef(loadFailed)
-  const statusRef = useRef(status)
-  const dataVersionRef = useRef(dataVersion)
   const viewRef = useRef<CalendarView>(view)
   const handledFocusKeyRef = useRef<number | null>(null)
   const changeViewRef = useRef<(next: string) => void>(() => undefined)
@@ -125,54 +111,18 @@ export function MonthCalendar({
   kindRef.current = monthTurn
   onRangesChangeRef.current = onRangesChange
   onViewChangeRef.current = onViewChange
-  dataVersionRef.current = dataVersion
   viewRef.current = view
   yearBuiltRef.current = yearBuilt
   yearAwakeRef.current = yearAwake
-  loadFailedRef.current = loadFailed
-  statusRef.current = status
-
-  const beginRangeLoad = useCallback(
-    (
-      key: string,
-      expected: number,
-      startVersion: number,
-      done: boolean,
-    ): void => {
-      const next: RangeLoad = { key, expected, startVersion, done }
-      rangeLoadRef.current = next
-      setRangeLoad(next)
-    },
-    [],
-  )
 
   const applyRanges = useCallback(
     (ranges: CalendarDateRange[]): void => {
       const key = rangesKey(ranges)
-      if (key === activeRangeKeyRef.current) {
-        if (viewRef.current === 'list' && dataVersionRef.current !== undefined) {
-          const current = rangeLoadRef.current
-          if (!current || current.key !== key) {
-            beginRangeLoad(
-              key,
-              ranges.length,
-              dataVersionRef.current,
-              statusRef.current === 'ready' && !loadFailedRef.current,
-            )
-          }
-        }
-        return
-      }
+      if (key === activeRangeKeyRef.current) return
       activeRangeKeyRef.current = key
-      if (dataVersionRef.current !== undefined && viewRef.current === 'list') {
-        beginRangeLoad(key, ranges.length, dataVersionRef.current, false)
-      } else if (viewRef.current !== 'list') {
-        rangeLoadRef.current = null
-        setRangeLoad(null)
-      }
       onRangesChangeRef.current(ranges)
     },
-    [beginRangeLoad],
+    [],
   )
 
   const isPaging = useCallback(
@@ -385,36 +335,6 @@ export function MonthCalendar({
     }
   }, [view, ym, side, today, agendaDays, applyRanges])
 
-  // 一段一段取：每次成功回来版本号都会变。等要的每一段都成功（而且这次没失败）
-  // 才算取完，不能第一段回来就当整个列表取好了。
-  useEffect(() => {
-    if (view !== 'list' || dataVersion === undefined) return
-    const current = rangeLoadRef.current
-    if (!current || current.done || loadFailed) return
-    const delta = dataVersion - current.startVersion
-    if (delta >= current.expected + 1) {
-      const next: RangeLoad = { ...current, done: true }
-      rangeLoadRef.current = next
-      setRangeLoad(next)
-    }
-  }, [view, dataVersion, loadFailed])
-
-  // 点了「重试」：仓库先把状态改回 loading，再重新取当前列表的全部段落。
-  const previousStatusRef = useRef(status)
-  useEffect(() => {
-    const previous = previousStatusRef.current
-    previousStatusRef.current = status
-    if (view !== 'list' || dataVersion === undefined) return
-    if (status !== 'loading' || previous === 'loading') return
-    const ranges = agendaRanges(today, agendaDays)
-    beginRangeLoad(
-      rangesKey(ranges),
-      ranges.length,
-      dataVersionRef.current ?? 0,
-      false,
-    )
-  }, [status, view, today, agendaDays, dataVersion, beginRangeLoad])
-
   useEffect(() => {
     onViewChangeRef.current?.(view)
   }, [view])
@@ -546,11 +466,9 @@ export function MonthCalendar({
   const agendaYm = yearMonthOf(agendaMonth)
   const requiredAgendaKey = rangesKey(agendaRanges(today, agendaDays))
   const agendaLoaded =
-    dataVersion === undefined
-      ? activeRangeKeyRef.current === requiredAgendaKey
-      : rangeLoad !== null &&
-        rangeLoad.key === requiredAgendaKey &&
-        rangeLoad.done
+    rangeLoad !== undefined
+      ? rangeLoad.key === requiredAgendaKey && rangeLoad.status === 'loaded'
+      : activeRangeKeyRef.current === requiredAgendaKey
   const agendaViewPending =
     view === 'list' && !agendaLoaded && !loadFailed
   const prevMonth = side.prev ?? ym - 1

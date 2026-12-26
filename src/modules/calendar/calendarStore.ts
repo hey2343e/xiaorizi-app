@@ -36,6 +36,7 @@ import {
   type CalendarStoreDeps,
   type CalendarStoreType,
   type DeleteOp,
+  type RangeLoadState,
   type ToastAction,
   type ToggleState,
   type VerifiedData,
@@ -47,6 +48,8 @@ export type {
   CalendarToast,
   CalendarStoreDeps,
   CalendarStoreType,
+  RangeLoadState,
+  RangeLoadStatus,
 } from './calendarStoreTypes.ts'
 
 const defaultDeps: CalendarStoreDeps = {
@@ -73,7 +76,12 @@ export function createCalendarStore(
   const activeRanges: CalendarDateRange[] = []
   let categories: CategoryDto[] = []
   let snapshot: CalendarSnapshot = {
-    status: 'loading', version: 0, categories: [], toast: null, loadFailed: false,
+    status: 'loading',
+    version: 0,
+    categories: [],
+    toast: null,
+    loadFailed: false,
+    rangeLoad: { key: '', status: 'loaded' },
   }
   let authActive = false
   let currentUserKey: string | null = null
@@ -82,6 +90,8 @@ export function createCalendarStore(
   let batchSeq = 0
   let currentBatch: Batch | null = null
   let activeKey = ''
+  let rangeLoad: RangeLoadState = { key: '', status: 'loaded' }
+  let loadedSegments = new Set<string>()
   let opSeq = 0
   let toastSeq = 0
   let everLoaded = false
@@ -91,6 +101,19 @@ export function createCalendarStore(
   const emit = (): void => {
     snapshot = { ...snapshot, version: snapshot.version + 1 }
     for (const listener of listeners) listener()
+  }
+  const rangeKeyOf = (ranges: readonly CalendarDateRange[]): string =>
+    ranges.map((range) => `${range.from}..${range.to}`).join(',')
+  const segmentKeyOf = (range: CalendarDateRange): string =>
+    `${range.from}..${range.to}`
+  /** 只改状态，不发通知；调用方紧接着一起通知。返回是否真的变了。 */
+  const setRangeLoad = (next: RangeLoadState): boolean => {
+    if (rangeLoad.key === next.key && rangeLoad.status === next.status) {
+      return false
+    }
+    rangeLoad = next
+    snapshot = { ...snapshot, rangeLoad: next }
+    return true
   }
   const setDataChanged = (): void => {
     dataRevision += 1
@@ -182,13 +205,30 @@ export function createCalendarStore(
       }
       if (changedDeletes) cleanupDeleteOps()
     }
+    const current = rangeKeyOf(batch.ranges) === activeKey
+    const allRangesLoaded =
+      current &&
+      activeRanges.length > 0 &&
+      loadedSegments.size >= activeRanges.length
     if (batch.failed) {
-      if (!everLoaded) {
-        snapshot = { ...snapshot, status: 'error', loadFailed: true }
-      } else if (!batch.silent) {
-        snapshot = { ...snapshot, status: 'ready', loadFailed: true }
+      if (current && !allRangesLoaded) {
+        // 当前这些段还没全部成功过：哪怕这次是安静刷新接手的，失败也算没取到
+        setRangeLoad({ key: activeKey, status: 'failed' })
+        if (!everLoaded) {
+          snapshot = { ...snapshot, status: 'error', loadFailed: true }
+        } else {
+          snapshot = { ...snapshot, status: 'ready', loadFailed: true }
+        }
+      } else {
+        if (current) setRangeLoad({ key: activeKey, status: 'loaded' })
+        if (!everLoaded) {
+          snapshot = { ...snapshot, status: 'error', loadFailed: true }
+        } else if (!batch.silent) {
+          snapshot = { ...snapshot, status: 'ready', loadFailed: true }
+        }
       }
     } else {
+      if (current) setRangeLoad({ key: activeKey, status: 'loaded' })
       if (snapshot.status !== 'ready') {
         snapshot = { ...snapshot, status: 'ready' }
       }
@@ -235,11 +275,19 @@ export function createCalendarStore(
     const stale = (): boolean =>
       startedSession !== session || !authActive ||
       batch.done || batch.id !== currentBatch?.id
+    const batchKey = rangeKeyOf(copiedRanges)
     for (const range of copiedRanges) {
       void deps.listEvents(range.from, range.to).then(
         (result) => {
           if (stale()) return
           everLoaded = true
+          let loadChanged = false
+          if (batchKey === activeKey) {
+            loadedSegments.add(segmentKeyOf(range))
+            if (loadedSegments.size >= activeRanges.length) {
+              loadChanged = setRangeLoad({ key: activeKey, status: 'loaded' })
+            }
+          }
           if (seq >= lastAppliedSeq) {
             lastAppliedSeq = seq
             mergeRangeResponse(
@@ -250,6 +298,8 @@ export function createCalendarStore(
               result,
             )
             setDataChanged()
+            emit()
+          } else if (loadChanged) {
             emit()
           }
           settle(false)
@@ -297,6 +347,8 @@ export function createCalendarStore(
     eventQueues.clear()
     activeRanges.length = 0
     activeKey = ''
+    loadedSegments = new Set()
+    rangeLoad = { key: '', status: 'loaded' }
     everLoaded = false
     lastAppliedSeq = 0
     setDataChanged()
@@ -308,7 +360,12 @@ export function createCalendarStore(
     authActive = true
     currentUserKey = userKey
     snapshot = {
-      ...snapshot, status: 'loading', categories: [], toast: null, loadFailed: false,
+      ...snapshot,
+      status: 'loading',
+      categories: [],
+      toast: null,
+      loadFailed: false,
+      rangeLoad: { key: '', status: 'loaded' },
     }
     emit()
   }
@@ -318,18 +375,32 @@ export function createCalendarStore(
     authActive = false
     currentUserKey = null
     snapshot = {
-      ...snapshot, status: 'loading', categories: [], toast: null, loadFailed: false,
+      ...snapshot,
+      status: 'loading',
+      categories: [],
+      toast: null,
+      loadFailed: false,
+      rangeLoad: { key: '', status: 'loaded' },
     }
     emit()
   }
 
   const setRanges = (ranges: readonly CalendarDateRange[]): void => {
     if (!authActive) return
-    const key = ranges.map((range) => `${range.from}..${range.to}`).join(',')
+    const key = rangeKeyOf(ranges)
     if (key === activeKey) return
     activeRanges.length = 0
     for (const range of ranges) activeRanges.push({ ...range })
     activeKey = key
+    loadedSegments = new Set()
+    if (
+      setRangeLoad({
+        key,
+        status: activeRanges.length === 0 ? 'loaded' : 'loading',
+      })
+    ) {
+      emit()
+    }
     if (activeRanges.length === 0) return
     void startBatch(activeRanges, {
       silent: false,
@@ -344,6 +415,11 @@ export function createCalendarStore(
 
   const retry = (): Promise<boolean> => {
     if (!authActive || activeRanges.length === 0) return Promise.resolve(false)
+    setRangeLoad({
+      key: activeKey,
+      status:
+        loadedSegments.size >= activeRanges.length ? 'loaded' : 'loading',
+    })
     snapshot = { ...snapshot, status: 'loading', loadFailed: false }
     emit()
     return startBatch(activeRanges, { silent: false, includeCategories: true })

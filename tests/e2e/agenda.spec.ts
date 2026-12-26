@@ -1050,6 +1050,266 @@ test('14.3 前一段 500、后一段好：也写没加载出来，不写没有�
   await page.unrouteAll({ behavior: 'ignoreErrors' })
 })
 
+function gate(): { promise: Promise<void>; release: () => void } {
+  let release: () => void = () => undefined
+  const promise = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return { promise, release }
+}
+
+const LIST_RANGES = [
+  '2026-11-01..2027-01-31',
+  '2027-02-01..2027-02-28',
+]
+
+function watchListRequests(page: Page): string[] {
+  const requests: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (request.method() === 'GET' && url.pathname === '/api/events') {
+      requests.push(
+        `${url.searchParams.get('from')}..${url.searchParams.get('to')}`,
+      )
+    }
+  })
+  return requests
+}
+
+function expectOnlyListRanges(requests: readonly string[]): void {
+  for (const item of requests) expect(LIST_RANGES).toContain(item)
+}
+
+test('14.4 后一段慢时 online 刷新成功：不提前写没有安排，也不提前要 365 天', async ({
+  page,
+}) => {
+  await installClock(page)
+  await mockAccount(page, [
+    { id: 'feb', kind: 'event', title: '二月安排', date: '2027-02-10' },
+  ])
+  const requests = watchListRequests(page)
+  const first = gate()
+  const refreshed = gate()
+  let secondCalls = 0
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2027-02-01'
+    ) {
+      secondCalls += 1
+      if (secondCalls === 1) await first.promise
+      if (secondCalls === 2) await refreshed.promise
+    }
+    await route.fallback()
+  })
+  await gotoList(page)
+  await expect.poll(() => secondCalls).toBe(1)
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'))
+  })
+  await expect.poll(() => secondCalls).toBe(2)
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+  expectOnlyListRanges(requests)
+
+  refreshed.release()
+  await expect(day(page, '2027-02-10')).toContainText('二月安排', {
+    timeout: 10000,
+  })
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  first.release()
+  await page.waitForTimeout(150)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('14.5 后一段慢时 online 刷新失败：出现重试，点了能好，不提前写没有安排', async ({
+  page,
+}) => {
+  await installClock(page)
+  await mockAccount(page, [
+    { id: 'feb', kind: 'event', title: '二月安排', date: '2027-02-10' },
+  ])
+  const requests = watchListRequests(page)
+  const first = gate()
+  let secondCalls = 0
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2027-02-01'
+    ) {
+      secondCalls += 1
+      if (secondCalls === 1) await first.promise
+      if (secondCalls === 2) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+        })
+        return
+      }
+    }
+    await route.fallback()
+  })
+  await gotoList(page)
+  await expect.poll(() => secondCalls).toBe(1)
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'))
+  })
+  await expect(page.getByText('安排没加载出来')).toBeVisible({
+    timeout: 15000,
+  })
+  await expect(
+    page.getByRole('button', { name: '重试', exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+  expectOnlyListRanges(requests)
+  first.release()
+
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(day(page, '2027-02-10')).toContainText('二月安排', {
+    timeout: 10000,
+  })
+  await expect(page.getByText('安排没加载出来')).toHaveCount(0)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('14.6 后一段慢时勾掉再取消以前没做完的：不提前写没有安排，也不要 365 天', async ({
+  page,
+}) => {
+  await installClock(page)
+  await mockAccount(page, [
+    {
+      id: 'late',
+      kind: 'deadline',
+      title: '没做完',
+      date: '2026-12-22',
+      startTime: '18:00',
+      endTime: null,
+    },
+    { id: 'feb', kind: 'event', title: '二月安排', date: '2027-02-10' },
+  ])
+  const requests = watchListRequests(page)
+  const slow = gate()
+  let secondCalls = 0
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2027-02-01'
+    ) {
+      secondCalls += 1
+      await slow.promise
+    }
+    await route.fallback()
+  })
+  await gotoList(page)
+  await expect.poll(() => secondCalls).toBe(1)
+  const late = lateSection(page)
+  await expect(late).toContainText('没做完')
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  const doneResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/completion') &&
+      response.request().method() === 'PUT',
+  )
+  await checkbox(late, '没做完').click()
+  await doneResponse
+  await expect(row(late, '没做完')).toHaveAttribute('data-done', '')
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+  expectOnlyListRanges(requests)
+
+  const undoResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/completion') &&
+      response.request().method() === 'PUT',
+  )
+  await checkbox(late, '没做完').click()
+  await undoResponse
+  await expect(row(late, '没做完')).not.toHaveAttribute('data-done', '')
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+  expectOnlyListRanges(requests)
+
+  slow.release()
+  await expect(day(page, '2027-02-10')).toContainText('二月安排', {
+    timeout: 10000,
+  })
+  await page.waitForTimeout(150)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('14.7 后一段慢时删除再撤销：不提前写没有安排，也不要 365 天', async ({
+  page,
+}, testInfo) => {
+  await prepareEditUser(page, testInfo, 15)
+  await createEvent(page, { title: '删我再撤销', date: '2026-12-24' })
+  await createEvent(page, { title: '二月安排', date: '2027-02-10' })
+  const requests = watchListRequests(page)
+  const slow = gate()
+  let secondCalls = 0
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2027-02-01'
+    ) {
+      secondCalls += 1
+      await slow.promise
+    }
+    await route.fallback()
+  })
+  await gotoList(page)
+  await expect.poll(() => secondCalls).toBe(1)
+  await expect(day(page, '2026-12-24')).toContainText('删我再撤销', {
+    timeout: 10000,
+  })
+  await swipeDelete(page, day(page, '2026-12-24'), '删我再撤销')
+  await expect(undoToast(page)).toContainText('已删除')
+  await expect(
+    day(page, '2026-12-24').locator('.hd-row').filter({ hasText: '删我再撤销' }),
+  ).toHaveCount(0)
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+  expectOnlyListRanges(requests)
+
+  await undoToast(page).getByRole('button', { name: '撤销' }).click()
+  await expect(day(page, '2026-12-24')).toContainText('删我再撤销', {
+    timeout: 10000,
+  })
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+  expectOnlyListRanges(requests)
+
+  slow.release()
+  await expect(day(page, '2027-02-10')).toContainText('二月安排', {
+    timeout: 10000,
+  })
+  await expect(day(page, '2026-12-24')).toContainText('删我再撤销')
+  await page.waitForTimeout(150)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
 async function checkAddAtEndAndMiddle(
   page: Page,
   existingDays: number,
