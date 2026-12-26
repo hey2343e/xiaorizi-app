@@ -96,6 +96,7 @@ export function CalendarPage() {
   )
   const focusSeqRef = useRef(focusRequest ? focusRequest.key : 0)
   const clearNavigationStateRef = useRef(focusRequest !== null)
+  const hadCategoriesOnMountRef = useRef(snapshot.categories.length > 0)
   const viewRef = useRef<CalendarView>('month')
   const todayRef = useRef(today)
   todayRef.current = today
@@ -111,6 +112,10 @@ export function CalendarPage() {
   }, [location.pathname, navigate])
 
   useEffect(() => {
+    // 之前取过分类时，进页面只悄悄更新分类（别的页面可能改过颜色/名字），不再重取同一段安排。
+    if (hadCategoriesOnMountRef.current) {
+      void calendarStore.refreshCategories()
+    }
     const onVisibility = (): void => {
       if (document.visibilityState === 'visible') {
         void calendarStore.refresh()
