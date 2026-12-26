@@ -18,7 +18,7 @@ const QUOTA_KEYWORDS = ['次数', '超过', '上限'] as const
 type ServerchanBody =
   | { kind: 'invalidJson' }
   | { kind: 'invalidResponse' }
-  | { kind: 'record'; code: number; message: string }
+  | { kind: 'record'; code: number; message: string; info: string }
 
 function parseServerchanBody(text: string): ServerchanBody {
   let value: unknown
@@ -37,17 +37,23 @@ function parseServerchanBody(text: string): ServerchanBody {
   if (record.message !== undefined && typeof record.message !== 'string') {
     return { kind: 'invalidResponse' }
   }
+  if (record.info !== undefined && typeof record.info !== 'string') {
+    return { kind: 'invalidResponse' }
+  }
   return {
     kind: 'record',
     code: record.code,
     message: typeof record.message === 'string' ? record.message : '',
+    info: typeof record.info === 'string' ? record.info : '',
   }
 }
 
 function classifyRecord(
-  record: { code: number; message: string },
+  record: { code: number; message: string; info: string },
 ): 'quota' | 'badKey' | null {
-  if (QUOTA_KEYWORDS.some((word) => record.message.includes(word))) {
+  // Server酱 有时把说明放在 message，有时放在 info，两个都要看。
+  const text = `${record.message}\n${record.info}`
+  if (QUOTA_KEYWORDS.some((word) => text.includes(word))) {
     return 'quota'
   }
   if (record.code === 40001) return 'badKey'

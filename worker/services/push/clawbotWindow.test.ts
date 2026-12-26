@@ -206,8 +206,19 @@ describe('getClawbotWindow', () => {
         }),
       ),
     ).toEqual({ status: 'ok', remaining: 10 })
-    // 和上次发送时间相同、或只晚 5 分钟以内，都不算再说过话
-    for (const delta of [0, 4 * MINUTE, 5 * MINUTE]) {
+    // 说话时间和上次发送相同不算再说过话
+    expect(
+      getClawbotWindow(
+        input({
+          lastSendResult: 'paused',
+          lastSendAt: NOW - 30 * MINUTE,
+          lastSpokeAt: NOW - 30 * MINUTE,
+          sentSinceSpoke: 0,
+        }),
+      ),
+    ).toEqual({ status: 'paused', reason: 'previousPaused' })
+    // 这里不加钟差容差：只要晚于上次发送时间就算说过
+    for (const delta of [1, 4 * MINUTE, 5 * MINUTE, 5 * MINUTE + 1]) {
       expect(
         getClawbotWindow(
           input({
@@ -218,19 +229,8 @@ describe('getClawbotWindow', () => {
           }),
         ),
         String(delta),
-      ).toEqual({ status: 'paused', reason: 'previousPaused' })
+      ).toEqual({ status: 'ok', remaining: 10 })
     }
-    // 超过容差才算再说过话
-    expect(
-      getClawbotWindow(
-        input({
-          lastSendResult: 'paused',
-          lastSendAt: NOW - 30 * MINUTE,
-          lastSpokeAt: NOW - 30 * MINUTE + 5 * MINUTE + 1,
-          sentSinceSpoke: 0,
-        }),
-      ),
-    ).toEqual({ status: 'ok', remaining: 10 })
   })
 
   it('时间倒着走、最后说话时间在将来：不出现负数，也不一直能发', () => {

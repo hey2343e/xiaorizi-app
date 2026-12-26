@@ -16,14 +16,15 @@ const graphemeSegmenter = new Intl.Segmenter('zh', {
   granularity: 'grapheme',
 })
 
-function splitGraphemes(text: string): string[] {
-  const list: string[] = []
-  for (const part of graphemeSegmenter.segment(text)) list.push(part.segment)
-  return list
-}
-
-function graphemeLength(text: string): number {
-  return Array.from(graphemeSegmenter.segment(text)).length
+// 按 string.length（UTF-16 码元）数长度，但截取时按 grapheme cluster 走，
+// 不会把一个表情或组合字切成两半。
+function takeGraphemesWithinLength(text: string, maxLength: number): string {
+  let result = ''
+  for (const part of graphemeSegmenter.segment(text)) {
+    if (result.length + part.segment.length > maxLength) break
+    result += part.segment
+  }
+  return result
 }
 
 export interface FittedPushTitle {
@@ -34,22 +35,28 @@ export interface FittedPushTitle {
 }
 
 /**
- * 按看得见的字（grapheme cluster）截短标题：最多 32 个，放不下时
- * 留前 31 个再加「…」。换行会替换成空格，完整原文放进 overflow。
+ * 标题按 string.length 截短：最多 32 个 UTF-16 码元，放不下时留前面能放下的
+ * 完整字再加「…」。换行换成空格，U+2028/U+2029 清掉；完整原文放进 overflow。
  */
 export function fitPushTitle(rawTitle: string): FittedPushTitle {
   const raw = typeof rawTitle === 'string' ? rawTitle : ''
-  const hadLineBreak = /[\r\n]/.test(raw)
-  const flattened = raw.replace(/[\r\n]+/g, ' ').trim()
-  const chars = splitGraphemes(flattened)
-  if (chars.length <= PUSH_TITLE_MAX_LENGTH) {
+  const hadLineBreak = /[\r\n\u2028\u2029]/.test(raw)
+  const flattened = raw
+    .replace(/[\u2028\u2029]+/g, '')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+  if (flattened.length <= PUSH_TITLE_MAX_LENGTH) {
     return {
       title: flattened,
       overflow: hadLineBreak && raw.trim().length > 0 ? raw : null,
     }
   }
+  const prefix = takeGraphemesWithinLength(
+    flattened,
+    PUSH_TITLE_MAX_LENGTH - 1,
+  )
   return {
-    title: `${chars.slice(0, PUSH_TITLE_MAX_LENGTH - 1).join('')}…`,
+    title: `${prefix}…`,
     overflow: raw,
   }
 }
@@ -110,23 +117,23 @@ export function composePushText(
     .map((line) => (escape ? escapePushMarkdown(line) : line))
   const body = normalized.join('\n')
   const full = `${NOTIFY_TEXT_PREFIX}${body}`
-  if (graphemeLength(full) <= PUSH_TEXT_MAX_LENGTH) {
+  if (full.length <= PUSH_TEXT_MAX_LENGTH) {
     return { ok: true, text: full }
   }
   const total = normalized.length
   for (let keep = total - 1; keep >= 1; keep -= 1) {
     const keptText = `${NOTIFY_TEXT_PREFIX}${normalized.slice(0, keep).join('\n')}`
     const candidate = `${keptText}\n${moreHint(total - keep)}`
-    if (graphemeLength(candidate) <= PUSH_TEXT_MAX_LENGTH) {
+    if (candidate.length <= PUSH_TEXT_MAX_LENGTH) {
       return { ok: true, text: candidate }
     }
   }
   // 没有一条能完整放下时，留第一条开头，再写还有 N 条。
   const suffix = moreHint(total)
   const fixed = `${NOTIFY_TEXT_PREFIX}${total > 0 ? '\n' : ''}${suffix}`
-  const budget = PUSH_TEXT_MAX_LENGTH - graphemeLength(fixed)
+  const budget = PUSH_TEXT_MAX_LENGTH - fixed.length
   if (total > 0 && budget > 0) {
-    const first = splitGraphemes(normalized[0]).slice(0, budget).join('')
+    const first = takeGraphemesWithinLength(normalized[0], budget)
     if (first.length > 0) {
       return {
         ok: true,

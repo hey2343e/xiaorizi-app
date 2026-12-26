@@ -115,9 +115,10 @@ export function getClawbotWindow(
   }
 
   if (input.lastSendResult === 'paused') {
+    // 这里不加钟差容差：只要最后一次说话晚于上次发送，就算再说过话。
+    // 真的仍然停了也没关系，下次发送会再变回 paused。
     const spokenAfterPause =
-      isFiniteNumber(input.lastSendAt) &&
-      lastSpokeAt > input.lastSendAt + CLAWBOT_WINDOW.clockToleranceMs
+      isFiniteNumber(input.lastSendAt) && lastSpokeAt > input.lastSendAt
     if (!spokenAfterPause) {
       return { status: 'paused', reason: 'previousPaused' }
     }

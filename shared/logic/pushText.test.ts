@@ -11,6 +11,20 @@ import {
 
 const PREFIX = '【小日子】'
 
+function isValidUtf16(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false
+      i += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false
+    }
+  }
+  return true
+}
+
 describe('标题截短', () => {
   it('短标题原样，不带 overflow', () => {
     expect(fitPushTitle('高数作业')).toEqual({
@@ -33,21 +47,40 @@ describe('标题截短', () => {
     })
   })
 
-  it('表情、组合字按看得见的字算，不从中间切开', () => {
+  it('长度按 string.length 算（表情算 2 个码元），但截取不能把表情切成两半', () => {
     const family = '👨‍👩‍👧‍👦'
     const rawEmoji = family.repeat(40)
-    expect(fitPushTitle(rawEmoji)).toEqual({
-      title: `${family.repeat(31)}…`,
-      overflow: rawEmoji,
-    })
+    // family 的 string.length 是 11；前面最多放 2 个（22）+「…」= 23
+    const fittedFamily = fitPushTitle(rawEmoji)
+    expect(fittedFamily.title).toBe(`${family.repeat(2)}…`)
+    expect(fittedFamily.title.length).toBeLessThanOrEqual(PUSH_TITLE_MAX_LENGTH)
+    expect(fittedFamily.overflow).toBe(rawEmoji)
+
     const combined = 'e\u0301'
     const rawCombined = combined.repeat(40)
-    expect(fitPushTitle(rawCombined)).toEqual({
-      title: `${combined.repeat(31)}…`,
-      overflow: rawCombined,
+    const fittedCombined = fitPushTitle(rawCombined)
+    expect(fittedCombined.title).toBe(`${combined.repeat(15)}…`)
+    expect(fittedCombined.title.length).toBeLessThanOrEqual(
+      PUSH_TITLE_MAX_LENGTH,
+    )
+    expect(fittedCombined.overflow).toBe(rawCombined)
+
+    const emoji = '😀'
+    expect(emoji.length).toBe(2)
+    const fittedEmoji = fitPushTitle(emoji.repeat(40))
+    expect(fittedEmoji.title).toBe(`${emoji.repeat(15)}…`)
+    expect(fittedEmoji.title.length).toBeLessThanOrEqual(
+      PUSH_TITLE_MAX_LENGTH,
+    )
+    expect(isValidUtf16(fittedEmoji.title)).toBe(true)
+    expect(fitPushTitle(emoji.repeat(16))).toEqual({
+      title: emoji.repeat(16),
+      overflow: null,
     })
-    const exact = family.repeat(32)
-    expect(fitPushTitle(exact)).toEqual({ title: exact, overflow: null })
+    expect(fitPushTitle(family.repeat(2))).toEqual({
+      title: family.repeat(2),
+      overflow: null,
+    })
   })
 
   it('标题不能有换行；有换行时换成空格并把完整原文放下方', () => {
@@ -55,6 +88,15 @@ describe('标题截短', () => {
     const fitted = fitPushTitle(raw)
     expect(fitted.title).toBe('第一行 第二行')
     expect(fitted.title).not.toContain('\n')
+    expect(fitted.overflow).toBe(raw)
+  })
+
+  it('标题里的 U+2028、U+2029 要清掉', () => {
+    const raw = '第一行\u2028第二行\u2029第三行'
+    const fitted = fitPushTitle(raw)
+    expect(fitted.title).toBe('第一行第二行第三行')
+    expect(fitted.title).not.toContain('\u2028')
+    expect(fitted.title).not.toContain('\u2029')
     expect(fitted.overflow).toBe(raw)
   })
 })
@@ -258,6 +300,27 @@ describe('buildPushPayload 生成 Server酱 标题和正文', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.desp.endsWith('条，打开小日子看')).toBe(true)
-    expect([...new Intl.Segmenter('zh', { granularity: 'grapheme' }).segment(result.desp)].length).toBeLessThanOrEqual(1500)
+    expect(result.desp.length).toBeLessThanOrEqual(1500)
+  })
+
+  it('正文按 string.length 数，表情不会超很多，也不会被切成半个', () => {
+    const result = composePushText(['😀'.repeat(800)])
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.text.length).toBeLessThanOrEqual(1500)
+    expect(isValidUtf16(result.text)).toBe(true)
+    expect(result.text.startsWith(PREFIX)).toBe(true)
+    expect(result.text.endsWith('条，打开小日子看')).toBe(true)
+
+    const exactText = '😀'.repeat(747) // 1494 + 前缀 5 = 1499，放得下
+    expect(composePushText([exactText])).toEqual({
+      ok: true,
+      text: `${PREFIX}${exactText}`,
+    })
+    const over = composePushText(['😀'.repeat(748)]) // 1496 + 5 = 1501，放不下
+    expect(over.ok).toBe(true)
+    if (!over.ok) return
+    expect(over.text.length).toBeLessThanOrEqual(1500)
+    expect(isValidUtf16(over.text)).toBe(true)
   })
 })

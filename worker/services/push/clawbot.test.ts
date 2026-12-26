@@ -812,12 +812,6 @@ describe('getUpdates 拉消息', () => {
       { errmsg: 123 },
       { get_updates_buf: 123 },
       { msgs: 'not-array' },
-      { msgs: [123] },
-      { msgs: [{ from_user_id: 123 }] },
-      { msgs: [{ from_user_id: FAKE_USER, create_time_ms: '100' }] },
-      { msgs: [{ from_user_id: FAKE_USER, context_token: 123 }] },
-      { msgs: [{ from_user_id: FAKE_USER, item_list: 'text' }] },
-      { msgs: [{ from_user_id: FAKE_USER, message_id: { x: 1 } }] },
     ]
     for (const body of badShapes) {
       const mock = updatesFetch(body)
@@ -829,6 +823,89 @@ describe('getUpdates 拉消息', () => {
         JSON.stringify(body),
       ).toEqual({ status: 'failed', reason: 'invalidResponse' })
     }
+  })
+
+  it('坏消息和坏字段跳过：整条 null、内容列表不对、时间/会话标识不对都不拖垮整批，进度照常前进', async () => {
+    const mock = updatesFetch({
+      ret: 0,
+      msgs: [
+        null,
+        123,
+        'bad',
+        { from_user_id: 'other-fake-user', create_time_ms: 'bad', context_token: 123, item_list: 'not-array' },
+        { from_user_id: FAKE_USER, create_time_ms: '100', context_token: 123, item_list: 'text', message_id: { x: 1 } },
+        {
+          from_user_id: FAKE_USER,
+          create_time_ms: 20_000,
+          context_token: FAKE_CONTEXT,
+          item_list: [{ type: 1, text_item: { text: FRIEND_SECRET } }],
+        },
+        null,
+      ],
+      get_updates_buf: 'next-cursor',
+    })
+    const result = await getUpdates(
+      { token: FAKE_TOKEN, cursor: 'old-cursor', timeoutMs: 500, userId: FAKE_USER },
+      makeDeps(mock.fetch),
+    )
+    expect(result).toEqual({
+      status: 'ok',
+      cursor: 'next-cursor',
+      spoke: true,
+      lastSpokeAt: 20_000,
+      contextToken: FAKE_CONTEXT,
+      userId: FAKE_USER,
+    })
+    expect(JSON.stringify(result)).not.toContain(FRIEND_SECRET)
+  })
+
+  it('同一批里没有时间的会话标识不能盖掉有时间的', async () => {
+    const timedNew = updatesFetch({
+      msgs: [
+        {
+          from_user_id: FAKE_USER,
+          create_time_ms: 10_000,
+          context_token: 'old-context',
+        },
+        {
+          from_user_id: FAKE_USER,
+          create_time_ms: 20_000,
+          context_token: FAKE_CONTEXT,
+        },
+        {
+          from_user_id: FAKE_USER,
+          context_token: 'no-time-context',
+        },
+      ],
+      get_updates_buf: 'next',
+    })
+    expect(
+      await getUpdates(
+        { token: FAKE_TOKEN, cursor: 'c', timeoutMs: 500, userId: FAKE_USER },
+        makeDeps(timedNew.fetch),
+      ),
+    ).toEqual({
+      status: 'ok',
+      cursor: 'next',
+      spoke: true,
+      lastSpokeAt: 20_000,
+      contextToken: FAKE_CONTEXT,
+      userId: FAKE_USER,
+    })
+
+    const untimedOnly = updatesFetch({
+      msgs: [
+        { from_user_id: FAKE_USER, context_token: 'no-time-1' },
+        { from_user_id: FAKE_USER, context_token: 'no-time-2' },
+      ],
+      get_updates_buf: 'next',
+    })
+    expect(
+      await getUpdates(
+        { token: FAKE_TOKEN, cursor: 'c', timeoutMs: 500, userId: FAKE_USER },
+        makeDeps(untimedOnly.fetch),
+      ),
+    ).toMatchObject({ status: 'ok', spoke: true, contextToken: 'no-time-2' })
   })
 
   it('超时、断线、3xx、4xx、非 JSON、过大、参数不对都失败', async () => {
@@ -986,8 +1063,18 @@ describe('sendText 发文字', () => {
     ).toEqual({ status: 'sent', messageId: '9223372036854775807' })
   })
 
-  it('ret 0 但没有 message_id 算 unconfirmed，不自动重发', async () => {
-    for (const body of [{ ret: 0 }, {}, { ret: 0, message_id: '' }, { message_id: null }]) {
+  it('ret 0 但没有 message_id、0、负数、只有空格都算 unconfirmed，不自动重发', async () => {
+    for (const body of [
+      { ret: 0 },
+      {},
+      { ret: 0, message_id: '' },
+      { message_id: null },
+      { ret: 0, message_id: 0 },
+      { ret: 0, message_id: -1 },
+      { ret: 0, message_id: '0' },
+      { ret: 0, message_id: '-7' },
+      { ret: 0, message_id: '   ' },
+    ]) {
       const mock = sendFetch(body)
       const result = await sendText(sendArgs(), makeDeps(mock.fetch))
       expect(result, JSON.stringify(body)).toEqual({

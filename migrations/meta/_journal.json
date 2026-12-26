@@ -15,6 +15,13 @@
       "when": 1798160463754,
       "tag": "0001_calendar_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798323837576,
+      "tag": "0002_push_channels_v2",
+      "breakpoints": true
     }
   ]
 }

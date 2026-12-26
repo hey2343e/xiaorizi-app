@@ -548,51 +548,34 @@ export async function getUpdates(
   let contextTokenTime: number | null = null
   if (Array.isArray(msgsRaw)) {
     for (const msg of msgsRaw) {
-      if (!isRecord(msg)) {
-        return { status: 'failed', reason: 'invalidResponse' }
-      }
-      const fromUserId = msg.from_user_id
-      if (fromUserId !== undefined && typeof fromUserId !== 'string') {
-        return { status: 'failed', reason: 'invalidResponse' }
-      }
-      const createTime = msg.create_time_ms
-      if (
-        createTime !== undefined &&
-        (typeof createTime !== 'number' || !Number.isFinite(createTime))
-      ) {
-        return { status: 'failed', reason: 'invalidResponse' }
-      }
-      const tokenValue = msg.context_token
-      if (tokenValue !== undefined && typeof tokenValue !== 'string') {
-        return { status: 'failed', reason: 'invalidResponse' }
-      }
-      const messageId = msg.message_id
-      if (
-        messageId !== undefined &&
-        typeof messageId !== 'string' &&
-        typeof messageId !== 'number'
-      ) {
-        return { status: 'failed', reason: 'invalidResponse' }
-      }
-      if (msg.item_list !== undefined && !Array.isArray(msg.item_list)) {
-        return { status: 'failed', reason: 'invalidResponse' }
-      }
-      if (fromUserId !== input.userId) continue
+      // 坏消息（null、不是对象）直接跳过，不影响同一批里其他消息和进度。
+      if (!isRecord(msg)) continue
+      // 不是本人的消息先跳过，不检查它的时间、会话标识、内容列表。
+      if (msg.from_user_id !== input.userId) continue
       spoke = true
-      if (typeof createTime === 'number') {
+      const createTimeRaw = msg.create_time_ms
+      const createTime =
+        typeof createTimeRaw === 'number' && Number.isFinite(createTimeRaw)
+          ? createTimeRaw
+          : null
+      if (createTime !== null) {
         lastSpokeAt =
           lastSpokeAt === null ? createTime : Math.max(lastSpokeAt, createTime)
       }
+      const tokenValue = msg.context_token
       if (typeof tokenValue === 'string' && tokenValue.length > 0) {
-        if (
-          contextToken === null ||
-          typeof createTime !== 'number' ||
-          contextTokenTime === null ||
-          createTime >= contextTokenTime
-        ) {
+        if (createTime !== null) {
+          // 有时间的新消息优先；同一时间后出现的算更新的。
+          if (
+            contextTokenTime === null ||
+            createTime >= contextTokenTime
+          ) {
+            contextToken = tokenValue
+            contextTokenTime = createTime
+          }
+        } else if (contextTokenTime === null) {
+          // 没有时间的消息不能盖掉已经有时间的会话标识。
           contextToken = tokenValue
-          contextTokenTime =
-            typeof createTime === 'number' ? createTime : contextTokenTime
         }
       }
     }
@@ -693,14 +676,30 @@ export async function sendText(
     return { status: 'failed', reason: 'api', code: apiCode }
   }
   const messageId = record.message_id
-  if (messageId === undefined || messageId === null || messageId === '') {
-    return { status: 'unconfirmed', reason: 'missingMessageId' }
-  }
   if (typeof messageId === 'string') {
-    return { status: 'sent', messageId }
+    const trimmed = messageId.trim()
+    if (trimmed.length === 0) {
+      return { status: 'unconfirmed', reason: 'missingMessageId' }
+    }
+    if (/^-?\d+$/.test(trimmed)) {
+      try {
+        if (BigInt(trimmed) <= 0n) {
+          return { status: 'unconfirmed', reason: 'missingMessageId' }
+        }
+      } catch {
+        return { status: 'unconfirmed', reason: 'missingMessageId' }
+      }
+    }
+    return { status: 'sent', messageId: trimmed }
   }
   if (typeof messageId === 'number' && Number.isFinite(messageId)) {
+    if (messageId <= 0) {
+      return { status: 'unconfirmed', reason: 'missingMessageId' }
+    }
     return { status: 'sent', messageId: String(messageId) }
+  }
+  if (messageId === undefined || messageId === null) {
+    return { status: 'unconfirmed', reason: 'missingMessageId' }
   }
   return { status: 'failed', reason: 'invalidResponse', code: null }
 }

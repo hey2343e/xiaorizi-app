@@ -215,6 +215,51 @@ describe('sendServerchan 发消息', () => {
     }
   })
 
+
+  it('错误说明在 info 里也看：code 40001 但说次数/上限是 quota，不是 badKey', async () => {
+    const cases: Array<[Record<string, unknown>, unknown]> = [
+      [{ code: 40001, message: '', info: '今天次数已用完' }, { status: 'quota' }],
+      [{ code: 40001, info: '超过上限' }, { status: 'quota' }],
+      [
+        { code: 40001, message: '[AUTH]错误的Key', info: '发送次数超过限制' },
+        { status: 'quota' },
+      ],
+      [
+        { code: 40001, message: '', info: '[AUTH]错误的Key' },
+        { status: 'badKey' },
+      ],
+      [
+        { code: 40001, message: '[AUTH]错误的Key', info: '错误的Key' },
+        { status: 'badKey' },
+      ],
+    ]
+    for (const [body, expected] of cases) {
+      const mock = mockFetch(() => jsonResponse(body))
+      expect(
+        await send(makeDeps(mock.fetch)),
+        JSON.stringify(body),
+      ).toEqual(expected)
+    }
+    const badInfo = mockFetch(() =>
+      jsonResponse({ code: 0, info: 123 }),
+    )
+    expect(await send(makeDeps(badInfo.fetch))).toEqual({
+      status: 'failed',
+      reason: 'invalidResponse',
+      code: null,
+    })
+  })
+
+  it('HTTP 400 的 info 里说次数也是 quota', async () => {
+    const mock = mockFetch(() =>
+      jsonResponse(
+        { code: 40001, message: '', info: '今日次数已用完' },
+        400,
+      ),
+    )
+    expect(await send(makeDeps(mock.fetch))).toEqual({ status: 'quota' })
+  })
+
   it('HTTP 429 是 limited，不读正文', async () => {
     const mock = mockFetch(
       () => jsonResponse({ code: 0, message: 'ok' }, 429),

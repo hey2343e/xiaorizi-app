@@ -142,13 +142,23 @@ describe('D1 迁移', () => {
       (row) => row.name === 'push_channels_user_provider_unique',
     )
     expect(channelUnique?.sql).toContain('(`user_id`,`provider`)')
+    expect(tableSql.get('push_channels')).toContain(
+      `"provider" in ('serverchan', 'clawbot')`,
+    )
+    expect(tableSql.get('push_channels')).toContain(
+      'push_channels_state_check',
+    )
+    expect(tableSql.get('push_channels')).toContain('session_encrypted')
+    expect(tableSql.get('push_channels')).toContain('updates_cursor')
+    expect(tableSql.get('push_channels')).toContain('last_spoke_at')
+    expect(tableSql.get('push_channels')).toContain('`state` text DEFAULT \'ok\'')
   })
 
   it('0001 迁移只有 CREATE TABLE 和 CREATE INDEX，没有 DROP/ALTER，不碰已有表', () => {
     const later = testMigrations.filter(
-      (migration) => migration.name !== '0000_init.sql',
+      (migration) => migration.name === '0001_calendar_tables.sql',
     )
-    expect(later.length).toBeGreaterThanOrEqual(1)
+    expect(later.length).toBe(1)
     for (const migration of later) {
       for (const query of migration.queries) {
         const trimmed = query

@@ -120,6 +120,10 @@ export const pushChannels = sqliteTable(
       .default(sql`1`),
     lastSuccessAt: text('last_success_at'),
     lastError: text('last_error'),
+    sessionEncrypted: text('session_encrypted'),
+    updatesCursor: text('updates_cursor'),
+    lastSpokeAt: text('last_spoke_at'),
+    state: text('state').default('ok'),
     createdAt: text('created_at').notNull().default(timestampDefault()),
   },
   (table) => [
@@ -130,11 +134,15 @@ export const pushChannels = sqliteTable(
     ),
     check(
       'push_channels_provider_check',
-      sql`${table.provider} in ('serverchan')`,
+      sql`${table.provider} in ('serverchan', 'clawbot')`,
     ),
     check(
       'push_channels_enabled_boolean_check',
       sql`${table.enabled} in (0, 1)`,
+    ),
+    check(
+      'push_channels_state_check',
+      sql`${table.state} in ('ok', 'paused', 'broken')`,
     ),
   ],
 )
