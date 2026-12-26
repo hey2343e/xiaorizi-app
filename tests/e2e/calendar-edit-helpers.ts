@@ -44,7 +44,6 @@ export async function prepareEditUser(
   await installClock(page, time)
   await loginWith(page, user)
   await resetCalendarData(page)
-  await turnOffFestivalForCalendarEdit(page)
 }
 /** 给新增的返工用例用每个槽位里没被占用的第三个预置用户。 */
 export async function prepareExtraEditUser(
@@ -62,23 +61,6 @@ export async function prepareExtraEditUser(
   await installClock(page, time)
   await loginWith(page, user)
   await resetCalendarData(page)
-  await turnOffFestivalForCalendarEdit(page)
-}
-
-/**
- * 这些用例固定在北京时间 12 月 24 日跑，节日装扮会占掉顶部 32px，
- * 让月视图格子变矮、少显示一条安排。这里关掉装扮，只测日历编辑本身；
- * 装扮和日历一起用的场景由 tests/e2e/festival.spec.ts 管。
- */
-async function turnOffFestivalForCalendarEdit(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    const res = await fetch('/api/prefs', {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ effects: { festival: false } }),
-    })
-    if (!res.ok) throw new Error('关闭节日装扮失败')
-  })
 }
 
 

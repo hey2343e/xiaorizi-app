@@ -39,9 +39,11 @@ export function createFakePrefs(
     customDates: Array<{ n: number; unit: 'day' | 'week' | 'month' }>
   }> = {},
 ): FakePrefs {
+  // 旧日历等测试固定在北京时间 12 月 24 日左右，关掉节日装扮，只测各自的功能。
+  const defaultEffects: Effects = { ...DEFAULT_EFFECTS, festival: false }
   const state = {
     theme: initial.theme ?? null,
-    effects: initial.effects ?? null,
+    effects: initial.effects === undefined ? defaultEffects : initial.effects,
     notify: initial.notify ? structuredClone(initial.notify) : structuredClone(DEFAULT_NOTIFY),
     customTimes: initial.customTimes ? [...initial.customTimes] : [],
     customDates: initial.customDates ? [...initial.customDates] : [],
@@ -51,7 +53,7 @@ export function createFakePrefs(
     authPrefs: () => ({ theme: state.theme, effects: state.effects }),
     fullPrefs: () => ({
       theme: state.theme ?? DEFAULT_THEME,
-      effects: state.effects ?? DEFAULT_EFFECTS,
+      effects: state.effects ?? defaultEffects,
       notify: state.notify,
       calendar: {
         customTimes: state.customTimes,

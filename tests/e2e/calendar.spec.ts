@@ -358,7 +358,7 @@ test.describe('换月', () => {
   test('换月效果选平移时，滑动用平移', async ({ page }) => {
     await installClock(page)
     await mockCalendarAccount(page, {
-      effects: { ...DEFAULT_EFFECTS, monthTurn: 'slide' },
+      effects: { ...DEFAULT_EFFECTS, monthTurn: 'slide', festival: false },
     })
     await page.goto('/calendar')
     await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
