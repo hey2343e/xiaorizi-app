@@ -4,7 +4,7 @@
  * 由设计窗口维护，请不要修改数值。哪天用哪一套由程序决定，见 README。
  */
 import type { Art } from './art'
-import { BLUE, DARK, GOLD, GREEN, ORANGE, PINK, PURPLE, RED, WHITE, art, bulb, candy, cane, flag, flake, fu, gift, gingerbread, happyYear, lantern, osmanthus, paper, plum, ribbon, snowDot, speck, star, stocking } from './art'
+import { BLUE, DARK, GOLD, GREEN, ORANGE, PINK, PURPLE, RED, WHITE, art, bulb, candy, cane, flag, flake, fu, gift, gingerbread, happyNewYear, lantern, osmanthus, paper, plum, ribbon, snowDot, speck, star, stocking } from './art'
 import { ball, bat, block, bow, bubble, cornCandy, crumb, egg, envelope, fishLamp, ghost, heart, heartHang, ingot, kite, leaf, lollipop, loveLetter, magpie, magpieHang, maple, moon, mooncake, pennant, peony, pinwheel, plane, propellerCap, pumpkin, pumpkinBit, rabbitLamp, rosette, sachet, skyLantern, tinyStar, witchHat, wormwood, zongzi, zongziFace } from './figures'
 import { drift } from './drift'
 import type { Effect } from './effect'
@@ -57,7 +57,7 @@ export function newYear(from: number, to = from): HolidayKit {
       fireworks([RED, GOLD, BLUE, PINK]),
       pile({ bits: confetti, size: 1 }),
     ],
-    greeting: happyYear(to),
+    greeting: happyNewYear(),
     hat: partyHat,
   }
 }

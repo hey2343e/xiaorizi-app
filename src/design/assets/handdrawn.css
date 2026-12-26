@@ -1472,6 +1472,65 @@
   }
   .hd-stick[data-off] .hd-empty__art { width: 72px; height: 72px; }
 
+  /* ========== 微信推送：二维码、微信截图（02 第 8.5 节） ==========
+     二维码要深码浅底才扫得出来，.hd-qr 自己身上写 data-paper="light"，夜间也不变 */
+  .hd-qr {
+    position: relative;
+    display: grid;
+    place-items: center;
+    align-self: center;
+    box-sizing: border-box;
+    width: min(264px, 100%);
+    aspect-ratio: 1;
+    padding: 24px;
+  }
+  .hd-qr > svg { width: 100%; height: 100%; shape-rendering: crispEdges; }
+  .hd-qr[data-old] > svg { opacity: .12; }
+  .hd-qr__over {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+  }
+
+  .hd-shot { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 0; }
+  .hd-shot__pic { position: relative; width: min(300px, 100%); }
+  .hd-shot__pic[data-fit] { width: min(300px, 100%, 27dvh); } /* 整张图一屏放得下，黄框不会藏在下面 */
+  .hd-shot > img, .hd-shot__pic > img {
+    display: block;
+    box-sizing: border-box;
+    width: min(300px, 100%);
+    height: auto;
+    border: 1.5px solid var(--ink);
+    border-radius: 12px;
+  }
+  /* 圈出点哪里的黄框。截图不跟着换底色，框也不变：自己身上写 data-paper="light" */
+  .hd-shot__pic > i {
+    position: absolute;
+    left: 1.5%;
+    right: 1.5%;
+    border: 3px solid var(--hd-marker-yellow);
+    border-radius: 10px;
+    font-style: normal;
+  }
+  .hd-shot__pic > i > b {
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 8px 0;
+    background: var(--hd-marker-yellow);
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1;
+  }
+
   /* ========== 减少动态效果 ========== */
   @media (prefers-reduced-motion: reduce) {
     .hd-note__under, .hd-note .hd-note__tape,
