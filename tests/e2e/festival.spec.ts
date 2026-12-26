@@ -400,6 +400,12 @@ test.describe('节日装扮', () => {
       }
     })
     expect(stillSame).toEqual({ line: true, air: true, hang: true })
+
+    // 离开这一页再进别的页面，就换成 newYear(今年)（没有可翻的旗子）。
+    await nav(page).getByRole('link', { name: '日历', exact: true }).click()
+    await expect(heading(page, /月$/)).toBeVisible({ timeout: 15000 })
+    await waitFestival(page)
+    await expect(page.locator('.hd-fest-turn')).toHaveCount(0)
   })
 
   test('选了过元旦一辈子：别的日子用 newYear(今年)，12月30日到1月3日换成带翻面的那一套', async ({

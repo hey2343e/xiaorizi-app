@@ -28,6 +28,8 @@ export interface NewYearPin {
   userKey: string
   year: number
   kitKey: string
+  /** 放完的那一刻在哪个页面；离开这个页面再回来就换成 newYear(今年)。 */
+  path: string
 }
 
 export interface PlanInput {
@@ -36,6 +38,7 @@ export interface PlanInput {
   settingsPage: boolean
   pin: NewYearPin | null
   userKey: string
+  path: string
 }
 
 export function planFestival({
@@ -44,6 +47,7 @@ export function planFestival({
   settingsPage,
   pin,
   userKey,
+  path,
 }: PlanInput): FestivalPlan | null {
   if (!effects.festival) return null
   let baseId: FestivalId | null
@@ -69,7 +73,12 @@ export function planFestival({
       }
     }
     if (month === 1 && day <= 3) {
-      if (pin && pin.userKey === userKey && pin.year === year) {
+      if (
+        pin &&
+        pin.userKey === userKey &&
+        pin.year === year &&
+        pin.path === path
+      ) {
         return {
           id: 'newyear',
           kitKey: pin.kitKey,

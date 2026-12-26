@@ -99,6 +99,8 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
     !flowerMode
 
   const pinRef = useRef<NewYearPin | null>(null)
+  const pathRef = useRef(location.pathname)
+  pathRef.current = location.pathname
   const piecesRef = useRef(new Map<HolidayPart, HolidayPiece>())
   const sessionPlayedRef = useRef(new Set<string>())
   const effectsRef = useRef(effects)
@@ -117,6 +119,7 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
           settingsPage: page?.id === 'festival',
           pin: pinRef.current,
           userKey,
+          path: location.pathname,
         })
       : null
   const loadKey =
@@ -264,7 +267,12 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
       if (effectsRef.current.festivalNewYear >= year) return
       if (userKeyRef.current !== player || !activeRef.current) return
       sessionPlayedRef.current.add(sessionKey)
-      pinRef.current = { userKey: player, year, kitKey }
+      pinRef.current = {
+        userKey: player,
+        year,
+        kitKey,
+        path: pathRef.current,
+      }
       for (const piece of piecesRef.current.values()) {
         piece.celebrate()
       }
