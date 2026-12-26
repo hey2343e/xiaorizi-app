@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { mockLoginOnly } from './helpers.ts'
+import { mockCalendarApi, mockLoginOnly } from './helpers.ts'
 
 function mockMe(
   page: import('@playwright/test').Page,
@@ -210,6 +210,8 @@ test.describe('登录页交互状态（仅 Chromium）', () => {
   test('恢复码页：标题获得焦点，勾选前后 beforeunload 监听正确', async ({
     page,
   }) => {
+    // 创建完会进今天页；今天页会取日程和分类，先给假接口，免得打到真服务器拿 401 退回登录页。
+    await mockCalendarApi(page)
     await page.route('**/api/auth/me', (route) =>
       route.fulfill({
         status: 401,
