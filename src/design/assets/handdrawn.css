@@ -1110,7 +1110,7 @@
 
   .hd-dayview__list .hd-divider { color: var(--ink-2); opacity: .45; }
 
-  /* ========== 长按拖动（dayDrag.ts） ========== */
+  /* ========== 长按拖动（docs/02 §9.9，dayDrag.ts） ========== */
   .hd-dayview__list { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   .hd-dayview__list > [data-event] { transition: transform 260ms cubic-bezier(.2, 0, 0, 1) 120ms; }
   .hd-dayview__list > [data-holding] { transform: scale(.97); } /* 正在按：轻轻往里压一下 */
