@@ -138,6 +138,39 @@ export const YearView = memo(function YearView({
     }
   }, [built, active])
 
+  // 年历的大小变了（字号、转屏、窗口宽度），原来停在的位置会落到别的年份：
+  // 让 attachYearTitle 按新的位置重新算页头和 data-top。离开年历或页面就停掉监听。
+  useEffect(() => {
+    if (!built || !active) return
+    const root = rootRef.current
+    if (!root) return
+    let raf = 0
+    const recheck = (): void => {
+      raf = 0
+      if (!root.isConnected) return
+      root.dispatchEvent(new Event('scroll'))
+    }
+    const schedule = (): void => {
+      if (raf !== 0) return
+      raf = requestAnimationFrame(recheck)
+    }
+    const observer =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(schedule)
+        : null
+    observer?.observe(root)
+    const firstSection = root.querySelector<HTMLElement>(':scope > section')
+    if (firstSection) observer?.observe(firstSection)
+    window.addEventListener('resize', schedule)
+    window.addEventListener('orientationchange', schedule)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', schedule)
+      window.removeEventListener('orientationchange', schedule)
+      if (raf !== 0) cancelAnimationFrame(raf)
+    }
+  }, [built, active, range.from, range.to])
+
   return (
     <div className="hd-year" ref={rootRef} inert={!inYear}>
       {built
