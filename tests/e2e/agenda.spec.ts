@@ -62,6 +62,28 @@ function dateAfter(start: string, days: number): string {
   return new Date(ms).toISOString().slice(0, 10)
 }
 
+/** 等那一天挂上、分批挂完再滚，避免拿还没挂上的元素算成 0。 */
+async function scrollToDay(
+  page: Page,
+  date: string,
+  dispatchScroll = false,
+): Promise<void> {
+  const scroll = page.locator('.hd-agenda__scroll')
+  await expect(day(page, date)).toHaveCount(1)
+  await expect(scroll).not.toHaveAttribute('data-chunking', '')
+  await scroll.evaluate(
+    (element, { date: targetDate, dispatch }) => {
+      const target = element.querySelector<HTMLElement>(
+        `[data-day="${targetDate}"]`,
+      )
+      if (!target) throw new Error(`列表里还没有 ${targetDate}`)
+      element.scrollTop = target.offsetTop - 20
+      if (dispatch) element.dispatchEvent(new Event('scroll'))
+    },
+    { date, dispatch: dispatchScroll },
+  )
+}
+
 function dailyEvents(count: number): FakeCalendarEvent[] {
   return Array.from({ length: count }, (_, index) => ({
     id: `day-${index}`,
@@ -183,10 +205,7 @@ test('1. 分段切换进出、页头月份跟着滚、点今天回最上面、�
 
   const scroll = page.locator('.hd-agenda__scroll')
   // 滚到 2027 年 1 月：页头跟着变，小字只是文字
-  await scroll.evaluate((element) => {
-    const target = element.querySelector<HTMLElement>('[data-day="2027-01-10"]')
-    element.scrollTop = (target?.offsetTop ?? 0) - 20
-  })
+  await scrollToDay(page, '2027-01-10')
   await expect(
     page.getByRole('heading', { name: '1月', level: 1 }),
   ).toBeVisible()
@@ -470,10 +489,7 @@ test('5.1 存好以后滑到那一天：日期没变不滑、改日期滑过去�
   const scroll = page.locator('.hd-agenda__scroll')
 
   // 日期没变（只改标题）不滑：先滚到 1 月 15 日去改那条
-  await scroll.evaluate((element) => {
-    const target = element.querySelector<HTMLElement>('[data-day="2027-01-15"]')
-    element.scrollTop = (target?.offsetTop ?? 0) - 20
-  })
+  await scrollToDay(page, '2027-01-15')
   const jan15 = day(page, '2027-01-15')
   await expect(jan15).toBeVisible()
   const beforeSame = await scroll.evaluate((element) => Math.round(element.scrollTop))
@@ -1546,11 +1562,7 @@ test('16.5 找到远处安排后页头跟着滚动变，点今天回到最上面
   })
   await expect(day(page, '2027-04-05')).toHaveCount(1, { timeout: 10000 })
   const scroll = page.locator('.hd-agenda__scroll')
-  await scroll.evaluate((element) => {
-    const target = element.querySelector<HTMLElement>('[data-day="2027-04-05"]')
-    element.scrollTop = (target?.offsetTop ?? 0) - 20
-    element.dispatchEvent(new Event('scroll'))
-  })
+  await scrollToDay(page, '2027-04-05', true)
   await expect(page.getByRole('heading', { name: '4月', level: 1 })).toBeVisible()
   await expect(page.locator('.hd-topbar__titles .hd-text-sub')).toHaveText(
     '2027年',
