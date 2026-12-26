@@ -505,19 +505,6 @@ function AgendaViewInner({
     return (
       <div className="hd-cal hd-agenda" data-style="card">
         <div className="hd-agenda__scroll">
-          {late.length > 0 ? (
-            <LateSection
-              late={late}
-              today={today}
-              clockDate={today}
-              clockTime="00:00"
-              strike={strike}
-              online={online}
-              onToggle={handleToggle}
-              onEdit={onEdit}
-              onDelete={onDelete}
-            />
-          ) : null}
           <Skeleton rows={4} label="正在加载安排" />
         </div>
       </div>
