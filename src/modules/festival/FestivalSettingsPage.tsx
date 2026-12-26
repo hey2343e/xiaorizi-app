@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { BackButton } from '../../app/BackButton'
 import { Button } from '../../components/ui/Button'
 import { List, ListRow } from '../../components/ui/List'
@@ -10,6 +11,7 @@ import type { FestivalPile } from '../../../shared/schemas/effects'
 import { usePrefs } from '../prefs/prefs-context'
 import { useFestival } from './FestivalProvider'
 import { FESTIVAL_LABELS, festivalDisplayName } from './meta'
+import { useFocusRestore } from './useFocusRestore'
 
 const PILE_OPTIONS = [
   { value: 'off', label: '不堆' },
@@ -33,6 +35,13 @@ export function FestivalSettingsPage() {
   const today = useShanghaiToday()
   const { effects, updateEffects } = usePrefs()
   const { displayId } = useFestival()
+  const pageRef = useRef<HTMLDivElement>(null)
+  const armFocus = useFocusRestore(pageRef, (root) => {
+    return (
+      root.querySelector<HTMLElement>('[role="switch"]:not([disabled])') ??
+      root.querySelector<HTMLElement>('[data-page-title]')
+    )
+  })
 
   const todayId =
     effects.festivalForever !== 'none'
@@ -69,7 +78,7 @@ export function FestivalSettingsPage() {
   )
 
   return (
-    <>
+    <div ref={pageRef} className="contents">
       <PageHeader
         title="节日装扮"
         subtitle={subtitle}
@@ -94,7 +103,10 @@ export function FestivalSettingsPage() {
               <Button
                 variant="text"
                 disabled={!online}
-                onClick={() => updateEffects({ festivalForever: 'none' })}
+                onClick={() => {
+                  armFocus('page')
+                  updateEffects({ festivalForever: 'none' })
+                }}
               >
                 恢复正常
               </Button>
@@ -113,7 +125,10 @@ export function FestivalSettingsPage() {
               <Button
                 variant="text"
                 disabled={!online}
-                onClick={() => updateEffects({ festivalSolo: false })}
+                onClick={() => {
+                  armFocus('page')
+                  updateEffects({ festivalSolo: false })
+                }}
               >
                 退出
               </Button>
@@ -151,6 +166,6 @@ export function FestivalSettingsPage() {
           </p>
         </>
       ) : null}
-    </>
+    </div>
   )
 }

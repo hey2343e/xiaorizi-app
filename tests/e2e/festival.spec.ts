@@ -891,6 +891,202 @@ test.describe('节日装扮', () => {
     await waitFestival(page)
   })
 
+  test('没存上弹回时焦点留在彩蛋这一块：选一辈子（总开关开、关）、恢复正常、保护计划启动和退出', async ({
+    page,
+    browserName,
+  }, testInfo) => {
+    const [userOn, userOff, userNormal] = usersFor(
+      browserName,
+      14,
+      testInfo.repeatEachIndex,
+      3,
+    )
+    const origin = baseUrl(testInfo)
+    const behind = page.locator('.hd-behind')
+    const failPatch = async (): Promise<void> => {
+      await page.route('**/api/prefs', async (route) => {
+        if (route.request().method() !== 'PATCH') {
+          await route.continue()
+          return
+        }
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+        })
+      })
+    }
+    const focusInsideEgg = async (): Promise<boolean> =>
+      page.evaluate(() => {
+        const egg = document.querySelector('.hd-behind > div')
+        return (
+          egg !== null &&
+          document.activeElement instanceof Node &&
+          egg.contains(document.activeElement)
+        )
+      })
+
+    // 总开关开着：选春节一辈子没存上，回到原来的按钮，焦点在按钮上。
+    await openSignedIn(page, origin, userOn!, CHRISTMAS)
+    await page.goto('/me')
+    await openStickyBehind(page)
+    await behind.getByRole('button', { name: '我要过 xx 节日一辈子！' }).click()
+    await failPatch()
+    await behind.getByRole('radio', { name: '春节' }).click()
+    await expect(
+      behind.getByRole('button', { name: '我要过 xx 节日一辈子！' }),
+    ).toBeVisible()
+    await expect(
+      behind.getByRole('button', { name: '我要过 xx 节日一辈子！' }),
+    ).toBeFocused()
+    await expect.poll(focusInsideEgg).toBe(true)
+    await expect
+      .poll(async () => (await serverEffects(page)).festivalForever)
+      .toBe('none')
+    await page.unroute('**/api/prefs')
+
+    // 总开关关着：选了会顺便打开，两个请求都没存上，同样回到原处。
+    await loginApi(page.context().request, origin, userOff!)
+    await resetPrefs(page.context().request, origin, {
+      ...DEFAULT_EFFECTS,
+      festival: false,
+    })
+    await page.goto('/me')
+    await expect(heading(page, '我的')).toBeVisible()
+    await openStickyBehind(page)
+    await behind.getByRole('button', { name: '我要过 xx 节日一辈子！' }).click()
+    await failPatch()
+    await behind.getByRole('radio', { name: '春节' }).click()
+    await expect(
+      behind.getByRole('button', { name: '我要过 xx 节日一辈子！' }),
+    ).toBeVisible()
+    await expect(
+      behind.getByRole('button', { name: '我要过 xx 节日一辈子！' }),
+    ).toBeFocused()
+    await expect
+      .poll(async () => {
+        const effects = await serverEffects(page)
+        return { festival: effects.festival, forever: effects.festivalForever }
+      })
+      .toEqual({ festival: false, forever: 'none' })
+    await page.unroute('**/api/prefs')
+
+    // 已经是春节一辈子：点「不过了，恢复正常」没存上，弹回后焦点回到最合适的按钮。
+    await loginApi(page.context().request, origin, userNormal!)
+    await resetPrefs(page.context().request, origin, {
+      ...DEFAULT_EFFECTS,
+      festivalForever: 'spring',
+    })
+    await page.goto('/me')
+    await expect(heading(page, '我的')).toBeVisible()
+    await openStickyBehind(page)
+    await failPatch()
+    await behind.getByRole('button', { name: '不过了，恢复正常' }).click()
+    await expect(
+      behind.getByText('我要过春节一辈子！', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      behind.getByRole('button', { name: '换一个' }),
+    ).toBeFocused()
+    await page.unroute('**/api/prefs')
+
+    // 保护计划启动没存上：回到启动按钮，焦点留在它上面。
+    await resetPrefs(page.context().request, origin, DEFAULT_EFFECTS)
+    await page.reload()
+    await openStickyBehind(page)
+    await failPatch()
+    await behind.getByRole('button', { name: '单身狗保护计划' }).click()
+    await expect(
+      behind.getByRole('button', { name: '单身狗保护计划' }),
+    ).toBeFocused()
+    await page.unroute('**/api/prefs')
+
+    // 保护计划退出没存上：回到退出计划按钮。
+    await resetPrefs(page.context().request, origin, {
+      ...DEFAULT_EFFECTS,
+      festivalSolo: true,
+    })
+    await page.reload()
+    await openStickyBehind(page)
+    await failPatch()
+    await behind.getByRole('button', { name: '退出计划' }).click()
+    await expect(
+      behind.getByRole('button', { name: '退出计划' }),
+    ).toBeFocused()
+    await page.unroute('**/api/prefs')
+  })
+
+  test('弹回之前用户自己把焦点移到别处，不抢回来', async ({
+    page,
+    browserName,
+  }, testInfo) => {
+    const [user] = usersFor(browserName, 15, testInfo.repeatEachIndex)
+    const origin = baseUrl(testInfo)
+    await openSignedIn(page, origin, user!, CHRISTMAS)
+    await page.goto('/me')
+    await openStickyBehind(page)
+    const behind = page.locator('.hd-behind')
+    await behind.getByRole('button', { name: '我要过 xx 节日一辈子！' }).click()
+
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await page.route('**/api/prefs', async (route) => {
+      if (route.request().method() !== 'PATCH') {
+        await route.continue()
+        return
+      }
+      await gate
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"服务器开小差了，请稍后再试"}}',
+      })
+    })
+    await behind.getByRole('radio', { name: '春节' }).click()
+    await expect(
+      behind.getByText('我要过春节一辈子！', { exact: true }),
+    ).toBeVisible()
+    const elsewhere = behind.getByRole('button', { name: '把便利贴贴回去' })
+    await elsewhere.focus()
+    await expect(elsewhere).toBeFocused()
+    release()
+    await expect(
+      behind.getByRole('button', { name: '我要过 xx 节日一辈子！' }),
+    ).toBeVisible()
+    await expect(elsewhere).toBeFocused()
+  })
+
+  test('节日装扮设置页卡片的「恢复正常」「退出」存好后，焦点落到第一个开关', async ({
+    page,
+    browserName,
+  }, testInfo) => {
+    const [user] = usersFor(browserName, 16, testInfo.repeatEachIndex)
+    const origin = baseUrl(testInfo)
+    await openSignedIn(page, origin, user!, CHRISTMAS, {
+      ...DEFAULT_EFFECTS,
+      festivalForever: 'spring',
+      festivalSolo: true,
+    })
+    await page.goto('/settings/festival')
+    await expect(heading(page, '节日装扮')).toBeVisible()
+    await waitFestival(page)
+    const festivalSwitch = page.getByRole('switch', { name: '节日装扮' })
+
+    await page.getByRole('button', { name: '恢复正常' }).click()
+    await expect(
+      page.locator('.hd-row').filter({ hasText: '我要过春节一辈子！' }),
+    ).toHaveCount(0)
+    await expect(festivalSwitch).toBeFocused()
+
+    await page.getByRole('button', { name: '退出', exact: true }).click()
+    await expect(
+      page.locator('.hd-row').filter({ hasText: '单身狗保护计划' }),
+    ).toHaveCount(0)
+    await expect(festivalSwitch).toBeFocused()
+  })
+
   test('加载失败页面照常用；加载完成时页面已经离开或节日已经换了，不能再挂上去', async ({
     browser,
     browserName,

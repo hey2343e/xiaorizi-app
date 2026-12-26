@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '../../components/ui/Button'
 import { RadioOptions } from '../../components/ui/RadioOptions'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
@@ -6,6 +6,7 @@ import type { FestivalForever } from '../../../shared/logic/festival'
 import { FESTIVAL_LABELS, FESTIVAL_OPTIONS } from './meta'
 import { usePrefs } from '../prefs/prefs-context'
 import { useFestival } from './FestivalProvider'
+import { useFocusRestore } from './useFocusRestore'
 
 /** 小狗插图等真的启动保护计划才加载，平常日子不下载节日文件夹。 */
 function DogArt() {
@@ -43,7 +44,7 @@ export function Egg() {
   const { requestForeverCelebrate } = useFestival()
   const [choosing, setChoosing] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
-  const pendingFocusRef = useRef(false)
+  const armFocus = useFocusRestore(rootRef)
 
   const name =
     effects.festivalForever === 'none'
@@ -51,43 +52,19 @@ export function Egg() {
       : FESTIVAL_LABELS[effects.festivalForever]
 
   const pick = (value: FestivalForever): void => {
+    armFocus('forever')
     updateEffects({
       festivalForever: value,
       ...(value !== 'none' && !effects.festival ? { festival: true } : {}),
     })
     if (value !== 'none') requestForeverCelebrate()
     setChoosing(false)
-    pendingFocusRef.current = true
   }
 
   const protect = (value: boolean): void => {
+    armFocus('solo')
     updateEffects({ festivalSolo: value })
-    pendingFocusRef.current = true
   }
-
-  // 点完以后原来的按钮没了，焦点不能掉到 body 上。
-  useLayoutEffect(() => {
-    if (!pendingFocusRef.current) return
-    pendingFocusRef.current = false
-    const root = rootRef.current
-    if (!root) return
-    if (
-      document.activeElement instanceof Node &&
-      root.contains(document.activeElement)
-    ) {
-      return
-    }
-    const target = root.querySelector<HTMLElement>(
-      'button:not([disabled]), [role="radio"]:not([data-disabled])',
-    )
-    if (target) target.focus({ preventScroll: true })
-    else root.focus({ preventScroll: true })
-  }, [
-    choosing,
-    effects.festivalForever,
-    effects.festivalSolo,
-    effects.festival,
-  ])
 
   return (
     <div
@@ -98,7 +75,7 @@ export function Egg() {
       }`}
     >
       {choosing ? (
-        <>
+        <div data-focus-section="forever" className="contents">
           <p className="hd-text-strong">我要过哪个节日一辈子？</p>
           <div className="w-full max-w-[330px]">
             <RadioOptions
@@ -114,17 +91,18 @@ export function Egg() {
             variant="text"
             disabled={!online}
             onClick={() => {
+              armFocus('forever')
               setChoosing(false)
-              pendingFocusRef.current = true
             }}
           >
             算了
           </Button>
-        </>
+        </div>
       ) : (
         <>
           {name ? (
             <div
+              data-focus-section="forever"
               className="flex flex-col items-center gap-1"
               role="status"
             >
@@ -134,8 +112,8 @@ export function Egg() {
                   variant="text"
                   disabled={!online}
                   onClick={() => {
+                    armFocus('forever')
                     setChoosing(true)
-                    pendingFocusRef.current = true
                   }}
                 >
                   换一个
@@ -151,11 +129,12 @@ export function Egg() {
             </div>
           ) : (
             <Button
+              data-focus-section="forever"
               variant="secondary"
               disabled={!online}
               onClick={() => {
+                armFocus('forever')
                 setChoosing(true)
-                pendingFocusRef.current = true
               }}
             >
               我要过 xx 节日一辈子！
@@ -163,6 +142,7 @@ export function Egg() {
           )}
           {effects.festivalSolo ? (
             <div
+              data-focus-section="solo"
               className="flex flex-col items-center gap-1 text-center"
               role="status"
             >
@@ -179,6 +159,7 @@ export function Egg() {
             </div>
           ) : (
             <Button
+              data-focus-section="solo"
               variant="secondary"
               disabled={!online}
               onClick={() => protect(true)}
