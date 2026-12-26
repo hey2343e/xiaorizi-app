@@ -62,8 +62,8 @@ function Bind({ o, set, off }: { o: Opt; set: SetO; off: boolean }) {
     {old ? null : <><List title="微信就在这台手机？"><ListRow setting title="把链接发到「文件传输助手」" subtitle="在微信里点开，再点确认" /></List><CopyLink off={off} />{off ? null : <Waiting>连好以后，这里会自己变</Waiting>}</>}</>
 }
 
-/* 微信那边的限制：他说一句，之后大约只能收 10 条 */
-const Ten = () => <AlertBar tone="info">你回一句，它最多发你约 10 条，发完就停，再回一句才能接着发。记得时不时回一下</AlertBar>
+/* 微信那边的限制：他说一句，之后大约只能收 10 条；隔太久没说话也会断，准确多久没测到，别写 24 小时 */
+const Ten = () => <AlertBar tone="info">你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下</AlertBar>
 /* 价钱照 Server酱 官网写的，它会变，所以带上「以官网为准」 */
 const Cost = () => <section className="flex min-w-0 flex-col gap-2"><List title="费用">
     <ListRow setting title="免费" subtitle="每天 5 条，一直能用" end={<span className="hd-text-strong hd-num">0 元</span>} />
@@ -140,7 +140,7 @@ function Push({ o, set }: { o: Opt; set: SetO }) {
   const inner = now === 'bind' || now === 'key' || now === 'pick'
   const back = () => { if (!inner) return set('page')('remind'); set('now')(path.current.pop() ?? 'none') }
   const pick = (cur: string) => <List>
-    <ListRow setting icon="send" title="微信ClawBot" subtitle="扫码就行。每收约 10 条就会停，要时不时随手回它一下，才能接着收" end={cur === 'claw' ? <span className="hd-text-sub">在用</span> : undefined} arrow={!off} onClick={off ? undefined : () => go('bind')} />
+    <ListRow setting icon="send" title="微信ClawBot" subtitle="扫码就行。收满约 10 条，或大约一天没跟它说话，就可能收不到，要随手回它一下，才能接着收" end={cur === 'claw' ? <span className="hd-text-sub">在用</span> : undefined} arrow={!off} onClick={off ? undefined : () => go('bind')} />
     <ListRow setting icon="key" title="Server酱" subtitle="免费每天 5 条，想多发要付费" end={cur === 'sc' ? <span className="hd-text-sub">在用</span> : undefined} arrow={!off} onClick={off ? undefined : () => go('key')} /></List>
   const see = <><List><ListRow setting icon="image" title="在微信里长什么样" end={<span className="hd-text-sub">预览</span>} arrow onClick={() => setWhere(true)} /></List><Where show={where} close={() => setWhere(false)} /></>
   const swap = <ListRow setting icon="refresh" title="换微信，或换一种方式" arrow={!off} onClick={off ? undefined : () => go('pick')} />
