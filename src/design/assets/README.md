@@ -221,7 +221,7 @@ useLayoutEffect(() => {
 
 ## 微信推送
 
-样子和文字见 02 第 8.5 节，整页可以照 `docs/原型/微信推送/push.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.scroll`、`.home` 是预览外壳，`way`（排法）只用 `split` 那一种，`one` 不要搬。没有新图标。
+样子和文字见 02 第 8.5 节，整页可以照 `docs/原型/微信推送/push.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.scroll`、`.home` 是预览外壳。没有新图标。
 
 - **二维码**：`.hd-card.hd-qr[data-paper="light"]` > `svg`（`role="img"`，`aria-label`「绑定微信的二维码」，颜色用 `currentColor`）。过期写 `data-old`，再放 `.hd-qr__over` > 一行字 + 次要按钮。四周留白已写在样式里，不要去掉。原型里的码是假的。用什么画二维码由规划定，要加新依赖得先问用户。
 - **截图**：`figure.hd-shot` > `figcaption.hd-text-strong` + `img`。要画黄框时 `img` 外面套 `.hd-shot__pic`，里面放 `i[data-paper="light"]`（`top`、`left`、`width`、`height` 用图的百分比，写在 `style`），要标数字再放 `b`。一屏要放得下整张时加 `data-fit`。
@@ -239,7 +239,8 @@ useLayoutEffect(() => {
 - **步骤的数字**：`ListRow` 的 `icon` 传 `span.hd-text-strong.hd-num`，要接住传进来的 `className`。
 - **等待提示**：`p.hd-text-sub[role=status]` + `.hd-dots`（三个 `i`，对读屏隐藏）。
 - SendKey 输入框关掉自动填充、自动大写、自动更正和拼写检查。出错时焦点回到输入框。
-- 进到下一页时滚回最上面。返回回到上一层，绑好以后返回直接回「提醒」页。
+- 进到下一页时滚回最上面。返回回到上一层，绑好、解除以后，返回不会再回到扫码或填 SendKey 那一页。
+- **外面那两行一直在**：两种各有自己的状态（ClawBot：没绑、正常、停了、断开了；Server酱：没绑、正常、用不了），文字按 02 第 8.5 节的表拼，不要按组合各写一页。
 
 ## 日历页
 
