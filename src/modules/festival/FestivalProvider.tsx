@@ -67,6 +67,7 @@ const DEFAULT_CONTEXT: FestivalContextValue = {
 
 const FestivalContext = createContext<FestivalContextValue>(DEFAULT_CONTEXT)
 
+// eslint-disable-next-line react-refresh/only-export-components -- 上下文和 Provider 放在一起
 export function useFestival(): FestivalContextValue {
   return useContext(FestivalContext)
 }
@@ -132,6 +133,10 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
     loaded.userKey === userKey &&
     loaded.kitKey === plan.kitKey
   activeRef.current = active
+  const planId = plan?.id ?? null
+  const newYearPhase = plan?.newYearPhase ?? null
+  const celebrateYear = plan?.celebrateYear ?? null
+  const planKitKey = plan?.kitKey ?? null
 
   const registerPiece = useCallback(
     (part: HolidayPart, piece: HolidayPiece): (() => void) => {
@@ -291,12 +296,12 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
     const visible = document.visibilityState !== 'hidden'
     const wasResumed = resumedRef.current
     if (visible && wasResumed) resumedRef.current = false
-    if (!active || !plan || !userKey || plan.newYearPhase !== 'afterFirst') {
+    if (!active || !userKey || newYearPhase !== 'afterFirst') {
       return
     }
     if (!visible) return
-    const year = plan.celebrateYear
-    if (!year) return
+    const year = celebrateYear
+    if (!year || !planKitKey) return
     const sessionKey = `${userKey}:${year}`
     if (sessionPlayedRef.current.has(sessionKey)) return
     if (effects.festivalNewYear >= year) return
@@ -309,12 +314,12 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
       !hiddenRef.current &&
       isNearBeijingMidnight(Date.now())
     if (liveZero) {
-      playCrossYear(sessionKey, year, plan.kitKey, userKey)
+      playCrossYear(sessionKey, year, planKitKey, userKey)
       return
     }
     const timer = window.setTimeout(() => {
       if (document.visibilityState === 'hidden') return
-      playCrossYear(sessionKey, year, plan.kitKey, userKey)
+      playCrossYear(sessionKey, year, planKitKey, userKey)
     }, 1100)
     return () => window.clearTimeout(timer)
   }, [
@@ -322,9 +327,9 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
     visibilityVersion,
     active,
     userKey,
-    plan?.kitKey,
-    plan?.newYearPhase,
-    plan?.celebrateYear,
+    planKitKey,
+    newYearPhase,
+    celebrateYear,
     effects.festivalNewYear,
     playCrossYear,
   ])
@@ -334,15 +339,14 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
     if (!pinRef.current) return
     if (
       !active ||
-      !plan ||
-      plan.id !== 'newyear' ||
+      planId !== 'newyear' ||
       // 零点那一下刚放完、年份还没记回来时，这一轮仍是 afterFirst，
       // 不能在同一轮提交的 effect 里把刚记下的旧套清掉。
-      (plan.newYearPhase !== 'pinned' && plan.newYearPhase !== 'afterFirst')
+      (newYearPhase !== 'pinned' && newYearPhase !== 'afterFirst')
     ) {
       pinRef.current = null
     }
-  }, [active, plan, userKey])
+  }, [active, planId, newYearPhase, userKey])
 
   // 选「过 xx 一辈子」的那一下，新的一套接上以后再放一阵。
   const celebratedSeqRef = useRef(0)

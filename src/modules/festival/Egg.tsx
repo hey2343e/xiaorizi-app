@@ -96,7 +96,9 @@ export function Egg() {
     <div
       ref={rootRef}
       tabIndex={-1}
-      className="flex w-full flex-col items-center gap-3 outline-none"
+      className={`flex w-full flex-col items-center outline-none ${
+        choosing ? 'gap-3' : 'gap-2.5'
+      }`}
     >
       {choosing ? (
         <>

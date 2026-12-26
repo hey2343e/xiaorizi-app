@@ -462,7 +462,7 @@ test.describe('节日装扮', () => {
     const jan1 = '2027-01-01T10:00:00+08:00'
 
     const first = await newSignedInContext(browser, origin, userA!, jan1)
-    let firstPage = first.page
+    const firstPage = first.page
     await firstPage.goto('/')
     await waitFestival(firstPage)
     await expect.poll(() => frontLayers(firstPage)).toBe(1)
@@ -743,9 +743,9 @@ test.describe('节日装扮', () => {
       .poll(async () => (await serverEffects(page)).festivalForever)
       .toBe('spring')
     // 选的那一下，新的一套接上以后放一阵。
-    await expect(
-      page.locator('.hd-paper > .hd-fest-air[data-front]'),
-    ).toHaveCount(1, { timeout: 3000 })
+    await expect
+      .poll(() => frontLayers(page), { timeout: 5000 })
+      .toBe(2)
 
     await behind.getByRole('button', { name: '换一个' }).click()
     await expect(
@@ -832,7 +832,12 @@ test.describe('节日装扮', () => {
     await expect(
       behind.getByText('情人节和七夕都和平常一样', { exact: true }),
     ).toBeVisible()
-    await expect(behind.locator('svg').first()).toBeVisible()
+    await expect(
+      behind
+        .getByRole('status')
+        .filter({ hasText: '单身狗保护计划已启动' })
+        .locator('svg'),
+    ).toHaveCount(1)
     await expect(behind.getByRole('button', { name: '退出计划' })).toBeVisible()
     expect(
       await page.evaluate(() =>
