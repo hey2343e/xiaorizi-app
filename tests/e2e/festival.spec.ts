@@ -12,7 +12,7 @@ interface FestUser {
 }
 
 interface TestInfoFile {
-  categoryUsers: FestUser[]
+  festivalUsers: FestUser[]
 }
 
 function readInfo(browserName: string): TestInfoFile {
@@ -29,8 +29,9 @@ function usersFor(
   repeatEachIndex: number,
   count = 1,
 ): FestUser[] {
-  const users = readInfo(browserName).categoryUsers
-  const start = (slot * 3 + repeatEachIndex * 90) % users.length
+  const users = readInfo(browserName).festivalUsers
+  // 每个 repeat 占 54 个位置，3 轮重复各自拿到互不重叠的一批账号。
+  const start = (slot * 3 + repeatEachIndex * 54) % users.length
   return Array.from({ length: count }, (_, index) => {
     const user = users[(start + index) % users.length]
     if (!user) throw new Error('没有足够的测试账号')
