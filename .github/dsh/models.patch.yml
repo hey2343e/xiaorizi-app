@@ -1,0 +1,60 @@
+# 两个模型都走 OpenDesign（用户 2026-12-25 定：DeepSeek 写代码，Kimi 检查代码）。
+# 密钥在 GitHub 密钥 OPENDESIGN_DS_KEY、OPENDESIGN_KIMI_KEY 里，由工作流按用途只给其中一个。
+- id: llm-pi-ai
+  config:
+    providers:
+      opendesign-ds:
+        displayName: OpenDesign DeepSeek
+        apiKeyEnv: OPENDESIGN_KEY
+        api: openai-completions
+        baseURL: https://amr-link.open-design.ai/v1
+        reasoning: high
+        retryPolicy: &retry
+          mode: normal
+          maxRetries: 10
+          backoff:
+            initialDelayMs: 2000
+            maxDelayMs: 60000
+            jitterRatio: 0.2
+        compat:
+          supportsStore: false
+          maxTokensField: max_tokens
+          thinkingFormat: deepseek
+        models:
+          - id: deepseek-v4.1-flash-1214
+            contextWindow: 1000000
+            maxTokens: 65536
+            input: [text, image]
+            reasoningEfforts:
+              low: low
+              high: high
+              max: max
+          - id: deepseek-v4-pro
+            contextWindow: 1000000
+            maxTokens: 65536
+            reasoningEfforts:
+              high: high
+              max: max
+      opendesign-kimi:
+        displayName: OpenDesign Kimi
+        apiKeyEnv: OPENDESIGN_KEY
+        api: openai-completions
+        baseURL: https://amr-link.open-design.ai/v1
+        reasoning: high
+        retryPolicy: *retry
+        compat:
+          supportsStore: false
+        models:
+          - id: kimi-k3.2-flash
+            contextWindow: 1000000
+            maxTokens: 65536
+            input: [text, image]
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+              max: max
+# 网页搜索要用 DeepSeek 官网的密钥，已经不用了
+- id: web-search-deepseek
+  disabled: true
