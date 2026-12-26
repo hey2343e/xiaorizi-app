@@ -1,0 +1,172 @@
+/**
+ * 推送文字工具：标题截短、多条合并、1500 字上限、拦词、
+ * Server酱 正文 Markdown/HTML 转义。前后端和 Worker 共用。
+ */
+
+import {
+  NOTIFY_TEXT_PREFIX,
+  findBannedWord,
+} from './notifyText.ts'
+
+export const PUSH_TITLE_MAX_LENGTH = 32
+export const PUSH_TEXT_MAX_LENGTH = 1500
+export const PUSH_BANNED_ERROR = '不能发'
+
+const graphemeSegmenter = new Intl.Segmenter('zh', {
+  granularity: 'grapheme',
+})
+
+function splitGraphemes(text: string): string[] {
+  const list: string[] = []
+  for (const part of graphemeSegmenter.segment(text)) list.push(part.segment)
+  return list
+}
+
+function graphemeLength(text: string): number {
+  let count = 0
+  for (const _part of graphemeSegmenter.segment(text)) count += 1
+  return count
+}
+
+export interface FittedPushTitle {
+  /** 实际标题：最多 32 个可见字符、没有换行 */
+  title: string
+  /** 标题被截短或去掉换行时，完整原文（尚未转义）；否则 null */
+  overflow: string | null
+}
+
+/**
+ * 按看得见的字（grapheme cluster）截短标题：最多 32 个，放不下时
+ * 留前 31 个再加「…」。换行会替换成空格，完整原文放进 overflow。
+ */
+export function fitPushTitle(rawTitle: string): FittedPushTitle {
+  const raw = typeof rawTitle === 'string' ? rawTitle : ''
+  const hadLineBreak = /[\r\n]/.test(raw)
+  const flattened = raw.replace(/[\r\n]+/g, ' ').trim()
+  const chars = splitGraphemes(flattened)
+  if (chars.length <= PUSH_TITLE_MAX_LENGTH) {
+    return {
+      title: flattened,
+      overflow: hadLineBreak && raw.trim().length > 0 ? raw : null,
+    }
+  }
+  return {
+    title: `${chars.slice(0, PUSH_TITLE_MAX_LENGTH - 1).join('')}…`,
+    overflow: raw,
+  }
+}
+
+/**
+ * 转义 Server酱 正文里会被当成 Markdown 或网页的字符：
+ * 先转义 & < >，再给 Markdown 特殊字符加反斜杠。
+ */
+export function escapePushMarkdown(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/([\\`*_{}[\]()#+\-.!|~])/g, '\\$1')
+}
+
+export type PushTextResult =
+  | { ok: true; text: string }
+  | { ok: false; error: typeof PUSH_BANNED_ERROR }
+
+function normalizeLine(line: string): string {
+  const flattened = (typeof line === 'string' ? line : '')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+  if (flattened.startsWith(NOTIFY_TEXT_PREFIX)) {
+    return flattened.slice(NOTIFY_TEXT_PREFIX.length).trim()
+  }
+  return flattened
+}
+
+function hasBannedOutgoingText(texts: readonly string[]): boolean {
+  if (texts.some((text) => findBannedWord(text) !== null)) return true
+  return findBannedWord(texts.join('\n')) !== null
+}
+
+function moreHint(count: number): string {
+  return `还有 ${count} 条，打开小日子看`
+}
+
+/**
+ * 把几条合成一条：每条一行，开头只写一次「【小日子】」。
+ * 超过 1500 字时留前面的完整条数，最后一行写「还有 N 条，打开小日子看」；
+ * 如果第一条本身就放不下，会截取第一条开头，外部仍按未完整展示的条数计。
+ * 任一条含拦词时返回 { ok: false, error: '不能发' }。
+ */
+export function composePushText(
+  lines: readonly string[],
+  options: { escapeMarkdown?: boolean } = {},
+): PushTextResult {
+  const rawLines = lines.filter((line) => typeof line === 'string')
+  if (hasBannedOutgoingText(rawLines)) {
+    return { ok: false, error: PUSH_BANNED_ERROR }
+  }
+  const escape = options.escapeMarkdown === true
+  const normalized = rawLines
+    .map(normalizeLine)
+    .filter((line) => line.length > 0)
+    .map((line) => (escape ? escapePushMarkdown(line) : line))
+  const body = normalized.join('\n')
+  const full = `${NOTIFY_TEXT_PREFIX}${body}`
+  if (graphemeLength(full) <= PUSH_TEXT_MAX_LENGTH) {
+    return { ok: true, text: full }
+  }
+  const total = normalized.length
+  for (let keep = total - 1; keep >= 1; keep -= 1) {
+    const keptText = `${NOTIFY_TEXT_PREFIX}${normalized.slice(0, keep).join('\n')}`
+    const candidate = `${keptText}\n${moreHint(total - keep)}`
+    if (graphemeLength(candidate) <= PUSH_TEXT_MAX_LENGTH) {
+      return { ok: true, text: candidate }
+    }
+  }
+  // 没有一条能完整放下时，留第一条开头，再写还有 N 条。
+  const suffix = moreHint(total)
+  const fixed = `${NOTIFY_TEXT_PREFIX}${total > 0 ? '\n' : ''}${suffix}`
+  const budget = PUSH_TEXT_MAX_LENGTH - graphemeLength(fixed)
+  if (total > 0 && budget > 0) {
+    const first = splitGraphemes(normalized[0]).slice(0, budget).join('')
+    if (first.length > 0) {
+      return {
+        ok: true,
+        text: `${NOTIFY_TEXT_PREFIX}${first}\n${suffix}`,
+      }
+    }
+  }
+  return { ok: true, text: fixed }
+}
+
+export type PushPayloadResult =
+  | { ok: true; title: string; desp: string }
+  | { ok: false; error: typeof PUSH_BANNED_ERROR }
+
+/**
+ * 生成 Server酱 用的标题和正文：
+ * 标题按 32 个可见字符截短，完整原文放进正文；
+ * 正文合并多条、开头只写一次「【小日子】」、1500 字封顶，
+ * 并按 Server酱 规则转义（默认开启转义）。
+ * 标题或正文命中拦词时返回不能发，不返回原文。
+ */
+export function buildPushPayload(input: {
+  title: string
+  lines: readonly string[]
+  escapeMarkdown?: boolean
+}): PushPayloadResult {
+  const rawTitle = typeof input.title === 'string' ? input.title : ''
+  const rawLines = input.lines.filter((line) => typeof line === 'string')
+  if (hasBannedOutgoingText([rawTitle, ...rawLines])) {
+    return { ok: false, error: PUSH_BANNED_ERROR }
+  }
+  const fitted = fitPushTitle(rawTitle)
+  const lines = fitted.overflow
+    ? [fitted.overflow, ...rawLines]
+    : rawLines
+  const composed = composePushText(lines, {
+    escapeMarkdown: input.escapeMarkdown !== false,
+  })
+  if (!composed.ok) return composed
+  return { ok: true, title: fitted.title, desp: composed.text }
+}
