@@ -1,58 +1,99 @@
-# 任务 1a-12 返工：节日装扮
+# 任务 0-12 第 1 份：加密、和微信通信（没有界面）
 
 你是执行工程师，一次做完这一个任务。计划已经批准，不用再等确认。全程用中文写注释和报告。
 
+这一份只写「工具」：加密解密、和两种微信推送方式通信、判断还能不能发。**不接数据库、不加接口、不做页面、不改表、不连真的微信**，后面的任务再接。
+
 ## 一、环境
 
-- 你在一次性的云端机器上，仓库已经装好依赖和浏览器（Chromium、WebKit）。不要部署，不要推送，不要连线上环境。
-- 在当前分支上直接提交，提交说明写 `[1a-12] …`。**提交说明里不要写「[派发DSH]」「[派发检查]」。** 每做完一条就提交一次。
-- 总时间 90 分钟，80 分钟时停手写报告。**不要跑全套 e2e**，只跑最后列出的。
-- 仓库是公开的：代码、测试、提交说明、报告里不写任何真实姓名、网址、密钥。
+- 你在一次性的云端机器上，仓库已经装好依赖。不要部署，不要推送，**不要连 `*.weixin.qq.com`、`*.ftqq.com`**，测试全部用假的 `fetch`。
+- 在当前分支上直接提交，提交说明写 `[0-12] …`。**提交说明里不要写「[派发DSH]」「[派发检查]」。** 每做完一块就提交一次。
+- 总时间 70 分钟，60 分钟时停手写报告。不用跑 e2e。
+- 仓库是公开的：代码、测试、提交说明、报告里不写任何真实姓名、网址里的真密钥、令牌。测试里的假密钥要一眼看得出是假的（如 `SCTFAKEKEYFORTEST0000`）。
 
 ## 二、先读
 
-`AGENTS.md`（第 2、3 节这次不适用）；`docs/02-设计规范.md` 第 8.4 节；`src/design/assets/holiday/README.md`；`src/modules/festival/` 全部；`worker/services/prefs.ts`；`tests/e2e/festival.spec.ts`；`.github/dsh/review.md` 不用读。
+`AGENTS.md`（第 2、3 节这次不适用）；`docs/02-设计规范.md` 第 8.5 节；`docs/05-技术架构.md` 第 6、8 节；`docs/07-测试标准答案.md` A16、第 5 节；`worker/platform/secrets.ts`、`clock.ts`、`eslint.config.js` 里的 platform-boundary；`worker/env.d.ts`；`shared/logic/notifyText.ts`。
 
-## 三、不能改
+## 三、只能改
 
-`src/design/`、`src/modules/calendar/`、`docs/`、`shared/db/`（不改表）、`.github/`。不加依赖，不删文件。非动不可就停下，写进报告。
+- 新建：`worker/platform/crypto.ts`、`worker/services/push/` 整个目录、`shared/logic/pushText.ts`，和它们的测试
+- `worker/platform/secrets.ts`（加读 `ENCRYPTION_KEY`）、`worker/env.d.ts`、`eslint.config.js`（只把 `ENCRYPTION_KEY` 加进原来那条「只能从 secrets.ts 读」的规则）、测试用的环境配置（只加假的 `ENCRYPTION_KEY`）
 
-## 四、必须改
+**别的都不能动**：`src/`、`tests/e2e/`、`docs/`、表结构和迁移、`worker/routes/`、`worker/index.ts`、`package.json`。不加依赖（加密用 Web Crypto）。非动不可就停下，写进报告。没有配 `ENCRYPTION_KEY` 时，现有功能照常，不能报错。
 
-### 1. 没存上弹回时，焦点跑掉
-- 现象：便利贴后面选「春节」一辈子，保存返回 500：界面正确弹回，但焦点掉到了 `<body>`。总开关开、关时都一样。「节日装扮」设置页点「恢复正常」「退出」以后，焦点也掉到 `<body>`。
-- 原因：`Egg.tsx` 约 69–90 行，先画出来时就把 `pendingFocusRef` 清掉了，等弹回时按钮被换掉，没人再管焦点。
-- 改成：正在操作的那个按钮不见了，焦点就放到同一块里最合适的按钮上，成功、弹回都一样。用户已经自己把焦点移到别处的，不许抢回来。设置页卡片消失后，焦点放到这一页剩下的第一个开关（或标题）。
-- 测试：选一辈子没存上（总开关开、关各一次）；「不过了，恢复正常」没存上；保护计划启动、退出没存上；设置页「恢复正常」成功后；弹回之前已经把焦点移到别处，不抢。
+## 四、做什么
 
-### 2. 两个设备同时保存，年份会变回 0，别的格子也会互相盖掉
-- 现象：已经记过 2027 的账号，同时发两个 `PATCH /api/prefs`，一个写 `{effects:{festivalNewYear:2027}}`，一个写 `{effects:{strike:'marker'}}`，20 次里 20 次年份丢了。
-- 原因：`worker/services/prefs.ts` 的 `patchClientPrefs`、`updateUserPrefs` 先读出来、在内存里合并、再整列写回去。
-- 改成：`effects` 用**一条 SQL** 合并进数据库里当时的内容：只改这次带了的格子，`festivalNewYear` 取两边大的。库里是空的、没有这一行、内容坏了（不是 JSON、不是对象、年份不是整数）时，仍按默认值补好，不能报错。写进去的内容和现在一样要先过校验。只管 `effects` 这一列，别的列照旧。
-- 测试（真的本地数据库）：上面两个请求同时发 20 轮，两个格子都在；同时写 2026 和 2027 留 2027；空、没有行、坏内容三种；带了不认识的格子照旧被拦。
+### 1. 加密 `worker/platform/crypto.ts`
+- `ENCRYPTION_KEY`：base64 的 32 字节。没有、长度不对、不是 base64，`getEncryptionKey` 返回 `null`，不抛带内容的错。
+- AES-256-GCM，每次随机 12 字节 IV。存成一段文字：`v1.<iv>.<密文>`（base64url）。
+- 加密解密都要传「归谁用」（用户编号 + 用途，如 `push:clawbot`），放进附加数据：把甲的密文放到乙名下、换个用途，都解不开。
+- 解不开（改过一个字节、换了钥匙、格式不对、版本不认识）返回 `null`，不抛错，不写日志。
 
-### 3. `festival.spec.ts` 重复跑会撞账号
-`usersFor` 用 `(slot*3 + repeatEachIndex*90) % 180`，第 1、3 轮拿到同一批账号，跨年的 2 条就失败；还和 `categories.spec.ts`、`back-key.spec.ts` 用的账号重叠。改成节日装扮自己的一批账号（在建账号的脚本里加），重复 3 轮也不重，别的测试用的账号不变。
+### 2. ClawBot 通信 `worker/services/push/clawbot.ts`
+所有函数都把 `fetch`、现在的时间、随机数当参数传进来，好测。每个请求都有超时。一次调用只发一个请求（绑定那步见下），不在里面循环等。
 
-### 4. 旧测试在 GitHub 上红了 9 条
-这些测试的时间固定在 12月24日，装扮就出现了。测的是日历，不是装扮：
-- android-chromium：`year-view.spec.ts`「离开页面时销毁缩放和小月历…」（多出 3 个 `ResizeObserver`，是装扮的，不是漏掉的）。
-- iphone-webkit：上面这一条，加上 `calendar-data.spec.ts` 第 1、2 条，`calendar-edit.spec.ts` 第 16 条，`year-view.spec.ts` 的「动画中途反向…」「320、360、390 宽…」「从年历返回还原…」「从 2027年3月在别的月份点今天…」。
+共用：
+- 开头地址 `https://ilinkai.weixin.qq.com`。微信返回的新地址（`baseurl`、`redirect_host`）只认 `https`、主机名是 `*.weixin.qq.com`、没有端口、没有账号密码；`evil-weixin.qq.com.example`、`xweixin.qq.com`、`http:` 都要拒绝。只用它的 `origin`。不跟随跳转（`redirect: 'manual'`，3xx 当失败）。
+- 请求头：`Content-Type: application/json`、`AuthorizationType: ilink_bot_token`、`X-WECHAT-UIN`（随机 32 位无符号整数转成十进制文字，再 base64）、`iLink-App-Id: bot`、`iLink-App-ClientVersion: 132106`、有令牌时 `Authorization: Bearer <令牌>`。请求体带 `base_info: { channel_version: '2.4.10', bot_agent: 'XiaoRiZi/1.0' }`。这几个数放一处，写清是哪个版本来的。
+- 返回里的 `message_id`、`msg_id`、`svr_id` 超过 JS 能精确表示的范围，解析前先变成文字。
+- 返回内容最多读 256KB，不是 JSON、字段类型不对都当失败，不抛出原文。
 
-做法：**所有把时间固定在节日里、又不是测装扮的 e2e，都在准备账号时关掉「节日装扮」**：用假接口的，返回的 `effects` 里 `festival: false`；用真账号的，进页面以前就存好（现在 `calendar-edit-helpers.ts` 是登录进去以后才存，第 16 条因此还会挂上装扮、多出历史或慢下来，查清楚第 16 条为什么红，写进报告）。把 `tests/e2e/` 里用到 12月20–26日、12月30日–1月3日的都过一遍。断言一个字不改，不加时间，不加 `skip`。
+函数：
+- `requestQr()`：POST `ilink/bot/get_bot_qrcode?bot_type=3`，体 `{ local_token_list: [] }`。返回 `{ qrcode, url }`；`url` 必须是 https 才收。
+- `checkQr({ qrcode, base, verifyCode })`：GET `ilink/bot/get_qrcode_status?qrcode=…`（有数字时加 `&verify_code=…`，只收 1 到 8 位数字），超时 12 秒。把微信的状态变成自己的：
+  - `wait`、超时、网络错误、5xx → `waiting`
+  - `scaned` → `scanned`
+  - `need_verifycode` → `needCode`（上次带了数字的，写明是「数字不对」）
+  - `verify_code_blocked`、`expired` → `expired`（分开写原因）
+  - `scaned_but_redirect` → `redirect`，带新的地址；地址不合格 → `failed`
+  - `binded_redirect` → `alreadyBound`
+  - `confirmed` → `confirmed`，带 `token`、`userId`、`botId`、`base`；缺 `bot_token` 或 `ilink_user_id` → `failed`
+  - 不认识的状态 → `waiting`，并标明不认识
+- `getUpdates({ token, base, cursor, timeoutMs })`：POST `ilink/bot/getupdates`，体 `{ get_updates_buf: cursor }`。微信返回 `{ ret, errcode, errmsg, msgs: [{ message_id, from_user_id, create_time_ms, context_token, item_list }], get_updates_buf }`，每一格都可能没有。返回：新的进度、**只留「有没有说话、最后一次的时间、最新的 `context_token`、是谁说的」**。只认 `from_user_id` 等于绑定的那个人的消息。**朋友说的内容一个字都不留**：不返回、不写日志。`errcode` 或 `ret` 是 -14 → `needRebind`。
+- `sendText({ token, base, userId, contextToken, text, clientId })`：POST `ilink/bot/sendmessage`，体：
+  `{ msg: { from_user_id: '', to_user_id, client_id, message_type: 2, message_state: 2, item_list: [{ type: 1, text_item: { text } }], context_token } }`。结果分成：
+  - `sent`：`ret` 是 0 或没有，**并且**有 `message_id`
+  - `paused`：`ret` 是 -2（条数用完或太久没说话，分不清，不能写死是哪种）
+  - `needRebind`：-14
+  - `unconfirmed`：`ret` 是 0 但没有 `message_id`；或者请求发出去以后超时、断线（可能已经送到，不能自动重发）
+  - `failed`：其他，带错误号
 
-### 5. 查清：装扮开着，苹果浏览器里日历是不是真的变慢
-第 4 条里有几条是动画一直没走完。关掉装扮只是让旧测试回到原来的样子，**不能把问题盖住**。
-- 在 `festival.spec.ts` 加一条，两个浏览器都跑，**装扮开着**（圣诞）：日历左右翻月、点开一天再收起、进年历、点一个月回来、按返回，每一步都能走完、停稳，没有横向滚动，最后回到今天页，装扮还在。
-- 写临时脚本量（不提交），iphone-webkit 和 android-chromium 各量：日历页停 5 秒、进年历一次，装扮全开、全关、只关挂饰晃动、只关飘动、只关堆积，各 3 次。记下每秒多少帧、进年历用了多少毫秒。先 `npm run build`，尽量量打包后的；量的是开发版要写明。
-- 只量、只报告，**不改设计的代码**。如果是 `FestivalProvider`、`FestivalSlot` 自己造成的（比如反复拆挂、重复渲染），就修。
+### 3. Server酱 `worker/services/push/serverchan.ts`
+- `checkSendKey(文字)`：先去掉前后空白和换行。没填、`sctp`/`scx-` 开头、不是 `SCT` 开头的一长串，三种错，文字照 `docs/02` 第 8.5 节的表。合格的只能有字母数字，长度 20 到 128。
+- `sendServerchan({ sendKey, title, desp })`：POST `https://sctapi.ftqq.com/<SendKey>.send`，表单格式。不跟随跳转。结果：
+  - `sent`：`code` 是 0
+  - `badKey`：`code` 是 40001，并且文字里没有「次数」「超过」「上限」（实测错误的 SendKey 返回 `{"code":40001,"message":"[AUTH]错误的Key"}`）
+  - `quota`：文字里有「次数」「超过」「上限」的，不管 `code` 是几
+  - `limited`：HTTP 429
+  - `unconfirmed`：请求发出去以后超时、断线
+  - `failed`：其他
+- `maskSendKey`：只露最后 4 位。
 
-### 6. 小的
-`shared/logic/festival.test.ts`：①默认的农历换算丢掉闰月标记时，要有测试失败；②不是任何节日正日子的那几天撞在一起，写死期望结果，不要只断言「不抛错」。
+### 4. 文字 `shared/logic/pushText.ts`
+- 标题最多 32 个字符（按看得见的字算，表情、组合字不能切成一半），不能有换行；放不下时截短加「…」，完整的话放正文。
+- 几条合成一条：每条一行，开头只写一次「【小日子】」。超过 1500 字时，留前面的，最后写「还有 N 条，打开小日子看」。
+- 任何要发出去的文字里有 `NOTIFY_BANNED_WORDS` 的词，返回「不能发」，由调用的人处理，不能悄悄发出去。
+- 正文里的 `#`、`*`、`<`、`[` 等，Server酱 会当成 Markdown 或网页，要转义，日程标题写 `<img src=…>`、`[点我](网址)` 不能变成图片或链接。
 
-## 五、改坏试验
+### 5. 还能不能发 `worker/services/push/clawbotWindow.ts`
+纯函数，不碰数据库。传入：绑定时间、最后一次说话的时间、说话以后发了几条、上次发送的结果、现在。返回：
+- `needHello`：绑好以后还没说过话
+- `ok`：还能发，带剩几条（每说一次话之后最多 10 条）
+- `nearLimit`：剩 2 条以内，或离最后一次说话超过 20 小时
+- `paused`：10 条用完；或离最后一次说话满 24 小时；或上次返回 `paused` 以后他还没说过话
+- `needRebind`
+数字都放一处。时间倒着走、最后说话时间在将来，都不能算出负数或一直「能发」。
 
-逐条改坏、确认有测试失败、再还原：①弹回时不管焦点；②`effects` 改回先读后写；③`festivalNewYear` 去掉取大的；④账号改回原来的算法，`--repeat-each=3`；⑤丢掉闰月标记。
+### 6. 不能漏出去
+令牌、会话标识、SendKey、朋友说的话、微信返回的原文，都不能出现在：抛出的错误、返回给调用者的错误文字、`console`、`JSON.stringify` 结果对象的错误部分。写一条测试把每个函数的每种失败都走一遍，抓所有输出，搜假密钥，一个字都不能有（SendKey 最后 4 位除外）。
+
+## 五、测试
+
+单元测试，期望值写死，时间固定。上面每一条、每一种状态都要有。另外：
+- 加密：同一段话加密两次不一样；用固定钥匙和 IV 的一条已知答案（写死密文），保证以后改代码还能解开旧的。
+- 地址：至少 12 个好的坏的。
+- 改坏试验，逐条改坏、确认有测试失败、再还原：①去掉附加数据；②地址只查「包含 weixin.qq.com」；③没有 `message_id` 也算送到；④超时算失败（会重发）；⑤错误里带上请求地址。
 
 ## 六、完成后运行
 
@@ -60,18 +101,14 @@
 npm run build
 npm run check
 npm run test:worker
-npm run e2e -- tests/e2e/festival.spec.ts --repeat-each=3 --trace off
-npm run e2e -- tests/e2e/calendar-data.spec.ts tests/e2e/calendar-edit.spec.ts tests/e2e/year-view.spec.ts tests/e2e/calendar.spec.ts tests/e2e/layout.spec.ts tests/e2e/prefs.spec.ts tests/e2e/categories.spec.ts --trace off
 ```
 
-两个浏览器都要跑。时过时不过的，先查原因，不要只重跑，也不要靠加长等待时间解决。
+再确认网页的包里没有 `ENCRYPTION_KEY`、`ilinkai`、`sctapi`（在构建结果的 `assets` 里搜）。
 
 ## 七、报告格式
 
-1. 改了哪些文件，各一句话
-2. 每条命令的结果：通过、失败、跳过各几个
-3. 第四节 1 到 6 每条怎么改的、由哪条测试管着；第 16 条为什么红
-4. 第 5 条量出来的数，列成表；你的判断：是测试机器没有显卡才慢，还是真的慢，凭什么这么说
-5. 改坏试验 5 条，各自是哪条测试抓到的
-6. 旧测试改了哪里，为什么没有变弱
-7. 没做完、没把握的；规则里没写清、你自己定的。没有就写「无」
+1. 新建、改了哪些文件，各一句话；每个函数的输入、输出（后面的任务要用）
+2. 每条命令的结果：通过、失败、跳过各几个；加了几条测试
+3. 第四节每条由哪些测试管着
+4. 改坏试验 5 条，各自是哪条测试抓到的
+5. 没做完、没把握的；规则里没写清、你自己定的。没有就写「无」
