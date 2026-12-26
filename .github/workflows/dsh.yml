@@ -2,10 +2,11 @@ name: DSH 执行任务
 
 # 规划窗口把任务写进 .github/dsh/task.md，用含 [派发DSH] 的提交说明推送，DSH 就在一次性的云端机器上执行，
 # 结果推到 dsh/run-<编号> 分支，由规划窗口审查后再合并。这里没有部署步骤。
+# 检查代码：把检查任务写进 .github/dsh/review.md，提交说明写 [派发检查]，换 Kimi 来看。只交报告，它改过的代码不留。
 on:
   push:
     branches: ['feat/**']
-    paths: ['.github/dsh/task.md']
+    paths: ['.github/dsh/task.md', '.github/dsh/review.md']
 
 permissions: {}
 
@@ -15,10 +16,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # 这个任务能用 DeepSeek 密钥，但没有仓库写权限
+  # 这个任务能用模型密钥（写代码给 DeepSeek 的，检查给 Kimi 的，只给一个），但没有仓库写权限
   work:
-    # 必须写明 [派发DSH] 才执行，避免合并分支时把旧任务又跑一遍
-    if: contains(github.event.head_commit.message, '[派发DSH]')
+    # 必须写明 [派发DSH] 或 [派发检查] 才执行，避免合并分支时把旧任务又跑一遍
+    if: contains(github.event.head_commit.message, '[派发DSH]') || contains(github.event.head_commit.message, '[派发检查]')
     runs-on: ubuntu-latest
     timeout-minutes: 130
     permissions:
@@ -26,11 +27,12 @@ jobs:
     env:
       DSH_VERSION: 0.3.0-rc.4
       DSH_TELEMETRY_MODE: DISABLED
+      ROLE: ${{ contains(github.event.head_commit.message, '[派发检查]') && 'review' || 'write' }}
     steps:
       - name: 检查密钥是否已填写
         env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-        run: test -n "$DEEPSEEK_API_KEY" || { echo "::error::还没有填写 DEEPSEEK_API_KEY"; exit 1; }
+          OPENDESIGN_KEY: ${{ contains(github.event.head_commit.message, '[派发检查]') && secrets.OPENDESIGN_KIMI_KEY || secrets.OPENDESIGN_DS_KEY }}
+        run: test -n "$OPENDESIGN_KEY" || { echo "::error::还没有填写 OPENDESIGN_DS_KEY 或 OPENDESIGN_KIMI_KEY"; exit 1; }
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -46,7 +48,7 @@ jobs:
       - name: 执行任务
         timeout-minutes: 110
         env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          OPENDESIGN_KEY: ${{ contains(github.event.head_commit.message, '[派发检查]') && secrets.OPENDESIGN_KIMI_KEY || secrets.OPENDESIGN_DS_KEY }}
           DSH_HOME: ${{ runner.temp }}/dsh-home
           # 机器是一次性的，用完即销毁，所以不再套一层沙箱
           DSH_PERMISSION_MODE: danger-full-access
@@ -56,14 +58,19 @@ jobs:
           git config user.name "DSH"
           git config user.email "dsh@example.com"
           set -o pipefail
-          extra=()
-          if [ "$USE_PRO" = "true" ]; then extra=(--patch "$PWD/.github/dsh/pro.patch.yml"); fi
+          cfg="$PWD/.github/dsh"
+          extra=(--patch "$cfg/models.patch.yml" --patch "$cfg/$ROLE.patch.yml")
+          task="$cfg/task.md"
+          if [ "$ROLE" = "review" ]; then task="$cfg/review.md"
+          elif [ "$USE_PRO" = "true" ]; then extra+=(--patch "$cfg/pro.patch.yml"); fi
           "$RUNNER_TEMP/dsh/node_modules/.bin/dsh" --profile headless "${extra[@]}" --approval-policy never - \
-            < .github/dsh/task.md | tee "$RUNNER_TEMP/report.md"
+            < "$task" | tee "$RUNNER_TEMP/report.md"
       - name: 打包结果
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/out"
+          # 检查只交报告：它为了试改坏的代码、写的临时脚本都不留
+          if [ "$ROLE" = "review" ]; then git checkout -q -f --detach "$GITHUB_SHA"; git clean -fdq; fi
           if [ -n "$(git status --porcelain)" ]; then
             git add -A
             git commit -m "DSH 留下的未提交改动"
@@ -81,7 +88,7 @@ jobs:
           path: ${{ runner.temp }}/out
           retention-days: 7
 
-  # 这个任务能写仓库，但拿不到 DeepSeek 密钥，也不运行 DSH 写的代码
+  # 这个任务能写仓库，但拿不到模型密钥，也不运行 DSH 写的代码
   publish:
     needs: work
     if: always() && needs.work.result != 'cancelled' && needs.work.result != 'skipped'
