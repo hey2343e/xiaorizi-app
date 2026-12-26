@@ -6,13 +6,10 @@ import { RadioOptions } from '../../components/ui/RadioOptions'
 import { Switch } from '../../components/ui/Switch'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { useShanghaiToday } from '../../lib/useShanghaiToday'
-import {
-  FESTIVAL_LABELS,
-  festivalDisplayName,
-  getFestival,
-} from '../../../shared/logic/festival'
 import type { FestivalPile } from '../../../shared/schemas/effects'
 import { usePrefs } from '../prefs/prefs-context'
+import { useFestival } from './FestivalProvider'
+import { FESTIVAL_LABELS, festivalDisplayName } from './meta'
 
 const PILE_OPTIONS = [
   { value: 'off', label: '不堆' },
@@ -35,11 +32,12 @@ export function FestivalSettingsPage() {
   const online = useBrowserOnline()
   const today = useShanghaiToday()
   const { effects, updateEffects } = usePrefs()
+  const { displayId } = useFestival()
 
   const todayId =
     effects.festivalForever !== 'none'
       ? effects.festivalForever
-      : (getFestival(today, { solo: effects.festivalSolo }) ?? 'christmas')
+      : (displayId ?? 'christmas')
   const subtitle = !effects.festival
     ? '过节也不打扮'
     : `现在看到的是「${

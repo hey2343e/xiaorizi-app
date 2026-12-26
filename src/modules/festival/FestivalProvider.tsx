@@ -21,6 +21,7 @@ import type { ReactNode } from 'react'
 import { useLocation } from 'react-router'
 import { DEFAULT_NAV } from '../../../shared/schemas/nav'
 import { shanghaiClock } from '../../../shared/logic/dateTime'
+import type { FestivalId } from '../../../shared/logic/festival'
 import type { Effects } from '../../../shared/schemas/index'
 import type { HolidayKit } from '../../design/assets/holiday/kits'
 import type {
@@ -32,7 +33,12 @@ import { pageByPath, pageHasBottomNav } from '../../app/nav'
 import { useAuth } from '../account/auth-context'
 import { usePrefs } from '../prefs/prefs-context'
 import { useShanghaiToday } from '../../lib/useShanghaiToday'
-import { getCachedKit, planFestival } from './kit'
+import {
+  getCachedKit,
+  getFixedFestivalId,
+  mightHaveLunarFestival,
+  planFestival,
+} from './kit'
 import type { FestivalPlan, NewYearPin } from './kit'
 
 type HolidayPackage = typeof import('../../design/assets/holiday/holiday')
@@ -49,6 +55,7 @@ interface LoadedHoliday {
 
 export interface FestivalContextValue {
   active: boolean
+  displayId: FestivalId | null
   kit: HolidayKit | null
   options: HolidayOptions | null
   attachHoliday: AttachHoliday | null
@@ -58,6 +65,7 @@ export interface FestivalContextValue {
 
 const DEFAULT_CONTEXT: FestivalContextValue = {
   active: false,
+  displayId: null,
   kit: null,
   options: null,
   attachHoliday: null,
@@ -87,6 +95,10 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
   const [flowerMode, setFlowerMode] = useState(false)
   const [visibilityVersion, setVisibilityVersion] = useState(0)
   const [foreverCelebrateSeq, setForeverCelebrateSeq] = useState(0)
+  const [lunarToday, setLunarToday] = useState<{
+    key: string
+    id: FestivalId | null
+  } | null>(null)
 
   const authReady =
     state.status === 'authenticated' &&
@@ -98,6 +110,47 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
     page !== undefined &&
     (pageHasBottomNav(page, DEFAULT_NAV) || page.id === 'festival') &&
     !flowerMode
+  const todayKey = `${today}|${effects.festivalSolo}`
+  const fixedTodayId = getFixedFestivalId(today, effects.festivalSolo)
+  const todayId =
+    lunarToday?.key === todayKey ? lunarToday.id : fixedTodayId
+
+  // 农历节日需要农历库：只在可能的日期窗口里动态加载 shared/logic/festival.ts，
+  // 平常日子（尤其是圣诞、跨年）不把农历代码带进首页。
+  useEffect(() => {
+    if (!authReady || !eligible || !effects.festival) return
+    if (effects.festivalForever !== 'none') return
+    if (!mightHaveLunarFestival(today)) return
+    const key = `${today}|${effects.festivalSolo}`
+    if (lunarToday?.key === key) return
+    let cancelled = false
+    import('../../../shared/logic/festival')
+      .then(({ getFestival }) => {
+        if (cancelled) return
+        setLunarToday({
+          key,
+          id: getFestival(today, { solo: effects.festivalSolo }),
+        })
+      })
+      .catch(() => {
+        if (cancelled) return
+        setLunarToday({
+          key,
+          id: getFixedFestivalId(today, effects.festivalSolo),
+        })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    authReady,
+    eligible,
+    today,
+    effects.festival,
+    effects.festivalForever,
+    effects.festivalSolo,
+    lunarToday,
+  ])
 
   const pinRef = useRef<NewYearPin | null>(null)
   const pathRef = useRef(location.pathname)
@@ -121,6 +174,7 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
           pin: pinRef.current,
           userKey,
           path: location.pathname,
+          todayId: effects.festivalForever === 'none' ? todayId : null,
         })
       : null
   const loadKey =
@@ -372,10 +426,12 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
 
   const kit = active && loaded ? loaded.kit : null
   const attachHoliday = active && loaded ? loaded.attachHoliday : null
+  const displayId = plan?.id ?? null
 
   const value = useMemo<FestivalContextValue>(
     () => ({
       active,
+      displayId,
       kit,
       options,
       attachHoliday,
@@ -384,6 +440,7 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
     }),
     [
       active,
+      displayId,
       kit,
       options,
       attachHoliday,

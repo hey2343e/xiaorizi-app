@@ -1,12 +1,25 @@
 import { z } from 'zod'
-import {
-  FESTIVAL_FOREVER_VALUES,
-  type FestivalForever,
-} from '../logic/festival.ts'
 import { asRecord } from './parse.ts'
 
 export const FESTIVAL_PILES = ['off', 'slow', 'normal', 'fast'] as const
 export type FestivalPile = (typeof FESTIVAL_PILES)[number]
+
+/** 和 shared/logic/festival.ts 的 FESTIVAL_FOREVER_VALUES 一致；这里单独放，避免 schema 把农历库带进主包。 */
+export const FESTIVAL_FOREVER_VALUES = [
+  'none',
+  'christmas',
+  'newyear',
+  'spring',
+  'lantern',
+  'love',
+  'kids',
+  'boat',
+  'qixi',
+  'moon',
+  'nation',
+  'ween',
+] as const
+export type FestivalForever = (typeof FESTIVAL_FOREVER_VALUES)[number]
 
 export const effectsSchema = z
   .object({

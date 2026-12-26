@@ -2,11 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '../../components/ui/Button'
 import { RadioOptions } from '../../components/ui/RadioOptions'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
-import {
-  FESTIVAL_LABELS,
-  FESTIVAL_OPTIONS,
-  type FestivalForever,
-} from '../../../shared/logic/festival'
+import type { FestivalForever } from '../../../shared/logic/festival'
+import { FESTIVAL_LABELS, FESTIVAL_OPTIONS } from './meta'
 import { usePrefs } from '../prefs/prefs-context'
 import { useFestival } from './FestivalProvider'
 
