@@ -5,6 +5,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { useLocation, useNavigate } from 'react-router'
 import {
   parseDateParts,
   shanghaiClock,
@@ -19,7 +20,27 @@ import type { CalendarItem } from './types'
 import { MonthCalendar } from './MonthView'
 import { useCalendarEditing } from './useCalendarEditing'
 import type { CalendarEditingSaved } from './useCalendarEditing'
-import type { CalendarFocusRequest, CalendarView } from './calendarView'
+import type {
+  CalendarFocusRequest,
+  CalendarNavigationState,
+  CalendarView,
+} from './calendarView'
+
+/** 读今天页「去看看」带来的日期和视图；格式不对就当没有。 */
+function readNavigationFocus(state: unknown): CalendarFocusRequest | null {
+  if (typeof state !== 'object' || state === null) return null
+  const focus = (state as CalendarNavigationState).calendarFocus
+  if (typeof focus !== 'object' || focus === null) return null
+  const { date, view } = focus
+  if (
+    typeof date !== 'string' ||
+    parseDateParts(date) === null ||
+    (view !== 'month' && view !== 'list')
+  ) {
+    return null
+  }
+  return { date, view, key: 1 }
+}
 
 /** 按北京时间算的今天；过了半夜或从后台切回来都会更新。 */
 function useShanghaiToday(): string {
@@ -64,15 +85,17 @@ export function CalendarPage() {
   const { effects } = usePrefs()
   const online = useBrowserOnline()
   const today = useShanghaiToday()
+  const location = useLocation()
+  const navigate = useNavigate()
   const snapshot = useSyncExternalStore(
     calendarStore.subscribe,
     calendarStore.getSnapshot,
   )
   const [focusRequest, setFocusRequest] = useState<CalendarFocusRequest | null>(
-    null,
+    () => readNavigationFocus(location.state),
   )
-  const focusSeqRef = useRef(0)
-  const loadedOnMount = useRef(snapshot.status === 'ready')
+  const focusSeqRef = useRef(focusRequest ? focusRequest.key : 0)
+  const clearNavigationStateRef = useRef(focusRequest !== null)
   const viewRef = useRef<CalendarView>('month')
   const todayRef = useRef(today)
   todayRef.current = today
@@ -81,7 +104,13 @@ export function CalendarPage() {
   >(() => undefined)
 
   useEffect(() => {
-    if (loadedOnMount.current) void calendarStore.refresh()
+    if (!clearNavigationStateRef.current) return
+    clearNavigationStateRef.current = false
+    // 跳转要求已经交给页头处理，换掉历史记录里的这份内容，前进后退不再重放。
+    navigate(location.pathname, { replace: true, state: null })
+  }, [location.pathname, navigate])
+
+  useEffect(() => {
     const onVisibility = (): void => {
       if (document.visibilityState === 'visible') {
         void calendarStore.refresh()

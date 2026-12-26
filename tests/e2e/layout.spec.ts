@@ -992,7 +992,7 @@ test.describe('今天页日期按北京时间（手机时区洛杉矶）', () =>
       document.dispatchEvent(new Event('visibilitychange'))
     })
     await expect(
-      page.getByText('12月24日 周四', { exact: true }),
+      page.getByText('12月24日 周四 · 平安夜', { exact: true }),
     ).toBeVisible()
   })
 })

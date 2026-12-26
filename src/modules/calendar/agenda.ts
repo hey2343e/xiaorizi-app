@@ -8,15 +8,17 @@ import {
   parseTimeParts,
 } from '../../../shared/logic/dateTime'
 import type { CalendarItem } from './types'
-import { dateMonthSerial, monthRangeGroups, sortCalendarItems } from './calendarMath'
+import { dateMonthSerial, sortCalendarItems } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
 import { buildAgendaDayNote, weekdayLabel } from './calendarText'
+import {
+  AGENDA_LATE_DAYS,
+  agendaRangeForDays,
+} from './calendarView'
 
 /** 列表先列多少天、每次再加多少天、最多列多少天。 */
 export const AGENDA_STEP = 60
-export const AGENDA_MAX_DAYS = 365
-/** 「以前没做完的」往前找多少天（含第 30 天）。 */
-export const AGENDA_LATE_DAYS = 30
+export { AGENDA_LATE_DAYS, AGENDA_MAX_DAYS, isAgendaListDate } from './calendarView'
 /** 列表一天一组，每组最多几天（按日期固定分组，不看它在第几个）。 */
 export const AGENDA_CHUNK_DAYS = 2
 
@@ -223,12 +225,7 @@ export function agendaRanges(
   today: string,
   days: number,
 ): CalendarDateRange[] {
-  return monthRangeGroups(agendaMonths(today, days))
-}
-
-/** 保存后的日子在列表里看不看得到（今天以前或一年以后都看不到）。 */
-export function isAgendaListDate(date: string, today: string): boolean {
-  return date >= today && date <= addDays(today, AGENDA_MAX_DAYS)
+  return agendaRangeForDays(today, days)
 }
 
 /** 下一条昨天跨半夜的安排结束的时刻（UTC 毫秒），没有就返回 null。 */

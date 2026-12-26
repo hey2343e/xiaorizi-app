@@ -539,6 +539,7 @@ function AgendaViewInner({
         className="hd-agenda__scroll"
         ref={boxRef}
         onScroll={track}
+        data-chunking={chunking ? '' : undefined}
         tabIndex={0}
         role="group"
         aria-label="接下来的安排"

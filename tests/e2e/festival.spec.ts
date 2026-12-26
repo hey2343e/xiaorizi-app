@@ -342,7 +342,9 @@ test.describe('节日装扮', () => {
 
     // 从 23:59:50 走到 00:00:01：日期已经变了，但装扮不能拆掉重挂。
     await page.clock.fastForward(11_000)
-    await expect(page.getByText('1月1日 周五', { exact: true })).toBeVisible()
+    await expect(
+      page.getByText('1月1日 周五 · 元旦放假 第 1 天', { exact: true }),
+    ).toBeVisible()
     await expect(
       page.locator('.hd-fest-turn[data-turned]').first(),
     ).toBeVisible()

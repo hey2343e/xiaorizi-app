@@ -70,7 +70,9 @@ export function MonthCalendar({
   )
   const [selected, setSelected] = useState(today)
   const [open, setOpen] = useState(false)
-  const [view, setView] = useState<CalendarView>('month')
+  const [view, setView] = useState<CalendarView>(
+    () => focusRequest?.view ?? 'month',
+  )
   const [agendaDays, setAgendaDays] = useState(AGENDA_STEP)
   const [agendaMonth, setAgendaMonth] = useState(() =>
     dateMonthSerial(today),

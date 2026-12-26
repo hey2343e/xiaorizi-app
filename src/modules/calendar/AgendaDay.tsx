@@ -20,7 +20,7 @@ interface RowActions {
   onDelete?: (item: CalendarItem) => void
 }
 
-function AgendaRows({
+export function AgendaRows({
   entries,
   late = false,
   ...actions
@@ -178,8 +178,8 @@ export interface LateSectionProps extends RowActions {
   clockTime: string
 }
 
-/** 「以前没做完的」：超过 3 条先露 2 条，下面「还有 N 个」。 */
-export const LateSection = memo(function LateSection({
+/** 「以前没做完的」的行和展开按钮：列表视图和今天页共用。 */
+export const LateRows = memo(function LateRows({
   late,
   today,
   clockDate,
@@ -194,14 +194,56 @@ export const LateSection = memo(function LateSection({
   const many = late.length > 3
   const shown = many && !all ? late.slice(0, 2) : late
   return (
+    <>
+      <AgendaRows
+        entries={shown}
+        late
+        today={today}
+        clockDate={clockDate}
+        clockTime={clockTime}
+        strike={strike}
+        online={online}
+        onToggle={onToggle}
+        onEdit={onEdit}
+        onDelete={onDelete}
+      />
+      {many ? (
+        <>
+          <hr className="hd-divider" />
+          <Button
+            variant="text"
+            className="-ml-3"
+            aria-expanded={all}
+            onClick={() => setAll((value) => !value)}
+          >
+            {all ? '收起' : `还有 ${late.length - 2} 个`}
+          </Button>
+        </>
+      ) : null}
+    </>
+  )
+})
+
+/** 「以前没做完的」：超过 3 条先露 2 条，下面「还有 N 个」。 */
+export const LateSection = memo(function LateSection({
+  late,
+  today,
+  clockDate,
+  clockTime,
+  strike,
+  online,
+  onToggle,
+  onEdit,
+  onDelete,
+}: LateSectionProps) {
+  return (
     <section className="hd-agenda__day" aria-label="以前没做完的">
       <h2 className="hd-agenda__head">
         <b className="hd-text-headline">以前没做完的</b>
       </h2>
       <Card list>
-        <AgendaRows
-          entries={shown}
-          late
+        <LateRows
+          late={late}
           today={today}
           clockDate={clockDate}
           clockTime={clockTime}
@@ -211,19 +253,6 @@ export const LateSection = memo(function LateSection({
           onEdit={onEdit}
           onDelete={onDelete}
         />
-        {many ? (
-          <>
-            <hr className="hd-divider" />
-            <Button
-              variant="text"
-              className="-ml-3"
-              aria-expanded={all}
-              onClick={() => setAll((value) => !value)}
-            >
-              {all ? '收起' : `还有 ${late.length - 2} 个`}
-            </Button>
-          </>
-        ) : null}
       </Card>
     </section>
   )

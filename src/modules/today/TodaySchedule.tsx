@@ -1,0 +1,195 @@
+/**
+ * 今天页的「以前没做完的」和「日程」两块。
+ * 和日历列表视图共用 agenda.ts 的算法、AgendaRows / LateRows 和 ItemRow；
+ * 只有这里会用到农历那一块代码，所以今天页动态加载本文件。
+ */
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { addDays, shanghaiClock } from '../../../shared/logic/dateTime'
+import { List } from '../../components/ui/List'
+import type { StrikeKind } from '../../design/assets/strike'
+import { AgendaRows, LateRows } from '../calendar/AgendaDay'
+import {
+  AGENDA_LATE_DAYS,
+  agendaEntriesForDay,
+  agendaMonths,
+  agendaOccurrenceKey,
+  lateDeadlines,
+  nextTailEnd,
+} from '../calendar/agenda'
+import { sortCalendarItems } from '../calendar/calendarMath'
+import type { CalendarItem } from '../calendar/types'
+import { useDeadlineClock } from '../calendar/useDeadlineClock'
+
+const NO_ITEMS: readonly CalendarItem[] = []
+
+export interface TodayScheduleProps {
+  today: string
+  monthItems: (monthSerial: number) => readonly CalendarItem[]
+  dataVersion: number
+  online: boolean
+  strike: StrikeKind
+  /** 点刷新时加一：把这次勾掉的「以前没做完的」收走 */
+  refreshToken: number
+  onToggle: (item: CalendarItem) => void
+  onEdit?: (item: CalendarItem) => void
+  onDelete?: (item: CalendarItem) => void
+  /** 告诉今天页现在有没有内容（决定空状态和刷新按钮） */
+  onPresence: (hasContent: boolean) => void
+}
+
+export function TodaySchedule({
+  today,
+  monthItems,
+  dataVersion,
+  online,
+  strike,
+  refreshToken,
+  onToggle,
+  onEdit,
+  onDelete,
+  onPresence,
+}: TodayScheduleProps) {
+  const [kept, setKept] = useState<Set<string>>(() => new Set())
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const todayRef = useRef(today)
+  const onPresenceRef = useRef(onPresence)
+  todayRef.current = today
+  onPresenceRef.current = onPresence
+
+  useEffect(() => {
+    setKept(new Set())
+  }, [today, refreshToken])
+
+  const data = useMemo(() => {
+    void dataVersion
+    const from = addDays(today, -AGENDA_LATE_DAYS)
+    const raw: CalendarItem[] = []
+    for (const serial of agendaMonths(today, 0)) {
+      for (const item of monthItems(serial)) {
+        if (item.date >= from && item.date <= today) raw.push(item)
+      }
+    }
+    const byDate = new Map<string, CalendarItem[]>()
+    for (const item of raw) {
+      const bucket = byDate.get(item.date)
+      if (bucket) bucket.push(item)
+      else byDate.set(item.date, [item])
+    }
+    for (const [date, list] of byDate) {
+      byDate.set(date, sortCalendarItems(list))
+    }
+    const todayOwn = byDate.get(today) ?? NO_ITEMS
+    const yesterday = addDays(today, -1)
+    const yesterdayItems = byDate.get(yesterday) ?? NO_ITEMS
+    return { raw, todayOwn, yesterdayItems }
+  }, [today, monthItems, dataVersion])
+
+  const nowTime = shanghaiClock(nowMs).time
+  const entries = useMemo(
+    () =>
+      agendaEntriesForDay({
+        date: today,
+        today,
+        itemsOnDay: data.todayOwn,
+        yesterdayItems: data.yesterdayItems,
+        nowTime,
+      }),
+    [today, data.todayOwn, data.yesterdayItems, nowTime],
+  )
+  const late = useMemo(
+    () => lateDeadlines({ items: data.raw, today, keptKeys: kept }),
+    [data.raw, today, kept],
+  )
+  const clock = useDeadlineClock(data.todayOwn)
+
+  // 新数据、换天或回到前台时，按那一刻重新算「现在」。
+  useLayoutEffect(() => {
+    setNowMs(Date.now())
+  }, [data, today])
+
+  useEffect(() => {
+    const update = (): void => {
+      setNowMs(Date.now())
+    }
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') update()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', update)
+    window.addEventListener('pageshow', update)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', update)
+      window.removeEventListener('pageshow', update)
+    }
+  }, [])
+
+  // 昨天跨半夜的那条到点就消失。
+  useEffect(() => {
+    const now = Date.now()
+    const next = nextTailEnd(data.yesterdayItems, today, now)
+    if (next === null) return
+    const timer = window.setTimeout(() => {
+      setNowMs(Date.now())
+    }, Math.max(0, next - now))
+    return () => window.clearTimeout(timer)
+  }, [data.yesterdayItems, today, nowMs])
+
+  const handleToggle = useCallback(
+    (item: CalendarItem) => {
+      if (item.kind === 'deadline' && item.date < todayRef.current) {
+        const key = agendaOccurrenceKey(item)
+        setKept((previous) => {
+          if (previous.has(key)) return previous
+          const next = new Set(previous)
+          next.add(key)
+          return next
+        })
+      }
+      onToggle(item)
+    },
+    [onToggle],
+  )
+
+  const hasContent = late.length > 0 || entries.length > 0
+  useLayoutEffect(() => {
+    onPresenceRef.current(hasContent)
+  }, [hasContent])
+
+  if (!hasContent) return null
+
+  return (
+    <>
+      {late.length > 0 ? (
+        <List title="以前没做完的">
+          <LateRows
+            late={late}
+            today={today}
+            clockDate={today}
+            clockTime="00:00"
+            strike={strike}
+            online={online}
+            onToggle={handleToggle}
+            onEdit={onEdit}
+            onDelete={onDelete}
+          />
+        </List>
+      ) : null}
+      {entries.length > 0 ? (
+        <List title="日程">
+          <AgendaRows
+            entries={entries}
+            today={today}
+            clockDate={clock.date}
+            clockTime={clock.time}
+            strike={strike}
+            online={online}
+            onToggle={handleToggle}
+            onEdit={onEdit}
+            onDelete={onDelete}
+          />
+        </List>
+      ) : null}
+    </>
+  )
+}

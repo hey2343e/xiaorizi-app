@@ -746,13 +746,11 @@ test.describe('四种视图、按需加载、适配、减少动态效果', () =>
     )
   })
 
-  test('首页不加载农历代码块；日历页才加载；没有外部请求', async ({
+  test('主包里没有农历代码，首页先显示出来再加载；日历页也能用；没有外部请求', async ({
     page,
   }) => {
     const external: string[] = []
     const errors: string[] = []
-    const scripts: Array<{ url: string; text: string }> = []
-    const pending: Array<Promise<void>> = []
     page.on('request', (request) => {
       const url = request.url()
       if (!/^https?:/i.test(url)) return
@@ -765,50 +763,49 @@ test.describe('四种视图、按需加载、适配、减少动态效果', () =>
     page.on('console', (message) => {
       if (message.type() === 'error') errors.push(message.text())
     })
-    page.on('response', (response) => {
-      if (response.request().resourceType() !== 'script') return
-      const url = response.url()
-      pending.push(
-        response
-          .text()
-          .then((text) => {
-            scripts.push({ url, text })
-          })
-          .catch(() => undefined),
-      )
-    })
-    const drain = async (): Promise<void> => {
-      let index = 0
-      while (index < pending.length) {
-        await Promise.all(pending.slice(index))
-        index = pending.length
-      }
-    }
-    const isLunar = (script: { url: string; text: string }): boolean =>
-      script.url.includes('lunar-javascript') ||
-      script.text.includes('lunar-javascript') ||
-      script.text.includes('日期超出支持范围')
+    const isLunarText = (text: string): boolean =>
+      text.includes('lunar-javascript') || text.includes('日期超出支持范围')
 
+    // 首页 HTML 直接引用的主包脚本里没有农历代码。
+    const html = await (await page.request.get('/')).text()
+    const entryScripts = [
+      ...html.matchAll(/<script[^>]+src="([^"]+)"/g),
+    ].map((match) => match[1] ?? '')
+    expect(entryScripts.length).toBeGreaterThan(0)
+    for (const src of entryScripts) {
+      const text = await (await page.request.get(src)).text()
+      expect(isLunarText(text), src).toBe(false)
+    }
+
+    // 首页先显示日期；农历代码单独加载，加载完才补上「平安夜」。
+    let releaseLunar = (): void => undefined
+    const lunarGate = new Promise<void>((resolve) => {
+      releaseLunar = resolve
+    })
+    let lunarRequests = 0
+    await page.route('**/*', async (route) => {
+      const request = route.request()
+      if (
+        request.resourceType() === 'script' &&
+        /lunar/i.test(request.url())
+      ) {
+        lunarRequests += 1
+        await lunarGate
+      }
+      await route.continue()
+    })
     await installClock(page)
     await mockCalendarAccount(page)
-    await page.goto('/')
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
     await expectTodayPage(page)
-    await page.waitForLoadState('networkidle')
-    await drain()
-    const homeUrls = new Set(scripts.map((script) => script.url))
-    expect(scripts.filter(isLunar)).toEqual([])
+    const subtitle = page.locator('.hd-topbar__titles .hd-text-sub')
+    await expect(subtitle).toHaveText('12月24日 周四')
+    releaseLunar()
+    await expect(subtitle).toHaveText('12月24日 周四 · 平安夜')
+    expect(lunarRequests).toBeGreaterThan(0)
 
     await clickNav(page, '日历')
     await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
-    await page.waitForLoadState('networkidle')
-    await drain()
-    const lunarScripts = scripts.filter(
-      (script) => !homeUrls.has(script.url) && isLunar(script),
-    )
-    expect(lunarScripts.length).toBeGreaterThan(0)
-    for (const script of lunarScripts) {
-      expect(homeUrls.has(script.url)).toBe(false)
-    }
     await expect(page.locator('.hd-cal')).toBeVisible()
     expect(external).toEqual([])
     expect(errors).toEqual([])

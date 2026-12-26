@@ -1,5 +1,7 @@
 import type { PagerKind } from '../../design/assets/monthPager'
 import type { StrikeKind } from '../../design/assets/strike'
+import { addDays } from '../../../shared/logic/dateTime'
+import { dateMonthSerial, monthRangeGroups } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
 import type { RangeLoadState } from './calendarStoreTypes'
 import type { CalendarItem } from './types'
@@ -16,11 +18,41 @@ export type CalendarView = (typeof CALENDAR_VIEW_OPTIONS)[number]['value']
 
 export const NO_CALENDAR_ITEMS: readonly CalendarItem[] = []
 
+/** 「以前没做完的」往前找多少天（含第 30 天）。 */
+export const AGENDA_LATE_DAYS = 30
+/** 列表最多列多少天（一年）。 */
+export const AGENDA_MAX_DAYS = 365
+
+/** 保存后的日子在列表里看不看得到（今天以前或一年以后都看不到）。 */
+export function isAgendaListDate(date: string, today: string): boolean {
+  return date >= today && date <= addDays(today, AGENDA_MAX_DAYS)
+}
+
+/** 只取今天前 30 天到今天附近需要的月份段；今天页传 days = 0 就是只要这一段。 */
+export function agendaRangeForDays(
+  today: string,
+  days: number,
+): CalendarDateRange[] {
+  const first = dateMonthSerial(addDays(today, -AGENDA_LATE_DAYS))
+  const last = dateMonthSerial(addDays(today, days))
+  const months: number[] = []
+  for (let serial = first; serial <= last; serial += 1) months.push(serial)
+  return monthRangeGroups(months)
+}
+
 export interface CalendarFocusRequest {
   date: string
   key: number
   /** 需要先换到哪个视图（「去看看」从列表去月历选中那一天） */
   view?: CalendarView
+}
+
+/** 从今天页「去看看」带过来的跳转要求。 */
+export interface CalendarNavigationState {
+  calendarFocus?: {
+    date: string
+    view: CalendarView
+  }
 }
 
 export interface MonthCalendarProps {
