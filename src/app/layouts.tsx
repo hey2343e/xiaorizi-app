@@ -6,6 +6,7 @@ import { BottomNav } from '../components/ui/BottomNav'
 import type { BottomNavItem } from '../components/ui/BottomNav'
 import { OfflineBar } from '../components/ui/OfflineBar'
 import { useBrowserOnline } from '../lib/useBrowserOnline'
+import { FestivalSlot } from '../modules/festival/FestivalSlot'
 import {
   computeNavigation,
   pageByPath,
@@ -29,6 +30,7 @@ function PageFrame({ hasNav, nav, children, calendar = false }: PageFrameProps) 
   const online = useBrowserOnline()
   return (
     <div className="hd-paper flex min-h-dvh flex-col overflow-clip">
+      <FestivalSlot part="line" />
       <OfflineBar online={online} />
       <main
         className={[
@@ -51,6 +53,7 @@ function PageFrame({ hasNav, nav, children, calendar = false }: PageFrameProps) 
         {children}
       </main>
       {nav}
+      <FestivalSlot part="air" />
     </div>
   )
 }

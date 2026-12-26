@@ -1,6 +1,6 @@
 #!/bin/bash
 # 用仓库里的定稿原型做一个单页预览。在仓库根目录运行：
-#   bash docs/原型/预览工具/做预览.sh.txt <mood|cal|calendar|category|year|login|date|home|settings> [临时文件夹，默认 ../pv]
+#   bash docs/原型/预览工具/做预览.sh.txt <mood|cal|calendar|category|year|login|date|home|settings|holiday> [临时文件夹，默认 ../pv]
 # 第一次运行会把源码复制到临时文件夹；之后改临时文件夹里的源码，再运行一次就重新打包，不会覆盖你的修改。
 set -e
 repo=$(pwd); name=$1; dir=${2:-$repo/../pv}; src=$repo/docs/原型; t=$src/预览工具
@@ -14,6 +14,7 @@ case $name in
   date) from=$src/选日期和时间/选日期; title=选日期和打卡横线;;
   home) from=$src/今天和我的/home; title=今天页和我的页;;
   settings) from=$src/外观和提醒/settings; title=外观选项和消息提醒;;
+  holiday) from=$src/节日装扮/holiday; title=节日装扮;;
   *) echo "用法见文件开头"; exit 1;;
 esac
 mkdir -p "$dir"; cd "$dir"; [ -e node_modules ] || ln -s "$repo/node_modules" node_modules
@@ -23,6 +24,7 @@ fix() { sed "s#\.\./\.\./xiaorizi/#$repo/#g; s#'\./v2\.css'#'./date.css'#" "$1" 
 [ -e one.py ] || cp "$t/打包成单页.py.txt" one.py
 [ -e lunar.json ] || cp "$src/日历动效/lunar.json" .
 [ -e moods ] || cp -r "$src/今日记录/moods" .
+for f in "$from"-*.tsx.txt; do b=$(basename "$f" .txt); if [ -e "$f" ] && [ ! -e "$b" ]; then fix "$f" "$b"; fi; done
 [ -e $name.tsx ] || fix "$from.tsx.txt" $name.tsx
 [ -e $name.css ] || fix "$from.css.txt" $name.css
 [ -e $name.html ] || echo '<!doctype html><html lang="zh-CN" data-paper="light" data-marker="yellow"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>小日子 · '$title'</title></head><body><div id="root"></div><script type="module" src="/'$name'.tsx"></script></body></html>' > $name.html

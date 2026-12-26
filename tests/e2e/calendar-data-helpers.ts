@@ -42,21 +42,21 @@ export async function installClock(
 
 export async function loginWith(page: Page, user: CalendarUser): Promise<void> {
   const statusRes = await page.request.get('/api/setup/status')
-  const status = (await statusRes.json()) as { needed: boolean }
-  if (status.needed) {
-    const origin = new URL(statusRes.url()).origin
-    const loginRes = await page.request.post('/api/auth/login', {
-      headers: { origin },
-      data: { username: user.username, password: user.password },
-    })
-    expect(loginRes.ok()).toBe(true)
-    await page.goto('/')
-  } else {
-    await page.goto('/login')
-    await page.getByLabel('用户名').fill(user.username)
-    await page.getByLabel('密码', { exact: true }).fill(user.password)
-    await page.getByRole('button', { name: '登录', exact: true }).click()
-  }
+  expect(statusRes.ok()).toBe(true)
+  const origin = new URL(statusRes.url()).origin
+  const loginRes = await page.request.post(`${origin}/api/auth/login`, {
+    headers: { origin },
+    data: { username: user.username, password: user.password },
+  })
+  expect(loginRes.ok()).toBe(true)
+  // 这些日历用例固定在北京时间 12 月 24 日跑，先存好关闭节日装扮再进页面，
+  // 页面从第一帧起就不挂装扮。
+  const prefsRes = await page.request.patch(`${origin}/api/prefs`, {
+    headers: { origin },
+    data: { effects: { festival: false } },
+  })
+  expect(prefsRes.ok()).toBe(true)
+  await page.goto('/')
   await expect(
     page.getByRole('heading', { name: '今天', level: 1 }),
   ).toBeVisible({ timeout: 15000 })

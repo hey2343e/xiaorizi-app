@@ -30,6 +30,8 @@ import { NotifySettingsPage } from './modules/settings/NotifySettingsPage'
 import { SettingsCategoryPage } from './modules/settings/SettingsCategoryPage'
 import { SoonPage } from './modules/settings/SoonPage'
 import { TodayPage } from './modules/today/TodayPage'
+import { FestivalProvider } from './modules/festival/FestivalProvider'
+import { FestivalSettingsPage } from './modules/festival/FestivalSettingsPage'
 
 const DesignPage = lazy(() =>
   import('./design/DesignPage').then((module) => ({
@@ -187,6 +189,10 @@ function AppRoutes() {
           </Route>
           <Route element={<PlainLayout />}>
             <Route
+              path={PAGES.festival.path}
+              element={<FestivalSettingsPage />}
+            />
+            <Route
               path={PAGES.categories.path}
               element={<CategoriesPage />}
             />
@@ -239,9 +245,11 @@ function App() {
   return (
     <AuthProvider>
       <PrefsProvider>
-        <RecoveryCodesProvider>
-          <AppRoutes />
-        </RecoveryCodesProvider>
+        <FestivalProvider>
+          <RecoveryCodesProvider>
+            <AppRoutes />
+          </RecoveryCodesProvider>
+        </FestivalProvider>
       </PrefsProvider>
     </AuthProvider>
   )

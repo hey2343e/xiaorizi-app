@@ -136,7 +136,7 @@ const GREEN_LIGHT: Theme = { v: 1, marker: 'green', base: 'light' }
 const NULL_PREFS: AuthPrefsValue = { theme: null, effects: null }
 const SERVER_PREFS: AuthPrefsValue = {
   theme: PINK_DARK,
-  effects: { strike: 'marker', monthTurn: 'slide', noteFlat: true },
+  effects: { ...DEFAULT_EFFECTS, strike: 'marker', monthTurn: 'slide', noteFlat: true },
 }
 
 afterEach(() => {
@@ -196,6 +196,7 @@ describe('搬一次（浏览器旧值搬到服务器）', () => {
     h.store.setAuth('alice', SERVER_PREFS)
     expect(h.store.getSnapshot().theme).toEqual(PINK_DARK)
     expect(h.store.getSnapshot().effects).toEqual({
+      ...DEFAULT_EFFECTS,
       strike: 'marker',
       monthTurn: 'slide',
       noteFlat: true,
@@ -551,6 +552,7 @@ describe('保存队列', () => {
     h.backend.resolveNext()
     await flushAsync()
     expect(h.store.getSnapshot().effects).toEqual({
+      ...DEFAULT_EFFECTS,
       strike: 'marker',
       monthTurn: 'turn',
       noteFlat: false,
@@ -571,7 +573,7 @@ describe('保存队列', () => {
     h.store.signOut()
     h.store.setAuth('bob', {
       theme: GREEN_LIGHT,
-      effects: { strike: 'pen', monthTurn: 'turn', noteFlat: false },
+      effects: { ...DEFAULT_EFFECTS, strike: 'pen', monthTurn: 'turn', noteFlat: false },
     })
     expect(h.store.getSnapshot().theme).toEqual(GREEN_LIGHT)
     // 旧请求迟到的结果不能改掉新用户
@@ -601,7 +603,7 @@ describe('保存队列', () => {
     h.store.signOut()
     h.store.setAuth('bob', {
       theme: GREEN_LIGHT,
-      effects: { strike: 'pen', monthTurn: 'turn', noteFlat: false },
+      effects: { ...DEFAULT_EFFECTS, strike: 'pen', monthTurn: 'turn', noteFlat: false },
     })
     oldPending?.reject(new Error('old failure'))
     await flushAsync()
@@ -733,5 +735,108 @@ describe('保存队列', () => {
     await flushAsync()
     expect(h.store.getSnapshot().theme).toEqual(DEFAULT_THEME)
     expect(h.store.getSnapshot().toast).not.toBeNull()
+  })
+})
+
+
+describe('节日装扮设置', () => {
+  it('8 格每次只改一格时只发这一格的补丁，其他格不变', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', { theme: DEFAULT_THEME, effects: DEFAULT_EFFECTS })
+    const patches: [keyof typeof DEFAULT_EFFECTS, unknown][] = [
+      ['festival', false],
+      ['festivalSway', false],
+      ['festivalDrift', false],
+      ['festivalFireworks', false],
+      ['festivalPile', 'slow'],
+      ['festivalForever', 'spring'],
+      ['festivalSolo', true],
+      ['festivalNewYear', 2027],
+    ]
+    for (const [field, value] of patches) {
+      h.store.updateEffects({ [field]: value } as Partial<typeof DEFAULT_EFFECTS>)
+      const call = h.backend.calls.at(-1)
+      expect(call, String(field)).toEqual({ effects: { [field]: value } })
+      h.backend.resolveNext()
+      await flushAsync()
+      expect(h.store.getSnapshot().effects[field]).toBe(value)
+    }
+    expect(h.store.getSnapshot().effects).toEqual({
+      ...DEFAULT_EFFECTS,
+      festival: false,
+      festivalSway: false,
+      festivalDrift: false,
+      festivalFireworks: false,
+      festivalPile: 'slow',
+      festivalForever: 'spring',
+      festivalSolo: true,
+      festivalNewYear: 2027,
+    })
+  })
+
+  it('连着快改两格：排队两次请求，两格都存上', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', { theme: DEFAULT_THEME, effects: DEFAULT_EFFECTS })
+    h.store.updateEffects({ festivalSway: false })
+    h.store.updateEffects({ festivalPile: 'fast' })
+    expect(h.backend.calls).toEqual([{ effects: { festivalSway: false } }])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.backend.calls).toEqual([
+      { effects: { festivalSway: false } },
+      { effects: { festivalPile: 'fast' } },
+    ])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects.festivalSway).toBe(false)
+    expect(h.store.getSnapshot().effects.festivalPile).toBe('fast')
+    expect(h.backend.response.effects.festivalSway).toBe(false)
+    expect(h.backend.response.effects.festivalPile).toBe('fast')
+  })
+
+  it('festivalNewYear 没存上不弹提示条，这次打开期间也不回退', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', { theme: DEFAULT_THEME, effects: DEFAULT_EFFECTS })
+    h.store.updateEffects({ festivalNewYear: 2027 })
+    expect(h.backend.calls).toEqual([
+      { effects: { festivalNewYear: 2027 } },
+    ])
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().toast).toBeNull()
+    expect(h.store.getSnapshot().effects.festivalNewYear).toBe(2027)
+  })
+
+  it('普通节日设置没存上仍退回并弹提示条', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', { theme: DEFAULT_THEME, effects: DEFAULT_EFFECTS })
+    h.store.updateEffects({ festivalSway: false })
+    h.store.updateEffects({ festivalNewYear: 2027 })
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().toast).not.toBeNull()
+    expect(h.store.getSnapshot().effects.festivalSway).toBe(true)
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects.festivalNewYear).toBe(2027)
+  })
+
+  it('换人登录换成新的人的节日设置', () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: { ...DEFAULT_EFFECTS, festivalForever: 'spring', festivalSolo: true },
+    })
+    expect(h.store.getSnapshot().effects.festivalForever).toBe('spring')
+    expect(h.store.getSnapshot().effects.festivalSolo).toBe(true)
+    h.store.signOut()
+    h.store.setAuth('bob', { theme: DEFAULT_THEME, effects: DEFAULT_EFFECTS })
+    expect(h.store.getSnapshot().effects.festivalForever).toBe('none')
+    expect(h.store.getSnapshot().effects.festivalSolo).toBe(false)
   })
 })

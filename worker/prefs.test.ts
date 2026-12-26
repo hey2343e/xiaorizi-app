@@ -210,8 +210,7 @@ describe('偏好接口权限与形状', () => {
     const a = await json<typeof DEFAULT_CLIENT_PREFS>(patchA)
     expect(a.theme).toEqual({ v: 1, marker: 'pink', base: 'dark' })
     expect(a.effects).toEqual({
-      strike: 'pen',
-      monthTurn: 'turn',
+      ...DEFAULT_EFFECTS,
       noteFlat: true,
     })
 
@@ -298,6 +297,7 @@ describe('只改带了的内容', () => {
     const body = await json<typeof DEFAULT_CLIENT_PREFS>(res)
     expect(body.theme).toEqual({ v: 1, marker: 'green', base: 'light' })
     expect(body.effects).toEqual({
+      ...DEFAULT_EFFECTS,
       strike: 'pen',
       monthTurn: 'slide',
       noteFlat: true,
@@ -363,9 +363,9 @@ describe('只改带了的内容', () => {
     expect(rows[0].period_items).toBeNull()
     expect(rows[0].calendar).toBeNull()
     expect(JSON.parse(rows[0].effects ?? 'null')).toEqual({
+      ...DEFAULT_EFFECTS,
       strike: 'marker',
       monthTurn: 'slide',
-      noteFlat: false,
     })
     const storedNotify = JSON.parse(rows[0].notify ?? 'null') as typeof DEFAULT_NOTIFY
     expect(storedNotify.master).toBe(false)
@@ -396,8 +396,7 @@ describe('只改带了的内容', () => {
     expect(patched.status).toBe(200)
     const body = await json<typeof DEFAULT_CLIENT_PREFS>(patched)
     expect(body.effects).toEqual({
-      strike: 'pen',
-      monthTurn: 'turn',
+      ...DEFAULT_EFFECTS,
       noteFlat: true,
     })
     expect(body.notify).toEqual({
@@ -665,7 +664,7 @@ describe('me / login / setup 返回 prefs', () => {
     )
     expect(meAfter.prefs).toEqual({
       theme: { v: 1, marker: 'blue', base: 'dark' },
-      effects: { strike: 'pen', monthTurn: 'turn', noteFlat: true },
+      effects: { ...DEFAULT_EFFECTS, noteFlat: true },
     })
     const loginAfter = await request('POST', '/api/auth/login', {
       username: 'alice',
@@ -674,7 +673,7 @@ describe('me / login / setup 返回 prefs', () => {
     expect(await loginAfter.json()).toMatchObject({
       prefs: {
         theme: { v: 1, marker: 'blue', base: 'dark' },
-        effects: { strike: 'pen', monthTurn: 'turn', noteFlat: true },
+        effects: { ...DEFAULT_EFFECTS, noteFlat: true },
       },
     })
   })
@@ -726,6 +725,319 @@ describe('me / login / setup 返回 prefs', () => {
         code: 'INVALID_INPUT',
         message: '请求内容不完整或格式不对',
       },
+    })
+  })
+})
+
+
+describe('节日装扮的 8 格设置', () => {
+  it('PATCH 只改一格时其他格保持原样', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    let expected: typeof DEFAULT_EFFECTS = { ...DEFAULT_EFFECTS }
+    const patches: Array<Partial<typeof DEFAULT_EFFECTS>> = [
+      { festival: false },
+      { festivalSway: false },
+      { festivalDrift: false },
+      { festivalFireworks: false },
+      { festivalPile: 'fast' },
+      { festivalForever: 'moon' },
+      { festivalSolo: true },
+      { festivalNewYear: 2027 },
+    ]
+    for (const patch of patches) {
+      const res = await request('PATCH', '/api/prefs', { effects: patch }, ck)
+      expect(res.status).toBe(200)
+      expected = { ...expected, ...patch } as typeof DEFAULT_EFFECTS
+      expect((await json<typeof DEFAULT_CLIENT_PREFS>(res)).effects).toEqual(
+        expected,
+      )
+    }
+    const got = await request('GET', '/api/prefs', undefined, ck)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(got)).effects).toEqual(
+      expected,
+    )
+  })
+
+  it('旧数据里节日装扮坏了一格只退回那一格，好的格保留', async () => {
+    await execSql(
+      `INSERT INTO user_prefs (user_id, effects) VALUES ('u1', ?)`,
+      [
+        JSON.stringify({
+          strike: 'marker',
+          monthTurn: 'slide',
+          noteFlat: true,
+          festival: false,
+          festivalSway: 'bad',
+          festivalDrift: false,
+          festivalFireworks: 'bad',
+          festivalPile: 'faster',
+          festivalForever: 'bogus',
+          festivalSolo: 'bad',
+          festivalNewYear: -5,
+        }),
+      ],
+    )
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const res = await request('GET', '/api/prefs', undefined, ck)
+    expect(res.status).toBe(200)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(res)).effects).toEqual({
+      strike: 'marker',
+      monthTurn: 'slide',
+      noteFlat: true,
+      festival: false,
+      festivalSway: true,
+      festivalDrift: false,
+      festivalFireworks: true,
+      festivalPile: 'normal',
+      festivalForever: 'none',
+      festivalSolo: false,
+      festivalNewYear: 0,
+    })
+  })
+
+  it('festivalNewYear 只能变大，旧手机传小年份不会改小', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const first = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { festivalNewYear: 2027 } },
+      ck,
+    )
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(first)).effects.festivalNewYear).toBe(
+      2027,
+    )
+    for (const smaller of [2026, 0]) {
+      const res = await request(
+        'PATCH',
+        '/api/prefs',
+        { effects: { festivalNewYear: smaller } },
+        ck,
+      )
+      expect(res.status).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(res)).effects.festivalNewYear,
+      ).toBe(2027)
+    }
+    const other = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { festivalSway: false } },
+      ck,
+    )
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(other)).effects.festivalNewYear,
+    ).toBe(2027)
+    const bigger = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { festivalNewYear: 2028 } },
+      ck,
+    )
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(bigger)).effects.festivalNewYear,
+    ).toBe(2028)
+  })
+
+  it('坏数据时单独存 festivalNewYear 也能从 0 变成 2027', async () => {
+    await execSql(
+      `INSERT INTO user_prefs (user_id, effects) VALUES ('u1', '{bad')`,
+    )
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const res = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { festivalNewYear: 2027 } },
+      ck,
+    )
+    expect(res.status).toBe(200)
+    const body = await json<typeof DEFAULT_CLIENT_PREFS>(res)
+    expect(body.effects).toEqual({
+      ...DEFAULT_EFFECTS,
+      festivalNewYear: 2027,
+    })
+  })
+})
+
+describe('effects 在数据库里用单条 SQL 合并', () => {
+  it('同时写 festivalNewYear 和 strike 20 轮，两个格子都在', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    for (let round = 0; round < 20; round += 1) {
+      await execSql(
+        `INSERT INTO user_prefs (user_id, effects) VALUES ('u1', NULL)
+         ON CONFLICT(user_id) DO UPDATE SET effects = NULL`,
+      )
+      const [first, second] = await Promise.all([
+        request(
+          'PATCH',
+          '/api/prefs',
+          { effects: { festivalNewYear: 2027 } },
+          ck,
+        ),
+        request('PATCH', '/api/prefs', { effects: { strike: 'marker' } }, ck),
+      ])
+      expect(first.status, `第 ${round + 1} 轮 A`).toBe(200)
+      expect(second.status, `第 ${round + 1} 轮 B`).toBe(200)
+      const got = await request('GET', '/api/prefs', undefined, ck)
+      const effects = (await json<typeof DEFAULT_CLIENT_PREFS>(got)).effects
+      expect(effects.festivalNewYear, `第 ${round + 1} 轮年份`).toBe(2027)
+      expect(effects.strike, `第 ${round + 1} 轮横线`).toBe('marker')
+    }
+  })
+
+  it('同时写 2026 和 2027，留下 2027，其他格子不被盖掉', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { festivalSway: false } },
+      ck,
+    )
+    const [smaller, bigger] = await Promise.all([
+      request(
+        'PATCH',
+        '/api/prefs',
+        { effects: { festivalNewYear: 2026 } },
+        ck,
+      ),
+      request(
+        'PATCH',
+        '/api/prefs',
+        { effects: { festivalNewYear: 2027 } },
+        ck,
+      ),
+    ])
+    expect(smaller.status).toBe(200)
+    expect(bigger.status).toBe(200)
+    const got = await request('GET', '/api/prefs', undefined, ck)
+    const effects = (await json<typeof DEFAULT_CLIENT_PREFS>(got)).effects
+    expect(effects.festivalNewYear).toBe(2027)
+    expect(effects.festivalSway).toBe(false)
+  })
+
+  it('空列、没有这一行、坏内容都按默认值补好再合并，不报错', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+
+    // 没有这一行
+    const missing = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { strike: 'marker', festivalNewYear: 2027 } },
+      ck,
+    )
+    expect(missing.status).toBe(200)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(missing)).effects).toEqual({
+      ...DEFAULT_EFFECTS,
+      strike: 'marker',
+      festivalNewYear: 2027,
+    })
+
+    // 空列（NULL 和空字符串）
+    for (const empty of [null, '']) {
+      await execSql(
+        `UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`,
+        [empty],
+      )
+      const res = await request(
+        'PATCH',
+        '/api/prefs',
+        { effects: { noteFlat: true } },
+        ck,
+      )
+      expect(res.status).toBe(200)
+      expect((await json<typeof DEFAULT_CLIENT_PREFS>(res)).effects).toEqual({
+        ...DEFAULT_EFFECTS,
+        noteFlat: true,
+      })
+    }
+
+    // 不是 JSON、不是对象
+    for (const broken of ['{bad', '[]', '"文字"', '123']) {
+      await execSql(
+        `UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`,
+        [broken],
+      )
+      const res = await request(
+        'PATCH',
+        '/api/prefs',
+        { effects: { festivalSolo: true } },
+        ck,
+      )
+      expect(res.status, broken).toBe(200)
+      expect((await json<typeof DEFAULT_CLIENT_PREFS>(res)).effects).toEqual({
+        ...DEFAULT_EFFECTS,
+        festivalSolo: true,
+      })
+    }
+
+    // 年份不是整数：默认 0，不报错；这一轮没带年份就保持 0。
+    for (const year of ['2027', 2027.5, true, -1]) {
+      await execSql(
+        `UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`,
+        [JSON.stringify({ ...DEFAULT_EFFECTS, festivalNewYear: year })],
+      )
+      const res = await request(
+        'PATCH',
+        '/api/prefs',
+        { effects: { strike: 'marker' } },
+        ck,
+      )
+      expect(res.status, String(year)).toBe(200)
+      expect((await json<typeof DEFAULT_CLIENT_PREFS>(res)).effects).toEqual({
+        ...DEFAULT_EFFECTS,
+        strike: 'marker',
+      })
+    }
+
+    // 坏年份遇到这次带了合法年份：用合法的那个。
+    await execSql(
+      `UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`,
+      [
+        JSON.stringify({
+          ...DEFAULT_EFFECTS,
+          festivalNewYear: '2027',
+        }),
+      ],
+    )
+    const fixed = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { festivalNewYear: 2027 } },
+      ck,
+    )
+    expect(fixed.status).toBe(200)
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(fixed)).effects
+        .festivalNewYear,
+    ).toBe(2027)
+  })
+
+  it('带了不认识的格子仍然 400，已存内容不变', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { strike: 'marker' } },
+      ck,
+    )
+    const bad = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { strike: 'pen', unknown: true } },
+      ck,
+    )
+    expect(bad.status).toBe(400)
+    const got = await request('GET', '/api/prefs', undefined, ck)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(got)).effects).toEqual({
+      ...DEFAULT_EFFECTS,
+      strike: 'marker',
     })
   })
 })

@@ -57,6 +57,12 @@ const CATEGORY_USERNAMES = Array.from(
   { length: 180 },
   (_, index) => `category${index}`,
 )
+// 节日装扮测试专用的普通用户：和分类、返回键等其他测试分开；每个 repeat 留 54 个，
+// 重复 3 轮也不会撞到同一批账号。
+const FESTIVAL_USERNAMES = Array.from(
+  { length: 162 },
+  (_, index) => `festival${index}`,
+)
 const MIGRATE_USERNAMES = Array.from(
   { length: 40 },
   (_, index) => `migrate${index}`,
@@ -74,6 +80,7 @@ const PREFS_USERS = [
   ...EXPIRE_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...RELOGIN_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...CATEGORY_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...FESTIVAL_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...MIGRATE_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   { username: OTHER_USERNAME, nickname: '爱丽丝' },
 ]
@@ -213,6 +220,11 @@ const prefsInfo = {
     password: PREFS_PASSWORD,
   })),
   categoryUsers: CATEGORY_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  festivalUsers: FESTIVAL_USERNAMES.map((username) => ({
     username,
     nickname: '小满',
     password: PREFS_PASSWORD,

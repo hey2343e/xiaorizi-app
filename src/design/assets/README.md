@@ -1,6 +1,6 @@
 # 手绘组件样式 · 接入说明
 
-由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`yearView.ts`、`dayTimeline.ts`、`todayCircle.ts`、`stickyNote.ts`、`flowers/`、`icons/`、`decor/`。
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`yearView.ts`、`dayTimeline.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`push/`（微信推送的截图）、`flowers/`、`icons/`、`decor/`。
 样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
 
 ## 接入
@@ -218,6 +218,28 @@ useLayoutEffect(() => {
 - **自己写**：输入框是 `.hd-field` > `label` + `textarea.hd-input` + `.hd-field__note` 或 `.hd-field__error`，插入按钮用 `.hd-chip`。在同一个 `BottomSheet` 里换内容，不要再开一个。
 - 没有底部导航的页面，提示条加 `.hd-toast--low`，离屏幕底边近一点。
 - 确认弹窗的按钮顺序：左边「关掉」`--danger`，右边「先留着」`--primary`。
+
+## 微信推送
+
+样子和文字见 02 第 8.5 节，整页可以照 `docs/原型/微信推送/push.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.scroll`、`.home` 是预览外壳，`way`（排法）只用 `split` 那一种，`one` 不要搬。没有新图标。
+
+- **二维码**：`.hd-card.hd-qr[data-paper="light"]` > `svg`（`role="img"`，`aria-label`「绑定微信的二维码」，颜色用 `currentColor`）。过期写 `data-old`，再放 `.hd-qr__over` > 一行字 + 次要按钮。四周留白已写在样式里，不要去掉。原型里的码是假的。用什么画二维码由规划定，要加新依赖得先问用户。
+- **截图**：`figure.hd-shot` > `figcaption.hd-text-strong` + `img`。要画黄框时 `img` 外面套 `.hd-shot__pic`，里面放 `i[data-paper="light"]`（`top`、`left`、`width`、`height` 用图的百分比，写在 `style`），要标数字再放 `b`。一屏要放得下整张时加 `data-fit`。
+- 图都写 `width={840} height={1867}`，弹窗打开后才加载，`alt` 照原型写。
+
+| 文件（`push/`） | 用在 | 原型里叫 |
+|---|---|---|
+| `wechat-list.webp` | 「在微信里长这样」 | `list.webp` |
+| `serverchan-card.webp` | 「提醒长什么样」第 1 张 | `msg.webp` |
+| `serverchan-detail.webp` | 「提醒长什么样」第 2 张 | `msg2.webp` |
+| `sendkey-1.webp` 到 `sendkey-6.webp` | 「怎么拿 SendKey」前六步的「看图」 | `t1.webp` 到 `t6.webp` |
+
+- 这九张用户 2026-12-24 都同意放进公开仓库，只限这九张。以后加图、换图要重新问，二维码和 SendKey 先遮掉。
+- **看图教程**（原型里的 `Guide`）：只有一个 `BottomSheet`，换步时换里面的内容，并滚回最上面，不要一步开一个弹窗。黄框的位置照原型里的 `STEPS`。
+- **步骤的数字**：`ListRow` 的 `icon` 传 `span.hd-text-strong.hd-num`，要接住传进来的 `className`。
+- **等待提示**：`p.hd-text-sub[role=status]` + `.hd-dots`（三个 `i`，对读屏隐藏）。
+- SendKey 输入框关掉自动填充、自动大写、自动更正和拼写检查。出错时焦点回到输入框。
+- 进到下一页时滚回最上面。返回回到上一层，绑好以后返回直接回「提醒」页。
 
 ## 日历页
 

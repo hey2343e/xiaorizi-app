@@ -85,13 +85,22 @@ describe('默认值', () => {
     expect(parseCalendar(undefined)).toEqual(DEFAULT_CALENDAR)
   })
 
-  it('effects 默认细笔 + 翻页 + 不粘角', () => {
+  it('effects 8 格默认值：细笔 + 翻页 + 不粘角；节日装扮全开、正常堆积、不过哪个节、没放过跨年', () => {
     expect(DEFAULT_EFFECTS).toEqual({
       strike: 'pen',
       monthTurn: 'turn',
       noteFlat: false,
+      festival: true,
+      festivalSway: true,
+      festivalDrift: true,
+      festivalFireworks: true,
+      festivalPile: 'normal',
+      festivalForever: 'none',
+      festivalSolo: false,
+      festivalNewYear: 0,
     })
     expect(parseEffects(undefined)).toEqual(DEFAULT_EFFECTS)
+    expect(effectsSchema.parse(DEFAULT_EFFECTS)).toEqual(DEFAULT_EFFECTS)
   })
 })
 
@@ -188,24 +197,95 @@ describe('读取容错', () => {
     expect(parseCalendar('{bad')).toEqual(DEFAULT_CALENDAR)
   })
 
-  it('effects 单项坏只退回该项，缺 noteFlat 用默认 false', () => {
+  it('effects 单项坏只退回该项，缺的格用默认', () => {
     expect(
       parseEffects({ strike: 'marker', monthTurn: 'bad', noteFlat: 'yes' }),
     ).toEqual({
       strike: 'marker',
       monthTurn: 'turn',
       noteFlat: false,
+      festival: true,
+      festivalSway: true,
+      festivalDrift: true,
+      festivalFireworks: true,
+      festivalPile: 'normal',
+      festivalForever: 'none',
+      festivalSolo: false,
+      festivalNewYear: 0,
     })
     expect(parseEffects({ strike: 'bad', monthTurn: 'slide' })).toEqual({
       strike: 'pen',
       monthTurn: 'slide',
       noteFlat: false,
+      festival: true,
+      festivalSway: true,
+      festivalDrift: true,
+      festivalFireworks: true,
+      festivalPile: 'normal',
+      festivalForever: 'none',
+      festivalSolo: false,
+      festivalNewYear: 0,
     })
-    expect(parseEffects({ strike: 'pen', monthTurn: 'turn', noteFlat: true })).toEqual({
+    expect(
+      parseEffects({
+        strike: 'marker',
+        monthTurn: 'slide',
+        noteFlat: true,
+        festival: false,
+        festivalSway: false,
+        festivalDrift: false,
+        festivalFireworks: false,
+        festivalPile: 'off',
+        festivalForever: 'spring',
+        festivalSolo: true,
+        festivalNewYear: 2027,
+      }),
+    ).toEqual({
+      strike: 'marker',
+      monthTurn: 'slide',
+      noteFlat: true,
+      festival: false,
+      festivalSway: false,
+      festivalDrift: false,
+      festivalFireworks: false,
+      festivalPile: 'off',
+      festivalForever: 'spring',
+      festivalSolo: true,
+      festivalNewYear: 2027,
+    })
+  })
+
+  it('effects 节日装扮每一格坏数据只退回该格默认', () => {
+    expect(
+      parseEffects({
+        festival: 'yes',
+        festivalSway: 0,
+        festivalDrift: null,
+        festivalFireworks: 'false',
+        festivalPile: 'faster',
+        festivalForever: 'bogus',
+        festivalSolo: 'yes',
+        festivalNewYear: -1,
+      }),
+    ).toEqual({
       strike: 'pen',
       monthTurn: 'turn',
-      noteFlat: true,
+      noteFlat: false,
+      festival: true,
+      festivalSway: true,
+      festivalDrift: true,
+      festivalFireworks: true,
+      festivalPile: 'normal',
+      festivalForever: 'none',
+      festivalSolo: false,
+      festivalNewYear: 0,
     })
+    expect(parseEffects({ festivalNewYear: 2027.5 }).festivalNewYear).toBe(0)
+    expect(parseEffects({ festivalPile: 'fast' }).festivalPile).toBe('fast')
+    expect(parseEffects({ festivalForever: 'ween' }).festivalForever).toBe(
+      'ween',
+    )
+    expect(parseEffects('{bad')).toEqual(DEFAULT_EFFECTS)
   })
 
   it('notify 的 text 不合格/空/等于默认文字时当作没写过，合格的保留', () => {
