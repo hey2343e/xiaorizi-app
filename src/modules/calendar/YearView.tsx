@@ -1,7 +1,11 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { zodiacYear } from '../../../shared/logic/zodiacYear'
-import { attachMiniMonths, attachYearTitle } from '../../design/assets/yearView'
+import {
+  attachMiniMonths,
+  attachYearTitle,
+  prepareMiniMonths,
+} from '../../design/assets/yearView'
 import type { MiniMonth, MiniMonths } from '../../design/assets/yearView'
 import { holidayDaysInMonth, yearRange } from './yearRange'
 
@@ -60,36 +64,54 @@ export const YearView = memo(function YearView({
   const topYearRef = useRef<number | null>(null)
   const todayRef = useRef(today)
   const inkRef = useRef<HolidayInk>(holidayInk)
+  const yearRef = useRef(year)
   todayRef.current = today
   inkRef.current = holidayInk
+  yearRef.current = year
 
   const range = useMemo(() => yearRange(today, year), [today, year])
   const todayParts = parseDateParts(today)
   const nowYear = todayParts?.year
   const nowMonth = todayParts?.month
 
+  // 小月历要画的内容：放假、今天。attachMiniMonths 和 prepareMiniMonths 共用这一份，
+  // 两处算得不一样会让空闲时白画一次
+  const readMini = useCallback((y: number, m: number): MiniMonth => {
+    const parts = parseDateParts(todayRef.current)
+    const info: MiniMonth = { holidays: holidayDaysInMonth(y, m) }
+    if (parts && parts.year === y && parts.month === m) {
+      info.today = parts.day
+    }
+    return info
+  }, [])
+  const readInk = useCallback((): HolidayInk => inkRef.current, [])
+
   useLayoutEffect(() => {
     if (!built || !active) return
     const root = rootRef.current
     if (!root) return
-    const minis = attachMiniMonths(
-      root,
-      (y, m): MiniMonth => {
-        const parts = parseDateParts(todayRef.current)
-        const info: MiniMonth = { holidays: holidayDaysInMonth(y, m) }
-        if (parts && parts.year === y && parts.month === m) {
-          info.today = parts.day
-        }
-        return info
-      },
-      () => inkRef.current,
-    )
+    const minis = attachMiniMonths(root, readMini, readInk)
     minisRef.current = minis
     return () => {
       minis.destroy()
       if (minisRef.current === minis) minisRef.current = null
     }
-  }, [built, active, range.from, range.to])
+  }, [built, active, range.from, range.to, readMini, readInk])
+
+  // 年历建好了但还没露出来：趁空闲先画正在看的年份和今年，以及它们前后各一年。
+  // 换成今天、放假颜色、进年历、离开页面时都先停掉上一次；翻月不重新准备，进年历时再画
+  useEffect(() => {
+    if (!built || active) return
+    const root = rootRef.current
+    if (!root) return
+    const viewingYear = yearRef.current
+    const todayYear = parseDateParts(today)?.year ?? viewingYear
+    const months =
+      viewingYear === todayYear
+        ? [`${viewingYear}-1`]
+        : [`${viewingYear}-1`, `${todayYear}-1`]
+    return prepareMiniMonths(root, readMini, readInk, months)
+  }, [built, active, today, holidayInk, readMini, readInk])
 
   // 页头标题跟着滚动变；年份范围变了、年历重建了都要先拆掉再重新接。
   // inYear 变化时重新接一次：进年历的滚动位置是 attachYearZoom 在 before 之后才摆好的，

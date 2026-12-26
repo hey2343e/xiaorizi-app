@@ -348,6 +348,315 @@ async function drawnMiniCount(page: Page): Promise<number> {
   )
 }
 
+interface MiniDrawProbeState {
+  fillText: number
+  widthSets: number
+  heightSets: number
+}
+
+/** 数小月历画布被画笔写了多少次、宽高被设了多少次。 */
+async function installMiniDrawProbe(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const state: MiniDrawProbeState = {
+      fillText: 0,
+      widthSets: 0,
+      heightSets: 0,
+    }
+    ;(window as unknown as { __miniDrawProbe?: MiniDrawProbeState }).__miniDrawProbe =
+      state
+    const proto = window.CanvasRenderingContext2D.prototype
+    const fillText = proto.fillText
+    proto.fillText = function (
+      this: CanvasRenderingContext2D,
+      ...args: Parameters<CanvasRenderingContext2D['fillText']>
+    ): void {
+      if (this.canvas.closest('.hd-mini')) state.fillText += 1
+      fillText.apply(this, args)
+    } as typeof proto.fillText
+    for (const key of ['width', 'height'] as const) {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        HTMLCanvasElement.prototype,
+        key,
+      )
+      if (!descriptor?.get || !descriptor.set) continue
+      const get = descriptor.get
+      const set = descriptor.set
+      Object.defineProperty(HTMLCanvasElement.prototype, key, {
+        configurable: descriptor.configurable,
+        enumerable: descriptor.enumerable,
+        get(): number {
+          return get.call(this) as number
+        },
+        set(value: number): void {
+          if ((this as HTMLCanvasElement).closest('.hd-mini')) {
+            if (key === 'width') state.widthSets += 1
+            else state.heightSets += 1
+          }
+          set.call(this, value)
+        },
+      })
+    }
+  })
+}
+
+async function readMiniDrawProbe(page: Page): Promise<MiniDrawProbeState> {
+  return page.evaluate(() => {
+    const state = (
+      window as unknown as { __miniDrawProbe?: MiniDrawProbeState }
+    ).__miniDrawProbe
+    if (!state) throw new Error('没有安装画布探针')
+    return { ...state }
+  })
+}
+
+async function resetMiniDrawProbe(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const state = (
+      window as unknown as { __miniDrawProbe?: MiniDrawProbeState }
+    ).__miniDrawProbe
+    if (!state) throw new Error('没有安装画布探针')
+    state.fillText = 0
+    state.widthSets = 0
+    state.heightSets = 0
+  })
+}
+
+async function waitMiniDrawsQuiet(page: Page): Promise<void> {
+  let last = await readMiniDrawProbe(page)
+  await expect
+    .poll(async () => {
+      await nextFrames(page)
+      const now = await readMiniDrawProbe(page)
+      const same =
+        now.fillText === last.fillText &&
+        now.widthSets === last.widthSets &&
+        now.heightSets === last.heightSets
+      last = now
+      return same
+    })
+    .toBe(true)
+}
+
+/** 等今天那年和前后各一年（36 个）都在空闲时画好。 */
+async function waitPreparedMiniMonths(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const byYear: Record<string, number> = {}
+        for (const mini of document.querySelectorAll<HTMLElement>(
+          '.hd-mini',
+        )) {
+          const canvas = mini.querySelector('canvas')
+          if (!canvas || (canvas.width === 300 && canvas.height === 150)) {
+            continue
+          }
+          const year = (mini.dataset.ym ?? '').split('-')[0] ?? ''
+          byYear[year] = (byYear[year] ?? 0) + 1
+        }
+        return byYear
+      }),
+    )
+    .toEqual({ '2025': 12, '2026': 12, '2027': 12 })
+}
+
+async function drawnMiniCountInYear(page: Page, year: number): Promise<number> {
+  return page.evaluate((target) => {
+    return [
+      ...document.querySelectorAll<HTMLElement>(
+        `.hd-mini[data-ym^="${target}-"]`,
+      ),
+    ].filter((mini) => {
+      const canvas = mini.querySelector('canvas')
+      return canvas !== null && (canvas.width !== 300 || canvas.height !== 150)
+    }).length
+  }, year)
+}
+
+interface ZoomAuditState {
+  frames: number
+  badVars: string[]
+  hiddenFarFrames: number
+  hiddenAnyFrames: number
+  running: boolean
+  raf: number
+}
+
+interface ZoomAuditResult {
+  frames: number
+  badVars: string[]
+  hiddenFarFrames: number
+  hiddenAnyFrames: number
+}
+
+/** 逐帧盯着缩放：根上不能写 --hd- 变量，屏幕外的 2036 年要藏着。 */
+async function startZoomAudit(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const state: ZoomAuditState = {
+      frames: 0,
+      badVars: [],
+      hiddenFarFrames: 0,
+      hiddenAnyFrames: 0,
+      running: true,
+      raf: 0,
+    }
+    ;(window as unknown as { __zoomAudit?: ZoomAuditState }).__zoomAudit =
+      state
+    const tick = (): void => {
+      if (!state.running) return
+      const root = document.querySelector<HTMLElement>('.hd-zoom')
+      if (root?.hasAttribute('data-zooming')) {
+        state.frames += 1
+        for (const name of root.style) {
+          if (name.startsWith('--hd-')) state.badVars.push(name)
+        }
+        const far = root.querySelector<HTMLElement>(
+          '.hd-year > section[aria-label="2036年"]',
+        )
+        if (far && getComputedStyle(far).visibility === 'hidden') {
+          state.hiddenFarFrames += 1
+        }
+        const hidden = [
+          ...root.querySelectorAll<HTMLElement>('.hd-year > section'),
+        ].filter(
+          (section) => getComputedStyle(section).visibility === 'hidden',
+        )
+        if (hidden.length > 0) state.hiddenAnyFrames += 1
+      }
+      state.raf = requestAnimationFrame(tick)
+    }
+    state.raf = requestAnimationFrame(tick)
+  })
+}
+
+async function stopZoomAudit(page: Page): Promise<ZoomAuditResult> {
+  return page.evaluate(() => {
+    const state = (
+      window as unknown as { __zoomAudit?: ZoomAuditState }
+    ).__zoomAudit
+    if (!state) throw new Error('没有安装缩放探针')
+    state.running = false
+    cancelAnimationFrame(state.raf)
+    return {
+      frames: state.frames,
+      badVars: [...state.badVars],
+      hiddenFarFrames: state.hiddenFarFrames,
+      hiddenAnyFrames: state.hiddenAnyFrames,
+    }
+  })
+}
+
+function expectZoomAudit(result: ZoomAuditResult): void {
+  expect(result.badVars).toEqual([])
+  expect(result.frames).toBeGreaterThan(0)
+  expect(result.hiddenFarFrames).toBe(result.frames)
+  expect(result.hiddenAnyFrames).toBe(result.frames)
+}
+
+async function expectZoomSettledClean(
+  page: Page,
+  view: 'year' | 'month',
+): Promise<void> {
+  const left = await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>('.hd-zoom')
+    if (!root) throw new Error('找不到缩放根')
+    const vars: string[] = []
+    for (const name of root.style) {
+      if (name.startsWith('--hd-')) vars.push(name)
+    }
+    const all = [
+      ...root.querySelectorAll<HTMLElement>(
+        '.hd-topbar__titles, .hd-zoom__month, .hd-weekhead, .hd-days, .hd-mini, .hd-year, .hd-year__title',
+      ),
+    ]
+    const leftovers = all.filter(
+      (el) => el.style.opacity !== '' || el.style.transform !== '',
+    ).length
+    const faded = [
+      ...root.querySelectorAll<HTMLElement>(
+        '.hd-topbar__titles, .hd-zoom__month, .hd-weekhead, .hd-days, .hd-mini',
+      ),
+    ].filter((el) => getComputedStyle(el).opacity !== '1').length
+    const sections = [
+      ...root.querySelectorAll<HTMLElement>('.hd-year > section'),
+    ]
+    const hiddenInline = sections.filter(
+      (section) => section.style.visibility !== '',
+    ).length
+    const hiddenComputed = sections.filter(
+      (section) => getComputedStyle(section).visibility === 'hidden',
+    ).length
+    return { vars, leftovers, faded, hiddenInline, hiddenComputed }
+  })
+  expect(left.vars).toEqual([])
+  expect(left.leftovers).toBe(0)
+  expect(left.faded).toBe(0)
+  expect(left.hiddenInline).toBe(0)
+  if (view === 'year') expect(left.hiddenComputed).toBe(0)
+}
+
+interface IdleQueueState {
+  next: number
+  items: Map<number, IdleRequestCallback>
+  run: (remaining: number) => boolean
+  size: () => number
+}
+
+/** 把 requestIdleCallback 换成手动一条一条放行，用来停在准备到一半的地方。 */
+async function installIdleStepper(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const state: IdleQueueState = {
+      next: 1,
+      items: new Map<number, IdleRequestCallback>(),
+      run(remaining: number): boolean {
+        const first = state.items.entries().next()
+        if (!first.value) return false
+        const [id, callback] = first.value
+        state.items.delete(id)
+        callback({
+          didTimeout: false,
+          timeRemaining: () => remaining,
+        })
+        return true
+      },
+      size(): number {
+        return state.items.size
+      },
+    }
+    ;(
+      window as unknown as { __idleQueue?: IdleQueueState }
+    ).__idleQueue = state
+    window.requestIdleCallback = ((callback: IdleRequestCallback): number => {
+      const id = state.next
+      state.next += 1
+      state.items.set(id, callback)
+      return id
+    }) as typeof window.requestIdleCallback
+    window.cancelIdleCallback = ((id: number): void => {
+      state.items.delete(id)
+    }) as typeof window.cancelIdleCallback
+  })
+}
+
+async function idleQueueSize(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const state = (
+      window as unknown as { __idleQueue?: IdleQueueState }
+    ).__idleQueue
+    if (!state) throw new Error('没有安装空闲队列')
+    return state.size()
+  })
+}
+
+async function runIdleOnce(page: Page, remaining: number): Promise<boolean> {
+  return page.evaluate((value) => {
+    const state = (
+      window as unknown as { __idleQueue?: IdleQueueState }
+    ).__idleQueue
+    if (!state) throw new Error('没有安装空闲队列')
+    return state.run(value)
+  }, remaining)
+}
+
 interface FiberLike {
   memoizedProps?: unknown
   memoizedState?: unknown
@@ -929,9 +1238,9 @@ test.describe('年视图（日历页）', () => {
         const root = document.querySelector<HTMLElement>('.hd-zoom')
         if (!root || !root.hasAttribute('data-zooming')) return false
         if (root.getAttribute('data-near') !== 'year') return false
-        const title = Number.parseFloat(
-          root.style.getPropertyValue('--hd-title') || '0',
-        )
+        const titles = root.querySelector<HTMLElement>('.hd-topbar__titles')
+        if (!titles) return false
+        const title = Number.parseFloat(getComputedStyle(titles).opacity)
         return title >= 0.7 && title < 1
       },
       undefined,
@@ -1762,8 +2071,27 @@ test.describe('年视图（日历页）', () => {
     await expect(page.locator('.hd-mini')).toHaveCount(252)
     const total = await page.locator('.hd-mini').count()
     expect(total).toBe(252)
+    // 空闲时只先画今天那一年和前后各一年（最多 36 个），远处的年份不画
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const drawn = [
+            ...document.querySelectorAll<HTMLElement>('.hd-mini'),
+          ].filter((mini) => {
+            const canvas = mini.querySelector('canvas')
+            return canvas !== null && (canvas.width !== 300 || canvas.height !== 150)
+          })
+          const byYear: Record<string, number> = {}
+          for (const mini of drawn) {
+            const year = (mini.dataset.ym ?? '').split('-')[0] ?? ''
+            byYear[year] = (byYear[year] ?? 0) + 1
+          }
+          return byYear
+        }),
+      )
+      .toEqual({ '2025': 12, '2026': 12, '2027': 12 })
     const drawnFirst = await drawnMiniCount(page)
-    expect(drawnFirst).toBe(0)
+    expect(drawnFirst).toBeLessThanOrEqual(36)
     const farSize = await page.evaluate(() => {
       const canvas = document.querySelector<HTMLCanvasElement>(
         '.hd-mini[data-ym="2036-12"] canvas',
@@ -2725,5 +3053,259 @@ test.describe('年视图（日历页）', () => {
       await expect.poll(async () => (await metrics()).text).toBe('2027年')
       await check()
     }
+  })
+
+  test('缩放时根上不写 --hd- 变量、屏幕外的年份藏起来，停稳后都看得见且不留透明度和位移', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    await waitZoomSettled(page, 'month')
+
+    // 月历进年历
+    await startZoomAudit(page)
+    await enterYear(page)
+    expectZoomAudit(await stopZoomAudit(page))
+    await expectZoomSettledClean(page, 'year')
+
+    // 年历回月历
+    await startZoomAudit(page)
+    await page.locator('.hd-mini[data-ym="2026-12"]').click()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    expectZoomAudit(await stopZoomAudit(page))
+    await expectZoomSettledClean(page, 'month')
+
+    // 动到一半反向
+    await startZoomAudit(page)
+    await yearButton(page).click()
+    await page.waitForFunction(
+      () => {
+        const root = document.querySelector<HTMLElement>('.hd-zoom')
+        if (!root || !root.hasAttribute('data-zooming')) return false
+        if (root.getAttribute('data-near') !== 'year') return false
+        const titles = root.querySelector<HTMLElement>('.hd-topbar__titles')
+        if (!titles) return false
+        const title = Number.parseFloat(getComputedStyle(titles).opacity)
+        return title >= 0.7 && title < 1
+      },
+      undefined,
+      { timeout: 3000 },
+    )
+    await page.evaluate(() => {
+      document
+        .querySelector<HTMLButtonElement>(
+          '.hd-zoom .hd-mini[data-ym="2026-5"]',
+        )
+        ?.click()
+    })
+    await expect(heading(page, '5月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    expectZoomAudit(await stopZoomAudit(page))
+    await expectZoomSettledClean(page, 'month')
+
+    // 别的月份回今天：先缩回年历、滚到本月、再放大
+    await enterYear(page)
+    await page.locator('.hd-mini[data-ym="2026-3"]').click()
+    await expect(heading(page, '3月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await startZoomAudit(page)
+    await page.getByRole('button', { name: '今天', exact: true }).click()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    expectZoomAudit(await stopZoomAudit(page))
+    await expectZoomSettledClean(page, 'month')
+  })
+
+  test('第二次进年历，小月历一个都不重画', async ({ page }) => {
+    await installMiniDrawProbe(page)
+    await gotoCalendar(page)
+    await waitPreparedMiniMonths(page)
+    const first = await readMiniDrawProbe(page)
+    expect(first.fillText).toBeGreaterThan(0)
+    expect(first.widthSets).toBeGreaterThan(0)
+
+    await resetMiniDrawProbe(page)
+    await enterYear(page)
+    await waitMiniDrawsQuiet(page)
+    await expectZoomSettledClean(page, 'year')
+
+    await page.locator('.hd-mini[data-ym="2026-12"]').click()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await waitMiniDrawsQuiet(page)
+    await nextFrames(page)
+    await waitMiniDrawsQuiet(page)
+
+    await resetMiniDrawProbe(page)
+    await enterYear(page)
+    await waitMiniDrawsQuiet(page)
+    expect(await readMiniDrawProbe(page)).toEqual({
+      fillText: 0,
+      widthSets: 0,
+      heightSets: 0,
+    })
+  })
+
+  test('换放假颜色后进年历画的是新颜色，空闲先画的和进入后一致', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    await waitPreparedMiniMonths(page)
+    for (const day of [1, 2, 3, 4, 5, 6, 7]) {
+      await expect
+        .poll(() => holidayPixelCount(page, '2026-10', day))
+        .toBeGreaterThan(100)
+    }
+    const beforeChecksum = await canvasChecksum(page, '2026-10')
+
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--hl-green', '#BDE5F7')
+    })
+    await enterYear(page)
+    const october = page.locator('.hd-mini[data-ym="2026-10"]')
+    await october.scrollIntoViewIfNeeded()
+    for (const day of [1, 2, 3, 4, 5, 6, 7]) {
+      await expect
+        .poll(() => holidayPixelCount(page, '2026-10', day, '#BDE5F7'))
+        .toBeGreaterThan(100)
+    }
+    expect(
+      await holidayPixelCount(page, '2026-10', 1, '#C9EDA8'),
+    ).toBeLessThan(10)
+    expect(await canvasChecksum(page, '2026-10')).not.toBe(beforeChecksum)
+  })
+
+  test('换底色（浅色到夜间）后进年历，小月历画的是夜间样子', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    await waitPreparedMiniMonths(page)
+    await expect
+      .poll(() => holidayPixelCount(page, '2026-10', 1))
+      .toBeGreaterThan(100)
+    const lightChecksum = await canvasChecksum(page, '2026-10')
+
+    await page.evaluate(() => {
+      document.documentElement.setAttribute('data-paper', 'dark')
+    })
+    await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
+    await nextFrames(page)
+    expect(await canvasChecksum(page, '2026-10')).toBe(lightChecksum)
+
+    await enterYear(page)
+    const october = page.locator('.hd-mini[data-ym="2026-10"]')
+    await october.scrollIntoViewIfNeeded()
+    await expect
+      .poll(() => holidayPixelCount(page, '2026-10', 1, '#36501F'))
+      .toBeGreaterThan(100)
+    expect(await canvasChecksum(page, '2026-10')).not.toBe(lightChecksum)
+  })
+
+  test('过了零点以后，空闲先画和再进年历画的是新的今天', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    await waitPreparedMiniMonths(page)
+    const before24 = await holidayPixelCount(
+      page,
+      '2026-12',
+      24,
+      '#1F1D1A',
+    )
+    const before25 = await holidayPixelCount(
+      page,
+      '2026-12',
+      25,
+      '#1F1D1A',
+    )
+    expect(before24).toBeGreaterThan(before25)
+
+    await page.clock.setFixedTime(new Date('2026-12-25T00:05:00+08:00'))
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect
+      .poll(() => holidayPixelCount(page, '2026-12', 25, '#1F1D1A'))
+      .toBeGreaterThan(before25)
+    await expect
+      .poll(() => holidayPixelCount(page, '2026-12', 24, '#1F1D1A'))
+      .toBeLessThan(before24)
+
+    await enterYear(page)
+    await page
+      .locator('.hd-mini[data-ym="2026-12"]')
+      .scrollIntoViewIfNeeded()
+    await expect
+      .poll(() => holidayPixelCount(page, '2026-12', 25, '#1F1D1A'))
+      .toBeGreaterThan(before25)
+    await expect
+      .poll(() => holidayPixelCount(page, '2026-12', 24, '#1F1D1A'))
+      .toBeLessThan(before24)
+  })
+
+  test('年历准备到一半就点进年历：没有报错，年历画得全', async ({
+    page,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text())
+    })
+    await page.clock.install({
+      time: new Date('2026-12-24T09:00:00+08:00'),
+    })
+    await installIdleStepper(page)
+    await mockCalendarAccount(page)
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-mini')).toHaveCount(0)
+    expect(await runIdleOnce(page, 50)).toBe(true)
+    await expect(page.locator('.hd-mini')).toHaveCount(252)
+    await expect.poll(() => idleQueueSize(page)).toBe(1)
+    expect(await runIdleOnce(page, 0)).toBe(true)
+    await expect.poll(() => drawnMiniCount(page)).toBe(1)
+
+    await yearButton(page).click()
+    await expect(heading(page, '2026年')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'year')
+    await expect.poll(() => drawnMiniCountInYear(page, 2026)).toBe(12)
+    await scrollYearTo(page, 2027)
+    await expect.poll(() => drawnMiniCountInYear(page, 2027)).toBe(12)
+    await scrollYearTo(page, 2025)
+    await expect.poll(() => drawnMiniCountInYear(page, 2025)).toBe(12)
+    expect(errors).toEqual([])
+  })
+
+  test('年历准备到一半就离开日历页：没有报错，空闲任务停掉', async ({
+    page,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text())
+    })
+    await page.clock.install({
+      time: new Date('2026-12-24T09:00:00+08:00'),
+    })
+    await installIdleStepper(page)
+    await mockCalendarAccount(page)
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await waitZoomSettled(page, 'month')
+    await expect(page.locator('.hd-mini')).toHaveCount(0)
+    expect(await runIdleOnce(page, 50)).toBe(true)
+    await expect(page.locator('.hd-mini')).toHaveCount(252)
+    await expect.poll(() => idleQueueSize(page)).toBe(1)
+    expect(await runIdleOnce(page, 0)).toBe(true)
+    await expect.poll(() => drawnMiniCount(page)).toBe(1)
+
+    await clickNav(page, '今天')
+    await expect(page).toHaveURL('/')
+    await expect(
+      page.getByRole('heading', { name: '今天', level: 1 }),
+    ).toBeVisible({ timeout: 15000 })
+    await expect.poll(() => idleQueueSize(page)).toBe(0)
+    expect(errors).toEqual([])
   })
 })
