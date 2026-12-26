@@ -1,0 +1,1588 @@
+// 微信推送的业务层：绑定、状态、收消息、发送和测试。
+// 只依赖 platform/ 适配层、shared/ 和同级推送适配器；不直接读 env 密钥，不写日志。
+import {
+  CLAWBOT_PENDING_HELLO_TTL_MS,
+  CLAWBOT_PENDING_QR_TTL_MS,
+  CLAWBOT_WAIT_MAX_MS,
+  PUSH_ERROR_WORDS,
+  PUSH_TEST_TEXT,
+  SERVERCHAN_BAD_KEY_MESSAGE,
+  pushLogItemsSchema,
+  type ClawbotPushStatus,
+  type PushLogItems,
+  type PushLogKind,
+  type PushLogTried,
+  type PushStatus,
+  type PushVia,
+  type ServerchanPushStatus,
+} from '../../../shared/schemas/index.ts'
+import {
+  buildPushPayload,
+  composePushText,
+} from '../../../shared/logic/pushText.ts'
+import { ApiError, ERROR_CODES } from '../../errors.ts'
+import { decryptText, encryptText } from '../../platform/crypto.ts'
+import { batchRaw, queryRaw, type Database } from '../../platform/db.ts'
+import { newUuidV7 } from '../../platform/id.ts'
+import { CLAWBOT_PROTOCOL, checkQr, getUpdates, requestQr, sendText, type ClawbotDeps } from './clawbot.ts'
+import {
+  CLAWBOT_WINDOW,
+  getClawbotWindow,
+  type ClawbotLastSendResult,
+} from './clawbotWindow.ts'
+import type { FetchLike } from './http.ts'
+import {
+  SENDKEY_ERRORS,
+  checkSendKey,
+  maskSendKey,
+  sendServerchan,
+} from './serverchan.ts'
+
+export interface PushServiceDeps {
+  key: Uint8Array | null
+  fetch: FetchLike
+  now: () => number
+  random: () => number
+}
+
+const PURPOSE_CLAWBOT = 'push:clawbot'
+const PURPOSE_SERVERCHAN = 'push:serverchan'
+const PURPOSE_CLAWBOT_SESSION = 'push:clawbot-session'
+const PURPOSE_PENDING = 'push:pending'
+
+const DEFAULT_CLAWBOT_STATE = 'ok' as const
+
+type Provider = 'clawbot' | 'serverchan'
+
+interface ChannelRow {
+  id: string
+  user_id: string
+  provider: string
+  secret_encrypted: string
+  enabled: number
+  last_success_at: string | null
+  last_error: string | null
+  session_encrypted: string | null
+  updates_cursor: string | null
+  last_spoke_at: string | null
+  state: string | null
+  created_at: string
+}
+
+interface ClawbotSecret {
+  token: string
+  userId: string
+  botId: string
+  base: string
+}
+
+type PendingData =
+  | {
+      v: 1
+      step: 'qr'
+      qrcode: string
+      base: string
+      expiresAtMs: number
+    }
+  | {
+      v: 1
+      step: 'hello'
+      base: string
+      token: string
+      userId: string
+      botId: string
+      cursor: string
+      expiresAtMs: number
+    }
+
+interface PushLogRow {
+  id: string
+  status: string
+  items: string
+}
+
+function requireKey(deps: PushServiceDeps): Uint8Array {
+  if (!deps.key) {
+    throw new ApiError(
+      503,
+      ERROR_CODES.NOT_CONFIGURED,
+      '服务器还没配好微信推送',
+    )
+  }
+  return deps.key
+}
+
+function clawbotDeps(deps: PushServiceDeps): ClawbotDeps {
+  return { fetch: deps.fetch, now: deps.now, random: deps.random }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isoFromMs(ms: number): string {
+  return new Date(ms).toISOString()
+}
+
+function parseTimeMs(value: unknown): number | null {
+  if (typeof value !== 'string') return null
+  const ms = Date.parse(value)
+  return Number.isFinite(ms) ? ms : null
+}
+
+function parseItems(raw: string): PushLogItems {
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    return { keys: [], tried: [] }
+  }
+  // 旧的空数组 [] 也要能读，当成没试过。
+  if (Array.isArray(value)) {
+    return { keys: [], tried: [] }
+  }
+  const parsed = pushLogItemsSchema.safeParse(value)
+  if (!parsed.success) {
+    return { keys: [], tried: [] }
+  }
+  return parsed.data
+}
+
+function serializeItems(items: PushLogItems): string {
+  return JSON.stringify(items)
+}
+
+async function encryptSecret(
+  key: Uint8Array,
+  plaintext: string,
+  userId: string,
+  purpose: string,
+): Promise<string> {
+  const encrypted = await encryptText(key, plaintext, { userId, purpose })
+  if (!encrypted) {
+    throw new ApiError(
+      503,
+      ERROR_CODES.NOT_CONFIGURED,
+      '服务器还没配好微信推送',
+    )
+  }
+  return encrypted
+}
+
+async function decryptSecret(
+  key: Uint8Array,
+  encrypted: string,
+  userId: string,
+  purpose: string,
+): Promise<string | null> {
+  return decryptText(key, encrypted, { userId, purpose })
+}
+
+function parseClawbotSecret(raw: string | null): ClawbotSecret | null {
+  if (raw === null) return null
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!isRecord(value)) return null
+  const { token, userId, botId, base } = value
+  if (
+    typeof token !== 'string' ||
+    token.length === 0 ||
+    typeof userId !== 'string' ||
+    userId.length === 0 ||
+    typeof botId !== 'string' ||
+    typeof base !== 'string' ||
+    base.length === 0
+  ) {
+    return null
+  }
+  return { token, userId, botId, base }
+}
+
+function parsePending(raw: string): PendingData | null {
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!isRecord(value)) return null
+  if (value.v !== 1) return null
+  if (
+    typeof value.base !== 'string' ||
+    value.base.length === 0 ||
+    typeof value.expiresAtMs !== 'number' ||
+    !Number.isFinite(value.expiresAtMs)
+  ) {
+    return null
+  }
+  if (value.step === 'qr') {
+    if (typeof value.qrcode !== 'string' || value.qrcode.length === 0) {
+      return null
+    }
+    return {
+      v: 1,
+      step: 'qr',
+      qrcode: value.qrcode,
+      base: value.base,
+      expiresAtMs: value.expiresAtMs,
+    }
+  }
+  if (value.step === 'hello') {
+    if (
+      typeof value.token !== 'string' ||
+      value.token.length === 0 ||
+      typeof value.userId !== 'string' ||
+      value.userId.length === 0 ||
+      typeof value.botId !== 'string' ||
+      typeof value.cursor !== 'string'
+    ) {
+      return null
+    }
+    return {
+      v: 1,
+      step: 'hello',
+      base: value.base,
+      token: value.token,
+      userId: value.userId,
+      botId: value.botId,
+      cursor: value.cursor,
+      expiresAtMs: value.expiresAtMs,
+    }
+  }
+  return null
+}
+
+async function encryptPending(
+  key: Uint8Array,
+  userId: string,
+  pending: PendingData,
+): Promise<string> {
+  return encryptSecret(key, JSON.stringify(pending), userId, PURPOSE_PENDING)
+}
+
+async function decryptPending(
+  key: Uint8Array,
+  userId: string,
+  pending: string,
+  now: number,
+): Promise<PendingData | null> {
+  const plain = await decryptSecret(key, pending, userId, PURPOSE_PENDING)
+  if (plain === null) return null
+  const data = parsePending(plain)
+  if (!data) return null
+  if (now >= data.expiresAtMs) return null
+  return data
+}
+
+async function loadChannelRows(
+  db: Database,
+  userId: string,
+): Promise<Map<Provider, ChannelRow>> {
+  const rows = await queryRaw<ChannelRow>(
+    db,
+    `SELECT id, user_id, provider, secret_encrypted, enabled,
+            last_success_at, last_error, session_encrypted,
+            updates_cursor, last_spoke_at, state, created_at
+       FROM push_channels
+      WHERE user_id = ?`,
+    [userId],
+  )
+  const map = new Map<Provider, ChannelRow>()
+  for (const row of rows) {
+    if (row.provider === 'clawbot' || row.provider === 'serverchan') {
+      map.set(row.provider, row)
+    }
+  }
+  return map
+}
+
+async function markChannelBroken(
+  db: Database,
+  userId: string,
+  provider: Provider,
+  error: string,
+): Promise<void> {
+  await batchRaw(db, [
+    {
+      sql: `UPDATE push_channels
+               SET state = 'broken', last_error = ?
+             WHERE user_id = ? AND provider = ?`,
+      params: [error, userId, provider],
+    },
+  ])
+}
+
+async function markChannelState(
+  db: Database,
+  userId: string,
+  provider: Provider,
+  state: string,
+  error: string,
+): Promise<void> {
+  await batchRaw(db, [
+    {
+      sql: `UPDATE push_channels
+               SET state = ?, last_error = ?
+             WHERE user_id = ? AND provider = ?`,
+      params: [state, error, userId, provider],
+    },
+  ])
+}
+
+async function updateClawbotChannel(
+  db: Database,
+  userId: string,
+  result: string,
+  nowIso: string,
+): Promise<void> {
+  if (result === 'sent') {
+    await batchRaw(db, [
+      {
+        sql: `UPDATE push_channels
+                 SET last_success_at = ?, last_error = NULL
+               WHERE user_id = ? AND provider = 'clawbot'`,
+        params: [nowIso, userId],
+      },
+    ])
+    return
+  }
+  if (result === 'paused') {
+    await markChannelState(db, userId, 'clawbot', 'paused', PUSH_ERROR_WORDS.paused)
+    return
+  }
+  if (result === 'needRebind') {
+    await markChannelState(
+      db,
+      userId,
+      'clawbot',
+      'broken',
+      PUSH_ERROR_WORDS.needRebind,
+    )
+    return
+  }
+  if (result === 'unconfirmed') {
+    await batchRaw(db, [
+      {
+        sql: `UPDATE push_channels SET last_error = ?
+               WHERE user_id = ? AND provider = 'clawbot'`,
+        params: [PUSH_ERROR_WORDS.unconfirmed, userId],
+      },
+    ])
+    return
+  }
+  await batchRaw(db, [
+    {
+      sql: `UPDATE push_channels SET last_error = ?
+             WHERE user_id = ? AND provider = 'clawbot'`,
+      params: [PUSH_ERROR_WORDS.failed, userId],
+    },
+  ])
+}
+
+async function updateServerchanChannel(
+  db: Database,
+  userId: string,
+  result: string,
+  nowIso: string,
+): Promise<void> {
+  if (result === 'sent') {
+    await batchRaw(db, [
+      {
+        sql: `UPDATE push_channels
+                 SET last_success_at = ?, last_error = NULL
+               WHERE user_id = ? AND provider = 'serverchan'`,
+        params: [nowIso, userId],
+      },
+    ])
+    return
+  }
+  if (result === 'badKey') {
+    await markChannelState(
+      db,
+      userId,
+      'serverchan',
+      'broken',
+      PUSH_ERROR_WORDS.badKey,
+    )
+    return
+  }
+  const word =
+    result === 'quota'
+      ? PUSH_ERROR_WORDS.quota
+      : result === 'limited'
+        ? PUSH_ERROR_WORDS.limited
+        : result === 'unconfirmed'
+          ? PUSH_ERROR_WORDS.unconfirmed
+          : PUSH_ERROR_WORDS.failed
+  await batchRaw(db, [
+    {
+      sql: `UPDATE push_channels SET last_error = ?
+             WHERE user_id = ? AND provider = 'serverchan'`,
+      params: [word, userId],
+    },
+  ])
+}
+
+async function loadClawbotLogs(
+  db: Database,
+  userId: string,
+): Promise<Array<{ createdAt: string; items: PushLogItems }>> {
+  const rows = await queryRaw<{ created_at: string; items: string }>(
+    db,
+    `SELECT created_at, items
+       FROM push_log
+      WHERE user_id = ? AND items LIKE '%clawbot%'
+      ORDER BY created_at DESC`,
+    [userId],
+  )
+  return rows.map((row) => ({
+    createdAt: row.created_at,
+    items: parseItems(row.items),
+  }))
+}
+
+function countClawbotSendsSince(
+  logs: Array<{ createdAt: string; items: PushLogItems }>,
+  lastSpokeAt: string | null,
+): number {
+  if (lastSpokeAt === null) return 0
+  const spokeMs = parseTimeMs(lastSpokeAt)
+  if (spokeMs === null) return 0
+  let count = 0
+  for (const log of logs) {
+    const logMs = parseTimeMs(log.createdAt)
+    if (logMs === null || logMs <= spokeMs) continue
+    if (
+      log.items.tried.some(
+        (entry) =>
+          entry.via === 'clawbot' &&
+          (entry.result === 'sent' || entry.result === 'unconfirmed'),
+      )
+    ) {
+      count += 1
+    }
+  }
+  return count
+}
+
+function latestClawbotAttemptMs(
+  logs: Array<{ createdAt: string; items: PushLogItems }>,
+): number | null {
+  for (const log of logs) {
+    const has = log.items.tried.some((entry) => entry.via === 'clawbot')
+    if (!has) continue
+    const ms = parseTimeMs(log.createdAt)
+    if (ms !== null) return ms
+  }
+  return null
+}
+
+async function decryptClawbot(
+  key: Uint8Array,
+  userId: string,
+  row: ChannelRow,
+): Promise<{
+  secret: ClawbotSecret
+  session: string | null
+} | null> {
+  const raw = await decryptSecret(
+    key,
+    row.secret_encrypted,
+    userId,
+    PURPOSE_CLAWBOT,
+  )
+  if (raw === null) return null
+  const secret = parseClawbotSecret(raw)
+  if (!secret) return null
+  if (row.session_encrypted === null) {
+    return { secret, session: null }
+  }
+  const session = await decryptSecret(
+    key,
+    row.session_encrypted,
+    userId,
+    PURPOSE_CLAWBOT_SESSION,
+  )
+  if (session === null || session.length === 0) return null
+  return { secret, session }
+}
+
+interface ClawbotChannelInfo {
+  state: 'ok' | 'paused' | 'broken'
+  remaining: number
+  secret: ClawbotSecret
+  session: string | null
+  boundAt: string
+  lastSpokeAt: string | null
+  lastSendAt: number | null
+  lastSendResult: ClawbotLastSendResult
+}
+
+async function describeClawbotChannel(
+  db: Database,
+  userId: string,
+  row: ChannelRow | undefined,
+  deps: PushServiceDeps,
+  now: number,
+): Promise<ClawbotChannelInfo | null> {
+  if (!row) return null
+  const key = requireKey(deps)
+  const decrypted = await decryptClawbot(key, userId, row)
+  if (!decrypted) {
+    await markChannelBroken(db, userId, 'clawbot', PUSH_ERROR_WORDS.decrypt)
+    return {
+      state: 'broken',
+      remaining: 0,
+      secret: { token: '', userId: '', botId: '', base: '' },
+      session: null,
+      boundAt: row.created_at,
+      lastSpokeAt: row.last_spoke_at,
+      lastSendAt: null,
+      lastSendResult: 'needRebind',
+    }
+  }
+  const logs = await loadClawbotLogs(db, userId)
+  const sentSinceSpoke = countClawbotSendsSince(logs, row.last_spoke_at)
+  const remaining = Math.max(
+    0,
+    CLAWBOT_WINDOW.maxSendsPerHello - sentSinceSpoke,
+  )
+  const rowState =
+    row.state === 'paused' || row.state === 'broken' ? row.state : 'ok'
+  if (rowState === 'broken') {
+    return {
+      state: 'broken',
+      remaining,
+      secret: decrypted.secret,
+      session: decrypted.session,
+      boundAt: row.created_at,
+      lastSpokeAt: row.last_spoke_at,
+      lastSendAt: latestClawbotAttemptMs(logs),
+      lastSendResult: 'needRebind',
+    }
+  }
+  const boundAtMs = parseTimeMs(row.created_at) ?? now
+  const window = getClawbotWindow({
+    boundAt: boundAtMs,
+    lastSpokeAt: parseTimeMs(row.last_spoke_at),
+    sentSinceSpoke,
+    lastSendResult: rowState === 'paused' ? 'paused' : null,
+    lastSendAt: latestClawbotAttemptMs(logs),
+    now,
+  })
+  let state: 'ok' | 'paused' | 'broken'
+  if (window.status === 'needRebind') {
+    state = 'broken'
+  } else if (window.status === 'ok' || window.status === 'nearLimit') {
+    state = 'ok'
+  } else {
+    state = 'paused'
+  }
+  return {
+    state,
+    remaining,
+    secret: decrypted.secret,
+    session: decrypted.session,
+    boundAt: row.created_at,
+    lastSpokeAt: row.last_spoke_at,
+    lastSendAt: latestClawbotAttemptMs(logs),
+    lastSendResult:
+      state === 'broken'
+        ? 'needRebind'
+        : rowState === 'paused'
+          ? 'paused'
+          : null,
+  }
+}
+
+async function describeServerchanChannel(
+  db: Database,
+  userId: string,
+  row: ChannelRow | undefined,
+  deps: PushServiceDeps,
+): Promise<{
+  state: 'ok' | 'broken'
+  last4: string | null
+  boundAt: string
+} | null> {
+  if (!row) return null
+  const key = requireKey(deps)
+  const secret = await decryptSecret(
+    key,
+    row.secret_encrypted,
+    userId,
+    PURPOSE_SERVERCHAN,
+  )
+  if (secret === null || checkSendKey(secret) !== null) {
+    await markChannelBroken(db, userId, 'serverchan', PUSH_ERROR_WORDS.decrypt)
+    return {
+      state: 'broken',
+      last4: secret === null ? null : maskSendKey(secret).slice(-4),
+      boundAt: row.created_at,
+    }
+  }
+  return {
+    state: row.state === 'broken' ? 'broken' : 'ok',
+    last4: secret.slice(-4),
+    boundAt: row.created_at,
+  }
+}
+
+/** GET /api/push 返回的状态。没配 ENCRYPTION_KEY 时 ready=false，不碰密文。 */
+export async function getPushStatus(
+  db: Database,
+  userId: string,
+  deps: PushServiceDeps,
+): Promise<PushStatus> {
+  if (!deps.key) {
+    return {
+      ready: false,
+      clawbot: {
+        state: 'none',
+        boundAt: null,
+        lastSpokeAt: null,
+        remaining: 0,
+      },
+      serverchan: { state: 'none', boundAt: null, last4: null },
+    }
+  }
+  const rows = await loadChannelRows(db, userId)
+  const now = deps.now()
+  const clawInfo = await describeClawbotChannel(
+    db,
+    userId,
+    rows.get('clawbot'),
+    deps,
+    now,
+  )
+  const serverInfo = await describeServerchanChannel(
+    db,
+    userId,
+    rows.get('serverchan'),
+    deps,
+  )
+  const clawbot: ClawbotPushStatus = clawInfo
+    ? {
+        state: clawInfo.state,
+        boundAt: clawInfo.boundAt,
+        lastSpokeAt: clawInfo.lastSpokeAt,
+        remaining: clawInfo.remaining,
+      }
+    : {
+        state: 'none',
+        boundAt: null,
+        lastSpokeAt: null,
+        remaining: 0,
+      }
+  const serverchan: ServerchanPushStatus = serverInfo
+    ? {
+        state: serverInfo.state,
+        boundAt: serverInfo.boundAt,
+        last4: serverInfo.last4,
+      }
+    : { state: 'none', boundAt: null, last4: null }
+  return { ready: true, clawbot, serverchan }
+}
+
+/** POST /api/push/clawbot/qr：拿二维码，把中间状态加密成 pending。 */
+export async function startClawbotQr(
+  userId: string,
+  deps: PushServiceDeps,
+): Promise<{ url: string; pending: string; expiresAt: string }> {
+  const key = requireKey(deps)
+  const qr = await requestQr(clawbotDeps(deps))
+  if (qr.status !== 'ok') {
+    throw new ApiError(
+      502,
+      'UPSTREAM_FAILED',
+      '微信没有给二维码，过一会儿再试',
+    )
+  }
+  const now = deps.now()
+  const expiresAtMs = now + CLAWBOT_PENDING_QR_TTL_MS
+  const pending = await encryptPending(key, userId, {
+    v: 1,
+    step: 'qr',
+    qrcode: qr.qrcode,
+    base: CLAWBOT_PROTOCOL.baseUrl,
+    expiresAtMs,
+  })
+  return { url: qr.url, pending, expiresAt: isoFromMs(expiresAtMs) }
+}
+
+export type ClawbotCheckStatus =
+  | 'waiting'
+  | 'scanned'
+  | 'needCode'
+  | 'wrongCode'
+  | 'expired'
+  | 'hello'
+  | 'failed'
+
+/** POST /api/push/clawbot/check：查一次扫码状态。 */
+export async function checkClawbotPending(
+  userId: string,
+  rawPending: string,
+  code: string | undefined,
+  deps: PushServiceDeps,
+): Promise<{ status: ClawbotCheckStatus; pending?: string }> {
+  const key = requireKey(deps)
+  const now = deps.now()
+  const data = await decryptPending(key, userId, rawPending, now)
+  if (!data || data.step !== 'qr') {
+    return { status: 'expired' }
+  }
+  const verifyCode =
+    code !== undefined && code !== '' ? code : undefined
+  const result = await checkQr(
+    { qrcode: data.qrcode, base: data.base, verifyCode },
+    clawbotDeps(deps),
+  )
+  switch (result.status) {
+    case 'waiting':
+      return { status: 'waiting', pending: rawPending }
+    case 'scanned':
+      return { status: 'scanned', pending: rawPending }
+    case 'needCode':
+      return {
+        status: result.reason === 'wrongCode' ? 'wrongCode' : 'needCode',
+        pending: rawPending,
+      }
+    case 'expired':
+      return { status: 'expired' }
+    case 'redirect': {
+      const next = await encryptPending(key, userId, {
+        ...data,
+        base: result.base,
+      })
+      return { status: 'waiting', pending: next }
+    }
+    case 'confirmed': {
+      const expiresAtMs = now + CLAWBOT_PENDING_HELLO_TTL_MS
+      const next = await encryptPending(key, userId, {
+        v: 1,
+        step: 'hello',
+        base: result.base,
+        token: result.token,
+        userId: result.userId,
+        botId: result.botId,
+        cursor: '',
+        expiresAtMs,
+      })
+      return { status: 'hello', pending: next }
+    }
+    case 'alreadyBound':
+      return { status: 'expired' }
+    case 'failed':
+    default:
+      return { status: 'failed' }
+  }
+}
+
+/** POST /api/push/clawbot/hello：收一次消息，真说了话才换掉数据库里的绑定。 */
+export async function helloClawbot(
+  db: Database,
+  userId: string,
+  rawPending: string,
+  deps: PushServiceDeps,
+): Promise<
+  | { status: 'waiting'; pending: string }
+  | { status: 'bound'; push: PushStatus }
+  | { status: 'expired' }
+  | { status: 'failed' }
+> {
+  const key = requireKey(deps)
+  const now = deps.now()
+  const data = await decryptPending(key, userId, rawPending, now)
+  if (!data || data.step !== 'hello') {
+    return { status: 'expired' }
+  }
+  const result = await getUpdates(
+    {
+      token: data.token,
+      base: data.base,
+      cursor: data.cursor,
+      timeoutMs: CLAWBOT_WAIT_MAX_MS,
+      userId: data.userId,
+    },
+    clawbotDeps(deps),
+  )
+  if (result.status === 'needRebind') {
+    return { status: 'expired' }
+  }
+  if (result.status === 'failed') {
+    if (result.reason === 'timeout' || result.reason === 'network') {
+      return { status: 'waiting', pending: rawPending }
+    }
+    return { status: 'failed' }
+  }
+  if (result.status !== 'ok') {
+    return { status: 'failed' }
+  }
+  if (!result.spoke) {
+    const next = await encryptPending(key, userId, {
+      ...data,
+      cursor: result.cursor,
+    })
+    return { status: 'waiting', pending: next }
+  }
+  if (!result.contextToken) {
+    return { status: 'failed' }
+  }
+  const secret: ClawbotSecret = {
+    token: data.token,
+    userId: data.userId,
+    botId: data.botId,
+    base: data.base,
+  }
+  const secretEncrypted = await encryptSecret(
+    key,
+    JSON.stringify(secret),
+    userId,
+    PURPOSE_CLAWBOT,
+  )
+  const sessionEncrypted = await encryptSecret(
+    key,
+    result.contextToken,
+    userId,
+    PURPOSE_CLAWBOT_SESSION,
+  )
+  const spokeAtMs =
+    result.lastSpokeAt !== null && Number.isFinite(result.lastSpokeAt)
+      ? Math.min(result.lastSpokeAt, now)
+      : now
+  const nowIso = isoFromMs(now)
+  await batchRaw(db, [
+    {
+      sql: `INSERT INTO push_channels (
+              id, user_id, provider, secret_encrypted, enabled,
+              last_success_at, last_error, session_encrypted,
+              updates_cursor, last_spoke_at, state, created_at
+            ) VALUES (?, ?, 'clawbot', ?, 1, NULL, NULL, ?, ?, ?, 'ok', ?)
+            ON CONFLICT(user_id, provider) DO UPDATE SET
+              id = excluded.id,
+              secret_encrypted = excluded.secret_encrypted,
+              enabled = excluded.enabled,
+              last_success_at = excluded.last_success_at,
+              last_error = excluded.last_error,
+              session_encrypted = excluded.session_encrypted,
+              updates_cursor = excluded.updates_cursor,
+              last_spoke_at = excluded.last_spoke_at,
+              state = excluded.state,
+              created_at = excluded.created_at`,
+      params: [
+        newUuidV7(),
+        userId,
+        secretEncrypted,
+        sessionEncrypted,
+        result.cursor,
+        isoFromMs(spokeAtMs),
+        nowIso,
+      ],
+    },
+  ])
+  return {
+    status: 'bound',
+    push: await getPushStatus(db, userId, deps),
+  }
+}
+
+export type ServerchanBindResult = 'sent' | 'failed' | 'quota'
+
+/** PUT /api/push/serverchan：先查格式，再发测试；只有 badKey 不绑。 */
+export async function bindServerchan(
+  db: Database,
+  userId: string,
+  rawSendKey: string,
+  deps: PushServiceDeps,
+): Promise<{ push: PushStatus; result: ServerchanBindResult }> {
+  const key = requireKey(deps)
+  const sendKey = typeof rawSendKey === 'string' ? rawSendKey.trim() : ''
+  const formatError = checkSendKey(sendKey)
+  if (formatError !== null) {
+    throw new ApiError(400, ERROR_CODES.INVALID_INPUT, formatError)
+  }
+  const sent = await sendServerchan(
+    { sendKey, title: PUSH_TEST_TEXT, desp: PUSH_TEST_TEXT },
+    { fetch: deps.fetch, now: deps.now },
+  )
+  if (sent.status === 'badKey') {
+    throw new ApiError(
+      400,
+      ERROR_CODES.INVALID_INPUT,
+      SERVERCHAN_BAD_KEY_MESSAGE,
+    )
+  }
+  const now = deps.now()
+  const nowIso = isoFromMs(now)
+  const result: ServerchanBindResult =
+    sent.status === 'sent' ? 'sent' : sent.status === 'quota' ? 'quota' : 'failed'
+  const lastError =
+    sent.status === 'sent'
+      ? null
+      : sent.status === 'quota'
+        ? PUSH_ERROR_WORDS.quota
+        : sent.status === 'limited'
+          ? PUSH_ERROR_WORDS.limited
+          : sent.status === 'unconfirmed'
+            ? PUSH_ERROR_WORDS.unconfirmed
+            : PUSH_ERROR_WORDS.failed
+  const secretEncrypted = await encryptSecret(
+    key,
+    sendKey,
+    userId,
+    PURPOSE_SERVERCHAN,
+  )
+  await batchRaw(db, [
+    {
+      sql: `INSERT INTO push_channels (
+              id, user_id, provider, secret_encrypted, enabled,
+              last_success_at, last_error, session_encrypted,
+              updates_cursor, last_spoke_at, state, created_at
+            ) VALUES (?, ?, 'serverchan', ?, 1, ?, ?, NULL, NULL, NULL, 'ok', ?)
+            ON CONFLICT(user_id, provider) DO UPDATE SET
+              id = excluded.id,
+              secret_encrypted = excluded.secret_encrypted,
+              enabled = excluded.enabled,
+              last_success_at = excluded.last_success_at,
+              last_error = excluded.last_error,
+              session_encrypted = NULL,
+              updates_cursor = NULL,
+              last_spoke_at = NULL,
+              state = 'ok',
+              created_at = excluded.created_at`,
+      params: [
+        newUuidV7(),
+        userId,
+        secretEncrypted,
+        sent.status === 'sent' ? nowIso : null,
+        lastError,
+        nowIso,
+      ],
+    },
+  ])
+  return {
+    push: await getPushStatus(db, userId, deps),
+    result,
+  }
+}
+
+export async function deleteChannel(
+  db: Database,
+  userId: string,
+  provider: Provider,
+  deps: PushServiceDeps,
+): Promise<PushStatus> {
+  requireKey(deps)
+  await batchRaw(db, [
+    {
+      sql: `DELETE FROM push_channels WHERE user_id = ? AND provider = ?`,
+      params: [userId, provider],
+    },
+  ])
+  return getPushStatus(db, userId, deps)
+}
+
+/**
+ * 收一次 ClawBot 消息（网页「停了」页和以后的定时任务共用）。
+ * 写回时带上「进度还是我拿到时的那个」，不一致就不写，避免把新进度盖成旧的。
+ */
+export async function pollClawbot(
+  db: Database,
+  userId: string,
+  deps: PushServiceDeps,
+  options: { timeoutMs?: number } = {},
+): Promise<PushStatus> {
+  const key = requireKey(deps)
+  const rows = await loadChannelRows(db, userId)
+  const row = rows.get('clawbot')
+  if (!row) return getPushStatus(db, userId, deps)
+  const decrypted = await decryptClawbot(key, userId, row)
+  if (!decrypted) {
+    await markChannelBroken(db, userId, 'clawbot', PUSH_ERROR_WORDS.decrypt)
+    return getPushStatus(db, userId, deps)
+  }
+  const oldCursor = row.updates_cursor ?? ''
+  const result = await getUpdates(
+    {
+      token: decrypted.secret.token,
+      base: decrypted.secret.base,
+      cursor: oldCursor,
+      timeoutMs: options.timeoutMs ?? CLAWBOT_WAIT_MAX_MS,
+      userId: decrypted.secret.userId,
+    },
+    clawbotDeps(deps),
+  )
+  if (result.status === 'needRebind') {
+    await markChannelState(
+      db,
+      userId,
+      'clawbot',
+      'broken',
+      PUSH_ERROR_WORDS.needRebind,
+    )
+    return getPushStatus(db, userId, deps)
+  }
+  if (result.status !== 'ok') {
+    // 超时算没说话；其他失败也不改状态和进度。
+    return getPushStatus(db, userId, deps)
+  }
+  if (!result.spoke) {
+    await batchRaw(db, [
+      {
+        sql: `UPDATE push_channels
+                 SET updates_cursor = ?
+               WHERE id = ? AND user_id = ? AND provider = 'clawbot'
+                 AND COALESCE(updates_cursor, '') = ?`,
+        params: [result.cursor, row.id, userId, oldCursor],
+      },
+    ])
+    return getPushStatus(db, userId, deps)
+  }
+  const now = deps.now()
+  const spokeAtMs =
+    result.lastSpokeAt !== null && Number.isFinite(result.lastSpokeAt)
+      ? Math.min(result.lastSpokeAt, now)
+      : now
+  let sessionEncrypted: string | null = null
+  if (result.contextToken) {
+    sessionEncrypted = await encryptSecret(
+      key,
+      result.contextToken,
+      userId,
+      PURPOSE_CLAWBOT_SESSION,
+    )
+  }
+  await batchRaw(db, [
+    {
+      sql: `UPDATE push_channels
+               SET updates_cursor = ?,
+                   session_encrypted = COALESCE(?, session_encrypted),
+                   last_spoke_at = ?,
+                   state = 'ok',
+                   last_error = NULL
+             WHERE id = ? AND user_id = ? AND provider = 'clawbot'
+               AND COALESCE(updates_cursor, '') = ?`,
+      params: [
+        result.cursor,
+        sessionEncrypted,
+        isoFromMs(spokeAtMs),
+        row.id,
+        userId,
+        oldCursor,
+      ],
+    },
+  ])
+  return getPushStatus(db, userId, deps)
+}
+
+export interface DeliverInput {
+  userId: string
+  title: string
+  lines: readonly string[]
+  kind: PushLogKind
+  dedupeKey: string
+  via: PushVia
+}
+
+export interface DeliverResult {
+  status: 'sent' | 'failed' | 'quota' | 'duplicate'
+  via: 'clawbot' | 'serverchan' | null
+  fellBack: boolean
+  error: string | null
+}
+
+async function claimPushLog(
+  db: Database,
+  userId: string,
+  kind: PushLogKind,
+  dedupeKey: string,
+  nowIso: string,
+): Promise<{ claimed: true; id: string } | { claimed: false }> {
+  const id = newUuidV7()
+  const initialItems = serializeItems({ keys: [dedupeKey], tried: [] })
+  const inserted = await queryRaw<{ id: string }>(
+    db,
+    `INSERT INTO push_log (
+       id, user_id, kind, dedupe_key, status, items, error, created_at
+     ) VALUES (?, ?, ?, ?, 'pending', ?, NULL, ?)
+     ON CONFLICT(user_id, dedupe_key) DO NOTHING
+     RETURNING id`,
+    [id, userId, kind, dedupeKey, initialItems, nowIso],
+  )
+  if (inserted.length === 1) return { claimed: true, id }
+  const existing = await queryRaw<PushLogRow>(
+    db,
+    `SELECT id, status, items FROM push_log
+      WHERE user_id = ? AND dedupe_key = ?`,
+    [userId, dedupeKey],
+  )
+  const row = existing[0]
+  if (!row) return { claimed: false }
+  if (row.status !== 'failed') return { claimed: false }
+  const oldItems = parseItems(row.items)
+  if (oldItems.tried.some((entry) => entry.result === 'unconfirmed')) {
+    return { claimed: false }
+  }
+  const claimed = await queryRaw<{ id: string }>(
+    db,
+    `UPDATE push_log
+        SET status = 'pending', kind = ?, items = ?, error = NULL,
+            created_at = ?
+      WHERE id = ? AND user_id = ? AND status = 'failed' AND items = ?
+      RETURNING id`,
+    [kind, initialItems, nowIso, row.id, userId, row.items],
+  )
+  if (claimed.length !== 1) return { claimed: false }
+  return { claimed: true, id: row.id }
+}
+
+async function finishPushLog(
+  db: Database,
+  userId: string,
+  id: string,
+  status: 'sent' | 'failed',
+  items: PushLogItems,
+  error: string | null,
+): Promise<void> {
+  await batchRaw(db, [
+    {
+      sql: `UPDATE push_log SET status = ?, items = ?, error = ?
+             WHERE id = ? AND user_id = ?`,
+      params: [status, serializeItems(items), error, id, userId],
+    },
+  ])
+}
+
+function clawbotResultToken(result: string): string {
+  switch (result) {
+    case 'sent':
+      return 'sent'
+    case 'paused':
+      return 'paused'
+    case 'needRebind':
+      return 'needRebind'
+    case 'unconfirmed':
+      return 'unconfirmed'
+    default:
+      return 'failed'
+  }
+}
+
+function serverchanResultToken(result: string): string {
+  switch (result) {
+    case 'sent':
+      return 'sent'
+    case 'quota':
+      return 'quota'
+    case 'limited':
+      return 'limited'
+    case 'badKey':
+      return 'badKey'
+    case 'unconfirmed':
+      return 'unconfirmed'
+    default:
+      return 'failed'
+  }
+}
+
+function shortErrorForResult(result: string): string {
+  switch (result) {
+    case 'quota':
+      return PUSH_ERROR_WORDS.quota
+    case 'limited':
+      return PUSH_ERROR_WORDS.limited
+    case 'badKey':
+      return PUSH_ERROR_WORDS.badKey
+    case 'paused':
+      return PUSH_ERROR_WORDS.paused
+    case 'needRebind':
+      return PUSH_ERROR_WORDS.needRebind
+    case 'unconfirmed':
+      return PUSH_ERROR_WORDS.unconfirmed
+    case 'broken':
+      return PUSH_ERROR_WORDS.broken
+    case 'banned':
+      return PUSH_ERROR_WORDS.banned
+    case 'noChannel':
+      return PUSH_ERROR_WORDS.noChannel
+    default:
+      return PUSH_ERROR_WORDS.failed
+  }
+}
+
+interface AttemptOutcome {
+  token: string
+  attemptedVia: Provider | null
+}
+
+async function attemptClawbotSend(
+  db: Database,
+  userId: string,
+  input: DeliverInput,
+  info: ClawbotChannelInfo,
+  deps: PushServiceDeps,
+  nowIso: string,
+): Promise<AttemptOutcome> {
+  if (!info.session) {
+    await markChannelBroken(db, userId, 'clawbot', PUSH_ERROR_WORDS.broken)
+    return { token: 'broken', attemptedVia: null }
+  }
+  let hint: string | null = null
+  if (info.remaining <= CLAWBOT_WINDOW.nearLimitRemaining) {
+    hint =
+      info.remaining <= 1
+        ? '（这是最后一条了，回我一个字就能接着收）'
+        : `（还能再发 ${info.remaining - 1} 条，回我一个字就能接着收）`
+  }
+  const text = composePushText(
+    [input.title, ...input.lines, ...(hint ? [hint] : [])],
+    { escapeMarkdown: false },
+  )
+  if (!text.ok) {
+    return { token: 'banned', attemptedVia: null }
+  }
+  const sendBody = text.text
+  const result = await sendText(
+    {
+      token: info.secret.token,
+      base: info.secret.base,
+      userId: info.secret.userId,
+      contextToken: info.session,
+      text: sendBody,
+      clientId: newUuidV7(),
+    },
+    clawbotDeps(deps),
+  )
+  const token = clawbotResultToken(result.status)
+  await updateClawbotChannel(db, userId, token, nowIso)
+  return { token, attemptedVia: 'clawbot' }
+}
+
+async function attemptServerchanSend(
+  db: Database,
+  userId: string,
+  input: DeliverInput,
+  sendKey: string,
+  deps: PushServiceDeps,
+  nowIso: string,
+): Promise<AttemptOutcome> {
+  const bodyLines = input.lines.length > 0 ? input.lines : [input.title]
+  const payload = buildPushPayload({
+    title: input.title,
+    lines: bodyLines,
+    escapeMarkdown: true,
+  })
+  if (!payload.ok) {
+    return { token: 'banned', attemptedVia: null }
+  }
+  const result = await sendServerchan(
+    { sendKey, title: payload.title, desp: payload.desp },
+    { fetch: deps.fetch, now: deps.now },
+  )
+  const token = serverchanResultToken(result.status)
+  await updateServerchanChannel(db, userId, token, nowIso)
+  return { token, attemptedVia: 'serverchan' }
+}
+
+/**
+ * 发一条推送。先占 push_log（同一个 dedupeKey 只发一次；确定没送到的 failed
+ * 可以重来），再按 via 选渠道。deliver 自己不循环重发。
+ */
+export async function deliver(
+  db: Database,
+  input: DeliverInput,
+  deps: PushServiceDeps,
+): Promise<DeliverResult> {
+  const key = requireKey(deps)
+  const now = deps.now()
+  const nowIso = isoFromMs(now)
+  const claim = await claimPushLog(
+    db,
+    input.userId,
+    input.kind,
+    input.dedupeKey,
+    nowIso,
+  )
+  if (!claim.claimed) {
+    return { status: 'duplicate', via: null, fellBack: false, error: null }
+  }
+  const tried: PushLogTried[] = []
+  const finish = async (
+    status: 'sent' | 'failed' | 'quota',
+    via: 'clawbot' | 'serverchan' | null,
+    fellBack: boolean,
+    errorToken: string | null,
+  ): Promise<DeliverResult> => {
+    await finishPushLog(
+      db,
+      input.userId,
+      claim.id,
+      status === 'sent' ? 'sent' : 'failed',
+      { keys: [input.dedupeKey], tried },
+      errorToken,
+    )
+    return { status, via, fellBack, error: errorToken }
+  }
+
+  // 有拦词：不发，记 failed、error=banned。
+  const bannedCheck = buildPushPayload({ title: input.title, lines: input.lines })
+  if (!bannedCheck.ok) {
+    return finish('failed', null, false, PUSH_ERROR_WORDS.banned)
+  }
+
+  const rows = await loadChannelRows(db, input.userId)
+  const clawRow = rows.get('clawbot')
+  const serverRow = rows.get('serverchan')
+  const clawInfo = await describeClawbotChannel(
+    db,
+    input.userId,
+    clawRow,
+    deps,
+    now,
+  )
+  const serverInfo = await describeServerchanChannel(
+    db,
+    input.userId,
+    serverRow,
+    deps,
+  )
+  const clawUsable =
+    clawInfo !== null &&
+    clawInfo.state === 'ok' &&
+    clawInfo.secret.token.length > 0 &&
+    clawInfo.session !== null
+  const serverUsable = serverInfo !== null && serverInfo.state === 'ok'
+  let serverKey = ''
+  if (serverUsable && serverRow) {
+    serverKey =
+      (await decryptSecret(
+        key,
+        serverRow.secret_encrypted,
+        input.userId,
+        PURPOSE_SERVERCHAN,
+      )) ?? ''
+    if (serverKey === '' || checkSendKey(serverKey) !== null) {
+      await markChannelBroken(
+        db,
+        input.userId,
+        'serverchan',
+        PUSH_ERROR_WORDS.decrypt,
+      )
+    }
+  }
+  const serverReallyUsable =
+    serverUsable && serverKey !== '' && checkSendKey(serverKey) === null
+
+  const attemptClawbot = async (): Promise<AttemptOutcome> => {
+    if (!clawInfo || !clawUsable) {
+      return { token: 'broken', attemptedVia: null }
+    }
+    return attemptClawbotSend(db, input.userId, input, clawInfo, deps, nowIso)
+  }
+  const attemptServerchan = async (): Promise<AttemptOutcome> => {
+    if (!serverReallyUsable) {
+      return { token: 'broken', attemptedVia: null }
+    }
+    return attemptServerchanSend(
+      db,
+      input.userId,
+      input,
+      serverKey,
+      deps,
+      nowIso,
+    )
+  }
+  const recordTried = (outcome: AttemptOutcome): void => {
+    if (!outcome.attemptedVia) return
+    tried.push({ via: outcome.attemptedVia, result: outcome.token })
+  }
+  const finishFromServer = async (
+    outcome: AttemptOutcome,
+    fellBack: boolean,
+  ): Promise<DeliverResult> => {
+    if (outcome.token === 'sent') {
+      return finish('sent', 'serverchan', fellBack, null)
+    }
+    if (outcome.token === 'quota') {
+      return finish(
+        'quota',
+        'serverchan',
+        fellBack,
+        PUSH_ERROR_WORDS.quota,
+      )
+    }
+    if (outcome.token === 'banned') {
+      return finish('failed', null, false, PUSH_ERROR_WORDS.banned)
+    }
+    return finish(
+      'failed',
+      outcome.attemptedVia ?? null,
+      fellBack,
+      shortErrorForResult(outcome.token),
+    )
+  }
+
+  if (input.via === 'clawbot') {
+    if (!clawRow) {
+      return finish('failed', 'clawbot', false, PUSH_ERROR_WORDS.noChannel)
+    }
+    if (!clawUsable) {
+      const reason =
+        clawInfo?.state === 'paused' ? 'paused' : PUSH_ERROR_WORDS.broken
+      return finish('failed', 'clawbot', false, shortErrorForResult(reason))
+    }
+    const outcome = await attemptClawbot()
+    recordTried(outcome)
+    if (outcome.token === 'sent') {
+      return finish('sent', 'clawbot', false, null)
+    }
+    if (outcome.token === 'banned') {
+      return finish('failed', null, false, PUSH_ERROR_WORDS.banned)
+    }
+    return finish(
+      'failed',
+      outcome.attemptedVia ?? 'clawbot',
+      false,
+      shortErrorForResult(outcome.token),
+    )
+  }
+
+  if (input.via === 'serverchan') {
+    if (!serverRow) {
+      return finish('failed', 'serverchan', false, PUSH_ERROR_WORDS.noChannel)
+    }
+    if (!serverReallyUsable) {
+      return finish(
+        'failed',
+        'serverchan',
+        false,
+        shortErrorForResult('broken'),
+      )
+    }
+    const outcome = await attemptServerchan()
+    recordTried(outcome)
+    return finishFromServer(outcome, false)
+  }
+
+  // auto：先用 ClawBot，没绑、停了、断了直接改用 Server酱，不去试。
+  if (clawRow && clawUsable) {
+    const outcome = await attemptClawbot()
+    recordTried(outcome)
+    if (outcome.token === 'sent') {
+      return finish('sent', 'clawbot', false, null)
+    }
+    if (outcome.token === 'banned') {
+      return finish('failed', null, false, PUSH_ERROR_WORDS.banned)
+    }
+    if (serverReallyUsable) {
+      const fallback = await attemptServerchan()
+      recordTried(fallback)
+      return finishFromServer(fallback, true)
+    }
+    return finish(
+      'failed',
+      outcome.attemptedVia ?? null,
+      false,
+      shortErrorForResult(outcome.token),
+    )
+  }
+  if (clawRow && (clawInfo?.state === 'paused' || clawInfo?.state === 'broken')) {
+    // ClawBot 绑着但暂时用不了：直接改用 Server酱。
+    if (serverReallyUsable) {
+      const outcome = await attemptServerchan()
+      recordTried(outcome)
+      return finishFromServer(outcome, true)
+    }
+    const reason = clawInfo.state === 'paused' ? 'paused' : 'broken'
+    return finish('failed', null, false, shortErrorForResult(reason))
+  }
+  if (serverReallyUsable) {
+    const outcome = await attemptServerchan()
+    recordTried(outcome)
+    return finishFromServer(outcome, false)
+  }
+  const reason =
+    clawInfo?.state === 'paused'
+      ? 'paused'
+      : clawRow || serverRow
+        ? 'broken'
+        : 'noChannel'
+  return finish('failed', null, false, shortErrorForResult(reason))
+}
+
+/** POST /api/push/test：发一条测试，同一个人 5 秒一次、10 分钟最多 10 次。 */
+export async function sendTest(
+  db: Database,
+  userId: string,
+  via: PushVia,
+  deps: PushServiceDeps,
+): Promise<{
+  result: 'sent' | 'failed' | 'quota'
+  via: 'clawbot' | 'serverchan' | null
+  fellBack: boolean
+  push: PushStatus
+}> {
+  requireKey(deps)
+  const now = deps.now()
+  const last5 = isoFromMs(now - 5_000)
+  const last10Min = isoFromMs(now - 10 * 60_000)
+  const recent = await queryRaw<{ created_at: string }>(
+    db,
+    `SELECT created_at FROM push_log
+      WHERE user_id = ? AND kind = 'test' AND created_at > ?
+      ORDER BY created_at DESC`,
+    [userId, last5],
+  )
+  if (recent.length > 0) {
+    throw new ApiError(
+      429,
+      'RATE_LIMITED',
+      '点得太快了，过一会儿再试',
+    )
+  }
+  const inWindow = await queryRaw<{ count: number }>(
+    db,
+    `SELECT COUNT(*) AS count FROM push_log
+      WHERE user_id = ? AND kind = 'test' AND created_at > ?`,
+    [userId, last10Min],
+  )
+  if ((inWindow[0]?.count ?? 0) >= 10) {
+    throw new ApiError(
+      429,
+      'RATE_LIMITED',
+      '测试发得太多了，过一会儿再试',
+    )
+  }
+  const outcome = await deliver(
+    db,
+    {
+      userId,
+      title: PUSH_TEST_TEXT,
+      lines: [],
+      kind: 'test',
+      dedupeKey: `test:${newUuidV7()}`,
+      via,
+    },
+    deps,
+  )
+  const result: 'sent' | 'failed' | 'quota' =
+    outcome.status === 'sent'
+      ? 'sent'
+      : outcome.status === 'quota'
+        ? 'quota'
+        : 'failed'
+  return {
+    result,
+    via: outcome.via,
+    fellBack: outcome.fellBack,
+    push: await getPushStatus(db, userId, deps),
+  }
+}
+
+export { SENDKEY_ERRORS }
+export { DEFAULT_CLAWBOT_STATE }
