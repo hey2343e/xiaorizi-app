@@ -423,7 +423,10 @@ function renderSummaryText(
         } else if (itemDay === targetDay - 1 && item.allDay === false) {
           const start = parseMinutes(item.startTime)
           const end = parseMinutes(item.endTime)
-          if (start !== null && end !== null && end < start) events += 1
+          // 结束时间 00:00 表示到零点就结束了，不算跨到第二天。
+          if (start !== null && end !== null && end > 0 && end < start) {
+            events += 1
+          }
         }
       } else if (itemDay === targetDay) {
         deadlinesToday += 1

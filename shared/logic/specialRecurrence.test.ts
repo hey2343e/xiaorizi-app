@@ -219,6 +219,20 @@ describe('规则生成、解析与文字', () => {
     ).toEqual(R9_DATES.slice(0, 3))
   })
 
+  it('要的第 n 次超过结束日期时返回 null', () => {
+    const first = '2026-09-28'
+    const rule: SpecialRecurrenceRule = {
+      type: 'workday_cn',
+      until: '2026-10-10',
+    }
+    expect(specialOccurrenceAt(first, rule, R9_DATES.length, R9_HOLIDAYS)).toBe(
+      '2026-10-10',
+    )
+    expect(
+      specialOccurrenceAt(first, rule, R9_DATES.length + 1, R9_HOLIDAYS),
+    ).toBeNull()
+  })
+
   it('第几次和第 n 次互相对得上（R9 测试数据）', () => {
     const first = '2026-09-28'
     const rule: SpecialRecurrenceRule = { type: 'workday_cn' }
@@ -405,7 +419,7 @@ describe('规则生成、解析与文字', () => {
     }
   })
 
-  it('首次日期不是规则会发生的日子时不合格', () => {
+  it('首次日期不是规则会发生的日子时，新建不合格；农历读规则也校验', () => {
     expect(() =>
       parseSpecialRule('2026-12-16', {
         type: 'lunar_monthly',
@@ -426,9 +440,10 @@ describe('规则生成、解析与文字', () => {
         leap: false,
       }),
     ).toThrow(/对不上/)
-    expect(() =>
+    // 放假数据后来更新、首次日期变成放假时，读已存规则不报错。
+    expect(
       parseSpecialRule('2026-10-01', { type: 'workday_cn' }, R9_HOLIDAYS),
-    ).toThrow(/对不上/)
+    ).toEqual({ type: 'workday_cn' })
     expect(() =>
       buildSpecialRule('2026-10-01', { type: 'workday_cn' }, R9_HOLIDAYS),
     ).toThrow(/对不上/)
@@ -698,6 +713,345 @@ describe('法定工作日（默认真实节假日数据）', () => {
       expect(weekdayIndexMonday(date), date).toBeLessThan(5)
       expect(isWorkdayRef(date), date).toBe(true)
     }
+  })
+})
+
+describe('法定工作日：放假数据更新后首次日期变化', () => {
+  const NO_HOLIDAYS: SpecialHolidayData = {}
+  // 先按没有 2028 年放假数据建规则，后来补上的数据显示首次日期 2028-01-03（周一）放假。
+  const FIRST_DAY_OFF: SpecialHolidayData = {
+    '2028': {
+      off: [{ name: '测试假期', from: '2028-01-03', to: '2028-01-03' }],
+      work: [],
+    },
+  }
+  // 再更新一次数据，让拆出来的后一段首次日期 2028-01-06 也放假。
+  const FIRST_DAY_AND_AFTER_SPLIT_OFF: SpecialHolidayData = {
+    '2028': {
+      off: [
+        { name: '测试假期', from: '2028-01-03', to: '2028-01-03' },
+        { name: '测试假期', from: '2028-01-06', to: '2028-01-06' },
+      ],
+      work: [],
+    },
+  }
+  const FIRST_DATE = '2028-01-03'
+
+  it('不带结束：首次日期放假就当那天不发生，读、展开、数第几次、拆开、描述都不抛错', () => {
+    const rule = buildSpecialRule(
+      FIRST_DATE,
+      { type: 'workday_cn' },
+      NO_HOLIDAYS,
+    )
+    expect(rule).toEqual({ type: 'workday_cn' })
+    expect(parseSpecialRule(FIRST_DATE, rule, FIRST_DAY_OFF)).toEqual(rule)
+
+    const dates = specialDatesBetween(
+      FIRST_DATE,
+      rule,
+      FIRST_DATE,
+      '2028-01-12',
+      FIRST_DAY_OFF,
+    )
+    expect(dates).toEqual([
+      '2028-01-04',
+      '2028-01-05',
+      '2028-01-06',
+      '2028-01-07',
+      '2028-01-10',
+      '2028-01-11',
+      '2028-01-12',
+    ])
+    expect(
+      specialOccurrenceNumber(FIRST_DATE, rule, FIRST_DATE, FIRST_DAY_OFF),
+    ).toBeNull()
+    expect(
+      specialOccurrenceNumber(FIRST_DATE, rule, '2028-01-04', FIRST_DAY_OFF),
+    ).toBe(1)
+    expect(
+      specialOccurrenceNumber(FIRST_DATE, rule, '2028-01-10', FIRST_DAY_OFF),
+    ).toBe(5)
+    expect(
+      specialOccurrenceAt(FIRST_DATE, rule, 1, FIRST_DAY_OFF),
+    ).toBe('2028-01-04')
+    expect(
+      specialOccurrenceAt(FIRST_DATE, rule, 3, FIRST_DAY_OFF),
+    ).toBe('2028-01-06')
+    expect(describeSpecialRule(FIRST_DATE, { type: 'workday_cn' })).toBe(
+      '法定工作日',
+    )
+
+    const fromFirstActual = splitSpecialRule(
+      FIRST_DATE,
+      rule,
+      '2028-01-04',
+      FIRST_DAY_OFF,
+    )
+    expect(fromFirstActual).toEqual({
+      before: null,
+      after: { firstDate: '2028-01-04', rule },
+    })
+
+    const split = splitSpecialRule(
+      FIRST_DATE,
+      rule,
+      '2028-01-06',
+      FIRST_DAY_OFF,
+    )
+    expect(split).toEqual({
+      before: {
+        firstDate: FIRST_DATE,
+        rule: { type: 'workday_cn', until: '2028-01-05' },
+      },
+      after: { firstDate: '2028-01-06', rule: { type: 'workday_cn' } },
+    })
+    const beforeDates = specialDatesBetween(
+      FIRST_DATE,
+      split.before!.rule,
+      FIRST_DATE,
+      '2028-01-12',
+      FIRST_DAY_OFF,
+    )
+    const afterDates = specialDatesBetween(
+      split.after.firstDate,
+      split.after.rule,
+      split.after.firstDate,
+      '2028-01-12',
+      FIRST_DAY_OFF,
+    )
+    expect([...beforeDates, ...afterDates]).toEqual(dates)
+
+    // 后一段的首次日期后来也变成放假，同样不抛错，两段合起来和原来一样。
+    expect(
+      parseSpecialRule(
+        split.after.firstDate,
+        split.after.rule,
+        FIRST_DAY_AND_AFTER_SPLIT_OFF,
+      ),
+    ).toEqual(split.after.rule)
+    const beforeAfterUpdate = specialDatesBetween(
+      FIRST_DATE,
+      split.before!.rule,
+      FIRST_DATE,
+      '2028-01-12',
+      FIRST_DAY_AND_AFTER_SPLIT_OFF,
+    )
+    const afterAfterUpdate = specialDatesBetween(
+      split.after.firstDate,
+      split.after.rule,
+      split.after.firstDate,
+      '2028-01-12',
+      FIRST_DAY_AND_AFTER_SPLIT_OFF,
+    )
+    const allAfterUpdate = specialDatesBetween(
+      FIRST_DATE,
+      rule,
+      FIRST_DATE,
+      '2028-01-12',
+      FIRST_DAY_AND_AFTER_SPLIT_OFF,
+    )
+    expect([...beforeAfterUpdate, ...afterAfterUpdate]).toEqual(allAfterUpdate)
+  })
+
+  it('带 count：首次日期放假时，第一次是后面第一个工作日，拆开总数不变', () => {
+    const rule = buildSpecialRule(
+      FIRST_DATE,
+      { type: 'workday_cn', count: 3 },
+      NO_HOLIDAYS,
+    )
+    expect(parseSpecialRule(FIRST_DATE, rule, FIRST_DAY_OFF)).toEqual(rule)
+    expect(
+      specialDatesBetween(
+        FIRST_DATE,
+        rule,
+        FIRST_DATE,
+        '2028-01-31',
+        FIRST_DAY_OFF,
+      ),
+    ).toEqual(['2028-01-04', '2028-01-05', '2028-01-06'])
+    expect(
+      specialOccurrenceNumber(FIRST_DATE, rule, '2028-01-04', FIRST_DAY_OFF),
+    ).toBe(1)
+    expect(
+      specialOccurrenceNumber(FIRST_DATE, rule, '2028-01-06', FIRST_DAY_OFF),
+    ).toBe(3)
+    expect(
+      specialOccurrenceNumber(FIRST_DATE, rule, '2028-01-07', FIRST_DAY_OFF),
+    ).toBeNull()
+    expect(specialOccurrenceAt(FIRST_DATE, rule, 1, FIRST_DAY_OFF)).toBe(
+      '2028-01-04',
+    )
+    expect(specialOccurrenceAt(FIRST_DATE, rule, 3, FIRST_DAY_OFF)).toBe(
+      '2028-01-06',
+    )
+    expect(specialOccurrenceAt(FIRST_DATE, rule, 4, FIRST_DAY_OFF)).toBeNull()
+    expect(
+      describeSpecialRule(
+        FIRST_DATE,
+        { type: 'workday_cn', count: 3 },
+        { long: true },
+      ),
+    ).toBe('法定工作日，一共 3 次')
+
+    const split = splitSpecialRule(
+      FIRST_DATE,
+      rule,
+      '2028-01-05',
+      FIRST_DAY_OFF,
+    )
+    expect(split).toEqual({
+      before: {
+        firstDate: FIRST_DATE,
+        rule: { type: 'workday_cn', until: '2028-01-04' },
+      },
+      after: { firstDate: '2028-01-05', rule: { type: 'workday_cn', count: 2 } },
+    })
+    const beforeDates = specialDatesBetween(
+      FIRST_DATE,
+      split.before!.rule,
+      FIRST_DATE,
+      '2028-01-31',
+      FIRST_DAY_OFF,
+    )
+    const afterDates = specialDatesBetween(
+      split.after.firstDate,
+      split.after.rule,
+      split.after.firstDate,
+      '2028-01-31',
+      FIRST_DAY_OFF,
+    )
+    expect(beforeDates).toEqual(['2028-01-04'])
+    expect(afterDates).toEqual(['2028-01-05', '2028-01-06'])
+    expect(beforeDates.length + afterDates.length).toBe(3)
+  })
+
+  it('带 until：首次日期放假时照常算到结束日期', () => {
+    const rule = buildSpecialRule(
+      FIRST_DATE,
+      { type: 'workday_cn', until: '2028-01-07' },
+      NO_HOLIDAYS,
+    )
+    expect(parseSpecialRule(FIRST_DATE, rule, FIRST_DAY_OFF)).toEqual(rule)
+    expect(
+      specialDatesBetween(
+        FIRST_DATE,
+        rule,
+        FIRST_DATE,
+        '2028-01-31',
+        FIRST_DAY_OFF,
+      ),
+    ).toEqual(['2028-01-04', '2028-01-05', '2028-01-06', '2028-01-07'])
+    expect(
+      specialOccurrenceNumber(FIRST_DATE, rule, '2028-01-04', FIRST_DAY_OFF),
+    ).toBe(1)
+    expect(
+      specialOccurrenceNumber(FIRST_DATE, rule, '2028-01-07', FIRST_DAY_OFF),
+    ).toBe(4)
+    expect(
+      specialOccurrenceNumber(FIRST_DATE, rule, '2028-01-10', FIRST_DAY_OFF),
+    ).toBeNull()
+    expect(specialOccurrenceAt(FIRST_DATE, rule, 1, FIRST_DAY_OFF)).toBe(
+      '2028-01-04',
+    )
+    expect(specialOccurrenceAt(FIRST_DATE, rule, 4, FIRST_DAY_OFF)).toBe(
+      '2028-01-07',
+    )
+    expect(specialOccurrenceAt(FIRST_DATE, rule, 5, FIRST_DAY_OFF)).toBeNull()
+    expect(
+      describeSpecialRule(
+        FIRST_DATE,
+        { type: 'workday_cn', until: '2028-01-07' },
+        { long: true },
+      ),
+    ).toBe('法定工作日，到 1月7日 周五')
+
+    const split = splitSpecialRule(
+      FIRST_DATE,
+      rule,
+      '2028-01-06',
+      FIRST_DAY_OFF,
+    )
+    expect(split).toEqual({
+      before: {
+        firstDate: FIRST_DATE,
+        rule: { type: 'workday_cn', until: '2028-01-05' },
+      },
+      after: {
+        firstDate: '2028-01-06',
+        rule: { type: 'workday_cn', until: '2028-01-07' },
+      },
+    })
+    const beforeDates = specialDatesBetween(
+      FIRST_DATE,
+      split.before!.rule,
+      FIRST_DATE,
+      '2028-01-31',
+      FIRST_DAY_OFF,
+    )
+    const afterDates = specialDatesBetween(
+      split.after.firstDate,
+      split.after.rule,
+      split.after.firstDate,
+      '2028-01-31',
+      FIRST_DAY_OFF,
+    )
+    expect(beforeDates).toEqual(['2028-01-04', '2028-01-05'])
+    expect(afterDates).toEqual(['2028-01-06', '2028-01-07'])
+  })
+
+  it('反过来：数据更新后首次日期（周六）变成调休上班，就算第一次和发生日', () => {
+    const saturday = '2028-01-08'
+    expect(() =>
+      buildSpecialRule(saturday, { type: 'workday_cn' }, NO_HOLIDAYS),
+    ).toThrow(/对不上/)
+
+    const MAKEUP_HOLIDAYS: SpecialHolidayData = {
+      '2028': { off: [], work: [saturday] },
+    }
+    const rule = buildSpecialRule(
+      saturday,
+      { type: 'workday_cn' },
+      MAKEUP_HOLIDAYS,
+    )
+    expect(rule).toEqual({ type: 'workday_cn' })
+    expect(parseSpecialRule(saturday, rule, MAKEUP_HOLIDAYS)).toEqual(rule)
+    expect(parseSpecialRule(saturday, rule, NO_HOLIDAYS)).toEqual(rule)
+    expect(
+      specialDatesBetween(saturday, rule, saturday, '2028-01-10', NO_HOLIDAYS),
+    ).toEqual(['2028-01-10'])
+    expect(
+      specialDatesBetween(
+        saturday,
+        rule,
+        saturday,
+        '2028-01-10',
+        MAKEUP_HOLIDAYS,
+      ),
+    ).toEqual(['2028-01-08', '2028-01-10'])
+    expect(
+      specialOccurrenceNumber(saturday, rule, saturday, MAKEUP_HOLIDAYS),
+    ).toBe(1)
+    expect(
+      specialOccurrenceNumber(saturday, rule, '2028-01-10', MAKEUP_HOLIDAYS),
+    ).toBe(2)
+    expect(
+      specialOccurrenceNumber(saturday, rule, saturday, NO_HOLIDAYS),
+    ).toBeNull()
+    expect(specialOccurrenceAt(saturday, rule, 1, MAKEUP_HOLIDAYS)).toBe(
+      saturday,
+    )
+    expect(
+      describeSpecialRule(saturday, { type: 'workday_cn' }),
+    ).toBe('法定工作日')
+    expect(
+      splitSpecialRule(saturday, rule, '2028-01-10', MAKEUP_HOLIDAYS),
+    ).toEqual({
+      before: {
+        firstDate: saturday,
+        rule: { type: 'workday_cn', until: '2028-01-09' },
+      },
+      after: { firstDate: '2028-01-10', rule: { type: 'workday_cn' } },
+    })
   })
 })
 

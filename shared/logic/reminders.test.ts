@@ -509,6 +509,51 @@ describe('规则 4：每日汇总', () => {
     )
   })
 
+  it('到 00:00 结束的不算今天的；到 00:01 的才算；不跨半夜的照旧', () => {
+    const toMidnight = eventItem({
+      eventId: 'to-midnight',
+      date: '2026-12-15',
+      title: '到零点',
+      startTime: '22:00',
+      endTime: '00:00',
+    })
+    const onlyMidnight = run(Date.parse('2026-12-15T23:30:00Z'), {
+      items: [toMidnight],
+    })
+    expect(dueByKey(onlyMidnight, 'summary:2026-12-16')?.text).toBe(
+      '今天没有安排',
+    )
+
+    const items = [
+      toMidnight,
+      eventItem({
+        eventId: 'past-midnight',
+        date: '2026-12-15',
+        title: '过零点',
+        startTime: '22:00',
+        endTime: '00:01',
+      }),
+      eventItem({
+        eventId: 'same-day',
+        date: '2026-12-15',
+        title: '当天结束',
+        startTime: '22:00',
+        endTime: '23:00',
+      }),
+      eventItem({
+        eventId: 'today',
+        date: '2026-12-16',
+        title: '今天',
+        startTime: '10:00',
+        endTime: '11:00',
+      }),
+    ]
+    const result = run(Date.parse('2026-12-15T23:30:00Z'), { items })
+    expect(dueByKey(result, 'summary:2026-12-16')?.text).toBe(
+      '今天：2 个日程',
+    )
+  })
+
   it('过期没做只算今天以前最近 30 天，重复的每一次分开算，已完成不算', () => {
     const today = '2026-12-15'
     const recurring = expandCalendar(
@@ -1561,7 +1606,10 @@ function expectedSummaryText(
       } else if (diff === 1 && !item.allDay) {
         const start = timeMinutes(item.startTime)
         const end = timeMinutes(item.endTime)
-        if (start !== null && end !== null && end < start) events += 1
+        // 结束 00:00 到零点就结束了，不算跨到第二天。
+        if (start !== null && end !== null && end > 0 && end < start) {
+          events += 1
+        }
       }
     } else if (item.kind === 'deadline') {
       if (diff === 0) {
@@ -1595,6 +1643,7 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
     let dueCount = 0
     let skippedCount = 0
     let shortMissDueCount = 0
+    let zeroEndCount = 0
 
     for (let group = 0; group < GROUP_COUNT; group += 1) {
       const startDate = pick(rng, [
@@ -1665,7 +1714,11 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
               '10:00',
               '23:55',
             ])
-            const endTime = startTime === '23:55' ? '00:30' : '11:30'
+            const endTime =
+              startTime === '23:55'
+                ? pick(rng, ['00:00', '00:01', '00:30'])
+                : '11:30'
+            if (endTime === '00:00') zeroEndCount += 1
             items.push(
               eventItem({
                 eventId: `random-${index}`,
@@ -1940,5 +1993,6 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
     expect(dueCount).toBeGreaterThan(1000)
     expect(skippedCount).toBeGreaterThan(200)
     expect(shortMissDueCount).toBeGreaterThan(500)
-  })
+    expect(zeroEndCount).toBeGreaterThan(0)
+  }, 20_000)
 })

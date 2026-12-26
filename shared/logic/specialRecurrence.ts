@@ -10,7 +10,9 @@
  *   workday_cn:    { type }
  *   三种规则都可以带 until（到哪天，含当天）或 count（共几次），不能两个都有；
  * - 只计算 1900-01-31 至 2100-12-31 内的发生日期；范围外不报错，当作没有；
- * - 首次日期一定算第一次，且首次日期必须是这条规则会发生的日子。
+ * - 农历规则首次日期一定算第一次，且首次日期必须是这条规则会发生的日子；
+ *   法定工作日新建时首次日期必须是工作日，但读存下来的规则不因放假数据更新而否定首次日期：
+ *   如果首次日期现在放假，就当那天不发生，从后面第一个工作日算第一次。
  */
 
 import { LunarYear } from 'lunar-javascript'
@@ -599,7 +601,6 @@ function throwMismatch(firstDate: string, position?: LunarDatePosition): never {
 function validateFirstDate(
   firstDate: string,
   rule: SpecialRecurrenceRule,
-  holidays: SpecialHolidayData,
 ): void {
   if (rule.type === 'lunar_monthly') {
     const position = locateLunarDate(firstDate)
@@ -615,11 +616,8 @@ function validateFirstDate(
     }
     return
   }
-  if (!isWorkday(firstDate, holidays)) {
-    throw new RangeError(
-      `规则和首次日期对不上：${firstDate} 不是法定工作日`,
-    )
-  }
+  // 法定工作日读已存规则时不按当前放假数据校验首次日期：
+  // 放假数据可能后来补上，让原本的首次日期变成了放假，那条规则仍然有效。
 }
 
 function parseRuleStrict(firstDate: string, input: unknown): SpecialRecurrenceRule {
@@ -718,7 +716,8 @@ export function buildSpecialRule(
 }
 
 /**
- * 把存起来的规则读回来并校验；首次日期必须是这条规则会发生的那一天。
+ * 把存起来的规则读回来并校验；农历规则的首次日期必须是规则会发生的那一天，
+ * 法定工作日规则不因放假数据更新而否定首次日期。
  * 不合格时抛出带中文说明的 RangeError。
  */
 export function parseSpecialRule(
@@ -726,11 +725,13 @@ export function parseSpecialRule(
   rule: unknown,
   holidays: SpecialHolidayData = DEFAULT_HOLIDAYS,
 ): SpecialRecurrenceRule {
+  // 第三个参数保留给调用方传当前放假数据；读规则时不再用它否定首次日期。
+  void holidays
   requireDateParts(firstDate)
   const parsed = parseRuleStrict(firstDate, rule)
   // 支持范围外当作没有，不因为首次日期和规则对不上而报错。
   if (isSupportedDate(firstDate)) {
-    validateFirstDate(firstDate, parsed, holidays)
+    validateFirstDate(firstDate, parsed)
   }
   return parsed
 }
