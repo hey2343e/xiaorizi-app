@@ -159,6 +159,7 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
       run(1);
     },
     close: () => {
+      drag = null; // 长按拖动会接手这根手指，这里不再等它松开
       if (goal === 1) run(0);
     },
     snap: (open, week) => {

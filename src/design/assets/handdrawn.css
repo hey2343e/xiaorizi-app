@@ -1110,6 +1110,28 @@
 
   .hd-dayview__list .hd-divider { color: var(--ink-2); opacity: .45; }
 
+  /* ========== 长按拖动（docs/02 §9.9，dayDrag.ts） ========== */
+  .hd-dayview__list { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .hd-dayview__list > [data-event] { transition: transform 260ms cubic-bezier(.2, 0, 0, 1) 120ms; }
+  .hd-dayview__list > [data-holding] { transform: scale(.97); } /* 正在按：轻轻往里压一下 */
+  .hd-dayview__list > [data-lifted], .hd-bar[data-lifted] { opacity: .35; }
+  .hd-dayview__list > [data-placed] { animation: none; } /* 刚放下的，已经在那里了，不再浮现一次 */
+  .hd-bar[data-placed] { animation: hd-pop 340ms 140ms cubic-bezier(.3, 1.6, .5, 1) backwards; }
+  /* 松手会放在这里：虚线框 */
+  .hd-dayview__list > [data-ghost] .hd-row { border: 2px dashed var(--ink-2); border-radius: 12px 9px 13px 8px; padding-inline: 8px; }
+  .hd-dayview__list > [data-ghost] .hd-row::before { display: none; }
+  .hd-cell[data-over] .hd-cell__top { outline: 2.5px dashed var(--ink); outline-offset: 1px; border-radius: 9px 7px 10px 6px; background: var(--card); }
+  .hd-drag { position: fixed; z-index: 40; top: 0; left: 0; display: flex; flex-direction: column; gap: 2px; min-width: 8.5rem; max-width: min(17rem, 100vw - 16px); padding: 8px 14px 9px; border: 2px solid var(--ink); border-radius: 14px 9px 13px 8px / 9px 13px 8px 14px; background: var(--card); color: var(--ink); rotate: -1.5deg; pointer-events: none; will-change: transform; }
+  .hd-drag > b { overflow: hidden; font-size: var(--text-body-strong); font-weight: 600; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+  .hd-drag > span { font-size: var(--text-sub); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.35; color: var(--ink-2); white-space: nowrap; }
+  .hd-drag[data-out] { border-style: dashed; border-color: var(--ink-2); }
+  /* 左右边上的小标签：停在上面会翻月 */
+  .hd-cal[data-dragging] { position: relative; }
+  .hd-cal[data-turns]::before, .hd-cal[data-turns]::after { position: absolute; z-index: 3; top: 50%; display: grid; place-items: center; width: 26px; height: 84px; margin-top: -42px; border: 2px solid var(--ink); background: var(--card); color: var(--ink); font-size: var(--text-title); font-weight: 700; line-height: 1; pointer-events: none; }
+  .hd-cal[data-turns]::before { content: "‹"; left: -2px; border-radius: 0 12px 9px 0 / 0 9px 13px 0; }
+  .hd-cal[data-turns]::after { content: "›"; right: -2px; border-radius: 12px 0 0 9px / 9px 0 0 13px; }
+  .hd-cal[data-edge="prev"]::before, .hd-cal[data-edge="next"]::after { background: var(--marker); color: var(--hd-on-marker); }
+
   /* ========== 列表视图（docs/02 §9.8） ==========
      .hd-cal.hd-agenda > hr.hd-divider + .hd-agenda__scroll。页头和分段切换不动，只有这一块滚，点阵跟着一起滚 */
   .hd-agenda { position: relative; }
@@ -1539,7 +1561,7 @@
     :is(.hd-press, .hd-btn, .hd-icon-btn, .hd-chip):active:not(:disabled, [aria-disabled="true"], [data-loading]) { transform: none; }
     .hd-cover[data-busy] .hd-brand .hd-flower, .hd-form[data-wrong],
     .hd-note[data-again], .hd-stick[data-off] .hd-behind,
-    .hd-dots i, .hd-scrim, .hd-sheet, .hd-toast, .hd-chip--new, .hd-slot, .hd-dayview__list > *, .hd-day::before, .hd-day[aria-pressed="true"]::before,
+    .hd-dots i, .hd-scrim, .hd-sheet, .hd-toast, .hd-chip--new, .hd-slot, .hd-dayview__list > *, .hd-bar[data-placed], .hd-day::before, .hd-day[aria-pressed="true"]::before,
     .hd-scrim[data-state="closed"], .hd-sheet[data-state="closed"], .hd-toast[data-state="closed"] { animation: none; }
   }
 }

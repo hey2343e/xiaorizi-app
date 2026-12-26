@@ -1,6 +1,6 @@
 # 手绘组件样式 · 接入说明
 
-由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`yearView.ts`、`dayTimeline.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`push/`（微信推送的截图）、`flowers/`、`icons/`、`decor/`。
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`dayDrag.ts`、`yearView.ts`、`dayTimeline.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`push/`（微信推送的截图）、`flowers/`、`icons/`、`decor/`。
 样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
 
 ## 接入
@@ -221,7 +221,7 @@ useLayoutEffect(() => {
 
 ## 微信推送
 
-样子和文字见 02 第 8.5 节，整页可以照 `docs/原型/微信推送/push.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.scroll`、`.home` 是预览外壳，`way`（排法）只用 `split` 那一种，`one` 不要搬。没有新图标。
+样子和文字见 02 第 8.5 节，整页可以照 `docs/原型/微信推送/push.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.scroll`、`.home` 是预览外壳。没有新图标。
 
 - **二维码**：`.hd-card.hd-qr[data-paper="light"]` > `svg`（`role="img"`，`aria-label`「绑定微信的二维码」，颜色用 `currentColor`）。过期写 `data-old`，再放 `.hd-qr__over` > 一行字 + 次要按钮。四周留白已写在样式里，不要去掉。原型里的码是假的。用什么画二维码由规划定，要加新依赖得先问用户。
 - **截图**：`figure.hd-shot` > `figcaption.hd-text-strong` + `img`。要画黄框时 `img` 外面套 `.hd-shot__pic`，里面放 `i[data-paper="light"]`（`top`、`left`、`width`、`height` 用图的百分比，写在 `style`），要标数字再放 `b`。一屏要放得下整张时加 `data-fit`。
@@ -239,7 +239,8 @@ useLayoutEffect(() => {
 - **步骤的数字**：`ListRow` 的 `icon` 传 `span.hd-text-strong.hd-num`，要接住传进来的 `className`。
 - **等待提示**：`p.hd-text-sub[role=status]` + `.hd-dots`（三个 `i`，对读屏隐藏）。
 - SendKey 输入框关掉自动填充、自动大写、自动更正和拼写检查。出错时焦点回到输入框。
-- 进到下一页时滚回最上面。返回回到上一层，绑好以后返回直接回「提醒」页。
+- 进到下一页时滚回最上面。返回回到上一层，绑好、解除以后，返回不会再回到扫码或填 SendKey 那一页。
+- **外面那两行一直在**：两种各有自己的状态（ClawBot：没绑、正常、停了、断开了；Server酱：没绑、正常、用不了），文字按 02 第 8.5 节的表拼，不要按组合各写一页。
 
 ## 日历页
 
@@ -279,6 +280,42 @@ day.destroy()           // 换月后 .hd-days 换了一个，要先 destroy 再�
 - 弹窗：没填好时，要滚到第一处 `.hd-field__error`；没存上时滚到提示条。小弹窗（重复、提醒、分类、改哪几次）叠在上面，关掉后回到原来的弹窗。
 - 星期几：`ToggleOptions` 加 `.hd-options--week`。分类颜色块：`span.hd-swatch[data-cat]`，对读屏隐藏。
 - 放假和调休现在写在原型里，正式的数据由规划另给。
+
+## 长按拖动
+
+样子和规则见 02 第 9.9 节，可以照 `docs/原型/长按拖动/drag.tsx.txt` 搬（在年视图的基础上加的，搜 `drag`、`placed`、`attachDayDrag`）。没有新图标。原型的选项面板和「改哪几次」不要搬，那是给用户挑的，已经定了。
+
+要在原来的结构上加这些：
+
+| 放在哪 | 加什么 |
+|---|---|
+| 每个 `.hd-cell` | `data-date="2026-12-19"` |
+| `.hd-dayview` | `data-date`：开着的是哪天 |
+| `.hd-dayview__list` 里每条外面的 `div` | `data-event`（日程编号，断网时不写，就拿不起来）、`data-cat`、`data-title` |
+| 正在拖的那条，还在原来那天 | 列表的 `div` 和月历上的 `.hd-bar` 都加 `data-lifted`。重复的只加拖的那一次 |
+| 展开的那天，会放在这里的那条 | 按时间插进列表，加 `data-ghost`。`key` 不能和那天本来就有的同一个安排重复 |
+| 刚放下的那条 | 列表的 `div` 和 `.hd-bar` 都加 `data-placed`，拿起下一条时去掉 |
+
+```tsx
+useLayoutEffect(() => attachDayDrag(calRef.current!, {     // .hd-cal，只在月视图接；返回的函数用来拆掉
+  day: () => dayRef.current,                               // 现在的 attachDayOpen 结果
+  onLift: (id, from) => setDrag({ id, from, shown: false }),
+  onShow: (date) => flushSync(() => { setSel(date); setDrag((d) => d && { ...d, shown: true }) }),
+  onTurn: (dir) => pagerRef.current?.go(dir),
+  onDrop: (id, from, to) => flushSync(() => { setDrag(null); setSel(to); move(id, from, to) }),
+  onCancel: (from, here) => (here ? setDrag(null) : backTo(from)),
+  text: (from, to) => …,                                   // 小纸片第二行，三种写法见 9.9
+}), [])
+```
+
+- 回调里要读最新的数据（用 ref），这个 effect 不要跟着数据重新跑，不然拖到一半会断。
+- `onShow`、`onDrop` 返回时，新内容必须已经在 DOM 里，所以用 `flushSync`。`onShow` 之后它自己会调 `day.open()`，不要再调。
+- `backTo(from)`：先 `pager.settle()`、`day.snap(false)`，再用 `flushSync` 换回原来的月份和日子，最后 `day.open(那一周)`。照原型的 `back()`。
+- `move` 只改日期：不重复的改 `date`；重复的只改这一次。先在界面上挪，存不上再挪回来。
+- `wait`、`canTurn`、`quick` 是预览里换着试用的，不用传。
+- 小纸片、`data-dragging`、`data-turns`、`data-edge`、`data-over`、`data-holding` 都由它写，组件不要碰。
+- 左滑、下拉、滚动、翻月都不受影响，已处理。前提是 `SwipeRow` 用 `onPointerDownCapture`（日历分支里已经是）。
+- 长按以后松手不会触发「改日程」；拖着时按 Esc 只取消拖动，不会收起或关掉别的。
 
 ## 年视图
 
