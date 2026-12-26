@@ -216,6 +216,19 @@ export function normalizeWeixinBaseUrl(raw: unknown): string | null {
   return url.origin
 }
 
+/**
+ * 微信换地址时给的是光秃秃的主机名（例如 abc.weixin.qq.com），官方程序
+ * 会自己补 https://；已经带 https:// 的完整地址也收。主机名里带路径、端口、
+ * 账号、空格、换行、#、? 的都拒绝。baseurl 仍然走 normalizeWeixinBaseUrl，
+ * 必须自己带 https://。
+ */
+export function normalizeWeixinRedirectHost(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length === 0) return null
+  if (/^https:\/\//i.test(raw)) return normalizeWeixinBaseUrl(raw)
+  if (/[/\\?#@:\s]/.test(raw)) return null
+  return normalizeWeixinBaseUrl(`https://${raw}`)
+}
+
 function resolveBase(base: unknown): string | null {
   if (base === undefined || base === null) return CLAWBOT_PROTOCOL.baseUrl
   return normalizeWeixinBaseUrl(base)
@@ -410,7 +423,7 @@ export async function checkQr(
     case 'expired':
       return { status: 'expired', reason: 'expired' }
     case 'scaned_but_redirect': {
-      const redirect = normalizeWeixinBaseUrl(record.redirect_host)
+      const redirect = normalizeWeixinRedirectHost(record.redirect_host)
       if (!redirect) return { status: 'failed', reason: 'invalidRedirect' }
       return { status: 'redirect', base: redirect }
     }

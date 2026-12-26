@@ -2,7 +2,8 @@
 // 规则：用户说一句，之后最多发 10 条；离上次说话超过 20 小时提醒快到了；
 // 满 24 小时、10 条用完、或上次返回 paused 后还没再说话，就暂停发送。
 
-const MS_PER_HOUR = 60 * 60 * 1000
+const MS_PER_MINUTE = 60 * 1000
+const MS_PER_HOUR = 60 * MS_PER_MINUTE
 
 // 所有限制数字集中在这里，后面任务不要另写一套。
 export const CLAWBOT_WINDOW = {
@@ -10,6 +11,8 @@ export const CLAWBOT_WINDOW = {
   nearLimitRemaining: 2,
   nearLimitMs: 20 * MS_PER_HOUR,
   pauseAfterMs: 24 * MS_PER_HOUR,
+  // 微信时间和我们的时间允许差这么多，差以内的当成同一刻。
+  clockToleranceMs: 5 * MS_PER_MINUTE,
 } as const
 
 export type ClawbotLastSendResult =
@@ -67,12 +70,20 @@ export function getClawbotWindow(
   const boundAt = input.boundAt
   const lastSpokeAt = input.lastSpokeAt
 
-  // 时间倒着走、或最后说话时间在将来：不计算负数，也不放行。
+  // 时间倒着走：不计算负数，也不放行。now 和 boundAt 都是我们的时间，
+  // 它们之间没有钟差，照旧要求 now 不早于 boundAt。
   if (
     !isFiniteNumber(now) ||
     !isFiniteNumber(boundAt) ||
-    now < boundAt ||
-    (isFiniteNumber(lastSpokeAt) && lastSpokeAt > now)
+    now < boundAt
+  ) {
+    return { status: 'paused', reason: 'clock' }
+  }
+
+  // 微信的时间比我们快很多（将来超过容差）：当作时间不对，不放行。
+  if (
+    isFiniteNumber(lastSpokeAt) &&
+    lastSpokeAt > now + CLAWBOT_WINDOW.clockToleranceMs
   ) {
     return { status: 'paused', reason: 'clock' }
   }
@@ -81,10 +92,13 @@ export function getClawbotWindow(
     lastSpokeAt === null ||
     lastSpokeAt === undefined ||
     !isFiniteNumber(lastSpokeAt) ||
-    lastSpokeAt < boundAt
+    lastSpokeAt < boundAt - CLAWBOT_WINDOW.clockToleranceMs
   ) {
     return { status: 'needHello' }
   }
+
+  // 容差内的钟差当成同一刻：将来的当作现在，比绑定早一点的当作绑定那一刻。
+  const effectiveSpokeAt = Math.min(now, Math.max(boundAt, lastSpokeAt))
 
   const rawSent = isFiniteNumber(input.sentSinceSpoke)
     ? Math.trunc(input.sentSinceSpoke)
@@ -94,7 +108,7 @@ export function getClawbotWindow(
     Math.min(rawSent, CLAWBOT_WINDOW.maxSendsPerHello),
   )
   const remaining = CLAWBOT_WINDOW.maxSendsPerHello - sent
-  const elapsedMs = Math.max(0, now - lastSpokeAt)
+  const elapsedMs = Math.max(0, now - effectiveSpokeAt)
 
   if (remaining === 0) {
     return { status: 'paused', reason: 'limit' }
@@ -102,7 +116,8 @@ export function getClawbotWindow(
 
   if (input.lastSendResult === 'paused') {
     const spokenAfterPause =
-      isFiniteNumber(input.lastSendAt) && lastSpokeAt > input.lastSendAt
+      isFiniteNumber(input.lastSendAt) &&
+      lastSpokeAt > input.lastSendAt + CLAWBOT_WINDOW.clockToleranceMs
     if (!spokenAfterPause) {
       return { status: 'paused', reason: 'previousPaused' }
     }

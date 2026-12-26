@@ -203,6 +203,25 @@ describe('密钥和私密内容不能漏出去', () => {
         serverDeps(fetchResponse(() => text(`raw ${RAW_SECRET}`, 500))),
       ),
     )
+    await capture('serverchan:http400WithBody', () =>
+      sendServerchan(
+        { sendKey: FAKE_SENDKEY, title: FRIEND_WORD, desp: FRIEND_SECRET },
+        serverDeps(
+          fetchResponse(() =>
+            json(
+              {
+                message: `[AUTH]错误的Key ${RAW_SECRET} ${FRIEND_SECRET}`,
+                code: 40001,
+                info: RAW_SECRET,
+                args: [null],
+                scode: 461,
+              },
+              400,
+            ),
+          ),
+        ),
+      ),
+    )
     await capture('serverchan:429', () =>
       sendServerchan(
         { sendKey: FAKE_SENDKEY, title: FRIEND_WORD, desp: FRIEND_SECRET },

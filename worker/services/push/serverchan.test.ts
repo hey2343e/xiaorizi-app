@@ -222,6 +222,105 @@ describe('sendServerchan 发消息', () => {
     expect(await send(makeDeps(mock.fetch))).toEqual({ status: 'limited' })
   })
 
+  it('HTTP 400 带真实错误正文：认出 code 40001 是 badKey', async () => {
+    const body =
+      '{"message":"[AUTH]错误的Key","code":40001,"info":"错误的Key","args":[null],"scode":461}'
+    const mock = mockFetch(
+      () =>
+        new Response(body, {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+    expect(await send(makeDeps(mock.fetch))).toEqual({ status: 'badKey' })
+    expect(mock.calls).toHaveLength(1)
+  })
+
+  it('HTTP 4xx 正文有次数/超过/上限也是 quota（429 除外）', async () => {
+    const cases: Array<[number, number, string]> = [
+      [400, 0, '今天次数已用完'],
+      [403, 40001, '发送次数超过限制'],
+      [404, 40002, '超过上限'],
+    ]
+    for (const [status, code, message] of cases) {
+      const mock = mockFetch(() => jsonResponse({ code, message }, status))
+      expect(
+        await send(makeDeps(mock.fetch)),
+        `${status} ${code} ${message}`,
+      ).toEqual({ status: 'quota' })
+    }
+    const limited = mockFetch(
+      () => jsonResponse({ code: 0, message: '次数超过' }, 429),
+    )
+    expect(await send(makeDeps(limited.fetch))).toEqual({ status: 'limited' })
+  })
+
+  it('HTTP 4xx 认不出的都是 failed http，code 是 0 也不能算 sent', async () => {
+    const cases: Array<[number, unknown]> = [
+      [400, { code: 0, message: 'ok' }],
+      [400, { code: 0 }],
+      [400, { code: 40002, message: 'other' }],
+      [400, { code: '40001', message: '[AUTH]错误的Key' }],
+      [400, { code: 40001, message: 123 }],
+      [401, { code: 40002, message: 'other' }],
+    ]
+    for (const [status, body] of cases) {
+      const mock = mockFetch(() => jsonResponse(body, status))
+      expect(
+        await send(makeDeps(mock.fetch)),
+        `${status} ${JSON.stringify(body)}`,
+      ).toEqual({ status: 'failed', reason: 'http', code: status })
+    }
+    for (const status of [400, 404, 499]) {
+      const notJson = mockFetch(
+        () => new Response('not json', { status }),
+      )
+      expect(await send(makeDeps(notJson.fetch)), String(status)).toEqual({
+        status: 'failed',
+        reason: 'http',
+        code: status,
+      })
+    }
+    const tooLarge = mockFetch(
+      () =>
+        new Response(
+          `{"code":40001,"pad":"${'a'.repeat(256 * 1024)}"}`,
+          { status: 400 },
+        ),
+    )
+    expect(await send(makeDeps(tooLarge.fetch))).toEqual({
+      status: 'failed',
+      reason: 'http',
+      code: 400,
+    })
+  })
+
+  it('HTTP 5xx 和 3xx 照旧不读正文：5xx 带 40001 也算 failed http', async () => {
+    const serverError = mockFetch(() =>
+      jsonResponse({ code: 40001, message: '[AUTH]错误的Key' }, 500),
+    )
+    expect(await send(makeDeps(serverError.fetch))).toEqual({
+      status: 'failed',
+      reason: 'http',
+      code: 500,
+    })
+    const redirect = mockFetch(
+      () =>
+        new Response(
+          JSON.stringify({ code: 40001, message: '[AUTH]错误的Key' }),
+          {
+            status: 302,
+            headers: { location: 'https://example.test' },
+          },
+        ),
+    )
+    expect(await send(makeDeps(redirect.fetch))).toEqual({
+      status: 'failed',
+      reason: 'redirectStatus',
+      code: 302,
+    })
+  })
+
   it('超时、断线是 unconfirmed，不自动重发', async () => {
     expect(
       await timeoutResult(

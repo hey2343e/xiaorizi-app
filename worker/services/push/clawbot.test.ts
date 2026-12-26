@@ -5,6 +5,7 @@ import {
   checkQr,
   getUpdates,
   normalizeWeixinBaseUrl,
+  normalizeWeixinRedirectHost,
   parseClawbotJson,
   preprocessLargeIds,
   requestQr,
@@ -134,6 +135,49 @@ describe('微信新地址校验', () => {
   it('不合格地址都拒绝，共 20 个', () => {
     for (const input of bad) {
       expect(normalizeWeixinBaseUrl(input), String(input)).toBeNull()
+    }
+  })
+})
+
+describe('微信换地址 redirect_host 校验', () => {
+  const good: Array<[string, string]> = [
+    ['abc.weixin.qq.com', 'https://abc.weixin.qq.com'],
+    ['ABC.WEIXIN.QQ.COM', 'https://abc.weixin.qq.com'],
+    ['a.b.weixin.qq.com', 'https://a.b.weixin.qq.com'],
+    ['https://abc.weixin.qq.com', 'https://abc.weixin.qq.com'],
+    ['https://new.weixin.qq.com/path', 'https://new.weixin.qq.com'],
+  ]
+  const bad = [
+    'abc.weixin.qq.com/path',
+    'abc.weixin.qq.com:8443',
+    'abc.weixin.qq.com:443',
+    'user@abc.weixin.qq.com',
+    'abc.weixin.qq.com ',
+    ' abc.weixin.qq.com',
+    'abc.weixin.qq.com\n',
+    'abc.weixin.qq.com\r\n',
+    'abc.weixin.qq.com#hash',
+    'abc.weixin.qq.com?x=1',
+    'http://abc.weixin.qq.com',
+    '//abc.weixin.qq.com',
+    'evil.example',
+    'weixin.qq.com',
+    'evil-weixin.qq.com.example',
+    '',
+    123,
+    null,
+    undefined,
+  ]
+
+  it('光秃秃的主机名补上 https://，已经带 https:// 的也收', () => {
+    for (const [input, expected] of good) {
+      expect(normalizeWeixinRedirectHost(input), input).toBe(expected)
+    }
+  })
+
+  it('带路径、端口、@、空格、换行、#、? 的主机名都拒绝', () => {
+    for (const input of bad) {
+      expect(normalizeWeixinRedirectHost(input), String(input)).toBeNull()
     }
   })
 })
@@ -379,6 +423,20 @@ describe('checkQr 查扫码状态', () => {
         },
         { status: 'redirect', base: 'https://new.weixin.qq.com' },
       ],
+      [
+        {
+          status: 'scaned_but_redirect',
+          redirect_host: 'new.weixin.qq.com',
+        },
+        { status: 'redirect', base: 'https://new.weixin.qq.com' },
+      ],
+      [
+        {
+          status: 'scaned_but_redirect',
+          redirect_host: 'https://new.weixin.qq.com',
+        },
+        { status: 'redirect', base: 'https://new.weixin.qq.com' },
+      ],
       [{ status: 'binded_redirect' }, { status: 'alreadyBound' }],
       [
         {
@@ -465,8 +523,73 @@ describe('checkQr 查扫码状态', () => {
       ],
       [
         {
+          status: 'confirmed',
+          bot_token: FAKE_TOKEN,
+          ilink_user_id: FAKE_USER,
+          baseurl: 'new.weixin.qq.com',
+        },
+        'invalidBase',
+      ],
+      [
+        {
           status: 'scaned_but_redirect',
           redirect_host: 'https://evil-weixin.qq.com.example',
+        },
+        'invalidRedirect',
+      ],
+      [
+        {
+          status: 'scaned_but_redirect',
+          redirect_host: 'new.weixin.qq.com/path',
+        },
+        'invalidRedirect',
+      ],
+      [
+        {
+          status: 'scaned_but_redirect',
+          redirect_host: 'new.weixin.qq.com:8443',
+        },
+        'invalidRedirect',
+      ],
+      [
+        {
+          status: 'scaned_but_redirect',
+          redirect_host: 'user@new.weixin.qq.com',
+        },
+        'invalidRedirect',
+      ],
+      [
+        {
+          status: 'scaned_but_redirect',
+          redirect_host: 'new.weixin.qq.com ',
+        },
+        'invalidRedirect',
+      ],
+      [
+        {
+          status: 'scaned_but_redirect',
+          redirect_host: 'new.weixin.qq.com\n',
+        },
+        'invalidRedirect',
+      ],
+      [
+        {
+          status: 'scaned_but_redirect',
+          redirect_host: 'new.weixin.qq.com#x',
+        },
+        'invalidRedirect',
+      ],
+      [
+        {
+          status: 'scaned_but_redirect',
+          redirect_host: 'new.weixin.qq.com?x=1',
+        },
+        'invalidRedirect',
+      ],
+      [
+        {
+          status: 'scaned_but_redirect',
+          redirect_host: 'http://new.weixin.qq.com',
         },
         'invalidRedirect',
       ],

@@ -15,6 +15,45 @@ export const SENDKEY_ERRORS = {
 
 const QUOTA_KEYWORDS = ['次数', '超过', '上限'] as const
 
+type ServerchanBody =
+  | { kind: 'invalidJson' }
+  | { kind: 'invalidResponse' }
+  | { kind: 'record'; code: number; message: string }
+
+function parseServerchanBody(text: string): ServerchanBody {
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    return { kind: 'invalidJson' }
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { kind: 'invalidResponse' }
+  }
+  const record = value as Record<string, unknown>
+  if (typeof record.code !== 'number' || !Number.isFinite(record.code)) {
+    return { kind: 'invalidResponse' }
+  }
+  if (record.message !== undefined && typeof record.message !== 'string') {
+    return { kind: 'invalidResponse' }
+  }
+  return {
+    kind: 'record',
+    code: record.code,
+    message: typeof record.message === 'string' ? record.message : '',
+  }
+}
+
+function classifyRecord(
+  record: { code: number; message: string },
+): 'quota' | 'badKey' | null {
+  if (QUOTA_KEYWORDS.some((word) => record.message.includes(word))) {
+    return 'quota'
+  }
+  if (record.code === 40001) return 'badKey'
+  return null
+}
+
 export interface ServerchanDeps {
   fetch: FetchLike
   /** 现在的时间（毫秒时间戳）；预留给调用方统一注入。 */
@@ -94,6 +133,7 @@ export async function sendServerchan(
     },
     body: form.toString(),
     timeoutMs: SERVERCHAN_TIMEOUT_MS,
+    read4xxBody: true,
   })
   if (raw.kind === 'failure') {
     if (raw.reason === 'timeout' || raw.reason === 'network') {
@@ -102,6 +142,17 @@ export async function sendServerchan(
     return { status: 'failed', reason: raw.reason, code: null }
   }
   if (raw.status === 429) return { status: 'limited' }
+  if (raw.status >= 400 && raw.status < 500) {
+    // 4xx 也看正文：认得出是 Key 不对或额度用完，就告诉用户真正的原因；
+    // 其余（包括 code 是 0）都按 HTTP 错误算，绝不能当成已发送。
+    const parsed = parseServerchanBody(raw.text)
+    if (parsed.kind === 'record') {
+      const classified = classifyRecord(parsed)
+      if (classified === 'quota') return { status: 'quota' }
+      if (classified === 'badKey') return { status: 'badKey' }
+    }
+    return { status: 'failed', reason: 'http', code: raw.status }
+  }
   if (raw.status >= 300) {
     return {
       status: 'failed',
@@ -110,27 +161,16 @@ export async function sendServerchan(
       code: raw.status,
     }
   }
-  let value: unknown
-  try {
-    value = JSON.parse(raw.text)
-  } catch {
+  const parsed = parseServerchanBody(raw.text)
+  if (parsed.kind === 'invalidJson') {
     return { status: 'failed', reason: 'invalidJson', code: null }
   }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (parsed.kind === 'invalidResponse') {
     return { status: 'failed', reason: 'invalidResponse', code: null }
   }
-  const record = value as Record<string, unknown>
-  if (typeof record.code !== 'number' || !Number.isFinite(record.code)) {
-    return { status: 'failed', reason: 'invalidResponse', code: null }
-  }
-  if (record.message !== undefined && typeof record.message !== 'string') {
-    return { status: 'failed', reason: 'invalidResponse', code: null }
-  }
-  const message = typeof record.message === 'string' ? record.message : ''
-  if (QUOTA_KEYWORDS.some((word) => message.includes(word))) {
-    return { status: 'quota' }
-  }
-  if (record.code === 0) return { status: 'sent' }
-  if (record.code === 40001) return { status: 'badKey' }
-  return { status: 'failed', reason: 'api', code: record.code }
+  const classified = classifyRecord(parsed)
+  if (classified === 'quota') return { status: 'quota' }
+  if (parsed.code === 0) return { status: 'sent' }
+  if (classified === 'badKey') return { status: 'badKey' }
+  return { status: 'failed', reason: 'api', code: parsed.code }
 }

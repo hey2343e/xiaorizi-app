@@ -29,6 +29,7 @@ describe('ClawBot 还能不能发：限制数字集中在一起', () => {
       nearLimitRemaining: 2,
       nearLimitMs: 20 * HOUR,
       pauseAfterMs: 24 * HOUR,
+      clockToleranceMs: 5 * MINUTE,
     })
   })
 })
@@ -38,10 +39,48 @@ describe('getClawbotWindow', () => {
     expect(getClawbotWindow(input({ lastSpokeAt: null }))).toEqual({
       status: 'needHello',
     })
-    // 绑定前说的话不算
+    // 绑定前超过 5 分钟说的话不算
     expect(
-      getClawbotWindow(input({ lastSpokeAt: BOUND_AT - 1 })),
+      getClawbotWindow(
+        input({ lastSpokeAt: BOUND_AT - 5 * MINUTE - 1 }),
+      ),
     ).toEqual({ status: 'needHello' })
+  })
+
+  it('钟差在 5 分钟以内当成同一刻：绑定时慢几秒不算没说话，快几秒不算将来', () => {
+    const boundRecently = NOW - 1 * MINUTE
+    // 绑定后马上说话，微信的钟慢几秒
+    expect(
+      getClawbotWindow(
+        input({
+          boundAt: boundRecently,
+          lastSpokeAt: boundRecently - 5 * 1000,
+          sentSinceSpoke: 0,
+        }),
+      ),
+    ).toEqual({ status: 'ok', remaining: 10 })
+    // 比绑定早正好 5 分钟也当作绑定那一刻
+    expect(
+      getClawbotWindow(
+        input({
+          boundAt: boundRecently,
+          lastSpokeAt: boundRecently - 5 * MINUTE,
+          sentSinceSpoke: 0,
+        }),
+      ),
+    ).toEqual({ status: 'ok', remaining: 10 })
+    // 刚说完话，微信的钟快几秒
+    expect(
+      getClawbotWindow(
+        input({ lastSpokeAt: NOW + 5 * 1000, sentSinceSpoke: 0 }),
+      ),
+    ).toEqual({ status: 'ok', remaining: 10 })
+    // 将来正好 5 分钟以内也当作现在
+    expect(
+      getClawbotWindow(
+        input({ lastSpokeAt: NOW + 5 * MINUTE, sentSinceSpoke: 0 }),
+      ),
+    ).toEqual({ status: 'ok', remaining: 10 })
   })
 
   it('上次发送要重新绑定：needRebind', () => {
@@ -167,12 +206,40 @@ describe('getClawbotWindow', () => {
         }),
       ),
     ).toEqual({ status: 'ok', remaining: 10 })
+    // 和上次发送时间相同、或只晚 5 分钟以内，都不算再说过话
+    for (const delta of [0, 4 * MINUTE, 5 * MINUTE]) {
+      expect(
+        getClawbotWindow(
+          input({
+            lastSendResult: 'paused',
+            lastSendAt: NOW - 30 * MINUTE,
+            lastSpokeAt: NOW - 30 * MINUTE + delta,
+            sentSinceSpoke: 0,
+          }),
+        ),
+        String(delta),
+      ).toEqual({ status: 'paused', reason: 'previousPaused' })
+    }
+    // 超过容差才算再说过话
+    expect(
+      getClawbotWindow(
+        input({
+          lastSendResult: 'paused',
+          lastSendAt: NOW - 30 * MINUTE,
+          lastSpokeAt: NOW - 30 * MINUTE + 5 * MINUTE + 1,
+          sentSinceSpoke: 0,
+        }),
+      ),
+    ).toEqual({ status: 'ok', remaining: 10 })
   })
 
   it('时间倒着走、最后说话时间在将来：不出现负数，也不一直能发', () => {
     expect(
       getClawbotWindow(
-        input({ lastSpokeAt: NOW + MINUTE, sentSinceSpoke: 0 }),
+        input({
+          lastSpokeAt: NOW + 5 * MINUTE + 1,
+          sentSinceSpoke: 0,
+        }),
       ),
     ).toEqual({ status: 'paused', reason: 'clock' })
     expect(

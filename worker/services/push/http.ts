@@ -55,8 +55,11 @@ async function readLimitedText(
 }
 
 /**
- * 发一个请求，不跟随跳转；只对 2xx 读取最多 256KB 正文。
- * 网络错误、超时、正文过大、编码不对都返回失败；不抛异常。
+ * 发一个请求，不跟随跳转；默认只对 2xx 读取最多 256KB 正文。
+ * 传了 read4xxBody 时，4xx（429 除外）也读正文，方便从错误正文里识别
+ * 明确的原因；4xx 正文读不出来（过大或编码不对）按空正文处理，由调用方
+ * 归到原来的 HTTP 错误。网络错误、超时、2xx 正文过大、编码不对都返回失败；
+ * 不抛异常。
  */
 export async function requestRaw(
   fetchFn: FetchLike,
@@ -66,6 +69,8 @@ export async function requestRaw(
     headers: Record<string, string>
     body?: string
     timeoutMs: number
+    /** 是否连 4xx（429 除外）的正文也读；默认不读。 */
+    read4xxBody?: boolean
   },
 ): Promise<RawResponseResult> {
   const controller = new AbortController()
@@ -83,7 +88,13 @@ export async function requestRaw(
     }
     if (options.body !== undefined) init.body = options.body
     const response = await fetchFn(options.url, init)
-    if (response.status < 200 || response.status >= 300) {
+    const isOk = response.status >= 200 && response.status < 300
+    const read4xx =
+      options.read4xxBody === true &&
+      response.status >= 400 &&
+      response.status < 500 &&
+      response.status !== 429
+    if (!isOk && !read4xx) {
       // 不需要错误响应正文，顺手释放连接
       try {
         await response.body?.cancel()
@@ -93,7 +104,13 @@ export async function requestRaw(
       return { kind: 'response', status: response.status, text: '' }
     }
     const read = await readLimitedText(response, MAX_RESPONSE_BYTES)
-    if (!read.ok) return { kind: 'failure', reason: read.reason }
+    if (!read.ok) {
+      if (read4xx) {
+        // 4xx 的正文只是用来分原因，读不出来时不改变 HTTP 错误本身。
+        return { kind: 'response', status: response.status, text: '' }
+      }
+      return { kind: 'failure', reason: read.reason }
+    }
     return { kind: 'response', status: response.status, text: read.text }
   } catch {
     return { kind: 'failure', reason: timedOut ? 'timeout' : 'network' }
