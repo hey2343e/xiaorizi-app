@@ -293,6 +293,15 @@ describe('农历节日的范围与正日子（造出来的农历数据）', () =
     expect(getFestival('2026-09-20', { lunar })).toBeNull()
     expect(getFestival('2026-09-22', { lunar })).toBeNull()
   })
+
+  it('默认农历换算保留闰月标记：闰五月初四不算端午', () => {
+    expect(getLunarDay('2028-06-26')).toMatchObject({
+      month: 5,
+      day: 4,
+      isLeapMonth: true,
+    })
+    expect(getFestival('2028-06-26')).toBeNull()
+  })
 })
 
 describe('撞在一起时的规则', () => {
@@ -417,6 +426,16 @@ describe('默认农历换算（lunar.ts）', () => {
       'qixi',
       'moon',
     ])
+    // 2026 到 2040 年，不是任何节日正日子、但有两个节日撞在一起的日期。
+    const collisionDates: Record<string, FestivalId> = {
+      '2028-10-02': 'moon',
+      '2028-10-04': 'moon',
+      '2031-10-02': 'moon',
+      '2036-10-02': 'nation',
+      '2036-10-03': 'nation',
+      '2036-10-05': 'nation',
+      '2039-10-03': 'moon',
+    }
     const seen = new Set<FestivalId>()
     let eve29 = false
     let eve30 = false
@@ -450,9 +469,18 @@ describe('默认农历换算（lunar.ts）', () => {
           lunarOnes.length > 0 ? lunarOnes[0]! : [...positive][0]!
         expect(getFestival(date), date).toBe(expected)
       } else {
-        // 不是正日子时也允许在范围里，但返回的不能是「当天正日子」以外没开始的规则错误：
-        // 这里只确认它不会报错，范围和正日子由前面的用例管。
-        expect(() => getFestival(date)).not.toThrow()
+        const occurrences = getFestivalOccurrences(date)
+        const expectedCollision = collisionDates[date]
+        if (occurrences.length > 1) {
+          expect(expectedCollision, date).toBeDefined()
+        }
+        if (expectedCollision !== undefined) {
+          expect(getFestival(date), date).toBe(expectedCollision)
+        } else if (occurrences.length === 1) {
+          expect(getFestival(date), date).toBe(occurrences[0]!.id)
+        } else {
+          expect(getFestival(date), date).toBeNull()
+        }
       }
       if (date.slice(5) === '12-25') expect(getFestival(date), date).toBe('christmas')
       if (date.slice(5) === '12-20') expect(getFestival(date), date).toBe('christmas')
