@@ -1166,20 +1166,18 @@
   .hd-zoom__stage > .hd-cal { flex: 1 0 auto; }
   .hd-zoom:not([data-near="year"]) [data-when="year"], .hd-zoom[data-near="year"] [data-when="month"] { display: none; }
   .hd-zoom[data-near="year"] .hd-back { visibility: hidden; } /* 只藏起来，位置留着，下面的内容不会跳 */
-  .hd-zoom .hd-topbar__titles { opacity: var(--hd-title, 1); }
   .hd-zoom__month { display: flex; flex-direction: column; gap: 14px; }
-  :is(.hd-zoom__month, .hd-zoom .hd-weekhead) { opacity: var(--hd-month, 1); }
   .hd-back { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; margin: -12px 0 -12px -5px; padding: 0 10px 0 0; background: none; color: inherit; font: inherit; cursor: pointer; }
   .hd-back > svg { width: 18px; height: 18px; }
   .hd-back:focus-visible { outline: 2px solid var(--ink); outline-offset: -6px; border-radius: 12px; }
 
   .hd-year { position: absolute; inset: 0; padding: 0 20px 20px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; touch-action: pan-y; transform-origin: 0 0; }
   .hd-year > section:last-of-type { min-height: 100%; } /* 最后一年下面补空白，才能滚到最上面，页头才会写到这一年 */
-  .hd-year__title { display: flex; align-items: baseline; gap: 10px; padding: 4px 0 14px; opacity: var(--hd-others, 1); }
+  .hd-year__title { display: flex; align-items: baseline; gap: 10px; padding: 4px 0 14px; }
   /* 页头已经写着这一年：小标题里的年份收起来，只留干支生肖 */
   .hd-year > [data-top] .hd-year__title > :first-child { width: 0; margin: 0 -10px 0 0; padding-inline: 0; white-space: nowrap; opacity: 0; } /* 高度留着，滚动时不会跳 */
   .hd-year__months { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 18px; margin-bottom: 26px; }
-  .hd-mini { display: block; min-width: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; opacity: var(--hd-others, 1); }
+  .hd-mini { display: block; min-width: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; }
   .hd-mini > b { display: inline-block; margin: 0 0 5px 2px; font-size: var(--text-body); line-height: 1.3; }
   .hd-mini > canvas { display: block; width: 100%; height: calc(.906rem * 6 + 4px); }
   .hd-mini:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; border-radius: 6px; }

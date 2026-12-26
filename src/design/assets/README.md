@@ -335,8 +335,12 @@ main.hd-zoom（日历页原来的 main）
 
 ```tsx
 const minis = attachMiniMonths(yearRef.current!, (y, m) => ({ holidays: [1, 2, 3], today: 24 }), () => inkRef.current)
-minis.redraw()   // 换了放假颜色、过了零点、放假数据更新后
+minis.redraw()   // 换了放假颜色、过了零点、放假数据更新后。样子没变的不会重画，多调几次也不慢
 minis.destroy()  // 年份范围变了，要先 destroy 再重新 attach
+
+// 还在月历里、252 个小月历建好以后：趁空闲先画好，第一次进年历才不卡。后面两个参数和 attachMiniMonths 传一样的
+const stop = prepareMiniMonths(yearRef.current!, info, ink, ['2026-12', '2026-12']) // 正在看的月份、本月
+stop()           // 进年历、离开页面时停下
 
 const offTitle = attachYearTitle(yearRef.current!, setTopYear) // 滚到哪一年就报哪一年，页头和读屏播报用它
 offTitle()       // 年份范围变了，要先拆掉再重新接
@@ -356,7 +360,10 @@ zoom.destroy()              // 换到周、日等别的视图时
 - `inYear` 时给 `.hd-zoom__month`、`.hd-cal` 加 `inert`；不是时给 `.hd-year` 加 `inert`。
 - `data-top`（section 上）由 `attachYearTitle` 写：正在看的那一年，小标题只留干支生肖。
 - 最后一年下面会空出一截，是样式补的，这样它才能滚到最上面、页头才会写到它。`.hd-year` 里最后一个子元素要是 `section`。
-- `data-view`、`data-near`、`data-zooming`、`--hd-title`、`--hd-month`、`--hd-others` 由它写，组件不要碰。
+- `data-view`、`data-near`、`data-zooming` 由它写，组件不要碰。缩放时它还会把 `opacity`、`transform`、`visibility` 直接写在大标题、`.hd-zoom__month`、`.hd-weekhead`、`.hd-days`、`.hd-year` 和里面的年份、小月历上，停稳就清掉；这些元素不要在组件里写这三样的内联样式。
+- 不要把每一帧都变的值写成根上的 CSS 变量，下面所有格子会跟着重算，手机上会卡。
+- 画过的小月历记在画布上，拆掉再接上也不用重画，所以 `canvas` 不要换新的（`key` 用年份和月份）。
+- `prepareMiniMonths` 在年历没露出来时调用；换了底色、放假颜色、过了零点再调一次，画过、样子没变的会跳过。它画那两个月所在的年份和前后各一年。
 - 只有月视图放 `.hd-year`，换到别的视图就拿掉。
 - 年历里没有要去的那个月时，会直接切换，不放动画。所以年份范围一定要包含正在看的月份。
 
