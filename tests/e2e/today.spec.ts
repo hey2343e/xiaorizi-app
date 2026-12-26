@@ -442,6 +442,14 @@ test('4. 加、改、删、撤销；加到或挪到别的日子提示去看看�
     startTime: '11:00',
     endTime: '12:00',
   })
+  // 让日历的列表够长，能验证「去看看」真的滑到了那一天
+  await createEventApi(page, origin, {
+    title: '每天',
+    date: '2026-12-24',
+    startTime: '13:00',
+    endTime: '14:00',
+    repeat: { type: 'daily' },
+  })
   await page.goto('/')
   await expectTodayPage(page)
   const schedule = listSection(page, '日程')
