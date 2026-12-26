@@ -1,0 +1,127 @@
+// 判断 ClawBot 现在还能不能发消息（纯函数，不碰数据库）。
+// 规则：用户说一句，之后最多发 10 条；离上次说话超过 20 小时提醒快到了；
+// 满 24 小时、10 条用完、或上次返回 paused 后还没再说话，就暂停发送。
+
+const MS_PER_HOUR = 60 * 60 * 1000
+
+// 所有限制数字集中在这里，后面任务不要另写一套。
+export const CLAWBOT_WINDOW = {
+  maxSendsPerHello: 10,
+  nearLimitRemaining: 2,
+  nearLimitMs: 20 * MS_PER_HOUR,
+  pauseAfterMs: 24 * MS_PER_HOUR,
+} as const
+
+export type ClawbotLastSendResult =
+  | 'sent'
+  | 'paused'
+  | 'needRebind'
+  | 'unconfirmed'
+  | 'failed'
+  | null
+
+export interface ClawbotWindowInput {
+  /** 绑定时间（毫秒时间戳） */
+  boundAt: number
+  /** 最后一次说话的时间；没说过话是 null */
+  lastSpokeAt: number | null
+  /** 最近一次说话之后已经发了几条 */
+  sentSinceSpoke: number
+  /** 上次发送的结果 */
+  lastSendResult: ClawbotLastSendResult
+  /** 现在（毫秒时间戳） */
+  now: number
+  /**
+   * 上次发送的时间（可选）。用来判断上次 paused 之后用户有没有再说过话；
+   * 不传时把 paused 视为还没恢复，宁可先暂停也不误发。
+   */
+  lastSendAt?: number | null
+}
+
+export type ClawbotWindowResult =
+  | { status: 'needHello' }
+  | { status: 'needRebind' }
+  | {
+      status: 'paused'
+      reason: 'clock' | 'limit' | 'inactive' | 'previousPaused'
+    }
+  | {
+      status: 'nearLimit'
+      remaining: number
+      reason: 'limit' | 'time' | 'both'
+    }
+  | { status: 'ok'; remaining: number }
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+export function getClawbotWindow(
+  input: ClawbotWindowInput,
+): ClawbotWindowResult {
+  if (input.lastSendResult === 'needRebind') {
+    return { status: 'needRebind' }
+  }
+
+  const now = input.now
+  const boundAt = input.boundAt
+  const lastSpokeAt = input.lastSpokeAt
+
+  // 时间倒着走、或最后说话时间在将来：不计算负数，也不放行。
+  if (
+    !isFiniteNumber(now) ||
+    !isFiniteNumber(boundAt) ||
+    now < boundAt ||
+    (isFiniteNumber(lastSpokeAt) && lastSpokeAt > now)
+  ) {
+    return { status: 'paused', reason: 'clock' }
+  }
+
+  if (
+    lastSpokeAt === null ||
+    lastSpokeAt === undefined ||
+    !isFiniteNumber(lastSpokeAt) ||
+    lastSpokeAt < boundAt
+  ) {
+    return { status: 'needHello' }
+  }
+
+  const rawSent = isFiniteNumber(input.sentSinceSpoke)
+    ? Math.trunc(input.sentSinceSpoke)
+    : CLAWBOT_WINDOW.maxSendsPerHello
+  const sent = Math.max(
+    0,
+    Math.min(rawSent, CLAWBOT_WINDOW.maxSendsPerHello),
+  )
+  const remaining = CLAWBOT_WINDOW.maxSendsPerHello - sent
+  const elapsedMs = Math.max(0, now - lastSpokeAt)
+
+  if (remaining === 0) {
+    return { status: 'paused', reason: 'limit' }
+  }
+
+  if (input.lastSendResult === 'paused') {
+    const spokenAfterPause =
+      isFiniteNumber(input.lastSendAt) && lastSpokeAt > input.lastSendAt
+    if (!spokenAfterPause) {
+      return { status: 'paused', reason: 'previousPaused' }
+    }
+  }
+
+  if (elapsedMs >= CLAWBOT_WINDOW.pauseAfterMs) {
+    return { status: 'paused', reason: 'inactive' }
+  }
+
+  const limitNear = remaining <= CLAWBOT_WINDOW.nearLimitRemaining
+  const timeNear = elapsedMs > CLAWBOT_WINDOW.nearLimitMs
+  if (limitNear || timeNear) {
+    return {
+      status: 'nearLimit',
+      remaining,
+      reason:
+        limitNear && timeNear ? 'both' : limitNear ? 'limit' : 'time',
+    }
+  }
+
+  return { status: 'ok', remaining }
+}
