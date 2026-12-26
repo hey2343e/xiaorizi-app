@@ -1,119 +1,162 @@
-# 检查任务：节日装扮（1a-12）
+# 检查任务：节日装扮返工（1a-12）
 
 你是检查的人，没有参与写这段代码。**只看、只试、只报告，不修产品代码。** 临时改坏的、临时脚本，做完都会被丢掉，不用提交。全程用中文。
 
-- 总时间 80 分钟。**先查最要紧的，60 分钟时开始写报告**，没查完的写「没查」，不要编。没有实际跑过的，写明「只看了代码」。
+- 总时间 45 分钟，35 分钟时开始写报告，没查完的写「没查」，不要编。没有实际跑过的，写明「只看了代码」。
 - 不要部署，不要推送，不要连线上环境。报告会公开：不写真实姓名、网址、密钥。
 
 ## 看什么
 
-`git diff 86d1ad9 eb8118f -- shared src worker tests ':!src/design'`（图案和动画设计已经定稿，不看）。任务书是 `.github/dsh/task.md`，写代码的人的报告在本文件最后。规则在 `docs/02-设计规范.md` 第 8.4 节，接法在 `src/design/assets/holiday/README.md`。
+只看 `git diff 1857381 be57f43`。任务书是 `.github/dsh/task.md`，写代码的人的报告在本文件最后。跨年、日期、不该出现、挡不挡、设置页，上一轮都查过、都对，**不用重查**。
 
-## 按这个顺序查（真浏览器里走，时间用 `page.clock` 固定，北京时间）
+## 按这个顺序查
 
-1. **跨年**：12月31日 23:59 开着今天页过零点。要：旗子翻过去、放一阵、装扮没有被拆掉重挂（记下元素，前后还是同一个）、今天页日期变成 1月1日、最后写的是「Happy New Year」。停在日历页、我的页各来一遍。零点时停在登录页或设置里没有装扮的页，再回今天页：要补放一遍。
-2. **每个账号每年只放一次**：放过以后刷新、换一个浏览器登录同一账号都不再放；换另一个账号会放；没存上时这次打开期间也不重放。服务器上 `festivalNewYear` 不能被改小，把旧手机的旧数据发上去试。
-3. **哪天过什么节**：11 个节日的头一天、最后一天、前一天、后一天；撞在一起的规则；「单身狗保护计划」。电脑时区换成洛杉矶和伦敦各跑一遍，结果要一样。
-4. **不该出现时不出现**：平常日子没有任何 `.hd-fest`，也没请求 `holiday`、`kits` 的文件；登录页、别的设置页、弹窗里没有；关掉总开关、退出登录后一个都不剩；加载很慢时离开页面、换人登录，晚到的不能挂上去；文件加载失败时页面照常用。
-5. **挡不挡东西**：装扮在的时候，今天页、日历、我的页每个按钮都点得到；日历左右翻月、点开一天、加日程、年历、返回键都正常；320 宽、125% 字号没有横向滚动。
-6. **设置页和便利贴后面的两个彩蛋**：每一项改了马上生效，刷新还在；断网不能点；没存上弹回去；「节日装扮」关着时选了一辈子会顺便打开；点完焦点还在那一块里。
-7. **流畅**：CPU 放慢 4 倍，圣诞那天全开，在今天页停 20 秒、上下滑、切换三个页面：有没有超过 100 毫秒的长任务，定时器和动画在离开页面、切到后台后有没有停，来回切 20 次以后元素和监听有没有越积越多。「减少动态效果」打开时没有东西在动。
-8. **改坏试验 6 条**：任务书第五节那 6 条，自己各做一遍，跑 `festival.spec.ts`（只跑 android-chromium）和相关单元测试看有没有抓到，再还原。
-9. 旧测试有没有被删断言、放宽、跳过；`src/modules/calendar/` 有没有被改（不许改）。
+1. **`worker/services/prefs.ts` 的一条 SQL**（最要紧，真的本地数据库跑）：
+   - 两个请求同时发 30 轮：年份和别的格子；两个都写不同的格子；`festivalNewYear` 2026 和 2027；`effects` 和 `theme` 一起。没有一格丢。
+   - 每一格单独改：开关写 true、false，四个选项每一种值；改完别的格子一个不变，读出来类型还对（开关是真假，不是 0 和 1；年份是整数，不是 2027.0）。
+   - 库里原来的内容：空、没有这一行、不是 JSON、数组、数字、`null`、只有旧的 3 格、年份是小数/文字/负数/很大、开关写成 0/1/"true"、选项是不认识的值。都不报错，坏的格子变默认值，好的留着。
+   - 值里带单引号、很长的文字照旧被校验拦下，不会进到 SQL 里。
+   - 和 `shared/schemas/effects.ts` 对一遍：格子、默认值、可选的值一个不多一个不少。以后加一格忘了改这里，有没有测试会红？没有就写进「以后修」。
+2. **焦点**：真浏览器、用键盘走。选一辈子、换一个、算了、不过了、保护计划启动和退出，成功和 500 弹回各一次；设置页的「恢复正常」「退出」。焦点都不能掉到 `<body>`。**不能抢焦点**：弹回以前用键盘或手指去点导航、点提示条的「知道了」、打开别的页面，都不抢；操作完放着几十秒，中间数据刷新，焦点不乱跳；读屏用的 `aria` 没变坏。
+3. **旧测试**：关掉装扮只能在准备账号里做，断言、时间、`skip` 一个没动。跑 `npm run e2e -- tests/e2e/year-view.spec.ts tests/e2e/calendar-data.spec.ts tests/e2e/calendar-edit.spec.ts --trace off`，两个浏览器。
+4. **改坏试验**：任务书第五节 ①②③ 三条，自己做一遍，再还原。
+5. `src/design/`、`src/modules/calendar/`、`docs/`、`shared/db/` 有没有被改（不许改）。
 
 不用跑：全套 e2e、`npm run check`。
 
-## 报告（不超过 1500 字）
+## 报告（不超过 1000 字）
 
-第一行写：通过 / 不通过。然后：必须修（怎么做会出错 → 看到什么 → 应该是什么 → 哪一行 → 怎么确认的）；可以以后修，一句一条；上面 1 到 9 各查了什么、结果；改坏试验；跑过的命令和结果。
+第一行写：通过 / 不通过。然后：必须修（怎么做会出错 → 看到什么 → 应该是什么 → 哪一行 → 怎么确认的）；可以以后修，一句一条；上面 1 到 5 各查了什么、结果；跑过的命令和结果。
 
 ---
 
 ## 写代码的人的报告（他说的不一定对，自己查）
 
-任务已完成并提交到当前分支，工作区干净。以下为报告。
+## 1. 修改的文件
 
-## 1. 改了哪些文件
+- `src/modules/festival/useFocusRestore.ts`（新增）：只负责在操作按钮消失时，把焦点交还给同一区域里最合适的按钮；用户自己把焦点移走，就不再抢回。
+- `src/modules/festival/Egg.tsx`：两个彩蛋区域分别使用焦点恢复，成功和请求失败弹回时都保住焦点。
+- `src/modules/festival/FestivalSettingsPage.tsx`：用它包住整页；卡片消失后，把焦点放到第一个开关或标题。
+- `worker/services/prefs.ts`：`effects` 改为在数据库里用一条 SQL 合并，`festivalNewYear` 取两边的较大值；只有 `notify`、`calendar` 仍在内存里读取后合并。
+- `worker/prefs.test.ts`：增加了真实本地数据库的并发、年份取大、空、无行、坏内容、不认识的格子等测试。
+- `scripts/e2e-server.mjs`：新建节日装扮测试专用的 162 个账号 `festival0` 到 `festival161`，并在测试信息文件里输出 `festivalUsers`。
+- `tests/e2e/festival.spec.ts`：改用节日专用账号；补充焦点回收、不抢回焦点、设置页焦点、装扮开着时日历操作的测试。
+- `tests/e2e/helpers.ts`：测试用假接口的默认 `effects` 增加 `festival: false`。
+- `tests/e2e/calendar.spec.ts`：显式传入 `effects` 的地方也补上 `festival: false`。
+- `tests/e2e/calendar-data-helpers.ts`：给真实账号登录时先用接口登录，进页面前把 `festival: false` 存好。
+- `tests/e2e/calendar-edit-helpers.ts`：去掉登录后才关闭节日装扮的那段逻辑（已由公共 `loginWith` 完成）。
+- `shared/logic/festival.test.ts`：补充默认农历换算法保留闰月标记的测试，并把撞车日期的期望结果写死。
 
-| 文件 | 做了什么 |
+未修改 `src/design/`、`src/modules/calendar/`、`docs/`、`shared/db/`、`.github/`；没有新增依赖，也没有删除文件。
+
+## 2. 命令结果
+
+| 命令 | 通过 | 失败 | 跳过 |
+|---|---:|---:|---:|
+| `npm run build` | 通过（无测试） | 0 | 0 |
+| `npm run check` | 546 | 0 | 0 |
+| `npm run test:worker` | 207 | 0 | 0 |
+| `npm run e2e -- tests/e2e/festival.spec.ts --repeat-each=3 --trace off` | 108 | 0 | 0 |
+| `npm run e2e -- tests/e2e/calendar-data.spec.ts tests/e2e/calendar-edit.spec.ts tests/e2e/year-view.spec.ts tests/e2e/calendar.spec.ts tests/e2e/layout.spec.ts tests/e2e/prefs.spec.ts tests/e2e/categories.spec.ts --trace off` | 394 | 0 | 0 |
+
+`npm run check` 还包含 ESLint、TypeScript、CDN 检查和数据库 Schema 漂移检查，均通过。
+
+## 3. 第四节第 1 到 6 条的改法与测试
+
+### 1）没存上弹回时，焦点跑掉
+- 新增 `useFocusRestore`: 在 `data-focus-section` 对应的区域内找到最合适按钮；焦点因 DOM 替换落到 `body` 时恢复；只要焦点还在这一块里就一直盯着，支持成功和异步弹回；如果焦点真正落到外部可聚焦元素，或用户在外部按下鼠标，立即放弃，不再抢。
+- `Egg.tsx`: 两个彩蛋区域分别标了 `data-focus-section="forever"` / `"solo"`；打开选项、选择一辈子、恢复正常、保护计划启动/退出都先 `arm`。
+- `FestivalSettingsPage.tsx`: 整页包一层 `display: contents` 的容器；点「恢复正常」「退出」后卡片消失，焦点落到本页第一个未禁用的开关，没有开关时落到标题（`h1` 带 `tabIndex=-1`）。
+- 由 `tests/e2e/festival.spec.ts` 的新增测试负责：
+  - `没存上弹回时焦点留在彩蛋这一块：选一辈子（总开关开、关）、恢复正常、保护计划启动和退出`
+  - `弹回之前用户自己把焦点移到别处，不抢回来`
+  - `节日装扮设置页卡片的「恢复正常」「退出」存好后，焦点落到第一个开关`
+
+### 2）两个设备同时保存时 effects 被覆盖
+- `worker/services/prefs.ts`:
+  - 新行或没有这一行时，`effects` 的插入值仍用“默认值 + 本次带的格子”生成。
+  - 冲突更新时，`effects` 用一条 `json_object(...)` SQL 表达式，直接读取数据库里当前 `effects` 列；每个字段只在本次带了时改，否则保留现有合法值，坏了或缺失就按默认值补好；`festivalNewYear` 用 `max(...)` 取大。年份参数加 `CAST(... AS INTEGER)`，避免 SQLite 把绑定数字写成 `2027.0` 导致下次校验成非整数。
+  - 只更新 `effects` 一列；`patchClientPrefs` 只在需要合并 `notify` 或 `calendar` 时才读旧行。
+- 由 `worker/prefs.test.ts` 新增的 `effects 在数据库里用单条 SQL 合并` 组负责：
+  - 并发写 `festivalNewYear` 与 `strike` 共 20 轮
+  - 同时写 2026 和 2027 留下 2027
+  - 空列、没有这一行、损坏内容（非 JSON、非对象、年份非整数）都按默认值补好再合并
+  - 带了不认识的格子仍返回 400，已存内容不变
+  - 既有的 `festivalNewYear 只能变大`、`PATCH 只改一格` 等测试也继续覆盖。
+
+### 3）`festival.spec.ts` 重复跑撞账号
+- `scripts/e2e-server.mjs` 增加 `FESTIVAL_USERNAMES`，共 162 个账号，单独插入用户表并输出为 `test-info.json` 的 `festivalUsers`；原有 `categoryUsers` 等列表和数量不变。
+- `festival.spec.ts` 的 `usersFor` 改为读取 `festivalUsers`，索引 `slot * 3 + repeatEachIndex * 54`，重复 3 轮每轮拿到互不重叠的账号。
+- 由「`festival.spec.ts` 全量 `--repeat-each=3`，两个浏览器 108 条全部通过」验证；另外在改坏试验④专门验证了撞账号时跨年两条会失败。
+
+### 4）旧测试在 GitHub 上红了 9 条
+- 假接口：`createFakePrefs` 默认返回的 `effects` 是 `{...DEFAULT_EFFECTS, festival: false}`；`calendar.spec.ts` 唯一显式传 `effects` 的地方也补了 `festival: false`。
+- 真账号：`calendar-data-helpers.ts` 的 `loginWith` 改成先用接口登录，再在 `page.goto` 之前 `PATCH` 关闭节日装扮；测试 16 和所有日历编辑测试都走这里。`calendar-edit-helpers.ts` 里登录后再 `PATCH` 的旧逻辑已删除。
+- 把所有相关测试过了一遍：`calendar-data`、`calendar-edit`、`year-view`、`calendar`、`layout` 的固定节日时间都覆盖到；`auth-states`、`datetime-pickers`、`step0-06-supplement`、`design` 用到的固定日期都在登录页或 `/design`，这两个页面本身不挂装扮，未改断言。
+- **第 16 条为什么红**：第 16 条依赖“点开一天产生的返回备用历史 + reload 后立即按返回”的清理时序。旧 helper 是登录进页面以后才 `PATCH`，所以准备阶段会先在 12 月 24 日挂上装扮并加载节日代码，之后还要靠测试里的整页跳转才真正关掉；在较慢的 WebKit CI 上，这段额外的装扮加载/卸载和较长的 UI 登录准备流程会放大返回历史清理的时序竞态/拖慢用例。本地用旧 helper 重复 3 次也能通过（说明不是确定性逻辑错），但改成进页面前用接口存好关闭装扮后，准备阶段第一帧就没有装扮，整包两个浏览器均通过。
+
+### 5）装扮开着时苹果浏览器里日历是否真慢
+- 在 `tests/e2e/festival.spec.ts` 新增 `圣诞装扮开着：日历翻月、点开一天收起、进年历点月份回来、按返回，每步都停稳、不横向滚动，最后今天页还有装扮`，两个浏览器都跑；覆盖左右翻月、开合一天、进年历、点月份回来、页面返回、最终回到今天页且装扮仍在，并检查无横向滚动和动画属性停稳。测试通过。
+- `FestivalProvider` / `FestivalSlot` 检查后未发现反复拆挂或重复渲染：`options` 由 `useMemo` 依赖有限字段，页面框架上的挂饰/飘动槽在切页时保持同一实例，只在换节日/改设置/离开有装扮页面时 destroy。因此没有改设计的代码。
+- 性能数据和判断见第 4 节。
+
+### 6）小的：节日逻辑测试
+- `shared/logic/festival.test.ts`:
+  - 新增 `默认农历换算保留闰月标记：闰五月初四不算端午`，用真实 `lunar.ts` 的 `2028-06-26`（闰五月初四）验证 `getFestival` 返回 `null` 且 `getLunarDay` 带 `isLeapMonth: true`。
+  - 把 2026–2040 年循环里原来的 `not.toThrow()` 改成实际断言：非正日子撞车的 7 个日期写死期望：`2028-10-02/2028-10-04/2031-10-02/2039-10-03 -> moon`，`2036-10-02/03/05 -> nation`；并断言新出现的多节日重叠日期必须在映射表里，单节日/无节日也分别断言具体结果。
+
+## 4. 第 5 条测量结果
+
+先执行了 `npm run build` 且成功；尝试用预览服务器复用 e2e 环境时，预览 worker 没拿到 e2e 的 `SESSION_PEPPER`/`SETUP_TOKEN`，接口返回 503，因此下表**量的是开发版（Vite dev + 本地 D1，和 e2e 同一套）**，不是打包产物。
+
+每个组合各跑 3 次，单位：每秒帧数 / 进年历毫秒：
+
+| 浏览器 | 设置 | 每秒帧数（3 次） | 进年历毫秒（3 次） |
+|---|---|---|---|
+| android-chromium | 全开 | 60.0 / 60.1 / 60.1 | 914.7 / 896.6 / 881.4 |
+| android-chromium | 全关 | 60.4 / 60.2 / 60.4 | 881.8 / 881.7 / 882.0 |
+| android-chromium | 只关挂饰晃动 | 60.1 / 60.2 / 60.2 | 898.2 / 898.3 / 898.6 |
+| android-chromium | 只关飘动 | 60.1 / 60.1 / 60.1 | 879.8 / 881.7 / 898.5 |
+| android-chromium | 只关堆积 | 60.1 / 60.1 / 60.1 | 898.5 / 898.4 / 898.0 |
+| iphone-webkit | 全开 | 50.1 / 60.0 / 60.0（第一次最大帧间隔 691ms） | 2223 / 1613 / 1625 |
+| iphone-webkit | 全关 | 60.0 / 60.0 / 60.0 | 899 / 899 / 899 |
+| iphone-webkit | 只关挂饰晃动 | 60.0 / 60.0 / 60.1 | 1551 / 1533 / 1535 |
+| iphone-webkit | 只关飘动 | 60.2 / 60.1 / 60.0 | 1450 / 1499 / 1454 |
+| iphone-webkit | 只关堆积 | 60.0 / 60.0 / 60.0 | 1660 / 1630 / 1564 |
+
+环境信息：Chromium 的 WebGL 是 `ANGLE ... SwiftShader`（纯软件渲染，没有硬件显卡），WebKit 报 `Apple GPU`（Linux 无头环境里实际也不能当作有真硬件加速）。
+
+判断：**在这台测试机上，WebKit 开着装扮确实变慢，不只是“机器没有显卡”。** 依据：
+- Chromium 明确是 SwiftShader 软件渲染，但全开和全关都是 60fps、进年历都在约 880–900ms，装扮开着几乎不增加耗时，说明没有硬件显卡本身不必然造成这个现象。
+- WebKit 全关 = 60fps、进年历约 899ms，与 Chromium 接近；全开后进年历变成约 1613–1625ms（首次还有 691ms 单帧长停顿），耗时增加约 70%–80%。
+- 分项关掉时，“只关飘动”降得最多（约 1450–1499ms），“只关挂饰晃动”次之（约 1533–1551ms），“只关堆积”基本不降（约 1564–1660ms），说明开销来自正在跑的动画/绘制（主要是飘动和挂饰）在 WebKit 无头软件渲染路径上的合成/重绘，而不是堆积或 `FestivalProvider` 反复拆挂。
+- 这不能直接推出真 iPhone 有硬件合成时也慢；在真实手机上还有硬件加速，需要真机再确认。
+
+## 5. 改坏试验结果
+
+| 改坏内容 | 抓到的测试 |
 |---|---|
-| `shared/logic/festival.ts` | 11 个节日的日期范围、正日子、撞车优先级、保护计划、可注入农历换算；补了闰腊月不春节的边界。 |
-| `shared/logic/festival.test.ts` | 覆盖每个节日的首尾与前后一天、除夕廿九/三十、撞车、保护计划、docs/07 端午中秋、2026–2040 对照。 |
-| `shared/schemas/effects.ts` | `effects` 里平铺 8 格、默认值、坏数据逐格回退，并把节日枚举单独定义，避免主包静态带入农历库。 |
-| `shared/schemas/schemas.test.ts` | 8 格默认值与坏数据回退测试。 |
-| `worker/services/prefs.ts` | 合并补丁、两条写入路径都保证 `festivalNewYear` 只增不减。 |
-| `worker/prefs.test.ts` | 接口层默认、坏数据、只改一格、年份不变小测试。 |
-| `worker/services/userPrefs.test.ts` | 完整写入路径的 `festivalNewYear` 只增测试。 |
-| `src/modules/prefs/prefsStore.ts` | 每格单独排队保存；`festivalNewYear` 失败静默且本次不回退。 |
-| `src/modules/prefs/prefsStore.test.ts` | 8 格、连续快改两格、静默失败、换人测试。 |
-| `src/modules/festival/kit.ts` | 跨年阶段/一辈子/设置页兜底/ `pinned` 记住，按 key 缓存 `newYear` 对象；公历快速判断和农历日期窗口。 |
-| `src/modules/festival/meta.ts` | 不依赖农历库的节日名称和选项常量。 |
-| `src/modules/festival/FestivalProvider.tsx` | 判断谁、页面、花期、设置；按需加载文件；防止迟到加载挂错；跨年零点/首次打开/记年份；农历逻辑按窗口动态加载。 |
-| `src/modules/festival/FestivalSlot.tsx` | 三个空位置挂载与销毁，拆掉即不留 `.hd-fest`。 |
-| `src/modules/festival/FestivalSettingsPage.tsx` | 「节日装扮」设置页：副标题、总开关、效果开关、堆积档位、一辈子/保护计划卡片、断网禁用。 |
-| `src/modules/festival/Egg.tsx` | 便利贴后两个彩蛋、11 个节日选项、选时放一阵、断网禁用、焦点留块内、小狗按需加载。 |
-| `src/lib/useShanghaiToday.ts` | 北京时间「今天」：过零点、从后台切回、focus/pageshow 都会更新。 |
-| `src/app/layouts.tsx` | 页面外框放 `line` 和 `air` 两个位置，底部导航页面共用外框不重挂。 |
-| `src/app/nav.ts` | 加 `/settings/festival` 页面，图标 `star`，上级外观，排在外观页「导航栏」上面。 |
-| `src/App.tsx` | 挂 `FestivalProvider`、设置页路由。 |
-| `src/components/ui/PageHeader.tsx` | `h1` 里最后加帽子位置。 |
-| `src/modules/me/StickyNote.tsx` | 掉落后留出露出的高度，支持彩蛋作为 `behind`。 |
-| `src/modules/me/MePage.tsx` | 把两个彩蛋放进便利贴后面。 |
-| `src/modules/today/TodayPage.tsx` | 日期改用 `useShanghaiToday`。 |
-| `tests/e2e/festival.spec.ts` | 节日装扮两个浏览器的 e2e；固定时间、洛杉矶时区验证按北京时间算。 |
-| `tests/e2e/calendar-edit-helpers.ts` | 日历编辑旧用例准备时关掉节日装扮，避免 32px 顶线改变月视图格子高度。 |
+| ① 焦点恢复只做一次，弹回时不管焦点（恢复后清掉 pending） | `tests/e2e/festival.spec.ts`「没存上弹回时焦点留在彩蛋这一块…」：失败，`我要过 xx 节日一辈子！` 未获焦。 |
+| ② `worker/services/prefs.ts` 改回先读旧 row、内存合并后整列写回 | `worker/prefs.test.ts`「同时写 festivalNewYear 和 strike 20 轮，两个格子都在」：第 1 轮年份期望 2027 实得 0。 |
+| ③ `festivalNewYear` 去掉取大，改为本次带年份就直接覆盖 | `worker/prefs.test.ts` 和 `worker/services/userPrefs.test.ts` 的「festivalNewYear 只能变大」：期望 2027 实得 2026。 |
+| ④ `festival.spec.ts` 改回 `categoryUsers` 和旧公式，跑 `--repeat-each=3`（跨年两条） | 6 条里 2 条失败：`开着页面过零点…` 和 `元旦没看零点…` 的 repeat2（与 repeat0 撞同一账号）。 |
+| ⑤ `shared/logic/festival.ts` 的默认农历换算丢掉 `isLeapMonth` | `shared/logic/festival.test.ts`「默认农历换算保留闰月标记：闰五月初四不算端午」：期望 `null` 实得 `'boat'`。 |
 
-## 2. 每条命令的结果
+每次改坏后都已还原，工作树干净。
 
-- `npm run build`：通过。
-- `npm run check`：通过；tsc、eslint、Vitest 37 个文件 / 545 条全过、CDN 与 schema 漂移检查通过。
-- `npm run test:worker`：通过；13 个文件 / 203 条全过。
-- `npm run e2e -- festival layout prefs auth --trace off`：116 条，**114 通过 / 2 跳过 / 0 失败**（2 条为旧测试原本跳过的）。
-- `npm run e2e -- calendar calendar-edit categories back-key --trace off`：222 条，**222 通过 / 0 失败 / 0 跳过**。
-- `npm run e2e -- festival --repeat-each=2 --trace off`：56 条，**56 通过 / 0 失败**。
+## 6. 旧测试改了哪里，为什么没有变弱
 
-## 3. 第四节 1 到 7 怎么做的、由哪条测试管着
+- 假接口只改了准备数据：`createFakePrefs` 默认 `effects.festival = false`，`calendar.spec.ts` 显式传 effects 的那一处也同时关掉装扮。断言、等待时间、跳过逻辑都没有改；换月效果测试仍然显式验证 `monthTurn: 'slide'`，只是不再顺带挂上 12 月 24 日的圣诞装扮。
+- 真账号只改了准备方式：`loginWith` 改为接口登录，并在 `page.goto` 之前把 `festival: false` 存进服务器，页面从第一帧起就是无装扮状态；测试里的页面导航、点开一天、返回、刷新和断言全部原样保留。
+- 没有把任何断言改松、没有加 `timeout`、没有加 `skip`；日历相关测试仍覆盖原有日期、按钮和返回行为。装扮和日历一起使用的场景由 `festival.spec.ts` 的新测试独立覆盖，没有被关掉。
+- 登录方式在日历辅助函数里从“页面填表登录”改成“接口登录”，但该 helper 只用于日历/日历编辑（不是登录页测试），登录页本身的测试未改。
 
-1. **今天过什么节**：`festival.ts` 先收公历和农历范围，农历默认用 `lunar.getLunarDay`、超范围/抛错返回没有农历节日；除夕在腊月里向后找 4 天内初一、按前一天算；正日子优先，其次开始早的，同为正日子农历优先；保护计划先去掉情人节/七夕再选。测试：`shared/logic/festival.test.ts` 全部 23 条。
-2. **存什么**：8 格平铺进 `effects`，`parseEffects` 逐格容错；服务器 `mergeEffects` 和 `updateUserPrefs` 都用 `Math.max` 保 `festivalNewYear` 单调不减；`prefsStore.updateEffects` 按格入队，`festivalNewYear` 失败静默不回退。测试：`schemas.test.ts`、`worker/prefs.test.ts`、`worker/services/userPrefs.test.ts`、`prefsStore.test.ts`。
-3. **接到页面上**：只在 `line/air/hat` 三个位置挂；有底部导航的页面加节日设置页；`TabLayout` 共用外框所以切底部导航时 `line` 不重挂，帽子随新 `PageHeader` 挂到新标题；`plan` 为空时不动态 import `holiday/kits`；加载失败 `catch` 当没有；失败/离开/换节日/换人/退出都用 `cancelled`、`userKey`、`kitKey`、`eligible` 拦住；设置变更重新生成 options 立即拆挂；`useShanghaiToday` 管零点换日。测试：`tests/e2e/festival.spec.ts` 的边界、三位置、加载失败与四个迟到场景、换人、切页、开关项、断网、320 宽 125% 字号等用例；`calendar.spec` 首页不加载农历代码块。
-4. **跨年**：`kit.ts` 分 `before/afterFirst/afterPlayed/pinned/plain`，同 key 用缓存对象；`FestivalProvider` 零点可见时三个位置 `celebrate()` 并立刻悄悄记年份，页面隐藏或不在装扮页不算；1 月 1–3 日第一次看到装扮页 1.1 秒后放；记过悄悄失败本次不重放；零点和首次打开都靠 `pin` 保同一套 DOM，播完不换，离开当前页或换页再回来换成 `newYear(今年)`；选「过元旦一辈子」真 12/30–1/3 正常，其他日子 `newYear(今年)`。测试：e2e「开着页面过零点」「1月3日到4日自己收掉」「元旦没看零点…」「选了过元旦一辈子…」，以及纯函数元旦范围测试。
-5. **设置页**：`nav.ts` 定义 `/settings/festival`、`parent: appearance`、图标 `star`、外观分类里排在「导航栏」前；`FestivalSettingsPage` 用 provider 的当前展示节日做副标题，今天过节用今天、不过节用圣诞、一辈子用选的；总开关关掉隐藏下面并拆装扮；断网禁用开关/选项/按钮；失败回退并弹条。测试：e2e「外观 → 节日装扮…」「设置没存上弹回去并提示…」及保护计划/一辈子卡片相关断言。
-6. **两个彩蛋**：`Egg` 用 11 个节日名称，选了一辈子后新套接上 350ms 放一阵；总开关关着时选节日顺便打开；断网全部禁用；点选后焦点留在彩蛋块内；后台块变高时 flex 流式下推不遮盖；小狗图按需加载内联。初始间距按原型 `.hd-behind` 的 10px 对齐，旧便利贴高度测试原样通过。测试：e2e「便利贴后面两个彩蛋…」「单身狗保护计划…」及 `layout.spec` 便利贴旧测试；并加强断言：选节日后前景层变 2 层、小狗 SVG 在小狗状态块内。
-7. **今天页日期**：`TodayPage` 改用 `useShanghaiToday`；e2e 过零点用例验证「12月31日 周四」变「1月1日 周五」，加载失败用例通过时钟改日+`visibilitychange` 验证日期跟着变。
+## 7. 没做完、没把握或自己定的
 
-## 4. 改坏试验 6 条
-
-| 改坏 | 改法 | 抓到的测试 |
-|---|---|---|
-| ① 按电脑时区算日期 | `useShanghaiToday` 改用本地 `Date` 年月日 | `festival.spec.ts`「平常日子不请求节日代码；12月19日、20日、26日、27日的边界」失败（洛杉矶时区下 12/20 00:30 被算成前一天，装扮不出现） |
-| ② 过零点就拆掉重挂 | 把 `pin` 清理条件改回只认 `pinned` | 「开着页面过零点…」失败：`.hd-fest-turn[data-turned]` 找不到（套被换掉重挂） |
-| ③ 放过不记 | 去掉 `updateEffects({ festivalNewYear })` | 「开着页面过零点…」失败：服务器 `festivalNewYear` 期望 2027 实收 0 |
-| ④ 保护计划不管用 | `festival.ts` 忽略 `options.solo` | 单元测试「单身狗保护计划：情人节和七夕当作没有…」失败；e2e「单身狗保护计划…」失败（2/14 出现 10 个 `.hd-fest`、2 个节日文件请求） |
-| ⑤ 平常日子也加载 | effect 依赖加 `userKey` 并去掉 plan 判断直接 import | 「平常日子…边界」失败：12/19 请求数期望 0 实收 2 |
-| ⑥ 加载完页面已经离开还挂上去 | 去掉 `cancelled` 拦截并把 `active` 放宽为只看 `loaded` | 「加载失败页面照常用；加载完成时页面已经离开或节日已经换了…」失败：切到「外观」释放加载后出现 11/12 个 `.hd-fest` |
-
-6 条都已逐条还原，最终代码无残留。
-
-## 5. 旧测试改了哪里，为什么没有变弱
-
-- 只改了 `tests/e2e/calendar-edit-helpers.ts`：`prepareEditUser` / `prepareExtraEditUser` 登录并清数据后，PATCH 把 `effects.festival` 设为 `false`。
-- 原因：这些旧测试固定在北京时间 12 月 24 日，装扮的 32px 顶线会让 iPhone 视口的月视图格子少显示一条安排（实现上确实会变矮，不是点击被挡）；日历编辑断言本身没有改动。
-- 没有修改 `layout.spec.ts`（便利贴高度断言仍原样保留，通过把 `Egg` 初始间距对齐原型 10px 解决）；没有修改 `calendar.spec.ts`（首页不加载农历代码块靠把农历逻辑改为窗口内动态加载解决）；`prefs/auth/categories/back-key` 旧测试未改。
-
-## 6. 下载体积
-
-以本任务开始前的客户端构建为基线（保留其它已并入任务的最新代码）：
-
-- **平常日子首页**：主包 JS 从 732.99 kB 增到 746.50 kB（gzip 228.09 → 232.60），CSS 从 92.47 kB 增到 92.67 kB（gzip 18.79 → 18.85）；合计多 **约 13.7 kB（gzip 约 4.6 kB）**。平常日子不请求 `holiday/kits/effect/single-dog` 文件，也不请求农历块（圣诞、跨年日期都只走公历快速判断）。
-- **过节时**（圣诞、跨年等不依赖农历的节日）：额外加载 `holiday.js` 2.66 kB（gzip 1.40）、`effect.js` 0.92（0.54）、`kits.js` 41.55（15.72）、`holiday.css` 4.99（1.72），合计多 **约 50.1 kB（gzip 约 19.4 kB）**。
-- **农历节日或农历窗口日期**：还会加载 `festival.js` 2.48 kB（1.17）和 `lunar.js` 309.75 kB（102.90），合计再多 **约 312 kB（gzip 约 104 kB）**。
-- 进入单身狗保护计划并打开便利贴后面时，另加 `single-dog.js` 1.74 kB（gzip 0.76）。
-
-## 7. 没做完、没把握的；自己定的
-
-- **农历加载窗口是自己定的折中**：为了满足旧测试「首页不加载农历代码块」且不把 310 kB 农历库塞进主包，客户端只在公历日期可能落在农历节日的窗口（1/15–3/12、5/15–10/20）里动态加载 `shared/logic/festival.ts` 和 `lunar.ts`，其它日子不加载；因此这些窗口里的平常日子访问装扮页也会下载农历库（约 104 kB gzip），这是目前发现的最大体积代价。若要平常日子任何一天都不下载农历库，需要另做服务端/预计算方案。
-- **花期模式**：按设计接入说明监听 `.hd-paper` 和 `nav.hd-nav` 的 `data-mode="flower"` 来停掉装扮；当前分支的日历页代码里没找到会写这个属性的入口，所以只有代码层接入，没有单独的花期模式 e2e。
-- **零点在后台切回**：代码用 `visibilitychange/focus/pageshow` 判断，并在 1 月 1 日首次打开用例里论证了首次播放与不重放；没有单独伪造 `document.visibilityState = 'hidden'` 的零点用例。
-- 为了不把农历库带进主包，节日名称/选项在 `src/modules/festival/meta.ts` 留了一份界面用常量，`shared/schemas/effects.ts` 也单独留了 `FESTIVAL_FOREVER_VALUES`；和 `shared/logic/festival.ts` 保持一致，UI 选项由 e2e 断言核对，schema 由单测核对。
-
+- **量的是开发版**：已执行 `npm run build`，但没能让构建产物的预览 worker 拿到 e2e 环境变量，所以性能表来自开发版 Vite 服务器；报告和判断已按开发版写明。
+- **第 16 条的本地复现**：用旧 helper 在本地 WebKit 重复跑 3 次也能通过，无法在本地复现 GitHub 慢环境下的失败；上述原因是结合代码路径、测试的历史返回逻辑和修复后整包通过做出的判断，仍有一定不确定性。
+- **自己定的规则**：
+  - 节日测试专用账号定为 162 个（每个 repeat 预留 54 个槽位），并把新增测试也放进同一批账号。
+  - 设置页卡片消失后的焦点目标顺序为“本页第一个未禁用开关，否则页面标题”。
+  - 焦点恢复在用户把焦点落到本块以外的可聚焦元素，或在本块外按下指针时放弃。
+  - 改坏试验④只跑了跨年的 2 条测试并 `--repeat-each=3`（6 条），没有重跑全部 108 条以节省时间；失败已复现并确认是账号重合导致。
