@@ -1,0 +1,58 @@
+name: 试接模型
+
+# 临时用：核对两个 OpenDesign 密钥填好没有、接口地址对不对、有哪些模型。只打印状态码和模型名，不打印密钥。
+on:
+  push:
+    branches: ['feat/0-models']
+    paths: ['.github/workflows/model-probe.yml']
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 核对密钥、地址和模型
+        env:
+          DS_KEY: ${{ secrets.OPENDESIGN_DS_KEY }}
+          KIMI_KEY: ${{ secrets.OPENDESIGN_KIMI_KEY }}
+        run: |
+          cat > "$RUNNER_TEMP/probe.mjs" <<'JS'
+          const hosts = ['https://amr-link.open-design.ai/api/v1', 'https://amr-link.open-design.ai/v1']
+          const keys = { OPENDESIGN_DS_KEY: process.env.DS_KEY, OPENDESIGN_KIMI_KEY: process.env.KIMI_KEY }
+          const hide = (text) => {
+            let out = String(text)
+            for (const key of Object.values(keys)) if (key) out = out.split(key).join('***')
+            return out.replace(/\s+/g, ' ').slice(0, 300)
+          }
+          for (const [name, key] of Object.entries(keys)) {
+            console.log(`== ${name}：${key ? '填了' : '没填'}`)
+            if (!key) continue
+            const headers = { authorization: `Bearer ${key}`, 'content-type': 'application/json' }
+            for (const base of hosts) {
+              let ids = []
+              try {
+                const res = await fetch(`${base}/models`, { headers, redirect: 'error', signal: AbortSignal.timeout(20000) })
+                const text = await res.text()
+                try { ids = JSON.parse(text).data.map((m) => m.id) } catch {}
+                console.log(`${base}/models -> ${res.status}，${ids.length} 个模型`, ids.length ? ids.join(' ') : hide(text))
+              } catch (error) { console.log(`${base}/models 失败`, hide(error.cause?.code ?? error.message)) }
+              const want = ids.filter((id) => (name.includes('DS') ? /deepseek.*4.*1/i : /kimi/i).test(id)).slice(0, 4)
+              for (const model of want) {
+                try {
+                  const started = Date.now()
+                  const res = await fetch(`${base}/chat/completions`, {
+                    method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(60000),
+                    body: JSON.stringify({ model, max_tokens: 200, messages: [{ role: 'user', content: '只回复两个字：收到' }] }),
+                  })
+                  const text = await res.text()
+                  let short = hide(text)
+                  try { const body = JSON.parse(text); short = hide(JSON.stringify({ model: body.model, say: body.choices[0].message.content, usage: body.usage })) } catch {}
+                  console.log(`  ${model} -> ${res.status}，${Date.now() - started} 毫秒，${short}`)
+                } catch (error) { console.log(`  ${model} 失败`, hide(error.cause?.code ?? error.message)) }
+              }
+            }
+          }
+          JS
+          node "$RUNNER_TEMP/probe.mjs"
