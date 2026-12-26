@@ -107,7 +107,7 @@ function parseFestivalForever(value: unknown): FestivalForever {
 
 function parseFestivalNewYear(value: unknown): number {
   return typeof value === 'number' &&
-    Number.isInteger(value) &&
+    Number.isSafeInteger(value) &&
     value >= 0
     ? value
     : DEFAULT_EFFECTS.festivalNewYear

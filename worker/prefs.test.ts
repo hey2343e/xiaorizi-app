@@ -5,7 +5,9 @@ import {
   DEFAULT_EFFECTS,
   DEFAULT_NOTIFY,
   DEFAULT_THEME,
+  effectsSchema,
 } from '../shared/schemas/index.ts'
+import type { Effects } from '../shared/schemas/index.ts'
 import app from './index.ts'
 import { hashPassword } from './auth/password.ts'
 import {
@@ -860,9 +862,88 @@ describe('节日装扮的 8 格设置', () => {
       festivalNewYear: 2027,
     })
   })
+
+  it('库里的年份是不安全的大整数时，PATCH 别的格子把它当成 0，不写回 1e20 也不丢精度', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    for (const rawYear of ['99999999999999999999', '9007199254740993']) {
+      await execSql(`DELETE FROM user_prefs WHERE user_id = 'u1'`)
+      await execSql(
+        `INSERT INTO user_prefs (user_id, effects) VALUES ('u1', ?)`,
+        [`{"strike":"marker","festivalNewYear":${rawYear}}`],
+      )
+      const res = await request(
+        'PATCH',
+        '/api/prefs',
+        { effects: { noteFlat: true } },
+        ck,
+      )
+      expect(res.status, rawYear).toBe(200)
+      const effects = (await json<typeof DEFAULT_CLIENT_PREFS>(res)).effects
+      expect(effects.festivalNewYear, rawYear).toBe(0)
+      expect(effects.strike, rawYear).toBe('marker')
+      expect(effects.noteFlat, rawYear).toBe(true)
+      const rows = await queryAll<{ effects: string }>(
+        `SELECT effects FROM user_prefs WHERE user_id = 'u1'`,
+      )
+      expect(
+        (JSON.parse(rows[0].effects) as { festivalNewYear: number })
+          .festivalNewYear,
+        rawYear,
+      ).toBe(0)
+    }
+  })
 })
 
 describe('effects 在数据库里用单条 SQL 合并', () => {
+  it('effectsSchema 的每一格先存非默认值，再 PATCH 别的格子这一格不变（加新格子忘了改 SQL 会失败）', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const shape = effectsSchema.shape
+    const keys = Object.keys(shape) as (keyof Effects)[]
+    const valueFor = (key: keyof Effects): unknown => {
+      const fallback = DEFAULT_EFFECTS[key]
+      if (typeof fallback === 'boolean') return !fallback
+      if (typeof fallback === 'number') return fallback + 1
+      const options =
+        (shape[key] as unknown as { options?: readonly unknown[] }).options ??
+        []
+      const value = options.find((option) => option !== fallback)
+      if (value === undefined) {
+        throw new Error(`effectsSchema 的 ${key} 找不到非默认值`)
+      }
+      return value
+    }
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!
+      const otherKey = keys[(index + 1) % keys.length]!
+      const value = valueFor(key)
+      const otherValue = valueFor(otherKey)
+      await execSql(`DELETE FROM user_prefs WHERE user_id = 'u1'`)
+      const first = await request(
+        'PATCH',
+        '/api/prefs',
+        { effects: { [key]: value } },
+        ck,
+      )
+      expect(first.status, `${key} 第一次存`).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(first)).effects,
+        `${key} 第一次存`,
+      ).toEqual({ ...DEFAULT_EFFECTS, [key]: value })
+      const second = await request(
+        'PATCH',
+        '/api/prefs',
+        { effects: { [otherKey]: otherValue } },
+        ck,
+      )
+      expect(second.status, `${key} 后 PATCH ${otherKey}`).toBe(200)
+      const effects = (await json<typeof DEFAULT_CLIENT_PREFS>(second)).effects
+      expect(effects[key], `${key} 保持不变`).toEqual(value)
+      expect(effects[otherKey], `${otherKey} 改成功`).toEqual(otherValue)
+    }
+  })
+
   it('同时写 festivalNewYear 和 strike 20 轮，两个格子都在', async () => {
     const token = await createSession('u1')
     const ck = { cookie: cookieHeader(token) }

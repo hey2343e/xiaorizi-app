@@ -352,6 +352,7 @@ function mergeEffectsSql(patch: EffectsPatch): SQL {
   const existingYear = sql`CASE
     WHEN json_type(${existing}, ${path('festivalNewYear')}) = 'integer'
       AND json_extract(${existing}, ${path('festivalNewYear')}) >= 0
+      AND json_extract(${existing}, ${path('festivalNewYear')}) <= 9007199254740991
       THEN json_extract(${existing}, ${path('festivalNewYear')})
     ELSE 0
   END`

@@ -281,6 +281,11 @@ describe('读取容错', () => {
       festivalNewYear: 0,
     })
     expect(parseEffects({ festivalNewYear: 2027.5 }).festivalNewYear).toBe(0)
+    expect(parseEffects({ festivalNewYear: 9007199254740991 }).festivalNewYear).toBe(
+      9007199254740991,
+    )
+    expect(parseEffects({ festivalNewYear: 9007199254740992 }).festivalNewYear).toBe(0)
+    expect(parseEffects({ festivalNewYear: 1e20 }).festivalNewYear).toBe(0)
     expect(parseEffects({ festivalPile: 'fast' }).festivalPile).toBe('fast')
     expect(parseEffects({ festivalForever: 'ween' }).festivalForever).toBe(
       'ween',
