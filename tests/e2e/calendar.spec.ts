@@ -798,6 +798,9 @@ test.describe('四种视图、按需加载、适配、减少动态效果', () =>
     await mockCalendarAccount(page)
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     await expectTodayPage(page)
+    // 农历没下载到，今天页两块内容（这里是没有安排时的空状态）照常显示，不卡在骨架屏。
+    await expect(page.getByText('今天很轻松', { exact: true })).toBeVisible()
+    await expect(page.locator('.hd-skeleton')).toHaveCount(0)
     const subtitle = page.locator('.hd-topbar__titles .hd-text-sub')
     await expect(subtitle).toHaveText('12月24日 周四')
     releaseLunar()
@@ -1289,5 +1292,159 @@ test.describe('展示页的截止过期按钟点', () => {
       document.dispatchEvent(new Event('visibilitychange'))
     })
     await expect(report).toContainText('过期了')
+  })
+})
+
+
+test.describe('今天页切到日历、翻回看过的月份', () => {
+  test('翻回看过的月份再切列表不闪骨架屏，取回前先显示已有', async ({
+    page,
+  }) => {
+    const event = {
+      id: 'seen-event',
+      kind: 'event',
+      title: '日历里看过',
+      note: '',
+      categoryId: null,
+      date: '2026-12-24',
+      allDay: false,
+      startTime: '09:00',
+      endTime: '10:00',
+      tz: 'Asia/Shanghai',
+      remindMinutes: null,
+      completedAt: null,
+      repeat: { type: 'none' },
+      rule: { type: 'none' },
+      saveId: 'save-seen',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    }
+    await installClock(page)
+    await mockCalendarAccount(page)
+    await page.route('**/api/events**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (request.method() === 'GET' && url.pathname === '/api/events') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ events: [event], overrides: [] }),
+        })
+        return
+      }
+      await route.fallback()
+    })
+    await page.goto('/')
+    await expectTodayPage(page)
+    await expect(
+      page.locator('.hd-row__title').filter({ hasText: '日历里看过' }),
+    ).toBeVisible()
+
+    const calendarLoaded = page.waitForResponse((response) => {
+      const request = response.request()
+      if (request.method() !== 'GET') return false
+      const url = new URL(response.url())
+      return (
+        url.pathname === '/api/events' &&
+        url.searchParams.get('from') === '2026-11-01' &&
+        url.searchParams.get('to') === '2027-01-31'
+      )
+    })
+    await clickNav(page, '日历')
+    await expect(heading(page, '12月')).toBeVisible()
+    await calendarLoaded
+    const viewGroup = page.getByRole('radiogroup', { name: '看哪种' })
+    const febLoaded = page.waitForResponse((response) => {
+      const request = response.request()
+      if (request.method() !== 'GET') return false
+      const url = new URL(response.url())
+      return (
+        url.pathname === '/api/events' &&
+        url.searchParams.get('from') === '2027-02-01'
+      )
+    })
+    await viewGroup.getByRole('radio', { name: '列表', exact: true }).click()
+    await expect(
+      page.locator('.hd-agenda__day[data-day="2026-12-24"]'),
+    ).toContainText('日历里看过')
+    await febLoaded
+    await viewGroup.getByRole('radio', { name: '月', exact: true }).click()
+    await expect(heading(page, '12月')).toBeVisible()
+    await page.waitForTimeout(100)
+
+    // 再看一次列表：所有月份都取过，慢慢刷新时也不能闪骨架屏。
+    await page.route('**/api/events**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (request.method() === 'GET' && url.pathname === '/api/events') {
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+      }
+      await route.fallback()
+    })
+    await page.evaluate(() => {
+      const state = window as unknown as {
+        __calFrames?: Array<{ skeleton: boolean; content: boolean }>
+        __calFrameStop?: boolean
+      }
+      state.__calFrames = []
+      state.__calFrameStop = false
+      const sample = (): void => {
+        if (state.__calFrameStop) return
+        state.__calFrames?.push({
+          skeleton: document.querySelector('.hd-skeleton') !== null,
+          content: (document.body.textContent ?? '').includes('日历里看过'),
+        })
+        window.requestAnimationFrame(sample)
+      }
+      window.requestAnimationFrame(sample)
+    })
+    await viewGroup.getByRole('radio', { name: '列表', exact: true }).click()
+    await expect(
+      page.locator('.hd-agenda__day[data-day="2026-12-24"]'),
+    ).toContainText('日历里看过')
+    await expect(page.locator('.hd-skeleton')).toHaveCount(0)
+    await page.waitForTimeout(1200)
+    const frames = await page.evaluate(() => {
+      const state = window as unknown as {
+        __calFrames?: Array<{ skeleton: boolean; content: boolean }>
+        __calFrameStop?: boolean
+      }
+      state.__calFrameStop = true
+      return state.__calFrames ?? []
+    })
+    expect(frames.length).toBeGreaterThan(0)
+    expect(frames.some((frame) => frame.skeleton)).toBe(false)
+    expect(frames.some((frame) => frame.content)).toBe(true)
+    await expect(
+      page.locator('.hd-agenda__day[data-day="2026-12-24"]'),
+    ).toContainText('日历里看过')
+  })
+
+  test('列表第一次切过去，二月这段没取过时仍是骨架屏，不写没有安排', async ({
+    page,
+  }) => {
+    await installClock(page)
+    await mockCalendarAccount(page)
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await page.route('**/api/events**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (
+        request.method() === 'GET' &&
+        url.pathname === '/api/events' &&
+        url.searchParams.get('from') === '2027-02-01'
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+      }
+      await route.fallback()
+    })
+    await page
+      .getByRole('radiogroup', { name: '看哪种' })
+      .getByRole('radio', { name: '列表', exact: true })
+      .click()
+    await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+    await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+    await expect(page.getByText('今天没有安排')).toHaveCount(0)
   })
 })

@@ -207,6 +207,104 @@ async function swipeDelete(page: Page, scope: Locator, title: string): Promise<v
     .click()
 }
 
+interface SeenRequest {
+  from: string | null
+  to: string | null
+}
+
+function trackCalendarRequests(page: Page): {
+  events: SeenRequest[]
+  categories: number
+} {
+  const tracker = { events: [] as SeenRequest[], categories: 0 }
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (request.method() !== 'GET') return
+    if (url.pathname === '/api/events') {
+      tracker.events.push({
+        from: url.searchParams.get('from'),
+        to: url.searchParams.get('to'),
+      })
+    }
+    if (url.pathname === '/api/categories') tracker.categories += 1
+  })
+  return tracker
+}
+
+/** 逐帧记录页面上有没有骨架屏、指定内容有没有出现。 */
+async function startFrameWatch(
+  page: Page,
+  contentText: string,
+): Promise<void> {
+  await page.evaluate((text) => {
+    const state = window as unknown as {
+      __todayFrames?: Array<{ skeleton: boolean; content: boolean }>
+      __todayFrameStop?: boolean
+    }
+    state.__todayFrames = []
+    state.__todayFrameStop = false
+    const sample = (): void => {
+      if (state.__todayFrameStop) return
+      state.__todayFrames?.push({
+        skeleton: document.querySelector('.hd-skeleton') !== null,
+        content: (document.body.textContent ?? '').includes(text),
+      })
+      window.requestAnimationFrame(sample)
+    }
+    window.requestAnimationFrame(sample)
+  }, contentText)
+}
+
+async function stopFrameWatch(
+  page: Page,
+): Promise<Array<{ skeleton: boolean; content: boolean }>> {
+  return page.evaluate(() => {
+    const state = window as unknown as {
+      __todayFrames?: Array<{ skeleton: boolean; content: boolean }>
+      __todayFrameStop?: boolean
+    }
+    state.__todayFrameStop = true
+    return state.__todayFrames ?? []
+  })
+}
+
+/** 让日程 / 分类的 GET 慢 1 秒，方便逐帧确认有没有闪骨架屏。 */
+async function slowCalendarGets(
+  page: Page,
+  ms = 1000,
+  options: { events?: boolean; categories?: boolean } = {},
+): Promise<void> {
+  const slowEvents = options.events ?? true
+  const slowCategories = options.categories ?? false
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      slowEvents &&
+      request.method() === 'GET' &&
+      url.pathname === '/api/events'
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, ms))
+    }
+    await route.continue()
+  })
+  await page.route('**/api/categories', async (route) => {
+    if (slowCategories && route.request().method() === 'GET') {
+      await new Promise((resolve) => setTimeout(resolve, ms))
+    }
+    await route.continue()
+  })
+}
+
+async function expectNoSkeletonFrames(
+  page: Page,
+  frames: Array<{ skeleton: boolean; content: boolean }>,
+): Promise<void> {
+  expect(frames.length).toBeGreaterThan(0)
+  expect(frames.some((frame) => frame.skeleton)).toBe(false)
+  await expect(page.locator('.hd-skeleton')).toHaveCount(0)
+}
+
 async function expectNoHorizontalOverflow(page: Page): Promise<void> {
   const metrics = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
@@ -961,4 +1059,395 @@ test('12. 节日装扮今天页照常：卡片上有堆积，每一行都点得�
     await sheet.getByRole('button', { name: '取消', exact: true }).click()
     await expect(sheet).toHaveCount(0)
   }
+})
+
+
+test('13. 再进今天页、日历页同一段各悄悄取一次，分类同批；慢时先显示已有的，取回来再换', async ({
+  page,
+}, testInfo) => {
+  const { origin } = await prepare(page, testInfo, 46, { open: false })
+  await createEventApi(page, origin, {
+    title: '已有',
+    date: '2026-12-24',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  const tracker = trackCalendarRequests(page)
+  await page.goto('/')
+  await expectTodayPage(page)
+  const schedule = listSection(page, '日程')
+  await expect(row(schedule, '已有')).toBeVisible()
+  tracker.events.length = 0
+  tracker.categories = 0
+
+  // 今天 → 我的 → 今天：同一段取一次，分类也一起取一次，先显示已有的
+  await clickNav(page, '我的')
+  await expect(page).toHaveURL('/me')
+  await createEventApi(page, origin, {
+    title: '别处加的',
+    date: '2026-12-24',
+    startTime: '11:00',
+    endTime: '12:00',
+  })
+  await slowCalendarGets(page, 1000, { events: true, categories: true })
+  await clickNav(page, '今天')
+  await expectTodayPage(page)
+  await expect(row(schedule, '已有')).toBeVisible()
+  await expect(page.getByText('别处加的', { exact: true })).toHaveCount(0)
+  await expect.poll(() => tracker.events.length).toBe(1)
+  await expect.poll(() => tracker.categories).toBe(1)
+  await expect(
+    page.getByText('别处加的', { exact: true }),
+  ).toBeVisible({ timeout: 5000 })
+  await page.waitForTimeout(200)
+  expect(tracker.events).toEqual([
+    { from: '2026-11-01', to: '2026-12-31' },
+  ])
+  expect(tracker.categories).toBe(1)
+  await page.unroute('**/api/events**')
+  await page.unroute('**/api/categories')
+
+  // 日历页进页面同样取一次，分类一起
+  tracker.events.length = 0
+  tracker.categories = 0
+  const calendarLoaded = page.waitForResponse((response) => {
+    const request = response.request()
+    if (request.method() !== 'GET') return false
+    const url = new URL(response.url())
+    return (
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2026-11-01' &&
+      url.searchParams.get('to') === '2027-01-31'
+    )
+  })
+  await clickNav(page, '日历')
+  await expect(
+    page.getByRole('heading', { name: '12月', level: 1 }),
+  ).toBeVisible()
+  await calendarLoaded
+  await expect.poll(() => tracker.events.length).toBe(1)
+  await expect.poll(() => tracker.categories).toBe(1)
+  await page.waitForTimeout(200)
+  expect(tracker.events).toEqual([
+    { from: '2026-11-01', to: '2027-01-31' },
+  ])
+  expect(tracker.categories).toBe(1)
+
+  // 日历 → 设置 → 日历：同一段也正好一次，分类一起
+  tracker.events.length = 0
+  tracker.categories = 0
+  await clickNav(page, '我的')
+  await expect(page).toHaveURL('/me')
+  await page.locator('.hd-note a[href="/settings/appearance"]').click()
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+  await page.goBack()
+  await expect(page).toHaveURL('/me')
+  await slowCalendarGets(page, 1000, { events: true, categories: true })
+  await clickNav(page, '日历')
+  await expect(
+    page.getByRole('heading', { name: '12月', level: 1 }),
+  ).toBeVisible()
+  await expect(page.locator('.hd-cal')).toBeVisible()
+  await expect.poll(() => tracker.events.length).toBe(1)
+  await expect.poll(() => tracker.categories).toBe(1)
+  await page.waitForTimeout(1200)
+  expect(tracker.events).toEqual([
+    { from: '2026-11-01', to: '2027-01-31' },
+  ])
+  expect(tracker.categories).toBe(1)
+  await page.unroute('**/api/events**')
+  await page.unroute('**/api/categories')
+})
+
+test('14. 从日历切回今天页不闪骨架屏，先显示已有的；慢刷新失败也不打扰', async ({
+  page,
+}, testInfo) => {
+  const { origin } = await prepare(page, testInfo, 47, { open: false })
+  await createEventApi(page, origin, {
+    title: '已经看过',
+    date: '2026-12-24',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  await page.goto('/')
+  await expectTodayPage(page)
+  const schedule = listSection(page, '日程')
+  await expect(row(schedule, '已经看过')).toBeVisible()
+  await clickNav(page, '日历')
+  await expect(
+    page.getByRole('heading', { name: '12月', level: 1 }),
+  ).toBeVisible()
+  await slowCalendarGets(page, 1000, { events: true, categories: true })
+  await startFrameWatch(page, '已经看过')
+  await clickNav(page, '今天')
+  await expectTodayPage(page)
+  await expect(row(schedule, '已经看过')).toBeVisible()
+  await expect(page.locator('.hd-skeleton')).toHaveCount(0)
+  await page.waitForTimeout(1200)
+  const frames = await stopFrameWatch(page)
+  await expectNoSkeletonFrames(page, frames)
+  expect(frames.some((frame) => frame.content)).toBe(true)
+  await expect(row(schedule, '已经看过')).toBeVisible()
+  await page.unroute('**/api/events**')
+  await page.unroute('**/api/categories')
+
+  // 取过、但这次服务器出错：照常显示，不出提示条
+  await clickNav(page, '日历')
+  await expect(
+    page.getByRole('heading', { name: '12月', level: 1 }),
+  ).toBeVisible()
+  let failed = 0
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'GET' && url.pathname === '/api/events') {
+      failed += 1
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.continue()
+  })
+  await startFrameWatch(page, '已经看过')
+  await clickNav(page, '今天')
+  await expectTodayPage(page)
+  await expect(row(schedule, '已经看过')).toBeVisible()
+  await expect.poll(() => failed).toBeGreaterThanOrEqual(1)
+  await page.waitForTimeout(400)
+  const failedFrames = await stopFrameWatch(page)
+  await expectNoSkeletonFrames(page, failedFrames)
+  await expect(page.getByText('安排没加载出来', { exact: true })).toHaveCount(0)
+  await expect(row(schedule, '已经看过')).toBeVisible()
+  await page.unroute('**/api/events**')
+})
+
+test('15. 今天没有安排时，切回今天页马上写今天很轻松，不闪骨架屏', async ({
+  page,
+}, testInfo) => {
+  await prepare(page, testInfo, 48, { open: false })
+  await page.goto('/')
+  await expectTodayPage(page)
+  await expect(page.getByText('今天很轻松', { exact: true })).toBeVisible()
+  await clickNav(page, '日历')
+  await expect(
+    page.getByRole('heading', { name: '12月', level: 1 }),
+  ).toBeVisible()
+  await slowCalendarGets(page, 1000, { events: true, categories: true })
+  await startFrameWatch(page, '今天很轻松')
+  await clickNav(page, '今天')
+  await expectTodayPage(page)
+  await expect(
+    page.getByText('今天很轻松', { exact: true }),
+  ).toBeVisible({ timeout: 600 })
+  await expect(page.locator('.hd-skeleton')).toHaveCount(0)
+  await page.waitForTimeout(1200)
+  const frames = await stopFrameWatch(page)
+  await expectNoSkeletonFrames(page, frames)
+  await expect(page.getByText('今天很轻松', { exact: true })).toBeVisible()
+  await page.unroute('**/api/events**')
+  await page.unroute('**/api/categories**')
+})
+
+test('16. 第一次打开还没取完就切到日历再切回来，还是骨架屏，不能写今天很轻松', async ({
+  page,
+}, testInfo) => {
+  await prepare(page, testInfo, 49, { open: false })
+  let release = (): void => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'GET' && url.pathname === '/api/events') {
+      await gate
+    }
+    await route.continue()
+  })
+  await page.goto('/')
+  await expectTodayPage(page)
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('今天很轻松', { exact: true })).toHaveCount(0)
+  await clickNav(page, '日历')
+  await expect(
+    page.getByRole('heading', { name: '12月', level: 1 }),
+  ).toBeVisible()
+  await clickNav(page, '今天')
+  await expectTodayPage(page)
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('今天很轻松', { exact: true })).toHaveCount(0)
+  release()
+  await expect(page.getByText('今天很轻松', { exact: true })).toBeVisible()
+  await page.unroute('**/api/events**')
+})
+
+test('17. 取过以后断网再切回来，照常显示已有内容，不出安排没加载出来', async ({
+  page,
+}, testInfo) => {
+  const { origin } = await prepare(page, testInfo, 50, { open: false })
+  await createEventApi(page, origin, {
+    title: '断网看',
+    date: '2026-12-24',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  await page.goto('/')
+  await expectTodayPage(page)
+  const schedule = listSection(page, '日程')
+  await expect(row(schedule, '断网看')).toBeVisible()
+  await clickNav(page, '日历')
+  await expect(
+    page.getByRole('heading', { name: '12月', level: 1 }),
+  ).toBeVisible()
+  await page.context().setOffline(true)
+  await startFrameWatch(page, '断网看')
+  await clickNav(page, '今天')
+  await expectTodayPage(page)
+  await expect(row(schedule, '断网看')).toBeVisible()
+  await expect(page.locator('.hd-offline')).toContainText(
+    '网络已断开，暂时不能修改',
+  )
+  await page.waitForTimeout(500)
+  const frames = await stopFrameWatch(page)
+  await expectNoSkeletonFrames(page, frames)
+  await expect(page.getByText('安排没加载出来', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('今天很轻松', { exact: true })).toHaveCount(0)
+  await expect(row(schedule, '断网看')).toBeVisible()
+  await page.context().setOffline(false)
+})
+
+test('18. 甲看过退出，乙登录先看到骨架屏，不露甲的安排', async ({
+  page,
+}, testInfo) => {
+  const { origin } = await prepare(page, testInfo, 51, { open: false })
+  const userB = userFor(testInfo, 52)
+  await createEventApi(page, origin, {
+    title: '甲专属安排',
+    date: '2026-12-24',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  await page.goto('/')
+  await expectTodayPage(page)
+  await expect(
+    row(listSection(page, '日程'), '甲专属安排'),
+  ).toBeVisible()
+  // 这条要在同一个页面里换人（不刷新页面），才能验到仓库清掉上一个人的月份记录。
+  await page.route('**/api/setup/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"needed":false}',
+    }),
+  )
+  await gotoAccountSettingsViaMe(page)
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+
+  await slowCalendarGets(page, 1000, { events: true, categories: true })
+  await page.getByLabel('用户名').fill(userB.username)
+  await page.getByLabel('密码', { exact: true }).fill(userB.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expectTodayPage(page)
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('今天很轻松', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('甲专属安排', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('今天很轻松', { exact: true })).toBeVisible({
+    timeout: 5000,
+  })
+  await expect(page.getByText('甲专属安排', { exact: true })).toHaveCount(0)
+})
+
+test('19. 过了月底零点，新月份没取过还是骨架屏；取回来才显示', async ({
+  page,
+}, testInfo) => {
+  const { origin } = await prepare(page, testInfo, 53, {
+    time: new Date('2026-12-31T23:59:30+08:00'),
+    open: false,
+  })
+  await createEventApi(page, origin, {
+    title: '跨月',
+    date: '2027-01-01',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  await page.goto('/')
+  await expectTodayPage(page)
+  await expect(page.getByText('今天很轻松', { exact: true })).toBeVisible()
+  await slowCalendarGets(page, 1000, { events: true, categories: true })
+  await page.clock.setFixedTime(new Date('2027-01-01T00:00:30+08:00'))
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(
+    page.locator('.hd-topbar__titles .hd-text-sub'),
+  ).toContainText('1月1日 周五')
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('今天很轻松', { exact: true })).toHaveCount(0)
+  await expect(row(listSection(page, '日程'), '跨月')).toBeVisible({
+    timeout: 5000,
+  })
+  await page.unroute('**/api/events**')
+  await page.unroute('**/api/categories')
+})
+
+test('20. 农历代码没下载到，安排的行照常显示；小字失败不弹提示条，联网和切回前台各再试一次', async ({
+  page,
+}, testInfo) => {
+  const { origin } = await prepare(page, testInfo, 54, { open: false })
+  await createEventApi(page, origin, {
+    title: '行不依赖农历',
+    date: '2026-12-24',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  let lunarAttempts = 0
+  let allowLunar = false
+  await page.route('**/*', async (route) => {
+    const request = route.request()
+    if (request.resourceType() === 'script' && /lunar/i.test(request.url())) {
+      lunarAttempts += 1
+      if (!allowLunar) {
+        await route.abort()
+        return
+      }
+    }
+    await route.continue()
+  })
+  await page.goto('/')
+  await expectTodayPage(page)
+  const schedule = listSection(page, '日程')
+  await expect(row(schedule, '行不依赖农历')).toBeVisible()
+  await expect(
+    page.locator('.hd-topbar__titles .hd-text-sub'),
+  ).toHaveText('12月24日 周四')
+  await expect.poll(() => lunarAttempts).toBeGreaterThanOrEqual(1)
+  await expect(page.getByText('安排没加载出来', { exact: true })).toHaveCount(0)
+
+  // 恢复联网再试一次（还是失败，只是不写小字，不出提示条）
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'))
+  })
+  await expect.poll(() => lunarAttempts).toBeGreaterThanOrEqual(2)
+  await expect(
+    page.locator('.hd-topbar__titles .hd-text-sub'),
+  ).toHaveText('12月24日 周四')
+  await expect(page.getByText('安排没加载出来', { exact: true })).toHaveCount(0)
+  await expect(row(schedule, '行不依赖农历')).toBeVisible()
+
+  // 切回前台再试一次，这次下载到了，补上小字，行一直在
+  allowLunar = true
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(
+    page.locator('.hd-topbar__titles .hd-text-sub'),
+  ).toHaveText('12月24日 周四 · 平安夜')
+  await expect(page.getByText('安排没加载出来', { exact: true })).toHaveCount(0)
+  await expect(row(schedule, '行不依赖农历')).toBeVisible()
 })
