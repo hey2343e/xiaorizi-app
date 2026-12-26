@@ -6,6 +6,7 @@ declare global {
   interface Env {
     SESSION_PEPPER?: string
     SETUP_TOKEN?: string
+    ENCRYPTION_KEY?: string
     ASSETS?: Fetcher
   }
 }

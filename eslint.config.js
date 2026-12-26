@@ -8,7 +8,11 @@ const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/i
 const DRIZZLE_D1_PATTERN = /^drizzle-orm\/d1(?:\/|$)/
 const CLOCK_MODULE_PATTERN = /(?:^|\/)clock(?:\.[cm]?[jt]s)?$/
 const PLATFORM_DIRECTORY_PATTERN = /(?:^|[\\/])worker[\\/]platform[\\/]/
-const SECRET_ENV_NAMES = new Set(['SESSION_PEPPER', 'SETUP_TOKEN'])
+const SECRET_ENV_NAMES = new Set([
+  'SESSION_PEPPER',
+  'SETUP_TOKEN',
+  'ENCRYPTION_KEY',
+])
 
 function staticString(node, context, seen = new Set()) {
   let current = node
@@ -75,7 +79,7 @@ const platformBoundaryRule = {
         'Drizzle 的 D1 驱动只能在 worker/platform/ 中引用（包括 import、import() 和再导出）。',
       noTestClock: 'setClock 和 resetClock 只允许测试文件引入。',
       noSecret:
-        '密钥 SESSION_PEPPER、SETUP_TOKEN 只能通过 worker/platform/secrets.ts 读取。',
+        '密钥 SESSION_PEPPER、SETUP_TOKEN、ENCRYPTION_KEY 只能通过 worker/platform/secrets.ts 读取。',
     },
   },
   create(context) {

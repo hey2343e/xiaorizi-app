@@ -14,6 +14,8 @@ export default defineConfig(async () => {
         miniflare: {
           bindings: {
             TEST_MIGRATIONS: migrations,
+            // 假密钥，只供本地测试使用（不是任何真实环境的密钥）。
+            ENCRYPTION_KEY: 'FAKEKEYFORENCRYPTIONTEST0000000000000000000=',
           },
         },
       }),
