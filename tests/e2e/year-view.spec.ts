@@ -1051,7 +1051,7 @@ function sampleEvent(): FakeCalendarEvent {
   }
 }
 
-function viewRadio(page: Page, name: '月' | '列表'): Locator {
+function viewRadio(page: Page, name: '月' | '列表' | '周'): Locator {
   return page
     .getByRole('radiogroup', { name: '看哪种' })
     .getByRole('radio', { name, exact: true })
@@ -1060,7 +1060,7 @@ function viewRadio(page: Page, name: '月' | '列表'): Locator {
 /** 量分段切换按钮的中心，并确认那个位置最上面就是它自己。 */
 async function radioPoint(
   page: Page,
-  name: '月' | '列表',
+  name: '月' | '列表' | '周',
 ): Promise<{ x: number; y: number }> {
   const radio = viewRadio(page, name)
   await expect(radio).toBeVisible()
@@ -1088,7 +1088,7 @@ async function radioPoint(
 /** 等缩放走到分段切换露出来，再在它中心真的点一下，并确认点的那一刻还在动。 */
 async function clickRadioDuringZoom(
   page: Page,
-  name: '列表',
+  name: '列表' | '周',
 ): Promise<{ x: number; y: number }> {
   await page.waitForFunction(
     (label) => {
@@ -1138,8 +1138,29 @@ async function clickRadioDuringZoom(
     () =>
       (window as unknown as { __zoomingAtClick?: boolean }).__zoomingAtClick,
   )
-  expect(zooming, '点「列表」那一刻动画还在走').toBe(true)
+  expect(zooming, `点「${name}」那一刻动画还在走`).toBe(true)
   return point
+}
+
+/** 等真的列表内容出来，并确认分段切换看得见、点得到。 */
+async function expectAgendaListReady(page: Page): Promise<void> {
+  const list = page.locator('.hd-cal.hd-agenda')
+  await expect(list).toBeVisible()
+  await expect(
+    list.getByRole('group', { name: '接下来的安排' }),
+  ).toBeVisible()
+  const todaySection = list.locator(
+    `.hd-agenda__day[data-day="${TODAY}"]`,
+  )
+  await expect(todaySection).toContainText('今天')
+  await expect(todaySection).toContainText('开会')
+  await expect(page.locator('.hd-zoom__month')).not.toHaveAttribute(
+    'inert',
+    '',
+  )
+  await expect(viewRadio(page, '列表')).toBeVisible()
+  await expect(viewRadio(page, '列表')).toBeChecked()
+  await radioPoint(page, '列表')
 }
 
 test.describe('年视图（日历页）', () => {
@@ -3425,16 +3446,12 @@ test.describe('年视图（日历页）', () => {
   test('放大回月历途中切到列表：分段切换看得见、点得到，点「月」回到刚才那个月还能点开一天、翻月', async ({
     page,
   }) => {
-    await gotoCalendar(page)
+    await gotoCalendar(page, { events: [sampleEvent()] })
     await enterYear(page)
     await page.locator('.hd-mini[data-ym="2026-5"]').click()
     await clickRadioDuringZoom(page, '列表')
-    await expect(heading(page, '日历')).toBeVisible()
-    await expect(page.locator('.hd-empty')).toContainText('即将推出')
-    await expect(page.locator('.hd-zoom__month')).not.toHaveAttribute(
-      'inert',
-      '',
-    )
+    await expect(heading(page, '12月')).toBeVisible()
+    await expectAgendaListReady(page)
 
     const monthPoint = await radioPoint(page, '月')
     await page.mouse.click(monthPoint.x, monthPoint.y)
@@ -3465,16 +3482,32 @@ test.describe('年视图（日历页）', () => {
     await expect(heading(page, '6月')).toBeVisible({ timeout: 5000 })
     await expect(pages).not.toHaveAttribute('data-moving', '')
     await waitZoomSettled(page, 'month')
+
+    // 放大途中切到「周」还是原来的「即将推出」
+    await enterYear(page)
+    await page.locator('.hd-mini[data-ym="2026-5"]').click()
+    await clickRadioDuringZoom(page, '周')
+    await expect(heading(page, '日历')).toBeVisible()
+    await expect(page.locator('.hd-empty')).toContainText('即将推出')
+    await expect(page.locator('.hd-zoom__month')).not.toHaveAttribute(
+      'inert',
+      '',
+    )
+    const weekMonthPoint = await radioPoint(page, '月')
+    await page.mouse.click(weekMonthPoint.x, weekMonthPoint.y)
+    await expect(heading(page, '5月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
   })
 
   test('放大途中切到列表再回月历后，年历睡下去；再进年历点一个月照常放大停稳', async ({
     page,
   }) => {
-    await gotoCalendar(page)
+    await gotoCalendar(page, { events: [sampleEvent()] })
     await enterYear(page)
     await page.locator('.hd-mini[data-ym="2026-5"]').click()
     await clickRadioDuringZoom(page, '列表')
-    await expect(heading(page, '日历')).toBeVisible()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expectAgendaListReady(page)
 
     const monthPoint = await radioPoint(page, '月')
     await page.mouse.click(monthPoint.x, monthPoint.y)
@@ -3497,7 +3530,7 @@ test.describe('年视图（日历页）', () => {
   test('从别的月份点今天，在最后放大回本月途中切到列表：再点「月」回到本月、能点开一天、翻月', async ({
     page,
   }) => {
-    await gotoCalendar(page)
+    await gotoCalendar(page, { events: [sampleEvent()] })
     await enterYear(page)
     await page.locator('.hd-mini[data-ym="2026-8"]').click()
     await expect(heading(page, '8月')).toBeVisible({ timeout: 5000 })
@@ -3507,8 +3540,7 @@ test.describe('年视图（日历页）', () => {
     // 先缩回年历再滚到本月，最后一段才是往本月放大；这时标题已经是 12 月
     await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
     await clickRadioDuringZoom(page, '列表')
-    await expect(heading(page, '日历')).toBeVisible()
-    await expect(page.locator('.hd-empty')).toContainText('即将推出')
+    await expectAgendaListReady(page)
 
     const monthPoint = await radioPoint(page, '月')
     await page.mouse.click(monthPoint.x, monthPoint.y)
@@ -3541,11 +3573,12 @@ test.describe('年视图（日历页）', () => {
   test('放大途中切到列表以后按一次系统返回就离开日历，不用多按一次', async ({
     page,
   }) => {
-    await gotoCalendarFromHome(page)
+    await gotoCalendarFromHome(page, { events: [sampleEvent()] })
     await enterYear(page)
     await page.locator('.hd-mini[data-ym="2026-5"]').click()
     await clickRadioDuringZoom(page, '列表')
-    await expect(heading(page, '日历')).toBeVisible()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expectAgendaListReady(page)
     await expect.poll(() => guardPos(page)).toBeNull()
     await page.goBack()
     await expect(page).toHaveURL('/')
