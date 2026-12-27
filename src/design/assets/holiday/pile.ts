@@ -196,7 +196,8 @@ function bitsLedge(host: HTMLElement, el: HTMLElement, width: number, tall: numb
     const s = kind.size * rand(0.88, 1.1), w = art.w * s, h = art.h * s
     const foot = under.length ? Math.max(...under.map((u) => u.y - u.h * 0.16)) : low(x) + 2.5
     if (under.length && h - foot > tall) return null
-    const slot: Slot = { art, x, y: foot - h / 2, w, h, turn: rand(-24, 24), row: under.length ? (under[0]?.row ?? 0) + 1 : 0, under, node: null, coming: false }
+    const lean = art.fall === 'heavy' ? 7 : art.fall === 'light' ? 13 : 24
+    const slot: Slot = { art, x, y: foot - h / 2, w, h, turn: rand(-lean, lean), row: under.length ? (under[0]?.row ?? 0) + 1 : 0, under, node: null, coming: false }
     slots.push(slot)
     return slot
   }
@@ -254,6 +255,35 @@ function bitsLedge(host: HTMLElement, el: HTMLElement, width: number, tall: numb
 }
 
 const put = (x: number, y: number, turn: number): string => `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) rotate(${turn.toFixed(0)}deg)`
+/** 落下来的两种样子，见 art.ts 的 fall。x、y 是最后停的地方，from 是从多高开始 */
+const FALL: Record<NonNullable<Art['fall']>, (x: number, from: number, y: number, turn: number) => { frames: Keyframe[]; ms: number }> = {
+  heavy: (x, from, y, turn) => {
+    const tip = Math.random() < 0.5 ? 9 : -9, hop = rand(4, 6.5)
+    return {
+      ms: 520 + (y - from) * 2.2,
+      frames: [
+        { transform: put(x, from, turn - tip), opacity: 0, easing: 'cubic-bezier(.45, 0, .9, .6)' },
+        { transform: put(x, from + (y - from) * 0.12, turn - tip), opacity: 1, offset: 0.2, easing: 'cubic-bezier(.5, .25, .9, .75)' },
+        { transform: put(x, y, turn), offset: 0.62, easing: 'cubic-bezier(.2, .6, .5, 1)' },
+        { transform: put(x, y - hop, turn + tip), offset: 0.74, easing: 'cubic-bezier(.5, 0, .8, .4)' },
+        { transform: put(x, y, turn - tip * 0.3), offset: 0.86, easing: 'ease-out' },
+        { transform: put(x, y - hop * 0.25, turn - tip * 0.3), offset: 0.92, easing: 'ease-in' },
+        { transform: put(x, y, turn), opacity: 1 },
+      ],
+    }
+  },
+  light: (x, from, y, turn) => {
+    // 像荡秋千：到两头慢下来、翘起来，中间快、往下沉
+    const half = Math.round((y - from) / 55) + 1, wide = rand(13, 20) * (Math.random() < 0.5 ? 1 : -1), steps = half * 4
+    return {
+      ms: half * rand(620, 760),
+      frames: Array.from({ length: steps + 1 }, (_, i): Keyframe => {
+        const p = i / steps, a = Math.PI * half * p, calm = 1 - p ** 3, side = Math.cos(a)
+        return { transform: put(x + wide * side * calm, y - (y - from) * (1 - p) - Math.abs(side) * 5 * calm, turn * p - Math.sign(wide) * side * 26 * calm), opacity: Math.min(1, p * 6) }
+      }),
+    }
+  },
+}
 function place(el: HTMLElement, b: Bit): void {
   el.style.cssText = `left:0;top:0;width:${b.w.toFixed(1)}px;height:${b.h.toFixed(1)}px`
   el.innerHTML = b.art.svg
@@ -327,7 +357,8 @@ function attachPile(sky: HTMLElement, page: HTMLElement | null, kind: PileKind, 
     sky.append(el)
     falling.add(el)
     const at = (dx: number, p: number): string => put(x + dx, from + (y - from) * p, b.turn + spin * (1 - p))
-    const move = el.animate([{ transform: at(drift, 0), opacity: 0 }, { transform: at(drift * 0.1, 0.33), opacity: 1 }, { transform: at(drift * 0.45, 0.66), opacity: 1 }, { transform: at(0, 1), opacity: 1 }], { duration: (y - from) * (b.turn ? 11 : 21), easing: 'linear' })
+    const { frames, ms } = b.art.fall ? FALL[b.art.fall](x, from, y, b.turn) : { frames: [{ transform: at(drift, 0), opacity: 0 }, { transform: at(drift * 0.1, 0.33), opacity: 1 }, { transform: at(drift * 0.45, 0.66), opacity: 1 }, { transform: at(0, 1), opacity: 1 }], ms: (y - from) * (b.turn ? 11 : 21) }
+    const move = el.animate(frames, { duration: ms, easing: 'linear' })
     move.onfinish = () => { if (!falling.delete(el)) return; el.remove(); b.land() }
   }
 
