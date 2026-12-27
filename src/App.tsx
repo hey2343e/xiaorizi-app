@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'react'
+import { Suspense, lazy, useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router'
 import { DEFAULT_NAV } from '../shared/schemas/nav'
@@ -45,6 +45,12 @@ const CalendarPage = lazy(() =>
   })),
 )
 
+const PushPage = lazy(() =>
+  import('./modules/push/PushPage').then((module) => ({
+    default: module.PushPage,
+  })),
+)
+
 function AccountPaper({ children }: { children: ReactNode }) {
   return <div className="hd-paper min-h-dvh">{children}</div>
 }
@@ -65,6 +71,47 @@ function CalendarLoading() {
       <Skeleton rows={4} label="正在加载" />
     </div>
   )
+}
+
+function PushLoading() {
+  return <Skeleton rows={3} label="正在加载" />
+}
+
+/** 退出登录或换人时，清掉 ClawBot 的 pending；平时不加载这块代码。 */
+function PushPendingCleanup() {
+  const { state } = useAuth()
+  const lastUserRef = useRef<string | null>(null)
+  useEffect(() => {
+    const clear = (): void => {
+      const key = 'xiaorizi:push:clawbot-pending'
+      let hadPending = false
+      try {
+        hadPending = window.sessionStorage.getItem(key) !== null
+        window.sessionStorage.removeItem(key)
+      } catch {
+        // sessionStorage 不可用时忽略。
+      }
+      if (!hadPending) return
+      void import('./modules/push/pending')
+        .then((module) => module.clearClawbotPending())
+        .catch(() => undefined)
+    }
+    if (state.status === 'unauthenticated' || state.status === 'not-configured') {
+      clear()
+      lastUserRef.current = null
+      return
+    }
+    if (state.status === 'authenticated') {
+      if (
+        lastUserRef.current !== null &&
+        lastUserRef.current !== state.user.username
+      ) {
+        clear()
+      }
+      lastUserRef.current = state.user.username
+    }
+  }, [state])
+  return null
 }
 
 function ErrorView({
@@ -197,6 +244,14 @@ function AppRoutes() {
               element={<CategoriesPage />}
             />
             <Route
+              path={`${PAGES.push.path}/*`}
+              element={
+                <Suspense fallback={<PushLoading />}>
+                  <PushPage />
+                </Suspense>
+              }
+            />
+            <Route
               path={PAGES.notifications.path}
               element={<NotifySettingsPage />}
             />
@@ -247,6 +302,7 @@ function App() {
       <PrefsProvider>
         <FestivalProvider>
           <RecoveryCodesProvider>
+            <PushPendingCleanup />
             <AppRoutes />
           </RecoveryCodesProvider>
         </FestivalProvider>
