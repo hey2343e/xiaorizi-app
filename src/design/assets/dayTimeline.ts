@@ -50,7 +50,8 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
   let raf = 0;
   let target = hour; // 正在缩放时要去的那一档
   let pinch: { gap: number; hour: number; minute: number } | null = null;
-  let quietUntil = 0;
+  let quietUntil = 0; // 到这一刻之前的点击不算
+  let leaving = false; // 捏完了，还有手指没抬起来
   let hidden = '0,0';
   let known: HTMLElement | null = null; // 上一次的那一页
   let last = 0; // 它滚到了哪
@@ -220,6 +221,11 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
   };
 
   const down = (e: PointerEvent): void => {
+    if (e.isPrimary) {
+      leaving = false;
+      // 重新按在画布外面（换天的箭头、日期条、最上面几条）：这是新的一下，照常能点
+      if (!(e.target as Element).closest('.hd-cols')) quietUntil = 0;
+    }
     touch(e);
     if (e.pointerType === 'mouse') return;
     if (e.isPrimary) fingers.clear();
@@ -250,11 +256,13 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     const view = now();
     const y = view ? middle(view) : 0;
     fingers.delete(e.pointerId);
+    if (leaving) quietUntil = e.timeStamp + 350;
     if (!pinch) return;
     e.stopPropagation();
     quietUntil = e.timeStamp + 350;
     const { minute } = pinch;
     pinch = null;
+    leaving = true;
     // 停在最近的一档。按倍数比，不按差多少
     const near = HOUR_HEIGHTS.reduce((a, b) => (Math.abs(Math.log(b / hour)) < Math.abs(Math.log(a / hour)) ? b : a));
     animate(near, minute, y);
@@ -263,7 +271,7 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
   const hold = (e: TouchEvent): void => {
     if ((pinch || e.touches.length > 1) && e.cancelable) e.preventDefault();
   };
-  // 捏完松手不算点
+  // 拖完、捏完松手的那一下不算点，不管手指落在哪；紧接着点画布也不算
   const click = (e: MouseEvent): void => {
     if (e.detail === 0 || (!pinch && e.timeStamp > quietUntil)) return;
     e.preventDefault();
