@@ -41,6 +41,7 @@ function makeNotify(
     summary?: Partial<Notify['summary']>
     deadline?: Partial<Notify['deadline']>
     itemReminder?: Partial<Notify['itemReminder']>
+    holiday?: Partial<Notify['holiday']>
     tz?: string
   } = {},
 ): Notify {
@@ -52,6 +53,7 @@ function makeNotify(
       ...DEFAULT_NOTIFY.itemReminder,
       ...patch.itemReminder,
     },
+    holiday: { ...DEFAULT_NOTIFY.holiday, ...patch.holiday },
     tz: patch.tz ?? DEFAULT_TIME_ZONE,
   }
 }
@@ -559,4 +561,224 @@ describe('直接跑 runReminderJob 的固定场景（期望写死）', () => {
       'summary:2026-12-15',
     )
   })
+
+  it('上海 12 月 1 日 07:30：放假安排更新开着发一条，关着不发', async () => {
+    const onUser = await seedUser(
+      'u-pref-holiday-on',
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        itemReminder: { enabled: false },
+      }),
+    )
+    const offUser = await seedUser(
+      'u-pref-holiday-off',
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        itemReminder: { enabled: false },
+        holiday: { enabled: false },
+      }),
+    )
+    const onResult = await runAt(onUser, '2026-11-30T23:30:00Z')
+    expect(onResult).toMatchObject({
+      selected: 1,
+      due: 1,
+      sent: 1,
+      failed: 0,
+      skipped: 0,
+    })
+    expect(onUser.sends).toEqual(['【小日子】📅 明年的放假安排该更新了'])
+    expect(await sentLogs(onUser.userId)).toEqual([
+      {
+        dedupe_key: 'holiday-data:2026',
+        items: JSON.stringify({
+          keys: ['holiday-data:2026'],
+          tried: [{ via: 'serverchan', result: 'sent' }],
+        }),
+      },
+    ])
+    const offResult = await runAt(offUser, '2026-11-30T23:30:00Z')
+    expect(offResult).toMatchObject({
+      selected: 0,
+      due: 0,
+      sent: 0,
+      failed: 0,
+      skipped: 0,
+    })
+    expect(offUser.sends).toEqual([])
+    expect(await sentLogs(offUser.userId)).toEqual([])
+  })
+
+  it('洛杉矶 2027-11-07 拨回钟点：01:30 两遍只发第一遍（汇总和到点日程都不重发）', async () => {
+    const user = await seedUser(
+      'u-pref-la-fall',
+      makeNotify({
+        tz: 'America/Los_Angeles',
+        summary: { enabled: true, time: '01:30' },
+        deadline: { enabled: false },
+        holiday: { enabled: false },
+        itemReminder: { enabled: true },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-pref-la-fall',
+      userId: user.userId,
+      title: '洛杉矶重复钟点',
+      date: '2027-11-07',
+      startTime: '01:30',
+      endTime: '02:30',
+      remindMinutes: 0,
+    })
+    const first = await runAt(user, '2027-11-07T08:30:00Z')
+    expect(first).toMatchObject({
+      selected: 1,
+      due: 2,
+      sent: 1,
+      failed: 0,
+      skipped: 0,
+    })
+    expect(user.sends).toEqual([
+      '【小日子】今天：1 个日程\n⏰ 现在：洛杉矶重复钟点',
+    ])
+    expect(await sentLogs(user.userId)).toEqual([
+      {
+        dedupe_key: 'summary:2027-11-07',
+        items: JSON.stringify({
+          keys: [
+            'summary:2027-11-07',
+            'event:ev-pref-la-fall:2027-11-07',
+          ],
+          tried: [{ via: 'serverchan', result: 'sent' }],
+        }),
+      },
+    ])
+    const second = await runAt(user, '2027-11-07T09:30:00Z')
+    expect(second).toMatchObject({
+      selected: 0,
+      due: 0,
+      sent: 0,
+      failed: 0,
+      skipped: 0,
+    })
+    expect(user.sends).toHaveLength(1)
+  })
+
+  it('上海：单独提醒提前 0 分钟、1440 分钟，全天 -1439 分钟都按时发', async () => {
+    const user = await seedUser(
+      'u-pref-offsets',
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        itemReminder: { enabled: true },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-pref-zero',
+      userId: user.userId,
+      title: '零分钟',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '10:30',
+      remindMinutes: 0,
+    })
+    await seedEvent({
+      id: 'ev-pref-1440',
+      userId: user.userId,
+      title: '提前一天',
+      date: '2026-12-16',
+      startTime: '11:00',
+      endTime: '11:30',
+      remindMinutes: 1440,
+    })
+    await seedEvent({
+      id: 'ev-pref-allday',
+      userId: user.userId,
+      title: '全天最后',
+      date: '2026-12-15',
+      allDay: true,
+      remindMinutes: -1439,
+    })
+    const zero = await runAt(user, '2026-12-15T02:00:00Z')
+    expect(zero).toMatchObject({
+      selected: 1,
+      due: 1,
+      sent: 1,
+      failed: 0,
+      skipped: 0,
+    })
+    expect(user.sends).toEqual(['【小日子】⏰ 现在：零分钟'])
+    const dayBefore = await runAt(user, '2026-12-15T03:00:00Z')
+    expect(dayBefore).toMatchObject({
+      selected: 1,
+      due: 1,
+      sent: 1,
+      failed: 0,
+      skipped: 0,
+    })
+    expect(user.sends).toEqual([
+      '【小日子】⏰ 现在：零分钟',
+      '【小日子】⏰ 1 天后：提前一天',
+    ])
+    const allDay = await runAt(user, '2026-12-15T15:59:00Z')
+    expect(allDay).toMatchObject({
+      selected: 1,
+      due: 1,
+      sent: 1,
+      failed: 0,
+      skipped: 0,
+    })
+    expect(user.sends).toEqual([
+      '【小日子】⏰ 现在：零分钟',
+      '【小日子】⏰ 1 天后：提前一天',
+      '【小日子】⏰ 今天：全天最后',
+    ])
+    expect((await sentLogs(user.userId)).map((row) => row.dedupe_key)).toEqual([
+      'event:ev-pref-zero:2026-12-15',
+      'event:ev-pref-1440:2026-12-16',
+      'event:ev-pref-allday:2026-12-15',
+    ])
+  })
+
+  for (const daysBefore of [2, 3, 7] as const) {
+    it(`上海 20:00：截止提前 ${daysBefore} 天发`, async () => {
+      const date = `2026-12-${15 + daysBefore}`
+      const user = await seedUser(
+        `u-pref-deadline-${daysBefore}`,
+        makeNotify({
+          summary: { enabled: false },
+          itemReminder: { enabled: false },
+          deadline: {
+            enabled: true,
+            time: '20:00',
+            daysBefore,
+          },
+        }),
+      )
+      await seedEvent({
+        id: `ev-pref-deadline-${daysBefore}`,
+        userId: user.userId,
+        kind: 'deadline',
+        title: `提前 ${daysBefore} 天`,
+        date,
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: null,
+      })
+      const result = await runAt(user, '2026-12-15T12:00:00Z')
+      expect(result).toMatchObject({
+        selected: 1,
+        due: 1,
+        sent: 1,
+        failed: 0,
+        skipped: 0,
+      })
+      expect(user.sends).toEqual([
+        `【小日子】📌 ${daysBefore} 天后截止：提前 ${daysBefore} 天`,
+      ])
+      expect((await sentLogs(user.userId)).map((row) => row.dedupe_key)).toEqual([
+        `deadline:ev-pref-deadline-${daysBefore}:${date}`,
+      ])
+    })
+  }
 })
