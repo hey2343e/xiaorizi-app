@@ -1,11 +1,17 @@
 /// <reference lib="dom" />
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
+import { build } from 'vite'
 import { DEFAULT_EFFECTS } from '../../shared/schemas/index.ts'
 import {
   createFakePrefs,
@@ -60,7 +66,7 @@ interface PageAudit {
   checkClean: () => Promise<void>
 }
 
-// 同一个浏览器只打包一次：测试按顺序跑，beforeAll 里只打包到临时目录。
+// 同一个浏览器只打包一次；每个工人用自己的缓存目录和输出目录，互不抢锁。
 test.describe.configure({ mode: 'serial' })
 
 let server: StaticServer | null = null
@@ -71,26 +77,31 @@ test.beforeAll(async () => {
   test.setTimeout(180000)
   tempDir = mkdtempSync(join(tmpdir(), 'xiaorizi-csp-'))
   const outDir = join(tempDir, 'build')
-  execFileSync(
-    process.execPath,
-    [
-      join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js'),
-      'build',
-      '--outDir',
-      outDir,
-      '--emptyOutDir',
-    ],
-    {
-      cwd: ROOT,
-      stdio: 'pipe',
-      timeout: 120000,
-      env: {
-        ...process.env,
-        TEMP: join(ROOT, '.wrangler', 'tmp'),
-        TMP: join(ROOT, '.wrangler', 'tmp'),
+  const cacheDir = join(tempDir, 'vite-cache')
+  const tempEnvDir = join(tempDir, 'tmp')
+  mkdirSync(tempEnvDir, { recursive: true })
+  const oldTemp = process.env.TEMP
+  const oldTmp = process.env.TMP
+  process.env.TEMP = tempEnvDir
+  process.env.TMP = tempEnvDir
+  try {
+    // 直接调用 Vite 的打包接口，不走命令行，避免多个工人同时打包撞命令锁。
+    await build({
+      root: ROOT,
+      configFile: join(ROOT, 'vite.config.ts'),
+      cacheDir,
+      logLevel: 'silent',
+      build: {
+        outDir,
+        emptyOutDir: true,
       },
-    },
-  )
+    })
+  } finally {
+    if (oldTemp === undefined) delete process.env.TEMP
+    else process.env.TEMP = oldTemp
+    if (oldTmp === undefined) delete process.env.TMP
+    else process.env.TMP = oldTmp
+  }
   const siteDir = join(outDir, 'client')
   const indexHtml = readFileSync(join(siteDir, 'index.html'), 'utf8')
   const csp: string = buildCsp(indexHtml)
