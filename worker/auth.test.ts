@@ -1352,13 +1352,76 @@ describe('会话与退出', () => {
     expect(res.status).toBe(200)
   })
 
-  it('无效或过期会话返回 401 并清 Cookie', async () => {
+  it('无效或过期会话返回 401，但不清 Cookie', async () => {
     const name = sessionCookieName(new URL(BASE))
     const res = await get('/api/auth/me', testEnv(), BASE, {
       cookie: cookie('bogus-token', name),
     })
     expect(res.status).toBe(401)
-    const setCookie = res.headers.get('set-cookie') ?? ''
+    await expect(bodyJson(res)).resolves.toEqual({
+      error: { code: 'UNAUTHORIZED', message: '请先登录' },
+    })
+    expect(res.headers.get('set-cookie')).toBeNull()
+  })
+
+  it('甲登录后同一浏览器换乙登录：甲的旧凭证晚到返回 401 且不清 Cookie，乙仍能用；退出照旧清', async () => {
+    await insertPasswordUser('u1', 'alice')
+    await insertPasswordUser('u2', 'bob')
+    const name = sessionCookieName(new URL(BASE))
+
+    const loginA = await post('/api/auth/login', {
+      username: 'alice',
+      password: PASSWORD,
+    })
+    expect(loginA.status).toBe(200)
+    const tokenA = (loginA.headers.get('set-cookie') ?? '').match(
+      /__Host-xrz_session=([^;]+)/,
+    )?.[1]
+    expect(tokenA).toBeTruthy()
+    const cookieA = cookie(tokenA!, name)
+
+    // 同一个浏览器带着甲的旧凭证换乙登录，旧会话随之作废。
+    const loginB = await post(
+      '/api/auth/login',
+      { username: 'bob', password: PASSWORD },
+      testEnv(),
+      BASE,
+      { cookie: cookieA },
+    )
+    expect(loginB.status).toBe(200)
+    const tokenB = (loginB.headers.get('set-cookie') ?? '').match(
+      /__Host-xrz_session=([^;]+)/,
+    )?.[1]
+    expect(tokenB).toBeTruthy()
+    const cookieB = cookie(tokenB!, name)
+
+    // 旧页面晚到的请求带着甲的旧凭证：只回 401，回应里没有 Set-Cookie。
+    const late = await get('/api/auth/me', testEnv(), BASE, {
+      cookie: cookieA,
+    })
+    expect(late.status).toBe(401)
+    await expect(bodyJson(late)).resolves.toEqual({
+      error: { code: 'UNAUTHORIZED', message: '请先登录' },
+    })
+    expect(late.headers.get('set-cookie')).toBeNull()
+
+    // 乙的新凭证照样能用。
+    const meB = await get('/api/auth/me', testEnv(), BASE, {
+      cookie: cookieB,
+    })
+    expect(meB.status).toBe(200)
+    await expect(bodyJson(meB)).resolves.toMatchObject({
+      user: { username: 'bob', nickname: 'bob', role: 'user' },
+    })
+
+    // 主动退出照旧清 Cookie。
+    const logout = await app.request(
+      `${BASE}/api/auth/logout`,
+      { method: 'POST', headers: { origin: BASE, cookie: cookieB } },
+      testEnv(),
+    )
+    expect(logout.status).toBe(200)
+    const setCookie = logout.headers.get('set-cookie') ?? ''
     expect(setCookie).toContain(`${SESSION_COOKIE_PROD}=;`)
     expect(setCookie).toContain('Max-Age=0')
   })

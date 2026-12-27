@@ -1,7 +1,7 @@
 // /api/ 的中间件链：no-store → pepper 守卫 → 安全（体积/Origin/内容类型）→ 鉴权。
 import { getCookie } from 'hono/cookie'
 import type { MiddlewareHandler } from 'hono'
-import { clearSessionCookie, hashSessionToken, sessionCookieName } from './auth/session.ts'
+import { hashSessionToken, sessionCookieName } from './auth/session.ts'
 import { ApiError, ERROR_CODES } from './errors.ts'
 import { nowIso } from './platform/clock.ts'
 import { createDb } from './platform/db.ts'
@@ -179,7 +179,9 @@ export const auth: MiddlewareHandler = async (c, next) => {
   const tokenHash = await hashSessionToken(pepper, token)
   const result = await getSessionUser(db, tokenHash, nowIso())
   if (!result) {
-    clearSessionCookie(c.res.headers, url)
+    // 只回 401，不在这里清 Cookie：旧页面晚到的请求可能带着已经作废的旧凭证，
+    // 若顺手清 Cookie，会把浏览器里刚登录的新凭证一起清掉。退出、改密码、
+    // 恢复账号这些主动操作仍由各自路由负责清 Cookie。
     throw new ApiError(401, 'UNAUTHORIZED', '请先登录')
   }
 
