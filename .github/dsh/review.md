@@ -1,117 +1,122 @@
-# 检查任务：今天页的日程（1a-08 第 2 份）
+# 检查任务：今天页返工（1a-08 第 2 份）
 
 你是检查的人，没有参与写这段代码。**只看、只试、只报告，不修产品代码。** 临时改坏的、临时脚本，做完都会被丢掉，不用提交。全程用中文。
 
-- 总时间 60 分钟。**先查最要紧的，45 分钟时开始写报告**，没查完的写「没查」，不要编。没有实际跑过的，写明「只看了代码」。
+- 总时间 50 分钟。**先查最要紧的，38 分钟时开始写报告**，没查完的写「没查」，不要编。没有实际跑过的，写明「只看了代码」。
 - 不要部署，不要推送，不要连线上环境。报告会公开：不写真实姓名、网址、密钥。
 
 ## 看什么
 
-`git diff 41a02ec c05aad6`。任务书是 `.github/dsh/task.md`，写代码的人的报告在本文件最后。规则在 `docs/02-设计规范.md` 第 8.2、9.2、9.8 节。列表视图、日历、节日装扮以前查过，只查这次改到的地方。
+只看这次改动：`git diff 1f755f0 c35b692 -- src tests`。任务书是 `.github/dsh/task.md`，写代码的人的报告在本文件最后。其余的上次查过，不重查。
 
 ## 按这个顺序查（真浏览器里走，时间用 `page.clock` 固定，北京时间）
 
-1. **写错话**：没取到、取到一半、只取到分类、断网进来、换用户登录时，有没有写出「今天很轻松」，或者露出别人的安排。没取全却写没有安排，算必须修。
-2. **会不会丢、会不会改错**：今天页勾、左滑删、撤销、改时间、改日期、加；重复的只动该动的那一次；昨天 22:00 跨到今天 00:30 的，勾的是昨天那次；没存上时今天页和日历都弹回；连点两下只发一次。
-3. **规划看代码时怀疑的两处，请先做出来看**：
-   - `TodayPage.tsx`：`loading` 看的是 `rangeLoad`，从日历切回今天页时段变了，会先变回「正在取」。取数慢 1 秒时，是不是每次切回来都先闪骨架屏，把刚才看过的内容盖住？应该先显示已有的，安静更新。看过月历的其他年份再回来，仓库里今天这一段还在不在？
-   - `CalendarPage.tsx` 去掉了进页面时的刷新。日历 → 设置 → 日历、今天 → 设置 → 今天，段没变，是不是一次都不取？别的手机刚加的日程会不会一直看不到，直到切后台？
-4. **和日历来回切**：快速来回 5 次、取数慢 5 秒时来回切、日历滑到明年再回今天页：两边内容都对，同一段每次进页面只取一次，仓库里不会缺今天的。
-5. **过半夜**：23:59 停在今天页，等到 00:01，日期、两块内容、跨半夜的那条、勾选状态都对；手机睡着、第二天早上切回前台也对。
-6. **「去看看」**：明天、100 天后、一年后、昨天、两年后；去了以后滑到那一天，按返回键一次就回到今天页，再按一次的结果和以前一样。
-7. **农历**：首页主包里没有农历代码；这一块下载失败、下载慢时，页面照常用，日期照写；12月24日、除夕、放假、调休各看一天，和列表视图写的一样。
-8. **节日装扮**：12月24日、1月1日打开今天页，每一行、「+」、刷新都点得到；内容变多、变少后堆积物的位置对。
-9. `worker/services/prefs.ts`、`effects.ts` 的年份：超大整数、小数、负数、文字、`null`；用真的本地数据库；改别的格子时不丢任何一格。
-10. **改坏试验 5 条**：任务书第五节那 5 条，自己各做一遍，看有没有抓到，再还原。
-11. 旧测试有没有被删断言、放宽、跳过；有没有改不许改的文件；`calendarStore.ts` 动了没有，动了什么。
+1. **写错话。** 现在「这次登录取过的月份」就当成取全了。找一找有没有月份记成取过、内容其实没有的：请求互相顶掉时、`verifyRanges` 和换月取数交错时、取到一半换页面时、取过以后退出再登录、换人登录。没有的却写「今天很轻松」「没有安排」，或者露出别人的安排，算必须修。
+2. **每次进页面正好取一次。** 今天、日历、我的、设置之间来回切，快的、慢的（取数放慢 3 秒）、断网的、23:59 跨到第二天的、从今天页点「去看看」带着日期进日历的、从列表进的：数一数 `events` 和 `categories` 各发几次。别的手机加了一条，切回来能看到。
+3. **闪不闪。** 逐帧看：从日历任何一个月、列表切回今天页，和从今天页切到日历、翻回看过的月份，骨架屏一次都不出现；从没取过的月份照旧有骨架屏，不能把空格子当成没有安排。
+4. **农历没下载到。** 404、慢 5 秒、断网打开再恢复：今天的行照常能勾、能点开、能改、能加；没有提示条；恢复后小字自己出来。日历和列表里的文字（星期、截止、节日、节气、放假）和 1f755f0 一样，挑 12月24日、除夕、放假、调休各比一天。首页主包里没有农历代码，写出多大。
+5. **旧测试。** `step6-feedback-examples.spec.ts` 第 502 行附近和 `auth-states.spec.ts` 第 210 行附近的改法有没有变弱；别的旧断言有没有被删、放宽、跳过；有没有改不许改的文件。
+6. **改坏试验**：任务书第五节那 5 条，挑①③④自己做，看有没有抓到，再还原。
 
 不用跑：全套 e2e、`npm run check`。
 
-## 报告（不超过 1500 字）
+## 报告（不超过 1200 字）
 
-第一行写：通过 / 不通过。然后：必须修（怎么做会出错 → 看到什么 → 应该是什么 → 哪一行 → 怎么确认的）；可以以后修，一句一条；上面 1 到 11 各查了什么、结果；改坏试验；跑过的命令和结果。
+第一行写：通过 / 不通过。然后：必须修（怎么做会出错 → 看到什么 → 应该是什么 → 哪一行 → 怎么确认的）；可以以后修，一句一条；上面 1 到 6 各查了什么、结果；跑过的命令和结果。
 
 ## 写代码的人的报告
 
-### 1. 改了哪些文件
+DSH 报告
 
-- `src/modules/today/TodayPage.tsx`：今天页的日期小字、刷新和「+」按钮、骨架屏、出错重试、断网、切回前台和恢复联网时的刷新，以及「去看看」跳转。
-- `src/modules/today/TodaySchedule.tsx`（新增）：今天页的「以前没做完的」和「日程」两块，复用列表视图的算法和行组件。
-- `src/modules/today/todayNote.ts`（新增）：动态加载列表视图同一算法的日期小字（放假、调休、节日、节气）。
-- `src/modules/calendar/AgendaDay.tsx`：导出 `AgendaRows` 和 `LateRows`，让列表视图和今天页共用。
-- `src/modules/calendar/AgendaView.tsx`：滚动容器增加 `data-chunking` 标记，供测试等分批挂载结束。
-- `src/modules/calendar/CalendarPage.tsx`：读取「去看看」带来的日期和视图并清掉历史状态；去掉进页面重复取日程，只刷新分类。
-- `src/modules/calendar/MonthView.tsx`：支持从「去看看」直接以列表打开，或回到月历并聚焦指定日期。
-- `src/modules/calendar/calendarView.ts`：整理今天页和列表共用的范围计算、最大天数、可跳列表日期，以及跨页跳转 state 类型。
-- `src/modules/calendar/agenda.ts`：改用共用的范围计算和常量，保留原有导出。
-- `src/modules/calendar/agenda.test.ts`：补一条「今天页只要今天前 30 天到今天」的范围单元测试。
-- `tests/e2e/today.spec.ts`（新增）：今天页的 12 条端到端测试，覆盖两浏览器。
-- `tests/e2e/helpers.ts`：在假偏好接口里补默认的空日程、分类假接口，避免旧假登录测试打开今天页时打到真服务器。
-- `tests/e2e/calendar.spec.ts`：更新「主包里没有农历代码，首页先显示再加载」。
-- `tests/e2e/agenda.spec.ts`：改 5.1 和同文件另外两处滚动等待逻辑。
-- `tests/e2e/layout.spec.ts`、`tests/e2e/festival.spec.ts`：更新受新日期小字影响的两条精确文本期望。
-- `worker/services/prefs.ts`：`existingYear` 增加不超过 `9007199254740991` 的判断。
-- `worker/prefs.test.ts`：增加超大年份测试，以及从 `effectsSchema` 自动遍历每一格的合并测试。
-- `shared/schemas/effects.ts`：`parseFestivalNewYear` 改用 `Number.isSafeInteger`。
-- `shared/schemas/schemas.test.ts`：补充安全整数边界测试。
+已完成，已在当前分支提交（3 条 `[1a-08]` 提交，工作区干净）。
 
-### 2. 每条命令的结果
+## 1. 改了哪些文件
+
+- `src/modules/calendar/calendarPlainText.ts`（新建）：放不用农历的星期、放假文字、截止过期、钟点函数。
+- `src/modules/calendar/calendarText.ts`：只留需要农历的文字函数；挪走不用农历的并重新导出；接收从 `agenda.ts` 分出来的列表日期小字与标题小字。
+- `src/modules/calendar/agenda.ts`：去掉农历小字相关部分，变成纯列表计算。
+- `src/modules/calendar/ItemRow.tsx`：行和共用行组件只引用 `calendarPlainText.ts`；接收从 `AgendaDay.tsx` 挪出的 `AgendaRows`、`LateRows`。
+- `src/modules/calendar/useDeadlineClock.ts`：截止时钟只引用 `calendarPlainText.ts`。
+- `src/modules/calendar/AgendaDay.tsx`：改用 `calendarText.ts` 的日期标题、`ItemRow.tsx` 的行组件。
+- `src/modules/calendar/DayView.tsx`、`MonthPage.tsx`：更新星期等非农历文字的引用。
+- `src/modules/today/TodayPage.tsx`：两块内容改为静态引入首页；进页面调用取数接口；日期小字异步加载，失败不提示并在联网/切回前台重试。
+- `src/modules/today/TodaySchedule.tsx`：改从 `ItemRow.tsx` 引入共用行组件。
+- `src/modules/today/todayNote.ts`：先单独动态加载农历叶子块，再加载含农历的小字算法，保证失败后重试能重新下载。
+- `src/modules/calendar/calendarStore.ts`：按月份记录这次登录后成功取过的月份；新增进页面取数逻辑；换人/退出清空；清掉后旧请求不能记月份。
+- `src/modules/calendar/calendarStoreTypes.ts`：只新增 `enterRanges` 接口。
+- `src/modules/calendar/CalendarPage.tsx`：进页面首次设段走 `enterRanges`，去掉单独刷新分类。
+- `src/modules/calendar/calendarStore.test.ts`、`calendarStoreAuth.test.ts`、`agenda.test.ts`：补按月份记录、进页面取数、换人清空与旧请求失效的单元测试，更新小字函数引用。
+- `tests/e2e/today.spec.ts`：补进页面取数、不闪骨架屏、空状态、断网、换人、月底换月、农历失败与重试等测试。
+- `tests/e2e/calendar.spec.ts`：更新农历那条并加列表翻回不闪、未取全仍骨架两条。
+- `tests/e2e/step6-feedback-examples.spec.ts`：第 502 行改为先直接量今天页，再和离开展示页回今天页比较。
+- `tests/e2e/auth-states.spec.ts`：第 210 行那条补日程/分类假接口。
+
+## 2. 每条命令的结果
 
 | 命令 | 通过 | 失败 | 跳过 |
 |---|---:|---:|---:|
-| `npm run build` | 通过（无测试） | 0 | 0 |
-| `npm run check` | 568 | 0 | 0 |
-| `npm run test:worker` | 209 | 0 | 0 |
-| `npm run e2e -- tests/e2e/today.spec.ts --repeat-each=2 --trace off` | 48 | 0 | 0 |
-| `npm run e2e -- tests/e2e/agenda.spec.ts tests/e2e/calendar.spec.ts tests/e2e/calendar-edit.spec.ts tests/e2e/calendar-data.spec.ts tests/e2e/layout.spec.ts tests/e2e/festival.spec.ts tests/e2e/back-key.spec.ts --trace off` | 330 | 0 | 0 |
+| `npm run build` | 构建通过（无测试） | 0 | 0 |
+| `npm run check` | 571 | 0 | 0 |
+| `npm run test:worker`（按 AGENTS 补充） | 209 | 0 | 0 |
+| `npm run e2e -- tests/e2e/today.spec.ts --repeat-each=2 --trace off` | 80 | 0 | 0 |
+| 指定 10 个 e2e 文件那条命令 | 426 | 0 | 18（原有按浏览器跳过） |
 
-### 3. 第四节每条怎么做的、由哪条测试管着
+## 3. 第四节每条怎么修的、由哪条测试管着
 
-1. **两块内容**：用现有 `List` 分组标题渲染「以前没做完的」「日程」，空块不渲染；没有课程、打卡、警告条。`today.spec` 第 1、2、3 条。
-2. **同一份计算、同一个组件**：使用 `agendaEntriesForDay`、`lateDeadlines`、`AgendaRows`、`LateRows`、`ItemRow`；跨半夜、全天、钟点排序和勾选昨天那次、截止「今天截止」「过期了」、30 天和超过 3 条折叠都复用。`today.spec` 第 2、3 条，单元测试 `agenda.test.ts`。
-3. **右上角**：没有内容时不放刷新按钮；「+」一直有，断网禁用；刷新重新取数并清掉本次勾掉的过期截止。`today.spec` 第 1、3、6、7 条。
-4. **日期**：动态加载 `todayNote.ts` 调用列表视图的 `agendaDayNote`；未加载或失败先只写日期；用 `useShanghaiToday` 过零点更新，两块内容跟着换。`today.spec` 第 1、8 条，`layout.spec.ts`，`calendar.spec.ts` 农历加载测试。
-5. **加、改、删、撤销、勾**：复用 `useCalendarEditing`；保存到别的日子显示「加到/挪到 … · 去看看」；今天到一年内去日历列表并滚动到当天，以前或一年以后去月历选中；浏览器返回一次回到今天页；删除撤销、左滑共用 `ItemRow`。`today.spec` 第 4、5 条。
-6. **取数**：只要 `agendaRangeForDays(today, 0)`；加载中只放一个骨架屏，「+」可用；没取到显示提示条和重试且不显示「今天很轻松」；已有内容时刷新失败安静；断网只读；`visibilitychange` 和 `online` 安静刷新。`today.spec` 第 6、7 条。
-7. **和日历同一个仓库，每段只取一次**：共用一个 `calendarStore`；去掉 `CalendarPage` 进页重复刷新日程，只保留分类刷新；来回切换请求数按段只发一次。`today.spec` 第 5、9 条。
-8. **空状态**：保持原太阳插画 +「今天很轻松」居中样式，多一个「+」，无刷新按钮。`today.spec` 第 1 条。
-9. **节日装扮**：今天页有内容时卡片照常堆积，行可勾选、可点开修改。`today.spec` 第 12 条（仅此条开装扮），以及 `festival.spec.ts`。
-10. **偏好年份**：`existingYear` 只接受 `integer` 且 `>= 0` 且 `<= 9007199254740991`，否则当 0；`parseEffects` 用 `Number.isSafeInteger`；自动遍历 `effectsSchema` 每一格先存非默认值再 PATCH 另一格验证不变。`worker/prefs.test.ts`、`schemas.test.ts`。
-11. **旧不稳定测试**：`agenda.spec.ts` 增加 `scrollToDay`，先等目标日挂上且 `data-chunking` 消失再滚；5.1 和同文件另外两处一起改。`agenda.spec.ts`。
+1. **再进页面一次都不取**
+   - `calendarStore` 新增 `enterRanges`：同一段也开一批悄悄取数，分类放在同一批里（一次 `events` + 一次 `categories`，不再另发一次分类请求）；段变了按新段取一次。
+   - `TodayPage` 用 ref 记住本次进入已处理的段键，`CalendarPage` 用 ref 记住首次设段；严格模式重复执行副作用也只触发一次。
+   - 已有内容时先在界面上保留，响应回来再合并；失败安静。
+   - 测试：`today.spec` 第 9、13 条（第 13 条检查今天→我的→今天、日历→外观→日历各正好一次、分类同批、慢请求时先显示已有再换新）；单元测试 `calendarStore.test.ts` 新增进页面同段取数与分类同批。
 
-另外要求的补充测试：同一条今天页勾选日历同步和失败两边弹回（`today.spec` 第 5 条）、换用户不露前人的安排（第 10 条）、320 宽 125% 字号超长标题无横向滚动和减少动态效果（第 11 条）。
+2. **从日历切回今天页闪骨架屏**
+   - 仓库新增 `fetchedMonths`，按月份记成功取过的月份；一组的每个月都取过时，新范围初始即 `loaded`，先显示已有内容/直接「今天很轻松」，仍会悄悄刷新。没取全过仍 `loading` 显示骨架屏；取过但这次失败保持 `loaded`、不设 `loadFailed`。
+   - 清空登录态时清 `fetchedMonths`；请求成功回调在现有 session/batch 过期判断之后才记月份，旧人晚到请求记不进去。
+   - `setRanges` 也使用月份记录，所以日历翻回取过的月份不多闪；列表是否取全仍按当前所需段/月份判断，未取全仍骨架屏。
+   - 测试：`today.spec` 第 13～19 条（含首次未取完切走再回、断网回、甲乙换人、月底零点新月份未取过、500 失败不提示）；`calendar.spec` 新增两条（翻回月份再回列表不闪、首次列表二月未取仍骨架）；单元测试 `calendarStore.test.ts`、`calendarStoreAuth.test.ts`。
 
-### 4. 首页主包大小与农历下载时机
+3. **农历没下载到行出不来**
+   - 非农历文字/截止/钟点移到 `calendarPlainText.ts`，`ItemRow.tsx` 和 `useDeadlineClock.ts` 只引用它；`agenda.ts` 的日期小字拆到 `calendarText.ts`；`TodaySchedule` 及两块内容静态进首页，主包不含农历。
+   - 只有日期后面的小字通过 `todayNote.ts` 动态加载：先单独取 `lunar-javascript` 叶子块，再取 `calendarText`，失败只不写小字、不弹提示条；恢复联网/切回前台再试一次。
+   - 市面文字结果不变，原有文字单元测试全部通过。
+   - 测试：`today.spec` 第 20 条（拦截农历脚本时行照常显示、联网与切回前台重试；还验证了主包内容不再请求单独安排块），`calendar.spec` 农历测试（拦截农历时今天页空状态照常显示且无骨架屏）；构建大小检查见第 4 节。
 
-- 基线主包：`748.53 kB`，gzip `233.38 kB`。
-- 最终主包：`798.58 kB`，gzip `248.37 kB`。
-- 主包 gzip 增加约 **14.99 kB**（原始约 50.05 kB）。
-- 农历代码不在主包里；今天页首帧先显示日期，随后动态加载 `TodaySchedule` / `todayNote` 及共享的 `agenda` / `useDeadlineClock` / `lunar` 代码块（农历块 gzip 约 102.89 kB），加载完成后补上「平安夜」等小字。
+4. **两条旧测试 + 排查其他旧测试**
+   - `step6-feedback-examples.spec.ts` 第 502 行：先直接打开今天页量出联网/断网监听数，再进展示页（仍断言 1/1），离开展示页后与今天页基准比较，不是简单把数字改大。
+   - `auth-states.spec.ts` 第 210 行：确认是创建账号后进今天页去问真日程/分类接口得到 401 被退回登录页；在测试里补 `mockCalendarApi`，原断言不变。
+   - 全仓库排查了手写登录态/设置流程且会进今天页的旧测试：其他都经 `mockPrefsApi`（已带空日程/分类假接口）或真实服务器预置账号，只有这一条漏了。
 
-### 5. 改坏试验结果
+## 4. 首页主包与农历下载时机
 
-| 改坏内容 | 抓到的测试 |
+- 首页主包：`index-BQj2X03j.js`，gzip **252.18 kB**（原 248.37 kB，增加 **3.81 kB**，未超过 15 kB 上限）。
+- 主包内没有农历代码。今天页首帧先直接渲染两块内容和日期；日期后小字在挂载后动态加载 `todayNote` → 农历叶子块 `lunar-javascript`（gzip 101.26 kB）和 `calendarText`；失败时联网/切回前台重试。日历页本身仍按原样懒加载日历代码及农历。
+
+## 5. 改坏试验 5 条各自抓到的测试
+
+| 改坏内容 | 抓到的测试结果 |
 |---|---|
-| ① 没取到时也显示「今天很轻松」 | `today.spec` 第 6 条失败：期望「今天很轻松」0 个，实得 1 个。 |
-| ② 昨天跨半夜那条勾成今天 | `today.spec` 第 2 条失败：期望 `occurrenceDate: 2026-12-23`，实得 `2026-12-24`。 |
-| ③ 刷新不收走勾掉的过期截止 | `today.spec` 第 3 条失败：刷新后「甲」期望 0 行，实得 1 行。 |
-| ④ 点「去看看」不选中那一天 | `today.spec` 第 4 条失败：列表滚动距离期望 `<120`，实得 `205`。 |
-| ⑤ 进日历时同一段取两次 | `today.spec` 第 9 条失败：同一段期望请求 1 次，实得 3 次。 |
+| ① 进页面不取（同段不再刷新） | `today.spec` 第 13 条，两浏览器都失败：期望 1 次，实得 0 次 |
+| ② 进页面取两次（去掉严格模式防重） | `today.spec` 第 13 条，两浏览器都失败：期望 1 次，实得 2 次 |
+| ③ 没取全也当成取过 | `today.spec` 第 19 条，两浏览器都失败：月底换月后没出现骨架屏 |
+| ④ 换人登录不清「取过的月份」 | `today.spec` 第 18 条，两浏览器都失败：乙登录没先看到骨架屏 |
+| ⑤ 行又引用回带农历的文件 | `today.spec` 第 20 条，两浏览器都失败：农历被拦时今天页都出不来 |
 
-五条都已还原，最终工作树干净。
+五条均已还原，最终工作区干净。
 
-### 6. 旧测试改了哪里，为什么没有变弱
+## 6. 旧测试改了哪里，为什么没有变弱
 
-- `calendar.spec.ts` 农历测试改为：先确认首页入口脚本没有农历代码，再卡住农历脚本请求确认首页先显示「12月24日 周四」，放行后补上「· 平安夜」，并确认农历脚本单独请求；之后日历页照常可用、无外部请求和报错。断言比原来更强，没有放宽。
-- `agenda.spec.ts` 5.1 及同文件另外两处：删除 `target?.offsetTop ?? 0` 的兜底，改成等目标日挂上且分批挂载完成再滚；原断言全部保留。
-- `helpers.ts`：假偏好接口顺带注册空日程和分类假接口，供旧假登录测试打开今天页；显式调用 `mockCalendarApi` 的测试会覆盖它，原有断言不变。
-- `layout.spec.ts`、`festival.spec.ts`：日期精确期望改成带新小字的完整文本（`12月24日 周四 · 平安夜`、`1月1日 周五 · 元旦放假 第 1 天`），仍是精确匹配，没有放宽。
-- 仓库里没找到其他「今天页只有空状态、没有按钮」的旧断言；新空状态由 `today.spec` 第 1 条检查「多一个 +」。
+- `step6-feedback-examples.spec.ts` 第 502 行：增加了「直接打开今天页先量一次」的基准断言，展示页仍断言 `{ online: 1, offline: 1 }`，回到今天页要求与基准完全一致；原来写死 1/1 反而抓不到多出来的监听，现在断言更强也更准。
+- `auth-states.spec.ts` 第 210 行：只补了假日程/分类接口，没有任何断言删除、放宽、跳过或加时。
+- `calendar.spec.ts` 农历那条：保留原有首页主包无农历、先日期后补小字的断言，另加了「农历被卡时今天页空状态和行照常显示、无骨架屏」的断言，属于加强。
+- 其他旧测试文件没有改动旧断言；新增测试中没有使用 skip 或放宽期望。`calendarText.test.ts`、`agenda.test.ts` 的原有文字结果断言全部保留。
 
-### 7. 没做完、没把握的；规则里没写清、自己定的
+## 7. 没做完、没把握的；规则没写清、自己定的
 
-- **农历代码加载失败的影响**：`ItemRow`、`calendarText` 不在本次可改范围，所以安排行本身也依赖含 `calendarText` 的动态块。如果这个块加载失败，今天页仍显示日期、可点「+」，安排区显示「安排没加载出来」+「重试」；无法让安排行在农历块失败时照常显示。
-- **日历页再进时只刷新分类**：为修正分类页改色后回日历变旧的问题，`CalendarPage` 再进时会悄悄调用 `refreshCategories`，但不再重复请求当前日程段；日程段仍保证同一段只取一次。
-- **自己定的跳转规则**：保存到「今天到一年以内」去日历列表，以前的日子去月历选中；一年以后的未来日期也按去月历选中处理。
-- **今天页的刷新按钮**：加载中、加载失败和已有内容时显示，只有确认没有任何内容时隐藏（按原型的 `nothing` 规则）。
-- 没有新增依赖，没有删除文件，没有改 `calendarStore.ts` / `calendarStoreTypes.ts` 行为。
+- **自己定的实现细节**：
+  - 为了只新建一个文件，把 `AgendaRows` / `LateRows` 从 `AgendaDay.tsx` 挪到 `ItemRow.tsx`，今天页直接从 `ItemRow.tsx` 引用；这样今天页的导入链不经过 `AgendaDay.tsx` 和含农历的 `calendarText.ts`。
+  - `calendarText.ts` 保留了从 `calendarPlainText.ts` 重新导出非农历函数，兼容原有测试/引用；行和截止时钟本身已直接引用新文件。
+  - 为兼容 WebKit 对「依赖失败的模块图」不重试的行为，`todayNote.ts` 改为先单独动态导入 `lunar-javascript` 叶子块，再导入小字算法；该问题在改坏试验和重试测试中已用两个浏览器验证。
+  - 月份记录除了进页面接口，也用于 `setRanges` 切回取过的月份；对已有且所需月份都取过的范围，`setRanges` 也用安静方式刷新，避免翻回旧月份时闪骨架屏或弹错；旧仓库测试全部保持通过。
+- 没做完或没把握的：无。
+
+
