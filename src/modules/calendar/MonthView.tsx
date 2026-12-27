@@ -578,7 +578,8 @@ export function MonthCalendar({
           if (accepted) {
             setPlaced({
               eventId: item.eventId,
-              originalDate: item.originalDate,
+              // 不重复的挪过去以后原始日期也跟着变成新日期；重复的保留原来的日期
+              originalDate: item.recurring ? item.originalDate : to,
               date: to,
             })
             setDragAnnounce(
