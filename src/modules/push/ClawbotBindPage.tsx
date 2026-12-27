@@ -89,6 +89,9 @@ export function ClawbotBindPage({
   const [scanStatus, setScanStatus] = useState<ScanStatus>(() =>
     initialPending?.step === 'scanned' ? 'scanned' : 'waiting',
   )
+  // 每拿到一张新码就加一，轮询的 effect 跟着编号重跑；就算 phase 从
+  // scan 经 starting 又回到 scan 被 React 合成一次更新，也不会停住。
+  const [pollRound, setPollRound] = useState(0)
   const [failedFrom, setFailedFrom] = useState<FailContext>(() =>
     failedFromStep(initialPending?.step),
   )
@@ -164,6 +167,7 @@ export function ClawbotBindPage({
       applyPending(result.pending, 'waiting')
       failRef.current = 0
       setPhase('scan')
+      setPollRound((value) => value + 1)
     } catch (error) {
       if (
         !mountedRef.current ||
@@ -513,7 +517,7 @@ export function ClawbotBindPage({
     }
     // 结果处理函数读当前的 pending 和阶段 ref。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, online, visible])
+  }, [phase, online, visible, pollRound])
 
   function renderScanContent(): ReactNode {
     const expired = phase === 'expired'

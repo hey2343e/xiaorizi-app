@@ -891,6 +891,78 @@ test.describe('微信推送：扫码绑定', () => {
     await expect(page).not.toHaveURL('/settings/push/clawbot/bind')
   })
 
+  test('新码在同一拍里回来，轮询也会跟着重跑查新码', async ({ page }) => {
+    await setupPush(page, notBoundState())
+    await page.addInitScript(() => {
+      const state = {
+        qrCount: 0,
+        checkPending: [] as string[],
+        expiredOnce: false,
+      }
+      ;(
+        window as unknown as { __qrRace: typeof state }
+      ).__qrRace = state
+      const original = window.fetch.bind(window)
+      window.fetch = async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url
+        const path = new URL(url, location.href).pathname
+        const method = init?.method ?? 'GET'
+        const reply = (body: unknown): Response =>
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        if (path === '/api/push/clawbot/qr' && method === 'POST') {
+          state.qrCount += 1
+          const n = state.qrCount
+          return reply({
+            url: `https://weixin.qq.com/qr/fake-race-${n}`,
+            pending: `FAKEPENDINGRACE${n}`,
+            expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+          })
+        }
+        if (path === '/api/push/clawbot/check' && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            pending?: string
+          }
+          const pending = body.pending ?? ''
+          state.checkPending.push(pending)
+          if (pending === 'FAKEPENDINGRACE1' && !state.expiredOnce) {
+            state.expiredOnce = true
+            return reply({ status: 'expired' })
+          }
+          return reply({ status: 'waiting', pending })
+        }
+        return original(input, init)
+      }
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(
+      page.getByRole('heading', { name: '绑定微信', level: 1 }),
+    ).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __qrRace: { qrCount: number } }).__qrRace
+              .qrCount,
+        ),
+      )
+      .toBe(2)
+    await page.clock.fastForward(1500)
+    const checked = await page.evaluate(
+      () =>
+        (window as unknown as { __qrRace: { checkPending: string[] } })
+          .__qrRace.checkPending,
+    )
+    expect(checked).toContain('FAKEPENDINGRACE2')
+  })
+
   test('过期自动换新最多 3 次，换满才写过期；手动换一张重新开始', async ({
     page,
   }) => {
