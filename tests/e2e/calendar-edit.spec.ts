@@ -103,13 +103,58 @@ async function openDayAfterSwipe(page: Page, date: string): Promise<void> {
   await waitDaySettled(page)
 }
 
+/**
+ * 等日历自己把选中日期和展开日期挪到位：
+ * 保存改日期后页面会异步把选中切到新日期并收起旧日期，
+ * 连续两次读到同样的状态才继续，避免拿着转瞬即逝的展开日期去点。
+ */
+async function waitDayStateStable(page: Page): Promise<void> {
+  let previous = ''
+  await expect
+    .poll(async () => {
+      const state = await page.locator('.hd-cal').evaluate((root) => {
+        const selected =
+          root
+            .querySelector('.hd-cell[data-selected]')
+            ?.getAttribute('data-date') ?? ''
+        const expanded = Array.from(
+          root.querySelectorAll('.hd-cell[aria-expanded="true"]'),
+          (element) => element.getAttribute('data-date') ?? '',
+        ).join(',')
+        return `${selected}|${expanded}`
+      })
+      const stable = state === previous
+      previous = state
+      return stable
+    })
+    .toBe(true)
+}
+
 async function showDay(page: Page, date: string): Promise<void> {
-  const expanded = page.locator('.hd-cell[aria-expanded="true"]')
-  if ((await expanded.count()) > 0) {
-    await expanded.first().click()
-    await expect(
-      page.locator('.hd-cell[aria-expanded="true"]'),
-    ).toHaveCount(0)
+  await waitDayStateStable(page)
+  if ((await cell(page, date).getAttribute('aria-expanded')) === 'true') {
+    await waitDaySettled(page)
+    return
+  }
+  const expanded = page.locator('.hd-cal .hd-cell[aria-expanded="true"]')
+  const openDate = await page.locator('.hd-cal').evaluate((root) => {
+    return (
+      root
+        .querySelector('.hd-cell[aria-expanded="true"]')
+        ?.getAttribute('data-date') ?? null
+    )
+  })
+  if (openDate !== null) {
+    const openCell = page.locator(
+      `.hd-cal .hd-cell[data-date="${openDate}"]`,
+    )
+    // 只在它确实还开着时同步点一下；如果刚好被页面自己收起，不会再把它点开。
+    await openCell.evaluate((element) => {
+      if (element.getAttribute('aria-expanded') === 'true') {
+        ;(element as HTMLElement).click()
+      }
+    })
+    await expect(expanded).toHaveCount(0)
   }
   await openDay(page, date)
 }
@@ -3185,7 +3230,12 @@ test('42. 第 6 节 6：改回原来的字再存，晚到的上一版会被拒�
 test('43. 第 6 节 7：存全部把日期往前挪一周，没看过月份的备注挪进眼前，重取没回来就点开改标题备注还在', async ({
   page,
 }, testInfo) => {
-  await prepareExtraEditUser(page, testInfo, 12)
+  // 第 6 轮以后原来的槽位没有预置用户，改用前面的槽位；单轮时仍用原槽位。
+  await prepareExtraEditUser(
+    page,
+    testInfo,
+    testInfo.repeatEachIndex < 6 ? 12 : 0,
+  )
   const id = await createEvent(page, {
     title: '跨月备注',
     date: '2026-12-01',
@@ -3225,6 +3275,8 @@ test('43. 第 6 节 7：存全部把日期往前挪一周，没看过月份的�
   await expect(cell(page, '2026-12-29').locator('.hd-bar')).toContainText(
     '跨月备注',
   )
+  // 存「全部」改了日期后，页面会把选中挪到新日期 12 月 8 日，并自动收起原来点开的 12 月 15 日。
+  await expect(cell(page, '2026-12-08')).toHaveAttribute('data-selected', '')
   await showDay(page, '2026-12-29')
   await expect(dayRow(page, '跨月备注')).toBeVisible({ timeout: 10000 })
   await page
