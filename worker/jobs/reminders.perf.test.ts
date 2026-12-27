@@ -1,5 +1,6 @@
-// 量算力：20 个人、每人 200 条日程（40 条重复、5 条农历重复），
-// 分别量没人到点、1 个人到点、5 个人到点时提醒任务的中位数和最慢值。
+// 量算力（20 人 × 200 条日程，各跑 50 次）：
+// 没人到点（其中 10 个人今天早些时候发过提醒）、1 个人单独提醒、
+// 10 个人单独提醒、2 个人汇总，记中位数和最慢。
 import { env } from 'cloudflare:test'
 import { describe, expect, it, vi } from 'vitest'
 import { encryptText } from '../platform/crypto.ts'
@@ -21,6 +22,8 @@ const USERS = 20
 const EVENTS = 200
 const NOW = Date.parse('2026-12-14T22:00:00Z')
 const SENDKEY_BASE = 'SCTFAKEKEY0000000000'
+const SENT_EARLIER_USERS = 10
+const RUNS = 50
 
 function testEnv(): Env {
   return {
@@ -35,8 +38,26 @@ function testKey(): Uint8Array {
   return key
 }
 
+interface Sample {
+  median: number
+  max: number
+}
+
+function summarize(samples: number[]): Sample {
+  const sorted = [...samples].sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  const medianValue =
+    sorted.length % 2 === 0
+      ? ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2
+      : (sorted[middle] ?? 0)
+  return {
+    median: Math.round(medianValue * 1000) / 1000,
+    max: Math.round((sorted[sorted.length - 1] ?? 0) * 1000) / 1000,
+  }
+}
+
 describe('提醒算力测量', () => {
-  it('20 人×200 条日程：没人到点 / 1 人到点 / 5 人到点各跑 50 次', async () => {
+  it('20 人×200 条：没人到点 / 1 人 / 10 人单独提醒 / 2 人汇总各跑 50 次', async () => {
     const realLog = console.log.bind(console)
     vi.spyOn(console, 'log').mockImplementation(() => {})
     await prepareDatabase()
@@ -44,6 +65,7 @@ describe('提醒算力测量', () => {
     const key = testKey()
     const userKeyMap = new Map<string, string>()
     const eventStatements: Array<{ sql: string; params: unknown[] }> = []
+    const earlierKeys: string[] = []
     for (let i = 0; i < USERS; i += 1) {
       const userId = `u-perf-${String(i).padStart(2, '0')}`
       await insertUser(userId, userId.replace(/-/g, '_'))
@@ -84,7 +106,14 @@ describe('提醒算力测量', () => {
       for (let j = 0; j < EVENTS; j += 1) {
         const recurring = j >= 155 && j < 195
         const lunar = j >= 195
-        const startHour = 9 + (j % 9)
+        const earlier = i < SENT_EARLIER_USERS && j === EVENTS - 1
+        const startHour = earlier ? 5 : 9 + (j % 9)
+        const startTime = earlier
+          ? '05:45'
+          : `${String(startHour).padStart(2, '0')}:00`
+        const endTime = earlier
+          ? '06:15'
+          : `${String(startHour).padStart(2, '0')}:30`
         eventStatements.push({
           sql: `INSERT INTO events (
                   id, user_id, title, note, kind, category_id, date,
@@ -98,8 +127,8 @@ describe('提醒算力测量', () => {
             userId,
             `日程${j}`,
             '2026-12-15',
-            `${String(startHour).padStart(2, '0')}:00`,
-            `${String(startHour).padStart(2, '0')}:30`,
+            startTime,
+            endTime,
             lunar ? 'lunar_monthly' : recurring ? 'rrule' : 'none',
             lunar
               ? JSON.stringify({ lunarDay: 7 })
@@ -110,10 +139,31 @@ describe('提醒算力测量', () => {
             '2026-12-01T00:00:00.000Z',
           ],
         })
+        if (earlier) {
+          earlierKeys.push(`event:ev-${i}-${j}:2026-12-15`)
+        }
       }
     }
     for (let start = 0; start < eventStatements.length; start += 80) {
       await batchRaw(db, eventStatements.slice(start, start + 80))
+    }
+    for (let i = 0; i < SENT_EARLIER_USERS; i += 1) {
+      const userId = `u-perf-${String(i).padStart(2, '0')}`
+      await execSql(
+        `INSERT INTO push_log (
+           id, user_id, kind, dedupe_key, status, items, error, created_at
+         ) VALUES (?, ?, 'event', ?, 'sent', ?, NULL, ?)`,
+        [
+          newUuidV7(),
+          userId,
+          earlierKeys[i],
+          JSON.stringify({
+            keys: [earlierKeys[i]],
+            tried: [{ via: 'serverchan', result: 'sent' }],
+          }),
+          '2026-12-14T21:30:00.000Z',
+        ],
+      )
     }
 
     let serverchanCalls = 0
@@ -146,87 +196,88 @@ describe('提醒算力测量', () => {
 
     async function measure(
       label: string,
-      dueUsers: number,
-    ): Promise<{ median: number; max: number }> {
-      // 先热一次，避免把第一次加载/编译算进 50 次采样。
-      if (dueUsers > 0) {
-        await execSql(
-          `DELETE FROM push_log WHERE dedupe_key LIKE 'event:%'`,
-        )
-      }
+      expectedSends: number,
+      reset: () => Promise<void>,
+    ): Promise<{ wall: Sample; cpu: Sample }> {
+      await reset()
       await runOnce()
-      const samples: number[] = []
+      const wallSamples: number[] = []
       const cpuSamples: number[] = []
-      for (let round = 0; round < 50; round += 1) {
-        if (dueUsers > 0) {
-          await execSql(
-            `DELETE FROM push_log WHERE dedupe_key LIKE 'event:%'`,
-          )
-        }
-        samples.push(await runOnce())
+      const before = serverchanCalls
+      for (let round = 0; round < RUNS; round += 1) {
+        await reset()
+        wallSamples.push(await runOnce())
         cpuSamples.push(lastCpu)
       }
-      samples.sort((a, b) => a - b)
-      cpuSamples.sort((a, b) => a - b)
-      const median =
-        Math.round(
-          ((samples[24] + samples[25]) / 2) * 1000,
-        ) / 1000
-      const max = Math.round(samples[samples.length - 1] * 1000) / 1000
-      const cpuMedian =
-        Math.round(
-          ((cpuSamples[24] + cpuSamples[25]) / 2) * 1000,
-        ) / 1000
-      const cpuMax =
-        Math.round(cpuSamples[cpuSamples.length - 1] * 1000) / 1000
+      const sent = serverchanCalls - before
+      expect(sent).toBe(expectedSends * RUNS)
+      const wall = summarize(wallSamples)
+      const cpu = summarize(cpuSamples)
       realLog(
-        `MEASURE remind-${label} median=${median}ms max=${max}ms cpuMedian=${cpuMedian}ms cpuMax=${cpuMax}ms runs=50`,
+        `MEASURE remind-${label} wallMedian=${wall.median}ms wallMax=${wall.max}ms cpuMedian=${cpu.median}ms cpuMax=${cpu.max}ms runs=${RUNS}`,
       )
-      return { median, max }
+      return { wall, cpu }
     }
 
-    const beforeNone = serverchanCalls
-    const none = await measure('none', 0)
-    expect(serverchanCalls - beforeNone).toBe(0)
+    const none = await measure('none', 0, async () => {})
+    expect(none.cpu.median).toBeLessThanOrEqual(2)
 
-    for (let i = 0; i < 5; i += 1) {
-      await execSql(
-        `UPDATE events SET start_time = '06:15', end_time = '06:45',
-                remind_minutes = 15
-          WHERE id = ?`,
-        [`ev-${i}-0`],
-      )
-    }
-    const beforeOne = serverchanCalls
+    // 1 个人单独提醒：第 0 个人 ev-0-0 改成 06:15 开始、提前 15 分钟。
     await execSql(
-      `UPDATE events SET start_time = '06:15', end_time = '06:45',
-              remind_minutes = 15
+      `UPDATE events SET start_time = '06:15', end_time = '06:45'
         WHERE id = 'ev-0-0'`,
     )
-    // 1 个人到点：只让第 0 个人这条到点，其他 4 条改回不冲突的时间。
-    await execSql(
-      `UPDATE events SET start_time = '10:00', end_time = '10:30'
-        WHERE id IN ('ev-1-0','ev-2-0','ev-3-0','ev-4-0')`,
-    )
-    const one = await measure('one', 1)
-    expect(serverchanCalls - beforeOne).toBe(51)
-    expect(one.median).toBeLessThan(100)
-
-    for (let i = 1; i < 5; i += 1) {
+    const oneKeys = ['event:ev-0-0:2026-12-15']
+    const one = await measure('one', 1, async () => {
       await execSql(
-        `UPDATE events SET start_time = '06:15', end_time = '06:45',
-                remind_minutes = 15
+        `DELETE FROM push_log WHERE dedupe_key IN (${oneKeys.map(() => '?').join(', ')})`,
+        oneKeys,
+      )
+    })
+    expect(one.cpu.median).toBeLessThanOrEqual(6)
+
+    // 10 个人单独提醒：第 0–9 个人各有一条 06:15 的日程。
+    const tenKeys: string[] = []
+    for (let i = 0; i < 10; i += 1) {
+      await execSql(
+        `UPDATE events SET start_time = '06:15', end_time = '06:45'
           WHERE id = ?`,
         [`ev-${i}-0`],
       )
+      tenKeys.push(`event:ev-${i}-0:2026-12-15`)
     }
-    const beforeFive = serverchanCalls
-    const five = await measure('five', 5)
-    expect(serverchanCalls - beforeFive).toBe(255)
+    const ten = await measure('ten', 10, async () => {
+      await execSql(
+        `DELETE FROM push_log WHERE dedupe_key IN (${tenKeys.map(() => '?').join(', ')})`,
+        tenKeys,
+      )
+    })
+    expect(ten.cpu.median).toBeLessThanOrEqual(6)
 
-    // 记录给报告用；不在测试里卡死机器抖动，只核对任务真的按上限做完了。
-    expect(none.median).toBeLessThan(50)
-    expect(five.median).toBeLessThan(200)
+    // 2 个人汇总：把第 0、1 个人的汇总改到 06:00，这一刻正好到点。
+    for (let i = 0; i < 2; i += 1) {
+      const userId = `u-perf-${String(i).padStart(2, '0')}`
+      await execSql(
+        `UPDATE user_prefs SET notify = ? WHERE user_id = ?`,
+        [
+          JSON.stringify({
+            ...DEFAULT_NOTIFY,
+            summary: { ...DEFAULT_NOTIFY.summary, time: '06:00' },
+          }),
+          userId,
+        ],
+      )
+    }
+    const summaryUserIds = ['u-perf-00', 'u-perf-01']
+    const two = await measure('two-summary', 2, async () => {
+      await execSql(
+        `DELETE FROM push_log
+          WHERE user_id IN (?, ?) AND dedupe_key = 'summary:2026-12-15'`,
+        summaryUserIds,
+      )
+    })
+    expect(two.cpu.median).toBeLessThanOrEqual(6)
+
     expect(
       (
         await queryAll<{ count: number }>(
