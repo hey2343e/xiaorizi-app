@@ -538,6 +538,7 @@ test('7. 跨半夜在第二天勾，请求发给开始那天；点开改也是�
     date: '2026-12-24',
     startTime: '22:00',
     endTime: '00:30',
+    repeat: { type: 'weekly' },
   })
   await gotoDay(page)
   await waitHeading(page, '12月25日')
