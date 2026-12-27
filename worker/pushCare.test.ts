@@ -1082,6 +1082,150 @@ describe('快满一天提醒', () => {
     expect(await logsFor('u-nudge-spoke-again')).toEqual([])
   })
 
+  it('一次最多发 10 个快满一天，按提醒时间从早到晚，多的下一分钟接着发', async () => {
+    const total = 25
+    for (let i = 0; i < total; i += 1) {
+      await seedClawbot({
+        userId: `u-nudge-cap-${String(i).padStart(2, '0')}`,
+        lastSpokeAt: new Date(
+          NOW - 23 * MS_PER_HOUR + i * MS_PER_MINUTE,
+        ).toISOString(),
+        createdAt: new Date(NOW - 48 * MS_PER_HOUR).toISOString(),
+      })
+    }
+    const rows = await queryAll<ChannelRow>(
+      `SELECT p.id, p.user_id, p.provider, p.secret_encrypted, p.enabled,
+              p.last_success_at, p.last_error, p.session_encrypted,
+              p.updates_cursor, p.last_spoke_at, p.state, p.created_at,
+              up.notify AS prefs_notify
+         FROM push_channels p
+         LEFT JOIN user_prefs up ON up.user_id = p.user_id
+        WHERE p.provider = 'clawbot'`,
+    )
+    const sentUsers = async (): Promise<string[]> =>
+      (
+        await queryAll<{ user_id: string }>(
+          `SELECT DISTINCT user_id FROM push_log
+            WHERE kind = 'alert' AND dedupe_key LIKE 'nudge:%'
+            ORDER BY user_id`,
+        )
+      ).map((row) => row.user_id)
+
+    for (let round = 0; round < 3; round += 1) {
+      const fake = new FakePush()
+      const now = NOW + round * MS_PER_MINUTE
+      await dispatchNearDayNudges(db(), rows, new Set(), deps(fake, { now }), now)
+      expect(fake.sends(), `第 ${round + 1} 轮`).toHaveLength(
+        round === 2 ? total - 20 : 10,
+      )
+    }
+    const users = await sentUsers()
+    expect(users).toEqual(
+      Array.from(
+        { length: total },
+        (_, i) => `u-nudge-cap-${String(i).padStart(2, '0')}`,
+      ),
+    )
+    // 第一轮按提醒时间从早到晚：最早说的先发
+    const firstTen = await queryAll<{ user_id: string }>(
+      `SELECT user_id FROM push_log
+        WHERE kind = 'alert' AND dedupe_key LIKE 'nudge:%'
+          AND created_at = ?
+        ORDER BY user_id`,
+      [new Date(NOW).toISOString()],
+    )
+    expect(firstTen.map((row) => row.user_id)).toEqual(
+      Array.from(
+        { length: 10 },
+        (_, i) => `u-nudge-cap-${String(i).padStart(2, '0')}`,
+      ),
+    )
+  })
+
+  it('50 个人一起到点：一次运行对外请求不超过 45，最多 10 个快满一天', async () => {
+    for (let i = 0; i < 50; i += 1) {
+      await seedClawbot({
+        userId: `u-nudge-50-${String(i).padStart(2, '0')}`,
+        care: careWith({ word: '在', reply: '收到' }),
+        lastSpokeAt: new Date(
+          NOW - 23 * MS_PER_HOUR + i * 10_000,
+        ).toISOString(),
+        createdAt: new Date(NOW - 48 * MS_PER_HOUR).toISOString(),
+        cursor: `cursor-50-${i}`,
+      })
+    }
+    const fake = new FakePush()
+    fake.updates = () => {
+      const last = fake.calls.filter((call) => call.kind === 'updates').at(-1)
+      const token = last?.token ?? ''
+      const userId = token.replace(/^FAKETOKEN-/, '')
+      return {
+        ret: 0,
+        get_updates_buf: `next-${last?.cursor ?? ''}`,
+        msgs: [
+          {
+            message_id: `msg-${userId}`,
+            from_user_id: `fake-wx-${userId}`,
+            create_time_ms: NOW - 500,
+            context_token: 'FAKECONTEXT0000',
+            item_list: [{ type: 1, text_item: { text: '在' } }],
+          },
+        ],
+      }
+    }
+    await runPollClawbot({
+      key: testKey(),
+      getDb: () => db(),
+      fetch: fake.fetch,
+      now: () => NOW,
+      random: () => 1,
+      assistant: false,
+    })
+    expect(fake.calls.length).toBeLessThanOrEqual(45)
+    expect(fake.sends().filter((text) => text.includes('快一天没说话了')).length)
+      .toBeLessThanOrEqual(10)
+    expect(fake.sends().filter((text) => text.includes('回一句秘密')).length).toBe(0)
+  })
+
+  it('查发送记录只查最近 24 小时的', async () => {
+    const row = await seedClawbot({
+      userId: 'u-nudge-window',
+      lastSpokeAt: new Date(NOW - 21 * MS_PER_HOUR).toISOString(),
+    })
+    const statements: string[] = []
+    const spyDb = new Proxy(env.DB as unknown as D1Database, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target)
+        if (typeof value !== 'function') return value
+        if (prop === 'prepare') {
+          return (query: string) => {
+            statements.push(query)
+            return (value as (q: string) => D1PreparedStatement).call(
+              target,
+              query,
+            )
+          }
+        }
+        return (...args: unknown[]) =>
+          (value as (...a: unknown[]) => unknown).apply(target, args)
+      },
+    }) as unknown as Env['DB']
+    // 直接走定时任务里的合并查询路径：给 dispatch 看发送记录的那条 SQL。
+    const fake = new FakePush()
+    await dispatchNearDayNudges(
+      createDb(testEnvWithDb(spyDb)),
+      [row],
+      new Set(),
+      deps(fake),
+      NOW,
+    )
+    const logQuery = statements.find(
+      (sql) => sql.includes('FROM push_log') && sql.includes('items LIKE'),
+    )
+    expect(logQuery).toBeTruthy()
+    expect(logQuery).toMatch(/created_at\s*(>=|>)\s*\?/)
+  })
+
   it('同时跑两个只发一句；按存着的时区算夜里', async () => {
     const row = await seedClawbot({
       userId: 'u-nudge-race',

@@ -2018,9 +2018,21 @@ export async function dispatchNearDayNudges(
     })
   }
   if (candidates.length === 0) return 0
+  // 提醒时间从早到晚排（约 20 小时没说话，越早说话的越早提醒）。
+  candidates.sort(
+    (a, b) =>
+      a.lastSpokeAt - b.lastSpokeAt ||
+      (a.row.user_id < b.row.user_id
+        ? -1
+        : a.row.user_id > b.row.user_id
+          ? 1
+          : 0),
+  )
 
   const userIds = [...new Set(candidates.map((item) => item.row.user_id))]
   const placeholders = userIds.map(() => '?').join(', ')
+  // 只查最近 24 小时的发送记录：快满一天只可能发生在最后一次说话后 20-24 小时内。
+  const logSince = isoFromMs(now - 24 * 60 * 60 * 1000)
   const logRows = await queryRaw<{
     user_id: string
     created_at: string
@@ -2030,8 +2042,9 @@ export async function dispatchNearDayNudges(
     `SELECT user_id, created_at, items
        FROM push_log
       WHERE user_id IN (${placeholders}) AND items LIKE '%clawbot%'
+        AND created_at >= ?
       ORDER BY created_at DESC`,
-    userIds,
+    [...userIds, logSince],
   )
   const logsByUser = new Map<
     string,
@@ -2045,6 +2058,7 @@ export async function dispatchNearDayNudges(
 
   let attempted = 0
   for (const candidate of candidates) {
+    if (attempted >= 10) break
     const logs = (logsByUser.get(candidate.row.user_id) ?? []).filter((log) => {
       const logMs = parseTimeMs(log.createdAt)
       return logMs !== null && logMs > candidate.lastSpokeAt
