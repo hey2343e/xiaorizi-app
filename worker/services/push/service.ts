@@ -2053,22 +2053,33 @@ export async function dispatchNearDayNudges(
   )
 
   const userIds = [...new Set(candidates.map((item) => item.row.user_id))]
-  const placeholders = userIds.map(() => '?').join(', ')
   // 只查最近 24 小时的发送记录：快满一天只可能发生在最后一次说话后 20-24 小时内。
   const logSince = isoFromMs(now - 24 * 60 * 60 * 1000)
-  const logRows = await queryRaw<{
+  const logRows: Array<{
     user_id: string
     created_at: string
     items: string
-  }>(
-    db,
-    `SELECT user_id, created_at, items
-       FROM push_log
-      WHERE user_id IN (${placeholders}) AND items LIKE '%clawbot%'
-        AND created_at >= ?
-      ORDER BY created_at DESC`,
-    [...userIds, logSince],
-  )
+  }> = []
+  // D1 一条语句最多 100 个绑定值：每批最多 90 个用户，外加时间条件。
+  const USER_BATCH_SIZE = 90
+  for (let start = 0; start < userIds.length; start += USER_BATCH_SIZE) {
+    const batch = userIds.slice(start, start + USER_BATCH_SIZE)
+    const placeholders = batch.map(() => '?').join(', ')
+    const rows = await queryRaw<{
+      user_id: string
+      created_at: string
+      items: string
+    }>(
+      db,
+      `SELECT user_id, created_at, items
+         FROM push_log
+        WHERE user_id IN (${placeholders}) AND items LIKE '%clawbot%'
+          AND created_at >= ?
+        ORDER BY created_at DESC`,
+      [...batch, logSince],
+    )
+    logRows.push(...rows)
+  }
   const logsByUser = new Map<
     string,
     Array<{ createdAt: string; items: PushLogItems }>

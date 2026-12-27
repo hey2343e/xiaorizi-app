@@ -1309,6 +1309,63 @@ describe('快满一天提醒', () => {
     )
   })
 
+  it('120 个人等着提醒：第一次就发 10 个，12 次以内发完，一次运行查询留足余量', async () => {
+    const total = 120
+    for (let i = 0; i < total; i += 1) {
+      await seedClawbot({
+        userId: `u-nudge-120-${String(i).padStart(3, '0')}`,
+        lastSpokeAt: new Date(
+          NOW - 23 * MS_PER_HOUR + i * MS_PER_MINUTE,
+        ).toISOString(),
+        createdAt: new Date(NOW - 48 * MS_PER_HOUR).toISOString(),
+      })
+    }
+    const rows = await queryAll<ChannelRow>(
+      `SELECT p.id, p.user_id, p.provider, p.secret_encrypted, p.enabled,
+              p.last_success_at, p.last_error, p.session_encrypted,
+              p.updates_cursor, p.last_spoke_at, p.state, p.created_at,
+              up.notify AS prefs_notify
+         FROM push_channels p
+         LEFT JOIN user_prefs up ON up.user_id = p.user_id
+        WHERE p.provider = 'clawbot'`,
+    )
+    expect(rows).toHaveLength(total)
+    const counter: DbOperationCounter = {
+      prepare: 0,
+      bind: 0,
+      exec: 0,
+      batch: 0,
+    }
+    const countingDb = createCountingDb(counter)
+    const sentPerRound: number[] = []
+    for (let round = 0; round < 12; round += 1) {
+      const fake = new FakePush()
+      const now = NOW + round * MS_PER_MINUTE
+      await dispatchNearDayNudges(
+        createDb(testEnvWithDb(countingDb)),
+        rows,
+        new Set(),
+        deps(fake, { now }),
+        now,
+      )
+      const sent = fake.sends().length
+      sentPerRound.push(sent)
+      expect(sent, `第 ${round + 1} 轮`).toBeLessThanOrEqual(10)
+      if (round === 0) {
+        expect(sent).toBe(10)
+        const operations =
+          counter.prepare + counter.bind + counter.exec + counter.batch
+        expect(operations).toBeLessThan(1000)
+      }
+    }
+    expect(sentPerRound.reduce((sum, value) => sum + value, 0)).toBe(total)
+    const sentUsers = await queryAll<{ count: number }>(
+      `SELECT COUNT(DISTINCT user_id) AS count FROM push_log
+        WHERE kind = 'alert' AND dedupe_key LIKE 'nudge:%'`,
+    )
+    expect(sentUsers[0].count).toBe(total)
+  })
+
   it('50 个人一起到点：一次运行对外请求不超过 45，最多 10 个快满一天', async () => {
     for (let i = 0; i < 50; i += 1) {
       await seedClawbot({
