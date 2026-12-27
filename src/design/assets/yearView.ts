@@ -16,7 +16,7 @@ export interface MiniMonth {
 }
 
 export interface MiniMonths {
-  /** 换了放假颜色、过了零点、放假数据更新后调用。换底色会自己重画 */
+  /** 换了放假颜色、过了零点、放假数据更新后调用，只重画样子变了的，多调几次也不慢。换底色会自己重画 */
   redraw: () => void;
   destroy: () => void;
 }
@@ -25,19 +25,37 @@ export interface MiniMonths {
 const ROW = 0.906;
 const FONT = 0.594;
 
-function drawMini(canvas: HTMLCanvasElement, year: number, month: number, info: MiniMonth, ink: string): void {
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
+/** 每个小月历都一样的部分，一批只问一次 */
+interface Look {
+  sharp: number;
+  rem: number;
+  family: string;
+  ink: string;
+  soft: string;
+  holiday: string;
+}
+
+function lookOf(root: HTMLElement, ink: string): Look {
+  const style = getComputedStyle(root);
+  const color = (name: string): string => style.getPropertyValue(name).trim();
+  return {
+    sharp: Math.min(4, window.devicePixelRatio * 1.7), // 放大时才不糊
+    rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
+    family: style.fontFamily,
+    ink: color('--ink'),
+    soft: color('--ink-2'),
+    holiday: color(`--hl-${ink}`),
+  };
+}
+
+function drawMini(canvas: HTMLCanvasElement, width: number, height: number, year: number, month: number, info: MiniMonth, look: Look): boolean {
   const pen = canvas.getContext('2d');
-  if (!pen || width === 0) return;
-  const sharp = Math.min(4, window.devicePixelRatio * 1.7); // 放大时才不糊
+  if (!pen) return false;
+  const { sharp, rem } = look;
   canvas.width = Math.round(width * sharp);
   canvas.height = Math.round(height * sharp);
   pen.setTransform(sharp, 0, 0, sharp, 0, 0);
 
-  const style = getComputedStyle(canvas);
-  const color = (name: string): string => style.getPropertyValue(name).trim();
-  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
   const cell = width / 7;
   const row = ROW * rem;
   const size = Math.min(FONT * rem, cell * 0.72); // 字放大时也不能挤到隔壁
@@ -49,7 +67,7 @@ function drawMini(canvas: HTMLCanvasElement, year: number, month: number, info: 
   // 放假：一行里连着的日子一笔涂过去
   pen.lineCap = 'round';
   pen.lineWidth = row * 0.8;
-  pen.strokeStyle = color(`--hl-${ink}`);
+  pen.strokeStyle = look.holiday;
   for (let day = 1; day <= count; day++) {
     if (!off.has(day) || (off.has(day - 1) && (day + lead - 1) % 7 !== 0)) continue;
     let last = day;
@@ -68,67 +86,161 @@ function drawMini(canvas: HTMLCanvasElement, year: number, month: number, info: 
     const today = day === info.today;
     if (today) {
       pen.lineWidth = 1.3;
-      pen.strokeStyle = color('--ink');
+      pen.strokeStyle = look.ink;
       pen.beginPath();
       pen.ellipse(x, y, size * 0.8, size * 0.73, -0.25, 0.35, Math.PI * 2 + 0.7);
       pen.stroke();
     }
     const weekend = (day + lead - 1) % 7 > 4;
-    pen.fillStyle = color(weekend && !off.has(day) && !today ? '--ink-2' : '--ink');
-    pen.font = `${today ? 800 : 600} ${size}px ${style.fontFamily}`;
+    pen.fillStyle = weekend && !off.has(day) && !today ? look.soft : look.ink;
+    pen.font = `${today ? 800 : 600} ${size}px ${look.family}`;
     pen.fillText(String(day), x, y + 0.5);
   }
+  return true;
 }
 
+type AskMini = (year: number, month: number) => MiniMonth;
+
+/** 画布上现在画的是什么。拆掉再接上也还记得，样子没变就不再画：每次进年历都重画，动画开头会卡 */
+const drawn = new WeakMap<HTMLCanvasElement, string>();
+/** 手机把网页放到后台时可能把画布清掉。忘掉那几张，下次就会重画。整个网页只挂一次，不用拆 */
+let watching = false;
+const watch = (): void => {
+  if (watching) return;
+  watching = true;
+  document.addEventListener('contextrestored', (e) => drawn.delete(e.target as HTMLCanvasElement), true);
+};
+
+/** 样子变了才画。返回有没有真的画 */
+function freshen(mini: HTMLElement, info: AskMini, look: Look): boolean {
+  const canvas = mini.querySelector('canvas');
+  const [year, month] = (mini.dataset.ym ?? '').split('-').map(Number);
+  if (!canvas || !year || !month) return false;
+  const { clientWidth: width, clientHeight: height } = canvas;
+  if (width === 0) return false;
+  const what = info(year, month);
+  const key = [year, month, width, height, what.today ?? '', what.holidays.join(' '), ...Object.values(look)].join('|');
+  if (drawn.get(canvas) === key || !drawMini(canvas, width, height, year, month, what, look)) return false;
+  drawn.set(canvas, key);
+  watch();
+  return true;
+}
+
+const DRAW_MS = 6; // 屏幕外的，每一帧最多画这么久
+
 /**
- * 画年历里所有的小月历，root 是 .hd-year。只画屏幕附近的，滚到了再画，所以年份多也不慢。
+ * 画年历里所有的小月历，root 是 .hd-year。屏幕里的马上画，屏幕附近的分到后面几帧，
+ * 正在缩放时先不画；再远的滚到了再画，所以年份多也不慢。
  * info 每次画的时候才问；ink 是用户选的放假颜色（green、blue、yellow、orange、purple）。
  */
-export function attachMiniMonths(root: HTMLElement, info: (year: number, month: number) => MiniMonth, ink: () => string): MiniMonths {
+export function attachMiniMonths(root: HTMLElement, info: AskMini, ink: () => string): MiniMonths {
   const near = new Set<HTMLElement>();
-  const done = new WeakMap<HTMLElement, number>(); // 画过的记下当时的宽度
-  const draw = (mini: HTMLElement): void => {
-    const canvas = mini.querySelector('canvas');
-    const [year, month] = (mini.dataset.ym ?? '').split('-').map(Number);
-    if (!canvas || !year || !month || done.get(mini) === canvas.clientWidth) return;
-    done.set(mini, canvas.clientWidth);
-    drawMini(canvas, year, month, info(year, month), ink());
+  const waiting = new Set<HTMLElement>();
+  let raf = 0;
+  let later = 0;
+
+  const inView = (mini: HTMLElement): boolean => mini.offsetTop < root.scrollTop + root.clientHeight && mini.offsetTop + mini.offsetHeight > root.scrollTop;
+  const stop = (): void => {
+    cancelAnimationFrame(raf);
+    window.clearTimeout(later);
   };
-  const minis = (): NodeListOf<HTMLElement> => root.querySelectorAll<HTMLElement>('.hd-mini');
+  const draw = (): void => {
+    stop();
+    if (waiting.size === 0) return;
+    const look = lookOf(root, ink());
+    for (const mini of [...waiting].filter(inView)) {
+      waiting.delete(mini);
+      freshen(mini, info, look);
+    }
+    if (root.style.transform !== '') {
+      later = window.setTimeout(draw, 120); // 正在缩放，停稳了再画屏幕外的
+      return;
+    }
+    const start = performance.now();
+    for (const mini of waiting) {
+      if (performance.now() - start > DRAW_MS) break;
+      waiting.delete(mini);
+      freshen(mini, info, look);
+    }
+    if (waiting.size > 0) raf = requestAnimationFrame(draw);
+  };
   const redraw = (): void => {
-    for (const mini of minis()) done.delete(mini);
-    for (const mini of near) draw(mini);
+    for (const mini of near) waiting.add(mini);
+    draw();
+  };
+  const restored = (): void => {
+    stop();
+    for (const mini of near) waiting.add(mini);
+    raf = requestAnimationFrame(draw);
   };
 
   const seen = new IntersectionObserver(
     (entries) => {
       for (const { target, isIntersecting } of entries) {
-        if (!isIntersecting) near.delete(target as HTMLElement);
-        else {
-          near.add(target as HTMLElement);
-          draw(target as HTMLElement);
+        const mini = target as HTMLElement;
+        if (isIntersecting) {
+          near.add(mini);
+          waiting.add(mini);
+        } else {
+          near.delete(mini);
+          waiting.delete(mini);
         }
       }
+      draw();
     },
     { root, rootMargin: '100% 0px' },
   );
-  for (const mini of minis()) seen.observe(mini);
-  const resize = new ResizeObserver(() => near.forEach(draw));
+  for (const mini of root.querySelectorAll('.hd-mini')) seen.observe(mini);
+  const resize = new ResizeObserver(redraw);
   resize.observe(root);
   const paper = new MutationObserver(redraw);
   paper.observe(document.documentElement, { attributes: true, attributeFilter: ['data-paper', 'style'] });
   const dark = window.matchMedia('(prefers-color-scheme: dark)');
   dark.addEventListener('change', redraw);
+  root.addEventListener('contextrestored', restored, true);
 
   return {
     redraw,
     destroy: () => {
+      stop();
       seen.disconnect();
       resize.disconnect();
       paper.disconnect();
       dark.removeEventListener('change', redraw);
+      root.removeEventListener('contextrestored', restored, true);
     },
   };
+}
+
+/**
+ * 还在月历里的时候，趁空闲把一会儿会看到的小月历先画好，第一次进年历才不卡。
+ * months 写成 2026-12（不补零），把正在看的月份和本月都写上；画的是它们那一年和前后各一年。
+ * 画过、样子没变的会跳过，所以可以随时再调。返回停下用的函数。
+ */
+export function prepareMiniMonths(root: HTMLElement, info: AskMini, ink: () => string, months: readonly string[]): () => void {
+  const years = months.map((ym) => root.querySelector(`.hd-mini[data-ym="${ym}"]`)?.closest('section') ?? null);
+  const sections = new Set([...years, ...years.flatMap((year) => [year?.nextElementSibling ?? null, year?.previousElementSibling ?? null])]);
+  const queue = [...sections].flatMap((section) => (section ? [...section.querySelectorAll<HTMLElement>('.hd-mini')] : []));
+  const idle = 'requestIdleCallback' in window; // iPhone 旧系统没有，就隔一会儿画一个
+  let id = 0;
+  const next = (): void => {
+    id = idle ? window.requestIdleCallback(step) : window.setTimeout(step, 50);
+  };
+  const step = (left?: IdleDeadline): void => {
+    if (!root.isConnected) return;
+    if (root.style.transform === '') {
+      const look = lookOf(root, ink());
+      let mini = queue.shift();
+      while (mini) {
+        const drew = freshen(mini, info, look);
+        if (drew && (!left || left.timeRemaining() < DRAW_MS)) break;
+        mini = queue.shift();
+      }
+    }
+    if (queue.length > 0) next();
+  };
+  if (queue.length > 0) next();
+  return () => (idle ? window.cancelIdleCallback(id) : window.clearTimeout(id));
 }
 
 /**
@@ -210,6 +322,10 @@ export function attachYearZoom(root: HTMLElement, options: YearZoomOptions): Yea
   let mini: HTMLElement | null = null; // 年历里对应的小月历
   let from = { x: 0, y: 0, w: 1 }; // 小月历在台子上的位置
   let to = { x: 0, y: 0, w: 1, inset: 0 }; // 月历日期区的位置；inset 是左边周数占的宽
+  let titles: HTMLElement[] = []; // 大标题
+  let heads: HTMLElement[] = []; // 分段切换、星期栏
+  let others: HTMLElement[] = []; // 屏幕里别的小月历和年份标题
+  let hidden: HTMLElement[] = []; // 屏幕外的年份，缩放时藏起来
   const fingers = new Map<number, [number, number]>();
   let pinch: { gap: number; z: number } | null = null;
 
@@ -226,11 +342,39 @@ export function attachYearZoom(root: HTMLElement, options: YearZoomOptions): Yea
     return { x, y };
   };
   const clean = (): void => {
-    for (const el of [list, days, mini]) {
+    for (const el of [list, days, mini, ...titles, ...heads, ...others]) {
       if (!el) continue;
       el.style.removeProperty('transform');
       el.style.removeProperty('opacity');
     }
+    titles = heads = others = [];
+  };
+  /** 只动有变化的：藏一年、露一年都要把那 12 个小月历重算一遍 */
+  const hide = (years: HTMLElement[]): void => {
+    for (const year of hidden) if (!years.includes(year)) year.style.removeProperty('visibility');
+    for (const year of years) if (!hidden.includes(year)) year.style.visibility = 'hidden';
+    hidden = years;
+  };
+  const all = (selector: string): HTMLElement[] => [...root.querySelectorAll<HTMLElement>(selector)];
+  /**
+   * 找出要跟着淡入淡出的东西。透明度直接写在它们身上，不写成根上的变量：
+   * 写在根上，每一帧都要把月历和所有年份重算一遍。年历只会露出现在屏幕里的这一块，别的年份先藏起来。
+   * 接着要滚动时，写上从哪里滚过来，路过的年份就不藏。换完要马上 paint()。
+   */
+  const gather = (since = list.scrollTop): void => {
+    for (const el of [...titles, ...heads, ...others]) el.style.removeProperty('opacity');
+    titles = all('.hd-topbar__titles');
+    heads = all('.hd-zoom__month, .hd-weekhead');
+    const top = Math.min(since, list.scrollTop);
+    const bottom = Math.max(since, list.scrollTop) + list.clientHeight;
+    const shows = (el: HTMLElement): boolean => el.offsetTop < bottom && el.offsetTop + el.offsetHeight > top;
+    const years = [...list.querySelectorAll<HTMLElement>(':scope > section')];
+    const seen = years.filter(shows);
+    others = seen.flatMap((year) => [...year.querySelectorAll<HTMLElement>('.hd-year__title, .hd-mini')]).filter((el) => el !== mini && shows(el));
+    hide(years.filter((year) => !seen.includes(year)));
+  };
+  const fade = (els: readonly HTMLElement[], opacity: number): void => {
+    for (const el of els) el.style.opacity = String(opacity);
   };
   /** 量好某个月的两个矩形。小月历不在屏幕里就先滚过去。没有这个月时返回 false */
   const aim = (ym: string): boolean => {
@@ -253,14 +397,16 @@ export function attachYearZoom(root: HTMLElement, options: YearZoomOptions): Yea
     const inset = place(week, days).x;
     from = { x: a.x, y: a.y - list.scrollTop, w: canvas.offsetWidth };
     to = { x: b.x + inset, y: b.y, w: week.offsetWidth, inset };
+    gather();
     return true;
   };
 
   const paint = (): void => {
-    root.dataset.near = z < 0.5 ? 'year' : 'month';
+    const near = z < 0.5 ? 'year' : 'month';
+    if (root.dataset.near !== near) root.dataset.near = near;
     // 大标题、分段切换、星期栏原地淡入淡出：前半段淡出，后半段淡入
-    root.style.setProperty('--hd-title', String(clamp((Math.abs(z - 0.5) - 0.05) / 0.45)));
-    root.style.setProperty('--hd-month', String(clamp((z - 0.5) / 0.45)));
+    fade(titles, clamp((Math.abs(z - 0.5) - 0.05) / 0.45));
+    fade(heads, clamp((z - 0.5) / 0.45));
     if (!days || !mini) return;
     const x = from.x + (to.x - from.x) * z;
     const y = from.y + (to.y - from.y) * z;
@@ -271,7 +417,7 @@ export function attachYearZoom(root: HTMLElement, options: YearZoomOptions): Yea
     days.style.transform = `translate(${x - to.x + to.inset * (1 - b)}px, ${y - to.y}px) scale(${b})`;
     days.style.opacity = String(clamp((z - 0.18) / 0.34));
     mini.style.opacity = String(1 - clamp((z - 0.2) / 0.3));
-    root.style.setProperty('--hd-others', String(1 - clamp((z - 0.24) / 0.3)));
+    fade(others, 1 - clamp((z - 0.24) / 0.3));
   };
   const begin = (): void => {
     cancelAnimationFrame(raf);
@@ -282,7 +428,7 @@ export function attachYearZoom(root: HTMLElement, options: YearZoomOptions): Yea
     z = goal;
     speed = 0;
     clean();
-    for (const name of ['--hd-title', '--hd-month', '--hd-others']) root.style.removeProperty(name);
+    hide([]);
     root.dataset.view = root.dataset.near = z === 0 ? 'year' : 'month';
     delete root.dataset.zooming;
   };
@@ -357,11 +503,12 @@ export function attachYearZoom(root: HTMLElement, options: YearZoomOptions): Yea
       if (!aim(`${year}-${month}`)) return rest();
       z = 0;
       const end = list.scrollTop;
+      if (end !== start) gather(start);
+      paint();
       if (end === start) return into();
       list.scrollTop = start;
-      paint();
       list.style.removeProperty('transform');
-      leg(SCROLL_MS, (p) => { list.scrollTop = start + (end - start) * (p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) ** 2); }, into);
+      leg(SCROLL_MS, (p) => { list.scrollTop = start + (end - start) * (p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) ** 2); }, () => { gather(); paint(); into(); });
     });
   };
 
@@ -443,13 +590,13 @@ export function attachYearZoom(root: HTMLElement, options: YearZoomOptions): Yea
       cancelAnimationFrame(raf);
       pinch = null;
       clean();
+      hide([]);
       stage.removeEventListener('pointerdown', down, true);
       stage.removeEventListener('pointermove', move, true);
       stage.removeEventListener('pointerup', up, true);
       stage.removeEventListener('pointercancel', up, true);
       stage.removeEventListener('touchmove', hold, true);
       stage.removeEventListener('click', click, true);
-      for (const name of ['--hd-title', '--hd-month', '--hd-others']) root.style.removeProperty(name);
       delete root.dataset.zooming;
     },
   };
