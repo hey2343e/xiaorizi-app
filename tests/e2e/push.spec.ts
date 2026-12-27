@@ -1352,9 +1352,10 @@ test.describe('微信推送：扫码绑定', () => {
 
     // 2. 扫到了
     const scannedPending = 'FAKEPENDINGREFRESHSCANNED0002'
-    await page.evaluate(() => sessionStorage.clear())
-    // 从空白页重新打开，保证是全新加载，不沿用上次页面内存里的 pending。
+    // 先离开旧页面，等旧页面的轮询停下来再清，避免旧页面又把 pending 写回去。
     await page.goto('about:blank')
+    await page.goto('/settings/push')
+    await page.evaluate(() => sessionStorage.clear())
     setup.fake.requests.length = 0
     setup.fake.handlers.qr = () => ({
       url: FAKE_QR_URL,
@@ -1397,9 +1398,10 @@ test.describe('微信推送：扫码绑定', () => {
     // 3. 要填数字：刷新后直接停在输入框，不重新问 check 直到填好
     const codePending = 'FAKEPENDINGREFRESHCODE0003'
     const helloAfterCode = 'FAKEPENDINGREFRESHHELLO0003'
-    await page.evaluate(() => sessionStorage.clear())
-    // 从空白页重新打开，保证是全新加载，不沿用上次页面内存里的 pending。
+    // 先离开旧页面，等旧页面的轮询停下来再清，避免旧页面又把 pending 写回去。
     await page.goto('about:blank')
+    await page.goto('/settings/push')
+    await page.evaluate(() => sessionStorage.clear())
     setup.fake.requests.length = 0
     setup.fake.handlers.qr = () => ({
       url: FAKE_QR_URL,
@@ -1455,9 +1457,10 @@ test.describe('微信推送：扫码绑定', () => {
     // 4. 差一句话：刷新后直接问 hello，不问 check，不换码
     const helloQrPending = 'FAKEPENDINGREFRESHHELLOQR0004'
     const helloPending = 'FAKEPENDINGREFRESHHELLO0004'
-    await page.evaluate(() => sessionStorage.clear())
-    // 从空白页重新打开，保证是全新加载，不沿用上次页面内存里的 pending。
+    // 先离开旧页面，等旧页面的轮询停下来再清，避免旧页面又把 pending 写回去。
     await page.goto('about:blank')
+    await page.goto('/settings/push')
+    await page.evaluate(() => sessionStorage.clear())
     setup.fake.requests.length = 0
     setup.fake.handlers.qr = () => ({
       url: FAKE_QR_URL,
@@ -1511,9 +1514,10 @@ test.describe('微信推送：扫码绑定', () => {
 
     // 5. 连着没连上：刷新后停在出错页，重试继续用原来的 pending
     const failedPending = 'FAKEPENDINGREFRESHFAILED0005'
-    await page.evaluate(() => sessionStorage.clear())
-    // 从空白页重新打开，保证是全新加载，不沿用上次页面内存里的 pending。
+    // 先离开旧页面，等旧页面的轮询停下来再清，避免旧页面又把 pending 写回去。
     await page.goto('about:blank')
+    await page.goto('/settings/push')
+    await page.evaluate(() => sessionStorage.clear())
     setup.fake.requests.length = 0
     setup.fake.handlers.qr = () => ({
       url: FAKE_QR_URL,
