@@ -329,6 +329,67 @@ async function allChannelRows() {
   )
 }
 
+function createPushLogReadSpy(): {
+  db: Env['DB']
+  stats: { queries: number; rows: number }
+} {
+  const stats = { queries: 0, rows: 0 }
+  const wrap = (stmt: D1PreparedStatement): D1PreparedStatement =>
+    new Proxy(stmt, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target)
+        if (typeof value !== 'function') return value
+        if (prop === 'bind') {
+          return (...args: unknown[]) =>
+            wrap(
+              (
+                value as (
+                  ...a: unknown[]
+                ) => D1PreparedStatement
+              ).apply(target, args),
+            )
+        }
+        if (prop === 'all') {
+          return async (...args: unknown[]) => {
+            const result = await (
+              value as (
+                ...a: unknown[]
+              ) => Promise<{ results?: unknown[] }>
+            ).apply(target, args)
+            stats.queries += 1
+            stats.rows += result.results?.length ?? 0
+            return result
+          }
+        }
+        return (...args: unknown[]) =>
+          (value as (...a: unknown[]) => unknown).apply(target, args)
+      },
+    }) as D1PreparedStatement
+  const db = new Proxy(env.DB, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      if (prop === 'prepare') {
+        return (sqlText: string) => {
+          const stmt = (
+            value as (sql: string) => D1PreparedStatement
+          ).call(target, sqlText)
+          if (
+            sqlText.includes('FROM push_log') &&
+            sqlText.includes('%clawbot%')
+          ) {
+            return wrap(stmt)
+          }
+          return stmt
+        }
+      }
+      return (...args: unknown[]) =>
+        (value as (...a: unknown[]) => unknown).apply(target, args)
+    },
+  }) as Env['DB']
+  return { db, stats }
+}
+
 async function pushLogRows(userId: string) {
   return queryAll<Record<string, unknown>>(
     `SELECT * FROM push_log WHERE user_id = ? ORDER BY created_at, id`,
@@ -1372,6 +1433,59 @@ describe('GET 状态、收一次消息 pollClawbot', () => {
     const status = await json<LooseBody>(await request('GET', '/api/push', token))
     expect(status.clawbot.remaining).toBe(8)
     expect(status.clawbot.state).toBe('ok')
+  })
+
+  it('只取说话之后的发送记录：3000 条旧记录不取，结果照旧；没说过话不查', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    const insert = (i: number, createdAt: string) =>
+      env.DB.prepare(
+        `INSERT INTO push_log (id, user_id, kind, dedupe_key, status, items, created_at)
+         VALUES (?, 'u1', 'summary', ?, 'sent', ?, ?)`,
+      ).bind(
+        `old-${i}`,
+        `old-key-${i}`,
+        JSON.stringify({
+          keys: [`old-key-${i}`],
+          tried: [{ via: 'clawbot', result: 'sent' }],
+        }),
+        createdAt,
+      )
+    const oldStatements: D1PreparedStatement[] = []
+    for (let i = 0; i < 3000; i += 1) {
+      oldStatements.push(
+        insert(i, new Date(NOW - 10 * 60_000 - i * 1000).toISOString()),
+      )
+    }
+    for (let start = 0; start < oldStatements.length; start += 100) {
+      await env.DB.batch(oldStatements.slice(start, start + 100))
+    }
+    for (const [i, offset] of [500, 400].entries()) {
+      await insert(3000 + i, new Date(NOW - offset).toISOString()).run()
+    }
+
+    const spy = createPushLogReadSpy()
+    const startedAt = performance.now()
+    const status = await json<LooseBody>(
+      await request('GET', '/api/push', token, undefined, {
+        DB: spy.db,
+      }),
+    )
+    const elapsedMs = performance.now() - startedAt
+    expect(status.clawbot).toMatchObject({ state: 'ok', remaining: 8 })
+    expect(spy.stats.queries).toBe(1)
+    expect(spy.stats.rows).toBe(2)
+    expect(elapsedMs).toBeLessThan(5000)
+
+    // 没说过话时完全不查 push_log
+    await execSql(
+      `UPDATE push_channels SET last_spoke_at = NULL
+        WHERE user_id = 'u1' AND provider = 'clawbot'`,
+    )
+    const noSpokeSpy = createPushLogReadSpy()
+    await request('GET', '/api/push', token, undefined, { DB: noSpokeSpy.db })
+    expect(noSpokeSpy.stats.queries).toBe(0)
+    expect(noSpokeSpy.stats.rows).toBe(0)
   })
 
   it('broken 收到消息还是 broken，错误说明不清掉，进度和最后说话时间照常更新', async () => {

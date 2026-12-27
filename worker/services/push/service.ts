@@ -435,14 +435,19 @@ async function updateServerchanChannel(
 async function loadClawbotLogs(
   db: Database,
   userId: string,
+  lastSpokeAt: string | null,
 ): Promise<Array<{ createdAt: string; items: PushLogItems }>> {
+  // 没说过话就没有「说了以后发了几条」要数，不查库。
+  if (lastSpokeAt === null) return []
+  const spokeMs = parseTimeMs(lastSpokeAt)
+  if (spokeMs === null) return []
   const rows = await queryRaw<{ created_at: string; items: string }>(
     db,
     `SELECT created_at, items
        FROM push_log
-      WHERE user_id = ? AND items LIKE '%clawbot%'
+      WHERE user_id = ? AND created_at > ? AND items LIKE '%clawbot%'
       ORDER BY created_at DESC`,
-    [userId],
+    [userId, isoFromMs(spokeMs)],
   )
   return rows.map((row) => ({
     createdAt: row.created_at,
@@ -552,7 +557,7 @@ async function describeClawbotChannel(
       lastSendResult: 'needRebind',
     }
   }
-  const logs = await loadClawbotLogs(db, userId)
+  const logs = await loadClawbotLogs(db, userId, row.last_spoke_at)
   const sentSinceSpoke = countClawbotSendsSince(logs, row.last_spoke_at)
   const remaining = Math.max(
     0,
