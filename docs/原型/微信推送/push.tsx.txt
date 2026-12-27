@@ -1,5 +1,5 @@
 /* 设置里的「微信推送」：微信ClawBot 扫码、Server酱 填 SendKey，绑一种或两种都绑。两种都绑时平时用 ClawBot，发不出去自动改用 Server酱。预览稿，内容都是示例。 */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 import { AlertBar } from '../../xiaorizi/src/components/ui/AlertBar'
@@ -134,11 +134,11 @@ function Key({ o, off, done }: { o: Opt; off: boolean; done: (said: string) => v
 const Speak = ({ hello, spare, me, off }: { hello?: boolean; spare?: boolean; me?: boolean; off: boolean }) => <><List><ListRow setting icon={<N n={1} />} title={me ? '打开微信里跟微信助理的聊天' : '打开微信里的「微信ClawBot」'} /><ListRow setting icon={<N n={2} />} title={hello ? '跟它说一句「你好」' : '随便说一句'} subtitle={me ? '说完点「发一条测试」，看好了没有' : hello ? '它收到了，才能给你发提醒' : spare ? '就会换回来，不用重新绑' : '就能继续收到提醒，不用重新绑'} /></List>
   {off || me ? null : <Waiting>说完以后，这里会自己变</Waiting>}</>
 /* 省条数：每人各存一份。刷新用的话、收到以后回不回；快满一天提醒一次 */
-type Care = { word: string; reply: string | null; on: boolean; text: string }
-const CARE: Care = { word: '/', reply: null, on: true, text: '' }
-const NUDGE = '快一天没说话了，回我一个「{刷新用的话}」，就能接着收提醒'
+type Care = { word: string; reply: string | null; on: boolean; text: string; tenOn: boolean; at: number; tenText: string }
+const CARE: Care = { word: '/', reply: null, on: true, text: '', tenOn: true, at: 8, tenText: '' }
+const NUDGE = '快一天没说话了，回我一个「{刷新用的话}」，就能接着收提醒', TEN = '连着 {几条} 条没回了，回我一个「{刷新用的话}」，就能接着收提醒', NEAR = { 8: '发到第 8 条就说，最稳', 9: '发到第 9 条才说，后面大约只剩 1 条', 10: '发到第 10 条才说。大约就是最后一条，偶尔会来不及' }
 const REPLY = '收到，接着给你发提醒', BAD = /月经|经期|生理期|姨妈|排卵|易孕/, bad = (t: string) => BAD.test(t) ? '微信通知别人也看得到，换个说法吧，比如「特殊日子」' : undefined
-const See = ({ children }: { children: string }) => <div className="hd-card"><p className="hd-text-sub">微信里会看到</p><p className="hd-text-body wrap-anywhere">【小日子】{children}</p></div>
+const See = ({ children }: { children: ReactNode }) => <div className="hd-card"><p className="hd-text-sub">微信里会看到</p><p className="hd-text-body wrap-anywhere">【小日子】{children}</p></div>
 const Foot = ({ close, ok }: { close: () => void; ok: () => void }) => <><Button variant="secondary" block onClick={close}>取消</Button><Button variant="primary" block onClick={ok}>确定</Button></>
 function WordSheet({ v, close, save }: { v: Care; close: () => void; save: (v: Care) => void }) {
   const [word, setWord] = useState(v.word), [say, setSay] = useState(v.reply !== null), [reply, setReply] = useState(v.reply ?? REPLY), [tried, setTried] = useState(false)
@@ -153,18 +153,24 @@ function WordSheet({ v, close, save }: { v: Care; close: () => void; save: (v: C
       {say ? <><Input label="回什么" maxLength={40} value={reply} error={e2} autoComplete="off" onChange={(e) => setReply(e.target.value)} /><See>{reply.trim() || REPLY}</See></> : null}
     </div></BottomSheet>
 }
-function NudgeSheet({ v, close, save }: { v: Care; close: () => void; save: (v: Care) => void }) {
-  const [on, setOn] = useState(v.on), [text, setText] = useState(v.text || NUDGE), box = useRef<HTMLTextAreaElement>(null), KEY = '{刷新用的话}', err = bad(text)
-  const add = () => { const e = box.current!, t = text.slice(0, e.selectionStart) + KEY + text.slice(e.selectionEnd); if (t.length <= 40) setText(t); e.focus() }
-  return <BottomSheet open onOpenChange={(x) => !x && close()} title="快满一天提醒我" footer={<Foot close={close} ok={() => { if (!on || !err) save({ ...v, on, text: text.trim() === NUDGE ? '' : text.trim() }) }} />}>
+/* 两种提醒共用一个弹窗。ten：连着几条没回，跟在那一条后面；不是 ten：约 20 小时没说话，单独发一条 */
+function NudgeSheet({ v, ten, close, save }: { v: Care; ten: boolean; close: () => void; save: (v: Care) => void }) {
+  const def = ten ? TEN : NUDGE, [on, setOn] = useState(ten ? v.tenOn : v.on), [at, setAt] = useState(v.at), [text, setText] = useState((ten ? v.tenText : v.text) || def), box = useRef<HTMLTextAreaElement>(null), err = bad(text)
+  const add = (key: string) => { const e = box.current!, t = text.slice(0, e.selectionStart) + key + text.slice(e.selectionEnd); if (t.length <= 40) setText(t); e.focus() }
+  const ok = () => { if (on && err) return; const t = text.trim() === def ? '' : text.trim(); save(ten ? { ...v, tenOn: on, at, tenText: t } : { ...v, on, text: t }) }
+  const real = (text.trim() || def).replaceAll('{刷新用的话}', v.word).replaceAll('{几条}', String(at))
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title={ten ? '几条没回提醒我' : '快满一天提醒我'} footer={<Foot close={close} ok={ok} />}>
     <div className="flex min-w-0 flex-col gap-4">
       <ListRow title="提醒我" control={<Switch aria-label="提醒我" checked={on} onCheckedChange={setOn} />} />
-      {on ? <><p className="hd-text-sub">约 20 小时没跟 ClawBot 说话，就提醒一次，也算 1 条。你不回，它就不再催。晚上 11 点到早上 8 点不发，会提前到 11 点以前，按你手机的时间算。</p>
+      {on ? <>{ten ? <div className="flex min-w-0 flex-col gap-2"><p className="hd-text-strong">连着几条没回</p>
+          <RadioOptions label="连着几条没回" value={String(at)} onValueChange={(x) => setAt(+x)} options={[8, 9, 10].map((n) => ({ value: String(n), label: `${n} 条` }))} />
+          <p className="hd-text-sub">{NEAR[at as 8]}。这句跟在那条提醒后面，不多占条数。你回了，就重新数。</p></div>
+        : <p className="hd-text-sub">约 20 小时没跟 ClawBot 说话，就提醒一次，也算 1 条。你不回，它就不再催。晚上 11 点到早上 8 点不发，会提前到 11 点以前，按你手机的时间算。</p>}
         <div className="hd-field"><label className="hd-field__label" htmlFor="nudge">提醒的话</label>
-          <textarea id="nudge" ref={box} className="hd-input" maxLength={40} value={text} placeholder={NUDGE} aria-invalid={err ? true : undefined} aria-describedby="nudge-note" onChange={(e) => setText(e.target.value.replace(/\n/g, ''))} />
-          {err ? <div id="nudge-note" className="hd-field__error"><Icon name="alert" />{err}</div> : <div id="nudge-note" className="hd-field__note">大括号里的会自动换成你定的那句</div>}</div>
-        <div className="flex min-w-0 flex-wrap items-center gap-2"><button type="button" className="hd-chip" onClick={add}>＋ 刷新用的话</button>{text !== NUDGE ? <Button variant="text" onClick={() => setText(NUDGE)}>用回原来的</Button> : null}</div>
-        <See>{(text.trim() || NUDGE).replaceAll(KEY, v.word)}</See></> : null}
+          <textarea id="nudge" ref={box} className="hd-input" maxLength={40} value={text} placeholder={def} aria-invalid={err ? true : undefined} aria-describedby="nudge-note" onChange={(e) => setText(e.target.value.replace(/\n/g, ''))} />
+          {err ? <div id="nudge-note" className="hd-field__error"><Icon name="alert" />{err}</div> : <div id="nudge-note" className="hd-field__note">大括号里的会自动换成真的内容</div>}</div>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">{ten ? <button type="button" className="hd-chip" onClick={() => add('{几条}')}>＋ 几条</button> : null}<button type="button" className="hd-chip" onClick={() => add('{刷新用的话}')}>＋ 刷新用的话</button>{text !== def ? <Button variant="text" onClick={() => setText(def)}>用回原来的</Button> : null}</div>
+        <See>{ten ? <>⏰ 15 分钟后：开组会<br />{real}</> : real}</See></> : null}
     </div></BottomSheet>
 }
 const Tag = ({ children }: { children: string }) => <span className="hd-text-sub">{children}</span>
@@ -223,8 +229,9 @@ function Push({ o, set }: { o: Opt; set: SetO }) {
       <List><ListRow setting icon="send" title="已经绑好微信ClawBot" subtitle={<span className="hd-num">12月24日绑的</span>} />{claw === 'lost' ? null : <ListRow setting icon="refresh" title="换一个微信" subtitle="新的绑好了，才会换掉原来的" {...tap('bind')} />}</List>
       {claw === 'ok' ? tester('claw') : null}{claw === 'lost' ? null : <><Ten word={word} alone={sc === 'none'} spare={spare} />
         <List title="省条数"><ListRow setting icon="refresh" title="刷新用的话" subtitle={`发「${care.word}」就重新算条数，${care.reply === null ? '它不回' : '它回一句'}`} arrow={!off} onClick={off ? undefined : () => setSheet('word')} />
+          <ListRow setting icon="bell" title="几条没回提醒我" subtitle={`连着 ${care.at} 条没回，顺带提醒你回一句`} end={<Tag>{care.tenOn ? '开' : '关'}</Tag>} arrow={!off} onClick={off ? undefined : () => setSheet('ten')} />
           <ListRow setting icon="clock" title="快满一天提醒我" subtitle="约 20 小时没说话，提醒你回一句" end={<Tag>{care.on ? '开' : '关'}</Tag>} arrow={!off} onClick={off ? undefined : () => setSheet('nudge')} /></List></>}{drop}
-      {sheet === 'word' ? <WordSheet v={care} close={() => setSheet('')} save={(v) => { setCare(v); setSheet('') }} /> : sheet === 'nudge' ? <NudgeSheet v={care} close={() => setSheet('')} save={(v) => { setCare(v); setSheet('') }} /> : null}</>
+      {sheet === 'word' ? <WordSheet v={care} close={() => setSheet('')} save={(v) => { setCare(v); setSheet('') }} /> : sheet === 'nudge' || sheet === 'ten' ? <NudgeSheet ten={sheet === 'ten'} v={care} close={() => setSheet('')} save={(v) => { setCare(v); setSheet('') }} /> : null}</>
     : <>{told}{sc === 'lost' ? <><AlertBar>SendKey 用不了了，要重新填一次</AlertBar>{refill}</> : null}
       <List><ListRow setting icon="key" title="已经绑好 Server酱" subtitle={<span className="hd-num">SendKey 最后 4 位是 {LAST}</span>} />{sc === 'lost' ? null : <ListRow setting icon="refresh" title="换一个 SendKey" subtitle="新的绑好了，才会换掉原来的" {...tap('key')} />}</List>
       {sc === 'ok' ? tester('sc') : null}<Miss /><Cost />{drop}</>
