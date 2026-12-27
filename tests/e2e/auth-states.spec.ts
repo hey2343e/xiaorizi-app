@@ -329,6 +329,159 @@ test.describe('恢复码页（仅 Chromium）', () => {
     await page.getByRole('button', { name: '复制全部' }).click()
     await expect(page.getByText('复制不了，请截图或者抄下来')).toBeVisible()
   })
+
+  test('恢复码页：取设置、存时区 401、断网、500 都留着，不弹登录过期', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const original = Intl.DateTimeFormat.prototype.resolvedOptions
+      Intl.DateTimeFormat.prototype.resolvedOptions = function (
+        this: Intl.DateTimeFormat,
+      ) {
+        return {
+          ...original.call(this),
+          timeZone: 'America/Los_Angeles',
+        }
+      }
+    })
+    await page.route('**/api/auth/me', (route) =>
+      route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
+      }),
+    )
+    await page.route('**/api/setup/status', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '{"needed":true}',
+      }),
+    )
+    await page.route('**/api/setup', (route) =>
+      route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          user: { username: 'alice', nickname: '', role: 'admin' },
+          recoveryCodes: [
+            'AAAA-BBBB',
+            'CCCC-DDDD',
+            'EEEE-FFFF',
+            'GGGG-HHHH',
+            'JJJJ-KKKK',
+            'MMMM-NNNN',
+            'PPPP-QQQQ',
+            'RRRR-SSSS',
+          ],
+        }),
+      }),
+    )
+    let mode:
+      | 'get-401'
+      | 'get-network'
+      | 'get-500'
+      | 'patch-401'
+      | 'patch-network'
+      | 'patch-500' = 'get-401'
+    const prefsBody = JSON.stringify({
+      theme: { v: 1, marker: 'yellow', base: 'light' },
+      effects: {},
+      notify: { tz: 'Asia/Shanghai' },
+      calendar: { customTimes: [], customDates: [] },
+    })
+    await page.route('**/api/prefs', async (route) => {
+      const method = route.request().method()
+      if (method === 'GET') {
+        if (mode === 'get-401') {
+          await route.fulfill({
+            status: 401,
+            contentType: 'application/json',
+            body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
+          })
+          return
+        }
+        if (mode === 'get-500') {
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: '{"error":{"code":"INTERNAL","message":"服务器开小差了"}}',
+          })
+          return
+        }
+        if (mode === 'get-network') {
+          await route.abort('failed')
+          return
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: prefsBody,
+        })
+        return
+      }
+      if (method === 'PATCH') {
+        if (mode === 'patch-401') {
+          await route.fulfill({
+            status: 401,
+            contentType: 'application/json',
+            body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
+          })
+          return
+        }
+        if (mode === 'patch-500') {
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: '{"error":{"code":"INTERNAL","message":"服务器开小差了"}}',
+          })
+          return
+        }
+        await route.abort('failed')
+        return
+      }
+      await route.fulfill({ status: 405, body: '' })
+    })
+
+    for (const nextMode of [
+      'get-401',
+      'get-network',
+      'get-500',
+      'patch-401',
+      'patch-network',
+      'patch-500',
+    ] as const) {
+      mode = nextMode
+      await page.goto('/setup')
+      await page.getByLabel('初始化口令').fill('whatever')
+      await page.getByLabel('用户名').fill('alice')
+      await page.getByLabel('密码', { exact: true }).fill('password123')
+      await page.getByLabel('再输一遍密码').fill('password123')
+      const method = nextMode.startsWith('get') ? 'GET' : 'PATCH'
+      const prefsDone = page.waitForRequest(
+        (request) =>
+          request.url().includes('/api/prefs') &&
+          request.method() === method,
+      )
+      await page.getByRole('button', { name: '创建账号' }).click()
+      await prefsDone
+      const heading = page.getByRole('heading', {
+        name: '存好这 8 个恢复码',
+      })
+      await expect(heading, nextMode).toBeVisible()
+      await page.waitForTimeout(150)
+      await expect(heading, nextMode).toBeVisible()
+      await expect(page, nextMode).toHaveURL(/\/setup$/)
+      await expect(
+        page.getByText('登录已过期，请重新登录'),
+        nextMode,
+      ).toHaveCount(0)
+      await expect(
+        page.getByText('存好这 8 个恢复码').first(),
+        nextMode,
+      ).toBeVisible()
+    }
+  })
 })
 
 test.describe('第一次设置页交互（仅 Chromium）', () => {

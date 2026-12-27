@@ -810,7 +810,7 @@ describe('几条没回提醒我', () => {
   })
 
   it('那一条改用 Server酱 时不带这句、也不算说过；下次 ClawBot 成功再接上', async () => {
-    await seedClawbot({
+    const row = await seedClawbot({
       userId: 'u-ten-fallback',
       care: careWith({}),
       lastSpokeAt: new Date(NOW - 10_000).toISOString(),
@@ -848,8 +848,19 @@ describe('几条没回提醒我', () => {
     expect(fake.serverchanSends().at(-1)).not.toContain('条没回了')
     const logs = await logsFor('u-ten-fallback')
     expect(logs.every((l) => JSON.parse(l.items).tenSaid !== true)).toBe(true)
-    // 说话后再来一条，仍然算第 8 条并接上这句
+    // 真的说一次话，把停了的状态变回正常（说话时间还是同一个，条数仍从这次说话数）
     fake.sendClawbot = () => ({ ret: 0, message_id: 'ok' })
+    fake.updates = () =>
+      spokeUpdate('u-ten-fallback', {
+        cursor: 'cursor-after-speak',
+        createTime: NOW - 10_000,
+        text: '别的',
+      })
+    await pollClawbotOnce(db(), 'u-ten-fallback', row, deps(fake), {
+      timeoutMs: 100,
+    })
+    const sendsBefore = fake.sends().length
+    // 真的发出去第 9 条，仍然算第 8 条并接上这句
     await deliver(
       db(),
       {
@@ -862,6 +873,8 @@ describe('几条没回提醒我', () => {
       },
       deps(fake),
     )
+    expect(fake.sends().length).toBe(sendsBefore + 1)
+    expect(fake.sends().at(-1)).toContain('f9')
     expect(fake.sends().at(-1)).toContain('连着 8 条没回了')
   })
 
