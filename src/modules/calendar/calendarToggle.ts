@@ -66,6 +66,12 @@ export function createToggleActions(
     ctx.setToast('没存上，已经改回来了', '知道了', 'none')
   }
 
+  /** 不重复的日程日期会被拖动改掉，轮到发的时候用仓库里最新的那一天。 */
+  const occurrenceDateFor = (state: ToggleState): string => {
+    if (state.item.recurring) return state.occurrenceDate
+    return ctx.events.get(state.eventId)?.date ?? state.occurrenceDate
+  }
+
   const runToggle = async (
     state: ToggleState,
     startedSession: number,
@@ -78,7 +84,7 @@ export function createToggleActions(
       try {
         const result = await deps.setCompletion(
           state.eventId,
-          state.occurrenceDate,
+          occurrenceDateFor(state),
           want,
         )
         if (!active(startedSession)) return
@@ -109,7 +115,7 @@ export function createToggleActions(
               verified.overrides,
               state.item,
             )
-            if (latest === null || latest === state.wanted) {
+            if (latest === state.wanted) {
               state.confirmed = state.wanted
               finishToggle(state)
               return

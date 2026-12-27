@@ -181,8 +181,12 @@ function moveHarness(
     setCompletion: async (eventId, occurrenceDate, completed) => {
       server.completionCalls.push({ eventId, occurrenceDate, completed })
       const current = server.events.get(eventId)
-      if (!current) {
+      if (!current || server.deleted.has(eventId)) {
         throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
+      }
+      // 和真服务器一样：不重复的日程必须带着服务器上现在的日期。
+      if (current.rule.type === 'none' && occurrenceDate !== current.date) {
+        throw new ApiError(409, 'INVALID_INPUT', '这条安排已经变了')
       }
       const next = {
         ...structuredClone(current),
@@ -899,5 +903,123 @@ describe('断线、失败、核对和撤销', () => {
     release()
     await flush()
     expect(h.store.getEvent('e1')?.date).toBe('2027-01-02')
+  })
+})
+
+
+describe('拖动还在存时点勾：不重复的按最新的那天发', () => {
+  it('挪动失败退回原来那天：勾按退回后的那天发并存上', async () => {
+    const server = createFakeServer([
+      event({ id: 'e1', date: '2026-12-24' }),
+    ])
+    let release = (): void => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let firstUpdate = true
+    const h = moveHarness(server, {
+      update: async (eventId, body, state) => {
+        if (firstUpdate) {
+          firstUpdate = false
+          await gate
+          throw new ApiError(500, 'INTERNAL', '坏了')
+        }
+        return applyUpdate(state, eventId, body)
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')!
+    h.store.moveItem(item, '2026-12-19')
+    await flush()
+    // 还没存完，在 19 日点上勾。
+    const optimistic = findItem(h.store, 'e1', '2026-12-19')!
+    h.store.toggleItem(optimistic)
+    await flush()
+    expect(server.completionCalls).toHaveLength(0)
+    release()
+    await flush()
+    await flush()
+    await flush()
+    expect(server.completionCalls).toEqual([
+      { eventId: 'e1', occurrenceDate: '2026-12-24', completed: true },
+    ])
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
+    expect(findItem(h.store, 'e1', '2026-12-19')).toBeUndefined()
+  })
+
+  it('挪动失败退回后点掉勾：也按退回后的那天发并存上', async () => {
+    const server = createFakeServer([
+      event({
+        id: 'e1',
+        date: '2026-12-24',
+        completedAt: '2026-12-23T01:00:00.000Z',
+      }),
+    ])
+    let release = (): void => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let firstUpdate = true
+    const h = moveHarness(server, {
+      update: async (eventId, body, state) => {
+        if (firstUpdate) {
+          firstUpdate = false
+          await gate
+          throw new ApiError(500, 'INTERNAL', '坏了')
+        }
+        return applyUpdate(state, eventId, body)
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')!
+    expect(item.completed).toBe(true)
+    h.store.moveItem(item, '2026-12-19')
+    await flush()
+    const optimistic = findItem(h.store, 'e1', '2026-12-19')!
+    expect(optimistic.completed).toBe(true)
+    h.store.toggleItem(optimistic)
+    await flush()
+    release()
+    await flush()
+    await flush()
+    await flush()
+    expect(server.completionCalls).toEqual([
+      { eventId: 'e1', occurrenceDate: '2026-12-24', completed: false },
+    ])
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(false)
+  })
+
+  it('挪动成功以后再点勾、撤销以后点勾都按当时最新的那天发', async () => {
+    const server = createFakeServer([
+      event({ id: 'e1', date: '2026-12-24' }),
+    ])
+    const h = moveHarness(server)
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')!
+    h.store.moveItem(item, '2026-12-19')
+    await flush()
+    await flush()
+    await flush()
+    expect(findItem(h.store, 'e1', '2026-12-19')).toBeDefined()
+    // 撤销回到 24 日以后点勾。
+    h.store.undoToast()
+    await flush()
+    await flush()
+    await flush()
+    expect(findItem(h.store, 'e1', '2026-12-24')).toBeDefined()
+    const back = findItem(h.store, 'e1', '2026-12-24')!
+    h.store.toggleItem(back)
+    await flush()
+    await flush()
+    expect(server.completionCalls).toEqual([
+      { eventId: 'e1', occurrenceDate: '2026-12-24', completed: true },
+    ])
+    expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
   })
 })
