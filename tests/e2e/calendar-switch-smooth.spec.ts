@@ -770,14 +770,21 @@ test.describe('打开日历后第一次点列表', () => {
   }) => {
     await openCalendar(page)
     const requests = spyEventRequests(page)
+    // 时钟停住：下滑放行不再靠等满 600 毫秒
+    await page.clock.pauseAt(
+      (await page.evaluate(() => Date.now())) + 500,
+    )
     await switchView(page, '列表')
-    const started = Date.now()
+    await expect
+      .poll(() => allRows(page).count(), { timeout: 1000 })
+      .toBeGreaterThan(0)
+    expect(await allRows(page).count()).toBeLessThan(EVENT_COUNT)
     await scrollBox(page).evaluate((element) => {
       element.scrollTop = element.scrollHeight
       element.dispatchEvent(new Event('scroll'))
     })
-    await expect(allRows(page)).toHaveCount(EVENT_COUNT, { timeout: 1200 })
-    expect(Date.now() - started).toBeLessThan(600)
+    await expect(allRows(page)).toHaveCount(EVENT_COUNT, { timeout: 1000 })
+    await page.clock.resume()
     await expect
       .poll(() => requests.includes('2027-02-01..2027-02-28'), {
         timeout: 3000,
@@ -886,13 +893,17 @@ test.describe('今天所在的月还没取到', () => {
     )
     const requests = spyEventRequests(page)
     let listRequests = 0
+    let releaseData = (): void => undefined
+    const dataGate = new Promise<void>((resolve) => {
+      releaseData = resolve
+    })
     await page.route('**/api/events**', async (route) => {
       const request = route.request()
       const url = new URL(request.url())
       if (request.method() === 'GET' && url.pathname === '/api/events') {
         listRequests += 1
-        // 让数据在墨块滑到一半时回来，第一屏该换就换，剩下的还是要等滑完
-        await new Promise((resolve) => setTimeout(resolve, 380))
+        // 等测试确认墨块还在、加载也出来了以后再让数据回来
+        await dataGate
       }
       await route.fallback()
     })
@@ -910,6 +921,22 @@ test.describe('今天所在的月还没取到', () => {
       })
       check()
     })
+    await page.evaluate(() => {
+      const original = Element.prototype.animate
+      const held: Animation[] = []
+      ;(window as unknown as { __heldInk?: Animation[] }).__heldInk = held
+      Element.prototype.animate = function (
+        this: Element,
+        ...args: Parameters<Element['animate']>
+      ) {
+        const animation = original.apply(this, args)
+        if (this.closest('.hd-options')) {
+          animation.pause()
+          held.push(animation)
+        }
+        return animation
+      } as typeof Element.prototype.animate
+    })
     await armMotionProbe(page, '列表')
     const started = Date.now()
     await switchView(page, '列表')
@@ -926,9 +953,16 @@ test.describe('今天所在的月还没取到', () => {
         ),
       )
       .toBe(true)
+    await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
+    releaseData()
     await expect
       .poll(() => allRows(page).count(), { timeout: 1500 })
       .toBeGreaterThan(0)
+    await page.evaluate(() => {
+      ;(
+        window as unknown as { __heldInk?: Animation[] }
+      ).__heldInk?.forEach((animation) => animation.play())
+    })
     await waitDropDone(page)
     const probe = await readProbe(page)
     const during = probe.dropSamples.filter((sample) => sample.rows > 0)
