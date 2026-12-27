@@ -806,7 +806,7 @@ test('换人登录（登录过期）：甲卡住的 401 回应（带删 Cookie �
   await expect(page.getByRole('button', { name: '重新生成' })).toBeVisible()
 
   // 用另一个请求上下文拿着甲的凭证退出，让服务器删掉甲的会话；
-  // 浏览器里的旧凭证还在，重新生成请求才会收到真服务器的 401 和清 Cookie 头。
+  // 浏览器里的旧凭证还在，重新生成请求才会收到真服务器的 401。
   const baseURL = testInfo.project.use.baseURL ?? ''
   const cookiesA = await page.context().cookies()
   const sessionA = cookiesA.find((cookie) => cookie.name === 'xrz_session')
@@ -838,10 +838,10 @@ test('换人登录（登录过期）：甲卡住的 401 回应（带删 Cookie �
       await route.continue()
       return
     }
-    // 真服务器返回 401 并带着删 Cookie 的那一行，把回应卡在浏览器这头。
+    // 真服务器返回 401（不再清登录），把回应卡在浏览器这头。
     const response = await route.fetch()
     expect(response.status()).toBe(401)
-    expect(response.headers()['set-cookie'] ?? '').toContain('Max-Age=0')
+    expect(response.headers()['set-cookie']).toBeUndefined()
     markResponseReady?.()
     await holdResponse
     try {
