@@ -366,13 +366,11 @@ function AgendaViewInner({
     }
     if (renderLimit >= targetChunks) return
     if (effectiveDefer) return
-    if (prefersReducedMotion() && !chunkContinuedRef.current) {
-      // 第一屏先画出来，再接着补后面的组
-      const timer = window.setTimeout(() => {
-        chunkContinuedRef.current = true
-        setRenderLimit((current) => Math.min(targetChunks, current + 1))
-      }, 150)
-      return () => window.clearTimeout(timer)
+    if (prefersReducedMotion()) {
+      // 没有墨块要保护：第一屏出来后剩下的组一次全挂上，不等、不分批
+      chunkContinuedRef.current = true
+      setRenderLimit(targetChunks)
+      return
     }
     const frame = window.requestAnimationFrame(() => {
       chunkContinuedRef.current = true

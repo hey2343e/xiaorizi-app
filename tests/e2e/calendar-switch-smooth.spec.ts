@@ -856,23 +856,20 @@ test.describe('没取到数据与减少动态效果', () => {
     expect(probe.firstFramePages).toBe(3)
 
     await armMotionProbe(page, '列表')
-    await switchView(page, '列表')
-    const first = await page.evaluate(
-      () =>
-        new Promise<number>((resolve) => {
-          requestAnimationFrame(() => {
-            resolve(
-              document.querySelectorAll('.hd-agenda__scroll .hd-row').length,
-            )
-          })
-        }),
+    // 把时钟停住：如果还要靠定时器或下一帧分批补，剩下的组就不会出来
+    await page.clock.pauseAt(
+      (await page.evaluate(() => Date.now())) + 500,
     )
-    expect(first).toBeGreaterThan(0)
-    expect(first).toBeLessThanOrEqual(25)
-    await expect
-      .poll(() => allRows(page).count(), { timeout: 500 })
-      .toBeGreaterThan(first)
-    await waitListComplete(page)
+    await switchView(page, '列表')
+    await expect(allRows(page)).toHaveCount(EVENT_COUNT, { timeout: 1000 })
+    await expect(
+      page.locator('.hd-agenda__day[data-day]'),
+    ).toHaveCount(38, { timeout: 1000 })
+    await expect(
+      page.locator(`.hd-agenda__day[data-day="${LAST_DAY}"]`),
+    ).toContainText('第37天安排1')
+    const listProbe = await readProbe(page)
+    expect(listProbe.dropSeen).toBe(false)
   })
 })
 
