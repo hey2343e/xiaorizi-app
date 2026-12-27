@@ -527,6 +527,15 @@ test.describe('刚切过来马上操作', () => {
     await expect(page.locator('.hd-cal.hd-agenda')).toHaveCount(0)
     await expect(monthPages(page)).toHaveCount(1)
     await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
+    // 展开今天，保存后跳月时会先把这一天收起；借那一刻同步看页面有没有补齐
+    await page.evaluate(() => {
+      const cell = document.querySelector<HTMLElement>(
+        '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
+      )
+      if (!cell) throw new Error('找不到今天这一格')
+      cell.click()
+    })
+    await expect(page.locator('.hd-days[data-open]')).toHaveCount(1)
 
     await page.evaluate(() => {
       const state = window as unknown as {
@@ -544,11 +553,15 @@ test.describe('刚切过来马上操作', () => {
             moving: boolean
           }>
           done: boolean
+          syncPages: number | null
         }
       }
-      const probe = { start: null, frames: [], done: false } as NonNullable<
-        typeof state.__goToProbe
-      >
+      const probe = {
+        start: null,
+        frames: [],
+        done: false,
+        syncPages: null,
+      } as NonNullable<typeof state.__goToProbe>
       state.__goToProbe = probe
       const snap = () => ({
         pages: document.querySelectorAll('.hd-cal .hd-page').length,
@@ -573,6 +586,22 @@ test.describe('刚切过来马上操作', () => {
         }
       }
       const originalRaf = window.requestAnimationFrame.bind(window)
+      const originalToggle = Element.prototype.toggleAttribute
+      Element.prototype.toggleAttribute = function (
+        this: Element,
+        name: string,
+        force?: boolean,
+      ) {
+        const result = originalToggle.call(this, name, force)
+        if (
+          probe.syncPages === null &&
+          this.matches('.hd-days') &&
+          name === 'data-shown'
+        ) {
+          probe.syncPages = document.querySelectorAll('.hd-cal .hd-page').length
+        }
+        return result
+      }
       // 翻页一开始（同一段同步代码里）就记下 DOM，不等 React 下一轮渲染
       window.requestAnimationFrame = (callback: FrameRequestCallback) => {
         if (probe.start === null && snap().moving) {
@@ -585,6 +614,7 @@ test.describe('刚切过来马上操作', () => {
         () => {
           probe.done = true
           window.requestAnimationFrame = originalRaf
+          Element.prototype.toggleAttribute = originalToggle
         }
     })
 
@@ -624,6 +654,7 @@ test.describe('刚切过来马上操作', () => {
             target: boolean
             moving: boolean
           }>
+          syncPages: number | null
         }
       }
       return state.__goToProbe
@@ -632,6 +663,7 @@ test.describe('刚切过来马上操作', () => {
     expect(probe?.start?.pages).toBe(3)
     expect(probe?.start?.now).toBe(true)
     expect(probe?.start?.target).toBe(true)
+    expect(probe?.syncPages).toBe(3)
     expect(probe?.frames.length).toBeGreaterThan(0)
     for (const frame of probe?.frames ?? []) {
       expect(frame.pages).toBe(3)
