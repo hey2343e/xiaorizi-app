@@ -13,7 +13,7 @@ import type {
   UpdateEventRequest,
 } from './calendarApi.ts'
 import { buildMoveInput } from './calendarMove.ts'
-import { createHarness, JAN, RANGE_DEC, event, findItem, flush, weekly } from './calendarStoreTestUtils.ts'
+import { createHarness, JAN, RANGE_DEC, deferred, event, findItem, flush, weekly } from './calendarStoreTestUtils.ts'
 
 function toSeriesEvent(item: EventDto): SeriesEvent {
   return {
@@ -1287,5 +1287,570 @@ describe('回应丢了、核对也连不上：再核对两次，最后说不知�
     expect(h2.calls.getEvent).toHaveLength(2)
     expect(server2.updateCalls).toHaveLength(1)
     expect(h2.store.getSnapshot().toast).toBeNull()
+  })
+})
+
+
+/** 底部提示排队用的小仓库：日程在 state 里，失败和恢复可以用闸门卡住。 */
+function toastHarness(
+  initial: EventDto[],
+  options: {
+    update?: (
+      eventId: string,
+      body: UpdateEventRequest,
+      state: Map<string, EventDto>,
+    ) => Promise<EventMutationResult>
+    deleteEvent?: (
+      eventId: string,
+      state: Map<string, EventDto>,
+    ) => Promise<{ scope: 'all' }>
+    restoreEvent?: (
+      eventId: string,
+      state: Map<string, EventDto>,
+    ) => Promise<{ event: EventDto }>
+    setCompletion?: (
+      eventId: string,
+      occurrenceDate: string,
+      completed: boolean,
+    ) => Promise<{ event: EventDto }>
+  } = {},
+) {
+  const originals = new Map(
+    initial.map((item) => [item.id, structuredClone(item)]),
+  )
+  const state = new Map(initial.map((item) => [item.id, structuredClone(item)]))
+  const applyMove = (
+    eventId: string,
+    body: UpdateEventRequest,
+  ): EventMutationResult => {
+    const current = state.get(eventId)
+    if (!current) throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
+    const updated = {
+      ...structuredClone(current),
+      date: body.input.date,
+      saveId: body.saveId,
+    }
+    state.set(eventId, updated)
+    return { event: structuredClone(updated) }
+  }
+  const h = createHarness({
+    listEvents: async () => ({
+      events: [...state.values()].map((item) => structuredClone(item)),
+      overrides: [],
+    }),
+    getEvent: async (eventId) => {
+      const current = state.get(eventId)
+      const base = current ?? originals.get(eventId)
+      if (!base) throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
+      return {
+        event: structuredClone(base),
+        overrides: [],
+        deleted: current === undefined,
+      }
+    },
+    updateEvent: async (eventId, body) => {
+      if (options.update) return options.update(eventId, body, state)
+      return applyMove(eventId, body)
+    },
+    deleteEvent: async (eventId) => {
+      if (options.deleteEvent) return options.deleteEvent(eventId, state)
+      state.delete(eventId)
+      return { scope: 'all' as const }
+    },
+    restoreEvent: async (eventId) => {
+      if (options.restoreEvent) return options.restoreEvent(eventId, state)
+      const original = originals.get(eventId) ?? state.get(eventId)
+      if (!original) throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
+      const restored = structuredClone(original)
+      state.set(eventId, restored)
+      return { event: structuredClone(restored) }
+    },
+    setCompletion: async (eventId, _occurrenceDate, completed) => {
+      if (options.setCompletion) {
+        return options.setCompletion(eventId, _occurrenceDate, completed)
+      }
+      const current = state.get(eventId)
+      if (!current) throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
+      const updated = {
+        ...structuredClone(current),
+        completedAt: completed ? '2026-12-24T01:00:00.000Z' : null,
+      }
+      state.set(eventId, updated)
+      return { event: structuredClone(updated) }
+    },
+  })
+  return { h, state }
+}
+
+describe('底部提示排队，一条都不丢', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('等着的失败提示按先后出来、一样的字只留一条；新的撤销马上出来还留在队外', async () => {
+    const failGate = deferred<void>()
+    const deleteGate = deferred<void>()
+    const initial = [
+      event({ id: 'eA', date: '2026-12-24', title: '甲' }),
+      event({ id: 'eB', date: '2026-12-24', title: '乙' }),
+      event({ id: 'eC', date: '2026-12-24', title: '丙' }),
+      event({ id: 'eD', date: '2026-12-24', title: '丁' }),
+      event({ id: 'eE', date: '2026-12-24', title: '戊' }),
+    ]
+    const { h } = toastHarness(initial, {
+      deleteEvent: async (eventId, state) => {
+        if (eventId === 'eC') {
+          await deleteGate.promise
+          throw new ApiError(500, 'INTERNAL', '坏了')
+        }
+        state.delete(eventId)
+        return { scope: 'all' as const }
+      },
+      update: async (eventId, body, state) => {
+        if (eventId === 'eA') {
+          await failGate.promise
+          throw new ApiError(500, 'INTERNAL', '坏了')
+        }
+        const current = state.get(eventId)
+        if (!current) throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
+        const updated = {
+          ...structuredClone(current),
+          date: body.input.date,
+          saveId: body.saveId,
+        }
+        state.set(eventId, updated)
+        return { event: structuredClone(updated) }
+      },
+      setCompletion: async () => {
+        throw new ApiError(500, 'INTERNAL', '坏了')
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    // 甲的挪动先开始（自己的撤销）；丙、乙的删除把底部换成乙的撤销。
+    h.store.moveItem(
+      findItem(h.store, 'eA', '2026-12-24')!,
+      '2026-12-19',
+    )
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已挪到 12月19日',
+      action: 'undo',
+    })
+    h.store.deleteItem(findItem(h.store, 'eC', '2026-12-24')!, 'all')
+    h.store.deleteItem(findItem(h.store, 'eB', '2026-12-24')!, 'all')
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已删除',
+      action: 'undo',
+    })
+    // 丙没删掉、甲没存上：都排在乙的撤销后面，一条不丢。
+    deleteGate.resolve()
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已删除',
+      action: 'undo',
+    })
+    failGate.resolve()
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已删除',
+      action: 'undo',
+    })
+    // 勾选没存上的提示走同一条路；同样的字只留一条。
+    h.store.toggleItem(findItem(h.store, 'eA', '2026-12-24')!)
+    await flush()
+    await flush()
+    h.store.toggleItem(findItem(h.store, 'eA', '2026-12-24')!)
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已删除',
+      action: 'undo',
+    })
+    // 乙的撤销收起来：先出丙，再出甲，然后才是空的。
+    h.store.dismissToast()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '没删掉，已经放回来了',
+      actionLabel: '知道了',
+      action: 'none',
+    })
+    h.store.dismissToast()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '没存上，已经改回来了',
+      actionLabel: '知道了',
+      action: 'none',
+    })
+    h.store.dismissToast()
+    expect(h.store.getSnapshot().toast).toBeNull()
+    // 新的撤销照旧马上出来，不排在后面。
+    h.store.moveItem(
+      findItem(h.store, 'eD', '2026-12-24')!,
+      '2026-12-19',
+    )
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已挪到 12月19日',
+      action: 'undo',
+    })
+    h.store.toggleItem(findItem(h.store, 'eA', '2026-12-24')!)
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已挪到 12月19日',
+      action: 'undo',
+    })
+    h.store.moveItem(
+      findItem(h.store, 'eE', '2026-12-24')!,
+      '2026-12-18',
+    )
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已挪到 12月18日',
+      action: 'undo',
+    })
+    h.store.dismissToast()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '没存上，已经改回来了',
+    })
+  })
+
+  it('退出登录、换人登录把等着的提示清空', async () => {
+    const failGate = deferred<void>()
+    const { h } = toastHarness(
+      [
+        event({ id: 'eA', date: '2026-12-24', title: '甲' }),
+        event({ id: 'eB', date: '2026-12-24', title: '乙' }),
+        event({ id: 'eC', date: '2026-12-24', title: '丙' }),
+      ],
+      {
+        update: async (eventId, body, state) => {
+          if (eventId === 'eA') {
+            await failGate.promise
+            throw new ApiError(500, 'INTERNAL', '坏了')
+          }
+          const current = state.get(eventId)
+          if (!current) throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
+          const updated = {
+            ...structuredClone(current),
+            date: body.input.date,
+            saveId: body.saveId,
+          }
+          state.set(eventId, updated)
+          return { event: structuredClone(updated) }
+        },
+      },
+    )
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    h.store.moveItem(
+      findItem(h.store, 'eA', '2026-12-24')!,
+      '2026-12-19',
+    )
+    h.store.deleteItem(findItem(h.store, 'eB', '2026-12-24')!, 'all')
+    await flush()
+    failGate.resolve()
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已删除',
+      action: 'undo',
+    })
+    h.store.signOut()
+    expect(h.store.getSnapshot().toast).toBeNull()
+    h.store.setAuth('bob')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    h.store.moveItem(
+      findItem(h.store, 'eC', '2026-12-24')!,
+      '2026-12-19',
+    )
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已挪到 12月19日',
+    })
+    h.store.dismissToast()
+    expect(h.store.getSnapshot().toast).toBeNull()
+  })
+
+  it('点了乙的删除撤销：等它真的找回来以后才轮到甲的提示', async () => {
+    const failGate = deferred<void>()
+    const restoreGate = deferred<void>()
+    const bEvent = event({ id: 'eB', date: '2026-12-24', title: '乙' })
+    const { h, state } = toastHarness(
+      [event({ id: 'eA', date: '2026-12-24', title: '甲' }), bEvent],
+      {
+        update: async (eventId, body, current) => {
+          if (eventId === 'eA') {
+            await failGate.promise
+            throw new ApiError(500, 'INTERNAL', '坏了')
+          }
+          const eventNow = current.get(eventId)
+          if (!eventNow) throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
+          const updated = {
+            ...structuredClone(eventNow),
+            date: body.input.date,
+            saveId: body.saveId,
+          }
+          current.set(eventId, updated)
+          return { event: structuredClone(updated) }
+        },
+        restoreEvent: async () => {
+          await restoreGate.promise
+          const restored = structuredClone(bEvent)
+          state.set(restored.id, restored)
+          return { event: structuredClone(restored) }
+        },
+      },
+    )
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    h.store.moveItem(
+      findItem(h.store, 'eA', '2026-12-24')!,
+      '2026-12-19',
+    )
+    h.store.deleteItem(findItem(h.store, 'eB', '2026-12-24')!, 'all')
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已删除',
+      action: 'undo',
+    })
+    failGate.resolve()
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已删除',
+      action: 'undo',
+    })
+    // 点了撤销：撤销还没回来，甲的提示不能冒出来。
+    h.store.undoToast()
+    h.store.dismissToast()
+    expect(h.store.getSnapshot().toast).toBeNull()
+    restoreGate.resolve()
+    await flush()
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '没存上，已经改回来了',
+      actionLabel: '知道了',
+      action: 'none',
+    })
+  })
+
+  it('点了乙的删除撤销但没撤销成：先出没撤销成，收起来再出甲的', async () => {
+    const failGate = deferred<void>()
+    const restoreGate = deferred<void>()
+    const { h } = toastHarness(
+      [
+        event({ id: 'eA', date: '2026-12-24', title: '甲' }),
+        event({ id: 'eB', date: '2026-12-24', title: '乙' }),
+      ],
+      {
+        update: async (eventId, body, state) => {
+          if (eventId === 'eA') {
+            await failGate.promise
+            throw new ApiError(500, 'INTERNAL', '坏了')
+          }
+          const current = state.get(eventId)
+          if (!current) throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
+          const updated = {
+            ...structuredClone(current),
+            date: body.input.date,
+            saveId: body.saveId,
+          }
+          state.set(eventId, updated)
+          return { event: structuredClone(updated) }
+        },
+        restoreEvent: async () => {
+          await restoreGate.promise
+          throw new ApiError(500, 'INTERNAL', '坏了')
+        },
+      },
+    )
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    h.store.moveItem(
+      findItem(h.store, 'eA', '2026-12-24')!,
+      '2026-12-19',
+    )
+    h.store.deleteItem(findItem(h.store, 'eB', '2026-12-24')!, 'all')
+    await flush()
+    failGate.resolve()
+    await flush()
+    await flush()
+    h.store.undoToast()
+    h.store.dismissToast()
+    expect(h.store.getSnapshot().toast).toBeNull()
+    restoreGate.resolve()
+    await flush()
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '没撤销成，再试一次',
+      actionLabel: '撤销',
+      action: 'undo',
+    })
+    h.store.dismissToast()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '没存上，已经改回来了',
+      actionLabel: '知道了',
+      action: 'none',
+    })
+  })
+
+  it('点了乙的挪动撤销：也等它真的成功或失败以后再出甲的提示', async () => {
+    const failGate = deferred<void>()
+    const undoGate = deferred<void>()
+    let undoAttempt = false
+    const { h } = toastHarness(
+      [
+        event({ id: 'eA', date: '2026-12-24', title: '甲' }),
+        event({ id: 'eB', date: '2026-12-24', title: '乙' }),
+      ],
+      {
+        update: async (eventId, body, state) => {
+          if (eventId === 'eA') {
+            await failGate.promise
+            throw new ApiError(500, 'INTERNAL', '坏了')
+          }
+          if (eventId === 'eB' && undoAttempt) {
+            await undoGate.promise
+            throw new ApiError(500, 'INTERNAL', '坏了')
+          }
+          const current = state.get(eventId)
+          if (!current) throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
+          const updated = {
+            ...structuredClone(current),
+            date: body.input.date,
+            saveId: body.saveId,
+          }
+          state.set(eventId, updated)
+          return { event: structuredClone(updated) }
+        },
+      },
+    )
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    // 甲的挪动先开始，乙随后挪成功，底部是乙的撤销。
+    h.store.moveItem(
+      findItem(h.store, 'eA', '2026-12-24')!,
+      '2026-12-18',
+    )
+    h.store.moveItem(
+      findItem(h.store, 'eB', '2026-12-24')!,
+      '2026-12-19',
+    )
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已挪到 12月19日',
+      action: 'undo',
+    })
+    failGate.resolve()
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已挪到 12月19日',
+      action: 'undo',
+    })
+    undoAttempt = true
+    h.store.undoToast()
+    h.store.dismissToast()
+    expect(h.store.getSnapshot().toast).toBeNull()
+    undoGate.resolve()
+    await flush()
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '没存上',
+      actionLabel: '知道了',
+      action: 'none',
+    })
+    h.store.dismissToast()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '没存上，已经改回来了',
+      actionLabel: '知道了',
+      action: 'none',
+    })
+  })
+
+  it('现在放着的失败提示被新撤销顶掉：不到 1 秒放回队里，满 1 秒算看过了', async () => {
+    let now = 10_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const make = () =>
+      toastHarness(
+        [
+          event({ id: 'eA', date: '2026-12-24', title: '甲' }),
+          event({ id: 'eB', date: '2026-12-24', title: '乙' }),
+        ],
+        {
+          setCompletion: async () => {
+            throw new ApiError(500, 'INTERNAL', '坏了')
+          },
+        },
+      )
+    // 不到 1 秒被顶掉：放回队里，撤销收起来以后还出来。
+    const first = make()
+    first.h.store.setAuth('alice')
+    first.h.store.setRanges(RANGE_DEC)
+    await flush()
+    first.h.store.toggleItem(findItem(first.h.store, 'eA', '2026-12-24')!)
+    await flush()
+    await flush()
+    expect(first.h.store.getSnapshot().toast).toMatchObject({
+      message: '没存上，已经改回来了',
+      action: 'none',
+    })
+    now += 900
+    first.h.store.moveItem(
+      findItem(first.h.store, 'eB', '2026-12-24')!,
+      '2026-12-19',
+    )
+    await flush()
+    await flush()
+    expect(first.h.store.getSnapshot().toast).toMatchObject({
+      message: '已挪到 12月19日',
+      action: 'undo',
+    })
+    first.h.store.dismissToast()
+    expect(first.h.store.getSnapshot().toast).toMatchObject({
+      message: '没存上，已经改回来了',
+      action: 'none',
+    })
+    // 满 1 秒算看过了：不再出来。
+    now = 20_000
+    const second = make()
+    second.h.store.setAuth('alice')
+    second.h.store.setRanges(RANGE_DEC)
+    await flush()
+    second.h.store.toggleItem(findItem(second.h.store, 'eA', '2026-12-24')!)
+    await flush()
+    await flush()
+    expect(second.h.store.getSnapshot().toast).toMatchObject({
+      message: '没存上，已经改回来了',
+      action: 'none',
+    })
+    now += 1000
+    second.h.store.moveItem(
+      findItem(second.h.store, 'eB', '2026-12-24')!,
+      '2026-12-19',
+    )
+    await flush()
+    await flush()
+    expect(second.h.store.getSnapshot().toast).toMatchObject({
+      message: '已挪到 12月19日',
+      action: 'undo',
+    })
+    second.h.store.dismissToast()
+    expect(second.h.store.getSnapshot().toast).toBeNull()
   })
 })

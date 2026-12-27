@@ -109,12 +109,17 @@ export function createCalendarStore(
   const fetchedMonths = new Set<number>()
   let opSeq = 0
   let toastSeq = 0
-  /** 底部正放着别的操作的「撤销」时，晚到的失败提示先存这里，等撤销收起来再显示。 */
-  let pendingToast: {
+  /** 等着的提示按先后排队，一模一样的话只留一条。 */
+  const pendingToasts: Array<{
     message: string
     actionLabel: string
     action: ToastAction
-  } | null = null
+    opId?: number
+  }> = []
+  /** 现在这条提示是什么时候放出来的：被新撤销顶掉时看它够不够 1 秒。 */
+  let toastShownAt = 0
+  /** 点了撤销、还没真的成功或失败的操作编号。 */
+  const undoing = new Set<number>()
   const sessionCleanups = new Set<() => void>()
   const onSessionEnd = (cleanup: () => void): (() => void) => {
     sessionCleanups.add(cleanup)
@@ -174,50 +179,130 @@ export function createCalendarStore(
       }
     }
   }
-  const showPendingToast = (): void => {
-    if (snapshot.toast !== null || pendingToast === null) return
-    const next = pendingToast
-    pendingToast = null
+  const showToastNow = (entry: {
+    message: string
+    actionLabel: string
+    action: ToastAction
+    opId?: number
+  }): void => {
     toastSeq += 1
+    toastShownAt = Date.now()
     snapshot = {
       ...snapshot,
-      toast: { key: toastSeq, message: next.message, actionLabel: next.actionLabel, action: next.action },
+      toast: {
+        key: toastSeq,
+        message: entry.message,
+        actionLabel: entry.actionLabel,
+        action: entry.action,
+        opId: entry.action === 'undo' ? entry.opId : undefined,
+      },
     }
-    cleanupDeleteOps()
+  }
+  const queueToast = (
+    entry: {
+      message: string
+      actionLabel: string
+      action: ToastAction
+      opId?: number
+    },
+    front = false,
+  ): void => {
+    if (pendingToasts.some((item) => item.message === entry.message)) return
+    if (front) pendingToasts.unshift(entry)
+    else pendingToasts.push(entry)
+  }
+  const showNextToast = (): boolean => {
+    if (snapshot.toast !== null || undoing.size > 0) return false
+    const next = pendingToasts.shift()
+    if (!next) return false
+    showToastNow(next)
+    return true
   }
   const setToast = (
     message: string, actionLabel: string, action: ToastAction, opId?: number,
   ): void => {
     const current = snapshot.toast
-    if (
-      action === 'none' &&
-      current !== null &&
-      current.action === 'undo' &&
-      current.opId !== opId
-    ) {
-      // 别的操作的「撤销」还放着：先留着，等它收起来再提示。
-      pendingToast = { message, actionLabel, action }
+    if (action === 'undo') {
+      // 正放着的失败提示被新的「撤销」顶掉：不到 1 秒的放回队里，满 1 秒的算看过了。
+      if (
+        current !== null &&
+        current.action === 'none' &&
+        Date.now() - toastShownAt < 1000
+      ) {
+        queueToast(
+          {
+            message: current.message,
+            actionLabel: current.actionLabel,
+            action: current.action,
+            opId: current.opId,
+          },
+          true,
+        )
+      }
+      // 新的「撤销」照旧马上出来，不排队。
+      showToastNow({ message, actionLabel, action, opId })
+      cleanupDeleteOps()
+      emit()
       return
     }
-    pendingToast = action === 'none' ? null : pendingToast
-    toastSeq += 1
-    snapshot = {
-      ...snapshot,
-      toast: {
-        key: toastSeq,
-        message,
-        actionLabel,
-        action,
-        opId: action === 'undo' ? opId : undefined,
-      },
+    // 自己那一条撤销失败的提示，或者正在点的撤销出了结果：先出它。
+    if (
+      current !== null &&
+      current.action === 'undo' &&
+      opId !== undefined &&
+      current.opId === opId
+    ) {
+      showToastNow({ message, actionLabel, action, opId })
+      cleanupDeleteOps()
+      emit()
+      return
     }
+    if (
+      current === null &&
+      opId !== undefined &&
+      undoing.has(opId)
+    ) {
+      showToastNow({ message, actionLabel, action, opId })
+      cleanupDeleteOps()
+      emit()
+      return
+    }
+    // 一模一样的字只留一条。
+    if (current !== null && current.message === message) return
+    if (pendingToasts.some((item) => item.message === message)) return
+    // 正放着提示或有撤销在等结果：先排队，等前面的收起来再按先后出来。
+    if (current !== null || undoing.size > 0) {
+      queueToast({ message, actionLabel, action, opId })
+      return
+    }
+    if (pendingToasts.length > 0) {
+      queueToast({ message, actionLabel, action, opId })
+      if (showNextToast()) {
+        cleanupDeleteOps()
+        emit()
+      }
+      return
+    }
+    showToastNow({ message, actionLabel, action, opId })
     cleanupDeleteOps()
     emit()
   }
   const clearToastForOp = (opId: number): void => {
     if (snapshot.toast?.opId !== opId) return
     snapshot = { ...snapshot, toast: null }
-    showPendingToast()
+    toastShownAt = 0
+    showNextToast()
+  }
+  const beginUndo = (opId: number): void => {
+    undoing.add(opId)
+  }
+  const endUndo = (opId: number): void => {
+    if (!undoing.delete(opId)) return
+    if (undoing.size > 0) return
+    if (showNextToast()) {
+      cleanupDeleteOps()
+      emit()
+    }
   }
   const applyEvent = (event: EventDto): void => {
     events.set(event.id, event)
@@ -418,7 +503,9 @@ export function createCalendarStore(
     completionOverlay.clear()
     toggles.clear()
     deleteOps.length = 0
-    pendingToast = null
+    pendingToasts.length = 0
+    undoing.clear()
+    toastShownAt = 0
     moveOverlays.clear()
     eventQueues.clear()
     activeRanges.length = 0
@@ -638,7 +725,7 @@ export function createCalendarStore(
     getCategories: () => categories,
     getSession: () => session,
     isAuthActive: () => authActive,
-    emit, setDataChanged, setToast, clearToastForOp, cleanupDeleteOps,
+    emit, setDataChanged, setToast, beginUndo, endUndo, clearToastForOp, cleanupDeleteOps,
     applyEvent, applyLocalCompletion, restoreDeleteSnapshot, enqueueEvent,
     applyServerEvent,
     startBatch, scheduleConfirmRefresh, refresh, verifyRanges,
@@ -658,7 +745,8 @@ export function createCalendarStore(
     if (!snapshot.toast) return
     if (key !== undefined && snapshot.toast.key !== key) return
     snapshot = { ...snapshot, toast: null }
-    showPendingToast()
+    toastShownAt = 0
+    showNextToast()
     cleanupDeleteOps()
     emit()
   }
