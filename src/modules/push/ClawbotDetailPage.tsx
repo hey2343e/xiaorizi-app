@@ -167,11 +167,18 @@ export function ClawbotDetailPage({
         </>
       ) : null}
       {detail.ten ? (
-        <TenAlert
-          spare={detail.ten === 'spare'}
-          alone={detail.tenAlone}
-          word={assistant ? undefined : care.word}
-        />
+        <>
+          <TenAlert
+            spare={detail.ten === 'spare'}
+            alone={detail.tenAlone}
+            word={assistant ? undefined : care.word}
+          />
+          {assistant ? (
+            <p className="hd-text-sub">
+              刷新用的话、快满一天的提醒，在微信助理的设置页里改。
+            </p>
+          ) : null}
+        </>
       ) : null}
       {detail.showCare ? (
         <List title="省条数">

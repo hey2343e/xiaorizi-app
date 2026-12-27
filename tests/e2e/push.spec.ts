@@ -3527,6 +3527,17 @@ test.describe('微信推送：由微信助理代发', () => {
       ).toBeVisible()
       await expect(page.getByText('换一个微信', { exact: true })).toHaveCount(0)
       await expect(page.getByRole('button', { name: '解除绑定' })).toHaveCount(0)
+      const assistantCareNote =
+        '刷新用的话、快满一天的提醒，在微信助理的设置页里改。'
+      if (item.a === 'failed') {
+        await expect(
+          page.getByText(assistantCareNote, { exact: true }),
+        ).toHaveCount(0)
+      } else {
+        await expect(
+          page.getByText(assistantCareNote, { exact: true }),
+        ).toBeVisible()
+      }
       if (item.a === 'failed') {
         await expect(page.getByText(ASSISTANT_NOTE, { exact: true })).toHaveCount(0)
         await expect(page.getByText(TEN_ASSISTANT_NORMAL, { exact: true })).toHaveCount(0)
