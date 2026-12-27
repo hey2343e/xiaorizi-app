@@ -72,6 +72,24 @@ describe('省条数的默认文字和校验', () => {
     )
   })
 
+  it('刷新用的话里有 $&、$$、{几条} 也只换一遍，换进去的字不再被换第二次', () => {
+    const ten = (word: string): string =>
+      renderClawbotTenText(undefined, word, 8)
+    const nudge = (word: string): string =>
+      renderClawbotNudgeText(undefined, word)
+    for (const word of ['$&', '$$', '$`', "$'", '{几条}']) {
+      expect(ten(word)).toBe(
+        `连着 8 条没回了，回我一个「${word}」，就能接着收提醒`,
+      )
+      expect(nudge(word)).toBe(
+        `快一天没说话了，回我一个「${word}」，就能接着收提醒`,
+      )
+    }
+    expect(
+      renderClawbotTenText('{几条} 条，回「{刷新用的话}」', '{几条}', 9),
+    ).toBe('9 条，回「{几条}」')
+  })
+
   it('换成真内容以后仍拦词', () => {
     const care = {
       ...DEFAULT_CLAWBOT_CARE,

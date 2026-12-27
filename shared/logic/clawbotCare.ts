@@ -111,9 +111,12 @@ export function renderClawbotTenText(
   count: number,
 ): string {
   const raw = template?.trim() || CLAWBOT_TEN_DEFAULT_TEXT
-  return raw
-    .replaceAll('{刷新用的话}', word)
-    .replaceAll('{几条}', String(count))
+  const rendered = String(count)
+  // 一遍换完，用函数返回要换的字：word 里的 $&、$$、{几条} 都不会被当成替换语法，
+  // 也不会被换第二次。
+  return raw.replace(/\{刷新用的话\}|\{几条\}/g, (token) =>
+    token === '{几条}' ? rendered : word,
+  )
 }
 
 /** 渲染「快满一天」那句：只认 {刷新用的话}。 */
@@ -122,7 +125,7 @@ export function renderClawbotNudgeText(
   word: string,
 ): string {
   const raw = template?.trim() || CLAWBOT_NUDGE_DEFAULT_TEXT
-  return raw.replaceAll('{刷新用的话}', word)
+  return raw.replace(/\{刷新用的话\}/g, () => word)
 }
 
 function renderedCareError(care: ClawbotCare): string | null {
