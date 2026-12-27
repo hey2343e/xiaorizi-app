@@ -1208,7 +1208,7 @@ test('消息提醒：右边文字、改时间、截止 3 天、取消与下滑�
   ).toBeVisible()
   await expect(
     page.getByText('现在还不会真的发，可以先设好'),
-  ).toBeVisible()
+  ).toHaveCount(0)
 
   await expect(notificationRow(page, '每日汇总')).toContainText('07:30')
   await expect(notificationRow(page, '打卡')).toContainText('21:00')
