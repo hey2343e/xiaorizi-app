@@ -713,7 +713,7 @@ export function ClawbotBindPage({
       <>
         <AlertBar tone="success">连上了，还差一句话</AlertBar>
         <SpeakSteps hello />
-        <TenAlert spare={spare} />
+        <TenAlert spare={spare} alone={status.serverchan.state === 'none'} />
         {phase === 'failed' ? (
           <AlertBar tone="error" dismissLabel="重试" onDismiss={retryFailed}>
             没连上，点重试接着来
