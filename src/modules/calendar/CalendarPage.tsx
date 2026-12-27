@@ -9,6 +9,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { useLocalToday } from '../../lib/useLocalToday'
+import { useAuth } from '../account/auth-context'
 import { usePrefs } from '../prefs/prefs-context'
 import { isAgendaListDate } from './agenda'
 import { NO_CALENDAR_ITEMS } from './calendarView'
@@ -42,6 +43,7 @@ function readNavigationFocus(state: unknown): CalendarFocusRequest | null {
 /** 日历页：从设置和浏览器拿换月效果、打卡横线、联网状态，日程来自仓库。 */
 export function CalendarPage() {
   const { effects } = usePrefs()
+  const { state: authState } = useAuth()
   const online = useBrowserOnline()
   const { today } = useLocalToday()
   const location = useLocation()
@@ -175,6 +177,12 @@ export function CalendarPage() {
         today={today}
         monthTurn={effects.monthTurn}
         strike={effects.strike}
+        listStyle={effects.listStyle}
+        sessionKey={
+          authState.status === 'authenticated'
+            ? authState.user.username
+            : undefined
+        }
       />
       {overlays}
     </>

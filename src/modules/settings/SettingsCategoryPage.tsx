@@ -20,6 +20,8 @@ import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { api } from '../../lib/api'
 import { usePrefs } from '../prefs/prefs-context'
 import { MonthSample } from './MonthSample'
+import { ListSample } from './ListSample'
+import type { ListStyle } from '../../../shared/schemas/effects'
 
 const BASE_OPTIONS: readonly RadioOption[] = [
   { value: 'light', label: '浅色纸' },
@@ -44,6 +46,11 @@ const TURN_OPTIONS: readonly RadioOption[] = [
   { value: 'slide', label: '平移' },
 ]
 
+const LIST_STYLE_OPTIONS: readonly RadioOption[] = [
+  { value: 'card', label: '卡片' },
+  { value: 'side', label: '日期在左' },
+]
+
 const SAMPLE_HABITS = [
   '背单词',
   '晨跑',
@@ -62,6 +69,10 @@ function parseStrike(value: string): StrikeKind | null {
 
 function parseTurn(value: string): PagerKind | null {
   return value === 'turn' || value === 'slide' ? value : null
+}
+
+function parseListStyle(value: string): ListStyle | null {
+  return value === 'card' || value === 'side' ? value : null
 }
 
 function HabitSample({
@@ -98,7 +109,9 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
   const def = getSettingsCategory(category)
   const online = useBrowserOnline()
   const { theme, effects, setTheme, updateEffects } = usePrefs()
-  const [preview, setPreview] = useState<'strike' | 'turn' | null>(null)
+  const [preview, setPreview] = useState<
+    'strike' | 'turn' | 'list' | null
+  >(null)
   const [pushTag, setPushTag] = useState<string | null>(null)
   const from = { from: location.pathname }
 
@@ -131,7 +144,10 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
     })
   }
 
-  const previewButton = (kind: 'strike' | 'turn', name: string) => (
+  const previewButton = (
+    kind: 'strike' | 'turn' | 'list',
+    name: string,
+  ) => (
     <button
       type="button"
       className="hd-row__more"
@@ -165,6 +181,19 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
       onValueChange={(value) => {
         const monthTurn = parseTurn(value)
         if (monthTurn) updateEffects({ monthTurn })
+      }}
+    />
+  )
+
+  const listStyleRadio = (
+    <RadioOptions
+      label="列表样子"
+      value={effects.listStyle}
+      options={LIST_STYLE_OPTIONS}
+      disabled={!online}
+      onValueChange={(value) => {
+        const listStyle = parseListStyle(value)
+        if (listStyle) updateEffects({ listStyle })
       }}
     />
   )
@@ -216,6 +245,13 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
               <div className="hd-row__pick">
                 {turnRadio}
                 {previewButton('turn', '换月效果')}
+              </div>
+            </div>
+            <div className="hd-row hd-row--pick">
+              <span className="hd-text-strong">列表样子</span>
+              <div className="hd-row__pick">
+                {listStyleRadio}
+                {previewButton('list', '列表样子')}
               </div>
             </div>
           </>
@@ -270,7 +306,13 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
         onOpenChange={(open) => {
           if (!open) setPreview(null)
         }}
-        title={preview === 'turn' ? '换月效果' : '打卡横线'}
+        title={
+          preview === 'turn'
+            ? '换月效果'
+            : preview === 'list'
+              ? '列表样子'
+              : '打卡横线'
+        }
         footer={
           <Button variant="primary" block onClick={() => setPreview(null)}>
             好了
@@ -298,6 +340,12 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
                   />
                 ))}
               </List>
+            </>
+          ) : null}
+          {preview === 'list' ? (
+            <>
+              {listStyleRadio}
+              <ListSample style={effects.listStyle} strike={effects.strike} />
             </>
           ) : null}
         </div>

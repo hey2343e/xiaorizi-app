@@ -30,6 +30,8 @@ import {
 } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
 import { CALENDAR_VIEW_OPTIONS, NO_CALENDAR_ITEMS } from './calendarView'
+import { nextCircle } from '../../design/assets/todayCircle'
+import { loadCalendarSession, saveCalendarSession } from './calendarSession'
 import { weekdayLabel } from './calendarPlainText'
 import type {
   CalendarItem,
@@ -76,7 +78,12 @@ export function MonthCalendar({
   today,
   monthTurn,
   strike,
+  listStyle = 'card',
+  sessionKey,
 }: MonthCalendarProps) {
+  const savedSession = useRef(
+    sessionKey ? loadCalendarSession(sessionKey) : null,
+  ).current
   const [ym, setYm] = useState(() => clampMonthSerial(dateMonthSerial(today)))
   const [topYear, setTopYear] = useState(
     () => yearMonthOf(clampMonthSerial(dateMonthSerial(today))).year,
@@ -87,12 +94,25 @@ export function MonthCalendar({
   const [selected, setSelected] = useState(today)
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<CalendarView>(
-    () => focusRequest?.view ?? 'month',
+    () => focusRequest?.view ?? savedSession?.view ?? 'month',
   )
-  const [agendaDays, setAgendaDays] = useState(AGENDA_STEP)
+  const [agendaDays, setAgendaDays] = useState(
+    savedSession?.agendaDays ?? AGENDA_STEP,
+  )
   const [agendaMonth, setAgendaMonth] = useState(() =>
     dateMonthSerial(today),
   )
+  const [lateExpanded, setLateExpanded] = useState(
+    savedSession?.lateExpanded ?? false,
+  )
+  const [agendaRestoreDate, setAgendaRestoreDate] = useState<
+    string | undefined
+  >(() =>
+    savedSession?.view === 'list' && !focusRequest?.view
+      ? (savedSession.agendaDate ?? undefined)
+      : undefined,
+  )
+  const [which, setWhich] = useState(() => nextCircle())
   const [heavyReady, setHeavyReady] = useState(true)
   const [height, setHeight] = useState(0)
   const [rem, setRem] = useState(16)
@@ -130,6 +150,10 @@ export function MonthCalendar({
   const heavyTokenRef = useRef(0)
   const loadedMonthsRef = useRef<Set<number>>(new Set())
   const agendaDaysRef = useRef(agendaDays)
+  const lateExpandedRef = useRef(lateExpanded)
+  const sessionDateRef = useRef<string | null>(
+    savedSession?.agendaDate ?? null,
+  )
   const viewRef = useRef<CalendarView>(view)
   const handledFocusKeyRef = useRef<number | null>(null)
   const changeViewRef = useRef<(next: string) => void>(() => undefined)
@@ -150,6 +174,7 @@ export function MonthCalendar({
   onViewChangeRef.current = onViewChange
   viewRef.current = view
   agendaDaysRef.current = agendaDays
+  lateExpandedRef.current = lateExpanded
   yearBuiltRef.current = yearBuilt
   yearAwakeRef.current = yearAwake
   dragRef.current = drag
@@ -763,6 +788,7 @@ export function MonthCalendar({
 
   const handleToday = (): void => {
     finishHeavyNow()
+    setWhich((current) => nextCircle(current))
     if (view === 'list') {
       setAgendaMonth(dateMonthSerial(today))
       agendaRef.current?.goTo(today)
@@ -783,6 +809,8 @@ export function MonthCalendar({
 
   const changeView = (next: string): void => {
     if (next === view) return
+    setWhich((current) => nextCircle(current))
+    setAgendaRestoreDate(undefined)
     // 拖着的时候切到别的视图：先把拖动取消干净再切
     if (dragRef.current !== null) cancelDragRef.current()
     if (next !== 'month') {
@@ -812,9 +840,24 @@ export function MonthCalendar({
   }
   changeViewRef.current = changeView
 
+  const saveSessionRef = useRef<() => void>(() => undefined)
+  saveSessionRef.current = () => {
+    if (!sessionKey) return
+    saveCalendarSession(sessionKey, {
+      view: viewRef.current,
+      agendaDays: agendaDaysRef.current,
+      agendaDate: sessionDateRef.current,
+      lateExpanded: lateExpandedRef.current,
+    })
+  }
   const handleAgendaMonth = useCallback((date: string): void => {
     setAgendaMonth(dateMonthSerial(date))
+    sessionDateRef.current = date
+    saveSessionRef.current()
   }, [])
+  useEffect(() => {
+    saveSessionRef.current()
+  }, [sessionKey, view, agendaDays, lateExpanded])
 
   const shown = status === 'error' ? NO_CALENDAR_ITEMS : items
   const { year, month } = yearMonthOf(ym)
@@ -967,6 +1010,11 @@ export function MonthCalendar({
             dataVersion={dataVersion}
             online={online}
             strike={strike}
+            listStyle={listStyle}
+            which={which}
+            initialScrollDate={agendaRestoreDate}
+            lateExpanded={lateExpanded}
+            onLateExpandedChange={setLateExpanded}
             onToggle={onToggle}
             onEdit={onEdit}
             onDelete={onDelete}
@@ -995,6 +1043,7 @@ export function MonthCalendar({
                     selected={at === 'now' ? selected : ''}
                     open={at === 'now' && open}
                     today={today}
+                    which={which}
                     items={listFor(monthSerial)}
                     onPick={pick}
                     lifted={

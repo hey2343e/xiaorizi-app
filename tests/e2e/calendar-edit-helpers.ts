@@ -2,7 +2,7 @@
 import { v7 as uuidv7 } from 'uuid'
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { installClock, loginWith, resetCalendarData } from './calendar-data-helpers.ts'
-import { accountAt, type E2eUser } from './accounts.ts'
+import { accountAt, type AccountPool, type E2eUser } from './accounts.ts'
 
 export type CalendarEditUser = E2eUser
 
@@ -36,6 +36,20 @@ export async function prepareAgendaUser(
   time: Date = new Date('2026-12-24T09:00:00+08:00'),
 ): Promise<void> {
   const user = accountAt(testInfo, 'agendaUsers', slot)
+  await installClock(page, time)
+  await loginWith(page, user)
+  await resetCalendarData(page)
+}
+
+/** 列表样子相关用例：按登记的账号池和槽位领自己的账号。 */
+export async function prepareAgendaStyleUser(
+  page: Page,
+  testInfo: TestInfo,
+  pool: AccountPool,
+  slot: number,
+  time: Date = new Date('2026-12-24T09:00:00+08:00'),
+): Promise<void> {
+  const user = accountAt(testInfo, pool, slot)
   await installClock(page, time)
   await loginWith(page, user)
   await resetCalendarData(page)

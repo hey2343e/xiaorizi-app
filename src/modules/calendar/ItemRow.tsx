@@ -10,7 +10,7 @@ import {
   isNextDayItem,
   isOverdueDeadline,
 } from './calendarPlainText'
-import { agendaEntryKey } from './agenda'
+import { agendaEntryKey, agendaSideTimeText } from './agenda'
 import type { AgendaEntry } from './agenda'
 import type { CalendarItem } from './types'
 
@@ -29,6 +29,8 @@ export interface ItemRowProps {
   tail?: boolean
   /** 以前没做完的：左侧不写时间，标题下面写哪天的几点 */
   late?: boolean
+  /** 「日期在左」：时间写在标题下面，左边不再单独一列时间 */
+  side?: boolean
   onToggle: (item: CalendarItem) => void
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void
@@ -51,6 +53,7 @@ export const ItemRow = memo(function ItemRow({
   agenda = false,
   tail = false,
   late = false,
+  side = false,
   onToggle,
   onEdit,
   onDelete,
@@ -81,15 +84,17 @@ export const ItemRow = memo(function ItemRow({
     '日程'
   )
 
-  const subtitle = late
-    ? `${shortDate(item.date)} ${lateTime}`
-    : tail && item.endTime !== null
-      ? `到今天 ${item.endTime}`
-      : nextDay && item.endTime !== null
-        ? `到第二天 ${item.endTime}`
-        : undefined
+  const subtitle = side
+    ? agendaSideTimeText(item, { late, tail })
+    : late
+      ? `${shortDate(item.date)} ${lateTime}`
+      : tail && item.endTime !== null
+        ? `到今天 ${item.endTime}`
+        : nextDay && item.endTime !== null
+          ? `到第二天 ${item.endTime}`
+          : undefined
 
-  const timeNode = late ? undefined : tail ? (
+  const timeNode = side || late ? undefined : tail ? (
     <>
       昨天
       <br />
@@ -150,6 +155,7 @@ interface RowActions {
   clockTime: string
   strike: StrikeKind
   online: boolean
+  side?: boolean
   onToggle: (item: CalendarItem) => void
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void
@@ -159,8 +165,9 @@ interface RowActions {
 export function AgendaRows({
   entries,
   late = false,
+  side = false,
   ...actions
-}: RowActions & { entries: readonly AgendaEntry[]; late?: boolean }) {
+}: RowActions & { entries: readonly AgendaEntry[]; late?: boolean; side?: boolean }) {
   return (
     <>
       {entries.map((entry, index) => (
@@ -171,6 +178,7 @@ export function AgendaRows({
             agenda
             tail={entry.tail}
             late={late}
+            side={side}
             today={actions.today}
             clockDate={actions.clockDate}
             clockTime={actions.clockTime}
@@ -188,6 +196,9 @@ export function AgendaRows({
 
 export interface LateRowsProps extends RowActions {
   late: readonly AgendaEntry[]
+  /** 受控时由外面记住「还有 N 个」展开没有（从外观回到列表不收起） */
+  expanded?: boolean
+  onExpandedChange?: (expanded: boolean) => void
   /* 距今天 30 天内的截止都在以前；过期判断用不到具体钟点 */
   clockDate: string
   clockTime: string
@@ -201,18 +212,28 @@ export const LateRows = memo(function LateRows({
   clockTime,
   strike,
   online,
+  side = false,
+  expanded,
+  onExpandedChange,
   onToggle,
   onEdit,
   onDelete,
 }: LateRowsProps) {
-  const [all, setAll] = useState(false)
+  const [localAll, setLocalAll] = useState(false)
+  const all = expanded ?? localAll
   const many = late.length > 3
   const shown = many && !all ? late.slice(0, 2) : late
+  const toggleAll = (): void => {
+    const next = !all
+    if (expanded === undefined) setLocalAll(next)
+    onExpandedChange?.(next)
+  }
   return (
     <>
       <AgendaRows
         entries={shown}
         late
+        side={side}
         today={today}
         clockDate={clockDate}
         clockTime={clockTime}
@@ -229,7 +250,7 @@ export const LateRows = memo(function LateRows({
             variant="text"
             className="-ml-3"
             aria-expanded={all}
-            onClick={() => setAll((value) => !value)}
+            onClick={toggleAll}
           >
             {all ? '收起' : `还有 ${late.length - 2} 个`}
           </Button>

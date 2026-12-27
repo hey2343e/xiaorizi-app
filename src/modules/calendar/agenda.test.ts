@@ -5,8 +5,11 @@ import {
   agendaDayGroups,
   agendaEntriesForDay,
   agendaEntryKey,
+  agendaMonthHeading,
+  agendaMonthStartDates,
   agendaOccurrenceKey,
   agendaRanges,
+  agendaSideTimeText,
   agendaVisibleDays,
   isAgendaListDate,
   lateDeadlines,
@@ -405,5 +408,74 @@ describe('日期标题、小字和跨年', () => {
     expect(agendaDayNote('2026-12-22')).toBe('冬至')
     expect(agendaDayNote('2026-12-16')).toBe('')
     expect(agendaDayNote('2027-01-01')).toBe('元旦放假 第 1 天')
+  })
+})
+
+describe('日期在左：时间和月份行', () => {
+  it('普通、跨半夜、全天、截止、昨天到今天、以前没做完的不丢字', () => {
+    expect(
+      agendaSideTimeText(
+        item({ eventId: 'normal', startTime: '14:00', endTime: '15:30' }),
+      ),
+    ).toBe('14:00–15:30')
+    expect(
+      agendaSideTimeText(
+        item({ eventId: 'next', startTime: '22:00', endTime: '00:30' }),
+      ),
+    ).toBe('22:00 到第二天 00:30')
+    expect(
+      agendaSideTimeText(
+        item({
+          eventId: 'all',
+          allDay: true,
+          startTime: null,
+          endTime: null,
+        }),
+      ),
+    ).toBe('全天')
+    expect(
+      agendaSideTimeText(
+        item({
+          eventId: 'dead',
+          kind: 'deadline',
+          startTime: '23:59',
+          endTime: null,
+        }),
+      ),
+    ).toBe('23:59')
+    expect(
+      agendaSideTimeText(
+        item({ eventId: 'tail', startTime: '22:00', endTime: '00:30' }),
+        { tail: true },
+      ),
+    ).toBe('昨天 22:00 到今天 00:30')
+    expect(
+      agendaSideTimeText(
+        item({
+          eventId: 'late',
+          date: '2026-12-22',
+          kind: 'deadline',
+          startTime: '18:00',
+          endTime: null,
+        }),
+        { late: true },
+      ),
+    ).toBe('12月22日 18:00')
+  })
+
+  it('换月时今年的只写月份，不是今年的写年份', () => {
+    expect(agendaMonthHeading('2027-01-05', '2026-12-24')).toBe('2027年1月')
+    expect(agendaMonthHeading('2026-12-26', '2026-12-24')).toBe('12月')
+    expect(agendaMonthHeading('2027-01-05', '2027-01-01')).toBe('1月')
+    expect(
+      agendaMonthStartDates([
+        '2026-12-24',
+        '2026-12-26',
+        '2027-01-01',
+        '2027-01-05',
+        '2027-02-01',
+      ]),
+    ).toEqual(['2027-01-01', '2027-02-01'])
+    expect(agendaMonthStartDates(['2026-12-24'])).toEqual([])
   })
 })

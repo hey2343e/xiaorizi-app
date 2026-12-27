@@ -5,6 +5,10 @@ import { getHoliday } from '../../../shared/logic/holidays'
 import { Icon } from '../../components/ui/Icon'
 import { highlight } from '../../design/assets/highlighter'
 import {
+  CIRCLE_VIEW_BOX,
+  todayCircle,
+} from '../../design/assets/todayCircle'
+import {
   buildMonthWeeks,
   calcRowHeight,
   fitBarCount,
@@ -30,6 +34,8 @@ export interface MonthPageProps {
   selected: string
   open: boolean
   today: string
+  /** 今天的圈用第几个 */
+  which?: number
   items: readonly CalendarItem[]
   onPick: (date: string, week: number) => void
   lifted?: LiftedMark | null
@@ -46,6 +52,7 @@ export const MonthPage = memo(function MonthPage({
   selected,
   open,
   today,
+  which = 0,
   items,
   onPick,
   lifted,
@@ -168,10 +175,19 @@ export const MonthPage = memo(function MonthPage({
                         <span className="hd-cell__num">
                           {day}
                           {date === today ? (
-                            <Icon
-                              name="today-circle"
+                            <svg
                               className="hd-cell__circle"
-                            />
+                              data-drawn=""
+                              viewBox={CIRCLE_VIEW_BOX}
+                              aria-hidden="true"
+                            >
+                              <path
+                                d={todayCircle(
+                                  Number(date.replaceAll('-', '')),
+                                  which,
+                                )}
+                              />
+                            </svg>
                           ) : null}
                         </span>
                         <span

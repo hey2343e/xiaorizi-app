@@ -10,6 +10,7 @@ import {
 } from 'react'
 import type { Dispatch, Ref, SetStateAction } from 'react'
 import { addDays } from '../../../shared/logic/dateTime'
+import type { ListStyle } from '../../../shared/schemas/effects'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { Skeleton } from '../../components/ui/Skeleton'
 import type { StrikeKind } from '../../design/assets/strike'
@@ -19,6 +20,7 @@ import {
   AGENDA_STEP,
   agendaDayGroups,
   agendaMonths,
+  agendaMonthStartDates,
   agendaOccurrenceKey,
   agendaVisibleDays,
   isAgendaListDate,
@@ -56,6 +58,15 @@ export interface AgendaViewProps {
   dataVersion?: number
   online: boolean
   strike: StrikeKind
+  /** 外观 → 列表样子，默认卡片 */
+  listStyle?: ListStyle
+  /** 今天的圈用第几个，和月视图共用 */
+  which?: number
+  /** 从外观回来：停在原来那一天 */
+  initialScrollDate?: string
+  /** 「以前没做完的」展开状态（从外观回来不收起） */
+  lateExpanded?: boolean
+  onLateExpandedChange?: (expanded: boolean) => void
   onToggle: (item: CalendarItem) => void
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void
@@ -101,6 +112,11 @@ function AgendaViewInner({
   dataVersion,
   online,
   strike,
+  listStyle = 'card',
+  which = 0,
+  initialScrollDate,
+  lateExpanded,
+  onLateExpandedChange,
   onToggle,
   onEdit,
   onDelete,
@@ -111,8 +127,9 @@ function AgendaViewInner({
   onFlushHeavy,
   onShortFirstScreen,
 }: AgendaViewProps) {
+  const side = listStyle === 'side'
   const boxRef = useRef<HTMLDivElement>(null)
-  const pendingScrollRef = useRef<string | null>(null)
+  const pendingScrollRef = useRef<string | null>(initialScrollDate ?? null)
   const dayCacheRef = useRef(new Map<string, readonly CalendarItem[]>())
   const chunkCacheRef = useRef(new Map<string, AgendaDayChunkData>())
   const yesterdayRef = useRef<readonly CalendarItem[]>(NO_ITEMS)
@@ -267,6 +284,10 @@ function AgendaViewInner({
         keptKeys: kept,
       }),
     [data.lateCandidates, today, kept],
+  )
+  const monthStarts = useMemo(
+    () => new Set(agendaMonthStartDates(data.visibleDates)),
+    [data.visibleDates],
   )
 
   const targetChunks =
@@ -613,7 +634,7 @@ function AgendaViewInner({
   }, [data, renderLimit, targetChunks, status, scrollToDate])
 
   if (status === 'error') {
-    return <div className="hd-cal hd-agenda" data-style="card" />
+    return <div className="hd-cal hd-agenda" data-style={listStyle} />
   }
   const showSkeleton =
     status === 'loading' ||
@@ -621,7 +642,7 @@ function AgendaViewInner({
     (!failed && stillPending && nothing)
   if (showSkeleton && late.length === 0) {
     return (
-      <div className="hd-cal hd-agenda" data-style="card">
+      <div className="hd-cal hd-agenda" data-style={listStyle}>
         <div className="hd-agenda__scroll">
           <Skeleton rows={4} label="正在加载安排" />
         </div>
@@ -630,7 +651,7 @@ function AgendaViewInner({
   }
   if (nothing && !failed) {
     return (
-      <div className="hd-cal hd-agenda" data-style="card">
+      <div className="hd-cal hd-agenda" data-style={listStyle}>
         <EmptyState
           className="flex-1 justify-center"
           description={
@@ -647,7 +668,7 @@ function AgendaViewInner({
     )
   }
   if (nothing && failed) {
-    return <div className="hd-cal hd-agenda" data-style="card" />
+    return <div className="hd-cal hd-agenda" data-style={listStyle} />
   }
   const atEnd =
     status === 'ready' &&
@@ -659,7 +680,7 @@ function AgendaViewInner({
     !effectiveDefer
 
   return (
-    <div className="hd-cal hd-agenda" data-style="card">
+    <div className="hd-cal hd-agenda" data-style={listStyle}>
       <hr className="hd-divider" />
       <div
         className="hd-agenda__scroll"
@@ -678,6 +699,9 @@ function AgendaViewInner({
             clockTime="00:00"
             strike={strike}
             online={online}
+            side={side}
+            lateExpanded={lateExpanded}
+            onLateExpandedChange={onLateExpandedChange}
             onToggle={handleToggle}
             onEdit={onEdit}
             onDelete={onDelete}
@@ -703,6 +727,9 @@ function AgendaViewInner({
                 clockTime={hasToday ? clockTime : ''}
                 strike={strike}
                 online={online}
+                side={side}
+                which={which}
+                monthStarts={monthStarts}
                 onToggle={handleToggle}
                 onEdit={onEdit}
                 onDelete={onDelete}

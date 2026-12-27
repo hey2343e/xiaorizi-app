@@ -1,5 +1,6 @@
 import type { PagerKind } from '../../design/assets/monthPager'
 import type { StrikeKind } from '../../design/assets/strike'
+import type { ListStyle } from '../../../shared/schemas/effects'
 import { addDays } from '../../../shared/logic/dateTime'
 import { dateMonthSerial, monthRangeGroups } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
@@ -81,4 +82,8 @@ export interface MonthCalendarProps {
   today: string
   monthTurn: PagerKind
   strike: StrikeKind
+  /** 外观 → 列表样子 */
+  listStyle?: ListStyle
+  /** 同一个账号在应用里离开再回来时，用来记住列表停在哪一天 */
+  sessionKey?: string
 }

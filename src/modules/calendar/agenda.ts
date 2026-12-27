@@ -44,6 +44,48 @@ export function agendaEntryKey(entry: AgendaEntry): string {
   return `${agendaOccurrenceKey(entry.item)}|${entry.date}|${entry.tail ? 'tail' : 'day'}`
 }
 
+/** 「日期在左」里安排下面那一行时间，和卡片里的意思一样：14:00–15:30、到第二天、昨天到今天、全天、截止。 */
+export function agendaSideTimeText(
+  item: CalendarItem,
+  options: { late?: boolean; tail?: boolean } = {},
+): string {
+  const start = item.startTime ?? ''
+  const end = item.endTime ?? ''
+  if (options.late) {
+    const parts = parseDateParts(item.date)
+    const date = parts ? `${parts.month}月${parts.day}日` : item.date
+    return `${date} ${item.allDay ? '23:59' : (item.startTime ?? '23:59')}`
+  }
+  if (options.tail) return `昨天 ${start} 到今天 ${end}`
+  if (item.allDay) return '全天'
+  if (item.kind === 'deadline') return start
+  if (end !== '' && end < start) return `${start} 到第二天 ${end}`
+  if (end !== '') return `${start}–${end}`
+  return start
+}
+
+/** 「日期在左」换月时中间那一行：今年的只写月份，不是今年的写年份。 */
+export function agendaMonthHeading(date: string, today: string): string {
+  const parts = parseDateParts(date)
+  const todayParts = parseDateParts(today)
+  if (!parts) return date
+  const year = todayParts && parts.year !== todayParts.year ? `${parts.year}年` : ''
+  return `${year}${parts.month}月`
+}
+
+/** 「日期在左」：哪些日子是换月后的第一天（第一个列出来的日子不写月份行）。 */
+export function agendaMonthStartDates(dates: readonly string[]): string[] {
+  const starts: string[] = []
+  for (let index = 1; index < dates.length; index += 1) {
+    const current = parseDateParts(dates[index] ?? '')
+    const previous = parseDateParts(dates[index - 1] ?? '')
+    if (current && previous && current.month !== previous.month) {
+      starts.push(dates[index]!)
+    }
+  }
+  return starts
+}
+
 /** 非全天、非截止，结束时间比开始时间早（到第二天）。 */
 export function isCrossMidnight(item: CalendarItem): boolean {
   if (item.kind !== 'event' || item.allDay) return false

@@ -14,6 +14,7 @@ import {
   fillEventTitle,
   listAllEvents,
   prepareAgendaUser,
+  prepareAgendaStyleUser,
   setDateField,
   setThemeBase,
   topAddButton,
@@ -1773,4 +1774,294 @@ test('18. 删掉一天的安排，别的日子的卡片还是原来那些元素'
   })
   expect(changed).toEqual([])
   await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+async function setListStyle(page: Page, style: 'card' | 'side'): Promise<void> {
+  const status = await page.evaluate(async (value) => {
+    const res = await fetch('/api/prefs', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ effects: { listStyle: value } }),
+    })
+    return res.status
+  }, style)
+  expect(status).toBe(200)
+}
+
+test('19. 日期在左：日期列、手绘圈、假期荧光笔、换月行和时间写法；勾、点开、左滑、撤销都能用', async ({
+  page,
+}, testInfo) => {
+  await prepareAgendaStyleUser(
+    page,
+    testInfo,
+    'agendaUsers',
+    4,
+    new Date('2026-12-25T00:29:30+08:00'),
+  )
+  await setListStyle(page, 'side')
+  await createEvent(page, {
+    title: '跨年',
+    date: '2026-12-24',
+    startTime: '22:00',
+    endTime: '00:30',
+  })
+  await createEvent(page, {
+    title: '今天事',
+    date: '2026-12-25',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  await createEvent(page, {
+    title: '每天',
+    date: '2026-12-24',
+    startTime: '07:00',
+    endTime: '07:30',
+    repeat: { type: 'daily' },
+  })
+  await createEvent(page, { title: '全天事', date: '2026-12-26', allDay: true })
+  await createEvent(page, {
+    title: '截止事',
+    date: '2026-12-26',
+    kind: 'deadline',
+    startTime: '23:59',
+  })
+  await createEvent(page, {
+    title: '跨日',
+    date: '2026-12-26',
+    startTime: '22:00',
+    endTime: '00:30',
+  })
+  await createEvent(page, {
+    title: '组会',
+    date: '2026-12-26',
+    startTime: '14:00',
+    endTime: '15:30',
+  })
+  await createEvent(page, {
+    title: '元旦事',
+    date: '2027-01-01',
+    startTime: '08:00',
+    endTime: '09:00',
+  })
+  for (const [index, date] of [
+    '2026-12-23',
+    '2026-12-22',
+    '2026-12-21',
+    '2026-12-20',
+  ].entries()) {
+    await createEvent(page, {
+      title: `甲${index}`,
+      date,
+      kind: 'deadline',
+      startTime: '18:00',
+    })
+  }
+
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  // 月视图今天的圈也用 todayCircle 画的
+  const monthCircle = page.locator(
+    '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-25"] .hd-cell__circle path',
+  )
+  await expect(monthCircle).toHaveCount(1)
+  const monthD = await monthCircle.getAttribute('d')
+  expect(monthD?.length ?? 0).toBeGreaterThan(20)
+
+  await switchView(page, '列表')
+  await expect(page.locator('.hd-cal.hd-agenda')).toHaveAttribute(
+    'data-style',
+    'side',
+  )
+  const scroll = page.locator('.hd-agenda__scroll')
+  await expect(scroll).not.toHaveAttribute('data-chunking', '')
+  const today = day(page, '2026-12-25')
+  const todayDate = today.locator('.hd-agenda__date')
+  await expect(todayDate.locator('b')).toContainText('25')
+  await expect(todayDate.locator('span')).toHaveText('周五')
+  const listCircle = todayDate.locator('path')
+  await expect(listCircle).toHaveCount(1)
+  const listD = await listCircle.getAttribute('d')
+  expect(listD?.length ?? 0).toBeGreaterThan(20)
+  await expect(todayDate.locator('svg[data-drawn]')).toHaveCount(1)
+  const todayRow = row(today, '今天事')
+  await expect(todayRow.locator('.hd-row__time')).toHaveCount(0)
+  await expect(todayRow.locator('.hd-row__sub')).toHaveText('09:00–10:00')
+  await expect(row(today, '跨年').locator('.hd-row__sub')).toHaveText(
+    '昨天 22:00 到今天 00:30',
+  )
+
+  const late = lateSection(page)
+  await expect(late.locator('.hd-agenda__date svg')).toHaveCount(1)
+  await expect(late.locator('.hd-agenda__date b')).toHaveCount(0)
+  await expect(late.locator('.hd-agenda__note')).toHaveText('以前没做完的')
+  await expect(row(late, '甲0').locator('.hd-row__sub')).toHaveText(
+    '12月23日 18:00',
+  )
+  await late.getByRole('button', { name: '还有 2 个', exact: true }).click()
+  await expect(late.locator('.hd-row__title')).toHaveText([
+    '甲0',
+    '甲1',
+    '甲2',
+    '甲3',
+  ])
+
+  const dec26 = day(page, '2026-12-26')
+  await expect(row(dec26, '组会').locator('.hd-row__sub')).toHaveText(
+    '14:00–15:30',
+  )
+  await expect(row(dec26, '全天事').locator('.hd-row__sub')).toHaveText(
+    '全天',
+  )
+  await expect(row(dec26, '截止事').locator('.hd-row__sub')).toHaveText(
+    '23:59',
+  )
+  await expect(row(dec26, '跨日').locator('.hd-row__sub')).toHaveText(
+    '22:00 到第二天 00:30',
+  )
+
+  await scrollToDay(page, '2027-01-01')
+  const jan1 = day(page, '2027-01-01')
+  await expect(
+    page.locator('.hd-agenda__month').filter({ hasText: '2027年1月' }),
+  ).toHaveText('2027年1月')
+  await expect(jan1.locator('.hd-agenda__date .hd-hl')).toHaveCount(1)
+  await expect(
+    jan1.locator('.hd-agenda__date .hd-hl'),
+  ).toHaveAttribute('data-ink', 'green')
+  await expect(jan1.locator('.hd-agenda__date b')).toContainText('1')
+  await expect(jan1.locator('.hd-agenda__date span')).toHaveText('周五')
+
+  // 勾：留在原处划掉
+  const saved = page.waitForResponse(
+    (response) =>
+      response.url().includes('/completion') &&
+      response.request().method() === 'PUT',
+  )
+  await checkbox(today, '今天事').click()
+  await saved
+  await expect(row(today, '今天事')).toHaveAttribute('data-done', '')
+
+  // 点开修改
+  await row(today, '今天事')
+    .getByRole('button', { name: '今天事，点开修改' })
+    .click()
+  const editSheet = dialog(page, '改日程')
+  await waitSheetIn(editSheet)
+  await editSheet.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(editSheet).toHaveCount(0)
+
+  // 左滑删除、撤销
+  await swipeDelete(page, dec26, '组会')
+  await expect(undoToast(page)).toContainText('已删除')
+  await expect(row(dec26, '组会')).toHaveCount(0)
+  await undoToast(page).getByRole('button', { name: '撤销' }).click()
+  await expect(day(page, '2026-12-26')).toContainText('组会')
+
+  // 加一个别的日子：存好以后滑到那一天
+  const add = await openAdd(page)
+  await fillEventTitle(add, '侧边加')
+  await setDateField(page, add, '日期', '2027-02-10')
+  await saveSheet(add)
+  const far = day(page, '2027-02-10')
+  await expect(far).toBeVisible({ timeout: 15000 })
+  await expect(far).toContainText('侧边加')
+  await expect
+    .poll(async () => {
+      const box = await page.locator('.hd-agenda__scroll').boundingBox()
+      const target = await far.boundingBox()
+      return box && target ? Math.round(target.y - box.y) : 999
+    })
+    .toBeLessThan(120)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test('20. 日期在左：320 宽、125% 字号、浅色和夜间，日期和安排不重叠不出框', async ({
+  page,
+}, testInfo) => {
+  await prepareAgendaStyleUser(page, testInfo, 'todayUsers', 0)
+  await setListStyle(page, 'side')
+  await createEvent(page, {
+    title:
+      '这是一个特别特别长的安排标题用来看看在日期在左里面会不会好好换行而不是撑出屏幕外面去',
+    date: '2026-12-24',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  await createEvent(page, {
+    title: '截止的事',
+    date: '2026-12-24',
+    kind: 'deadline',
+    startTime: '23:59',
+  })
+  for (const style of ['card', 'side'] as const) {
+    await setListStyle(page, style)
+    await page.goto('/calendar')
+    await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+    for (const base of ['light', 'dark'] as const) {
+      await setThemeBase(page, base)
+      await page.setViewportSize({ width: 320, height: 640 })
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '125%'
+      })
+      await expect(page.locator('html')).toHaveAttribute('data-paper', base)
+      await switchView(page, '列表')
+      await expect(page.locator('.hd-cal.hd-agenda')).toHaveAttribute(
+        'data-style',
+        style,
+      )
+      const today = day(page, '2026-12-24')
+      await expect(today).toContainText('特别特别长')
+      const metrics = await page.evaluate(() => {
+      const box = document.querySelector<HTMLElement>('.hd-agenda__scroll')!
+      const boxRect = box.getBoundingClientRect()
+      const problems: string[] = []
+      for (const section of box.querySelectorAll<HTMLElement>(
+        '.hd-agenda__day[data-day]',
+      )) {
+        const date = section.querySelector<HTMLElement>('.hd-agenda__date')
+        const content = section.children[1]
+        if (date && content instanceof HTMLElement) {
+          const d = date.getBoundingClientRect()
+          const c = content.getBoundingClientRect()
+          if (d.right > c.left + 1) problems.push('日期列压到了右边')
+          const b = date.querySelector('b')?.getBoundingClientRect()
+          const span = date.querySelector('span')?.getBoundingClientRect()
+          if (b && span && b.bottom > span.top + 1) {
+            problems.push('日期数字和星期重叠')
+          }
+        }
+        for (const row of section.querySelectorAll<HTMLElement>('.hd-row')) {
+          const rect = row.getBoundingClientRect()
+          if (rect.left < boxRect.left - 1 || rect.right > boxRect.right + 1) {
+            problems.push('安排行出框')
+          }
+          const title = row
+            .querySelector<HTMLElement>('.hd-row__title')
+            ?.getBoundingClientRect()
+          const sub = row
+            .querySelector<HTMLElement>('.hd-row__sub')
+            ?.getBoundingClientRect()
+          if (title && sub && sub.top < title.bottom - 1.5) {
+            problems.push('标题和时间重叠')
+          }
+        }
+      }
+      const titleText = box.querySelector<HTMLElement>(
+        '.hd-agenda__day[data-day="2026-12-24"] .hd-row__title',
+      )!
+      return {
+        docOverflow:
+          document.documentElement.scrollWidth - window.innerWidth,
+        boxOverflow: box.scrollWidth - box.clientWidth,
+        problems,
+        titleHeight: titleText.getBoundingClientRect().height,
+        lineHeight: parseFloat(getComputedStyle(titleText).lineHeight),
+      }
+      })
+      expect(metrics.docOverflow).toBeLessThanOrEqual(1)
+      expect(metrics.boxOverflow).toBeLessThanOrEqual(1)
+      expect(metrics.problems).toEqual([])
+      expect(metrics.titleHeight).toBeGreaterThan(metrics.lineHeight * 1.5)
+    }
+  }
 })
