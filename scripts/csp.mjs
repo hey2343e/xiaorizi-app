@@ -28,11 +28,13 @@ function findInlineScripts(indexHtml) {
 
 /**
  * 算一段脚本的 CSP sha256 哈希（base64）。
+ * 浏览器解析 HTML 时会先把 CRLF 和单独的 CR 换成 LF，再对脚本文本算哈希。
  * @param {string} content
  * @returns {string}
  */
 function scriptHash(content) {
-  return createHash('sha256').update(content, 'utf8').digest('base64')
+  const normalized = content.replace(/\r\n?/g, '\n')
+  return createHash('sha256').update(normalized, 'utf8').digest('base64')
 }
 
 /**

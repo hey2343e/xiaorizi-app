@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -519,6 +519,52 @@ test('深色时开头换主题脚本把 data-paper 设成 dark，没有 CSP 违�
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
   await expect(page.locator('#root')).toHaveText('')
   await expectNoViolationsAndErrors(page, errors)
+})
+
+test('CRLF 换行的页面里，开头内联脚本能通过 CSP 真的执行', async ({
+  page,
+}) => {
+  const htmlDir = mkdtempSync(join(tmpdir(), 'xiaorizi-crlf-'))
+  const script = [
+    ';(function () {',
+    "  document.documentElement.setAttribute('data-paper', 'dark')",
+    '  window.__crlfInlineRan = true',
+    '})()',
+  ].join('\r\n')
+  const html = [
+    '<!doctype html>',
+    '<html><head>',
+    `<script>\r\n${script}\r\n</script>`,
+    '</head><body><p>换行测试</p></body></html>',
+  ].join('\r\n')
+  writeFileSync(join(htmlDir, 'index.html'), html, 'utf8')
+  const crlfServer = await startStaticServer({
+    siteDir: htmlDir,
+    headers: {
+      'Content-Security-Policy': buildCsp(html),
+    },
+  })
+  try {
+    const errors: string[] = []
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text())
+    })
+    page.on('pageerror', (error) => errors.push(error.message))
+    await page.addInitScript(VIOLATION_LISTENER)
+    await page.goto(new URL('/', crlfServer.url).href)
+    await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __crlfInlineRan?: boolean })
+            .__crlfInlineRan ?? false,
+      ),
+    ).toBe(true)
+    await expectNoViolationsAndErrors(page, errors)
+  } finally {
+    await crlfServer.close()
+    rmSync(htmlDir, { recursive: true, force: true })
+  }
 })
 
 test('往页面里塞内联脚本、外面网址的图、对外面网址的 fetch，三样都被挡住', async ({

@@ -73,13 +73,17 @@ describe('pack-pages 的 CSP 生成', () => {
     ).toThrow(/data-paper/)
   })
 
-  it('换行风格原样保留：CRLF 和 LF 的哈希不同', () => {
+  it('CRLF 和单独的 CR 都先按浏览器的规则换成 LF 再算哈希', () => {
     const lf = "document.documentElement.setAttribute('data-paper', 'dark')\n"
     const crlf = "document.documentElement.setAttribute('data-paper', 'dark')\r\n"
+    const cr = "document.documentElement.setAttribute('data-paper', 'dark')\r"
     const lfHash: string = buildCsp(`<script>${lf}</script>`)
     const crlfHash: string = buildCsp(`<script>${crlf}</script>`)
+    const crHash: string = buildCsp(`<script>${cr}</script>`)
     expect(lfHash).toContain(expectedHash(lf))
-    expect(crlfHash).toContain(expectedHash(crlf))
-    expect(lfHash).not.toBe(crlfHash)
+    expect(crlfHash).toBe(lfHash)
+    expect(crHash).toBe(lfHash)
+    expect(crlfHash).toContain(expectedHash(lf))
+    expect(crlfHash).not.toContain(expectedHash(crlf))
   })
 })
