@@ -30,6 +30,7 @@ import { AgendaDayChunk, LateSection } from './AgendaDay'
 import type { AgendaDayChunkData } from './AgendaDay'
 import { sameCalendarItems } from './calendarData'
 import { dateMonthSerial, sortCalendarItems } from './calendarMath'
+import { prefersReducedMotion } from './inkDeferral'
 import { useDeadlineClock } from './useDeadlineClock'
 import { shanghaiClock } from '../../../shared/logic/dateTime'
 import type { CalendarItem } from './types'
@@ -58,6 +59,12 @@ export interface AgendaViewProps {
   onAdd?: (date: string) => void
   onMonth: (date: string) => void
   apiRef?: Ref<AgendaHandle>
+  /** 从别的视图刚切过来：墨块没滑完前先不挂剩下的组 */
+  deferChunks?: boolean
+  /** 用户没等墨块滑完就操作了：请外面马上放开取数等重活 */
+  onFlushHeavy?: () => void
+  /** 已经挂出来的组还放不满一屏：请外面马上取后面的数据（剩下的组仍等墨块） */
+  onShortFirstScreen?: () => void
 }
 
 const NO_ITEMS: readonly CalendarItem[] = []
@@ -97,6 +104,9 @@ function AgendaViewInner({
   onAdd,
   onMonth,
   apiRef,
+  deferChunks = false,
+  onFlushHeavy,
+  onShortFirstScreen,
 }: AgendaViewProps) {
   const boxRef = useRef<HTMLDivElement>(null)
   const pendingScrollRef = useRef<string | null>(null)
@@ -106,19 +116,38 @@ function AgendaViewInner({
   const lateRef = useRef<readonly CalendarItem[]>(NO_ITEMS)
   const [kept, setKept] = useState<Set<string>>(() => new Set())
   const [nowMs, setNowMs] = useState(() => Date.now())
-  const [renderLimit, setRenderLimit] = useState<number | null>(null)
+  const [renderLimit, setRenderLimit] = useState(1)
+  const [firstScreenReady, setFirstScreenReady] = useState(false)
+  const [gateBypassed, setGateBypassed] = useState(false)
   const previousTodayRef = useRef(today)
   const todayRef = useRef(today)
   const daysRef = useRef(days)
   const pendingRef = useRef(pending)
   const chunkingRef = useRef(false)
   const wasChunkingRef = useRef(false)
+  const gateBypassedRef = useRef(false)
   const onMonthRef = useRef(onMonth)
+  const onFlushHeavyRef = useRef(onFlushHeavy)
+  const onShortFirstScreenRef = useRef(onShortFirstScreen)
   const shownChunkKeysRef = useRef<Set<string>>(new Set())
+  const shortReportedRef = useRef(false)
+  const chunkContinuedRef = useRef(false)
   todayRef.current = today
   daysRef.current = days
   pendingRef.current = pending
   onMonthRef.current = onMonth
+  onFlushHeavyRef.current = onFlushHeavy
+  onShortFirstScreenRef.current = onShortFirstScreen
+  const effectiveDefer = deferChunks && !gateBypassed
+  // 墨块还没滑完时也算「后面还没取完」，不能写出「没有安排」这类话
+  const stillPending = pending || effectiveDefer
+
+  const bypassGate = useCallback((): void => {
+    if (!deferChunks || gateBypassedRef.current) return
+    gateBypassedRef.current = true
+    setGateBypassed(true)
+    onFlushHeavyRef.current?.()
+  }, [deferChunks])
 
   const data = useMemo<AgendaData>(() => {
     // 仓库快照版本变化时，即使外面传的回调没换，也要重新读一遍这条安排
@@ -227,18 +256,22 @@ function AgendaViewInner({
     }
   }, [status, today, days, monthItems, items, dataVersion, failed])
 
+  const late = useMemo(
+    () =>
+      lateDeadlines({
+        items: data.lateCandidates,
+        today,
+        keptKeys: kept,
+      }),
+    [data.lateCandidates, today, kept],
+  )
+
   const targetChunks =
     status === 'ready' ? data.dayChunks.length : 0
   const shownChunks =
-    status !== 'ready'
-      ? 0
-      : renderLimit === null
-        ? targetChunks
-        : Math.min(renderLimit, targetChunks)
+    status !== 'ready' ? 0 : Math.min(renderLimit, targetChunks)
   const chunking =
-    status === 'ready' &&
-    renderLimit !== null &&
-    renderLimit < targetChunks
+    status === 'ready' && renderLimit < targetChunks
   chunkingRef.current = chunking
   const shownDayChunks =
     status === 'ready'
@@ -247,6 +280,11 @@ function AgendaViewInner({
             index < shownChunks || shownChunkKeysRef.current.has(chunk.key),
         )
       : []
+  // 已经取到的数据里今天和后面的日子都没有安排（早于 nowTime 算出的跨夜条先不算）
+  const noLoadedContent =
+    late.length === 0 &&
+    data.todayItems.length === 0 &&
+    !data.visibleDates.some((date) => date !== today)
 
   useLayoutEffect(() => {
     if (status !== 'ready') {
@@ -263,23 +301,85 @@ function AgendaViewInner({
     )
   }, [status, data.dayChunks, shownChunks])
 
-  useEffect(() => {
-    if (status !== 'ready') return
-    if (targetChunks === 0) return
-    if (renderLimit === null) {
-      setRenderLimit(targetChunks)
+  // 刚进列表只挂够盖住一屏的组；剩下的等墨块滑完再一组一组补
+  useLayoutEffect(() => {
+    if (status !== 'ready' || firstScreenReady) return
+    if (!effectiveDefer) shortReportedRef.current = false
+    // 已经什么都挂不出来（今天和已取过的月份都没有安排），第一屏当然放不满
+    if (effectiveDefer && !shortReportedRef.current && noLoadedContent) {
+      shortReportedRef.current = true
+      onShortFirstScreenRef.current?.()
+    }
+    const box = boxRef.current
+    if (!box) return
+    if (targetChunks === 0) {
+      setFirstScreenReady(true)
       return
     }
-    if (renderLimit < targetChunks) {
+    if (renderLimit > targetChunks) {
+      setRenderLimit(Math.max(1, targetChunks))
+      return
+    }
+    const height =
+      box.clientHeight > 0 ? box.clientHeight : Math.max(0, window.innerHeight - 200)
+    if (
+      renderLimit < targetChunks &&
+      box.scrollHeight <= height
+    ) {
+      setRenderLimit(renderLimit + 1)
+      return
+    }
+    if (
+      effectiveDefer &&
+      !shortReportedRef.current &&
+      box.scrollHeight <= height
+    ) {
+      shortReportedRef.current = true
+      onShortFirstScreenRef.current?.()
+    }
+    setFirstScreenReady(true)
+  }, [
+    status,
+    targetChunks,
+    renderLimit,
+    firstScreenReady,
+    data.dayChunks,
+    pending,
+    failed,
+    late.length,
+    days,
+    effectiveDefer,
+    noLoadedContent,
+  ])
+
+  useEffect(() => {
+    if (status !== 'ready') {
+      if (firstScreenReady) {
+        setFirstScreenReady(false)
+      }
+      return
+    }
+    if (!firstScreenReady) return
+    if (renderLimit > targetChunks) {
+      setRenderLimit(Math.max(1, targetChunks))
+      return
+    }
+    if (renderLimit >= targetChunks) return
+    if (effectiveDefer) return
+    if (prefersReducedMotion() && !chunkContinuedRef.current) {
+      // 第一屏先画出来，再接着补后面的组
       const timer = window.setTimeout(() => {
-        setRenderLimit((current) =>
-          Math.min(targetChunks, (current ?? targetChunks) + 1),
-        )
-      }, 0)
+        chunkContinuedRef.current = true
+        setRenderLimit((current) => Math.min(targetChunks, current + 1))
+      }, 150)
       return () => window.clearTimeout(timer)
     }
-    if (renderLimit > targetChunks) setRenderLimit(targetChunks)
-  }, [status, targetChunks, renderLimit])
+    const frame = window.requestAnimationFrame(() => {
+      chunkContinuedRef.current = true
+      setRenderLimit((current) => Math.min(targetChunks, current + 1))
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [status, firstScreenReady, targetChunks, renderLimit, effectiveDefer])
 
   const clock = useDeadlineClock(data.todayItems)
   const clockDate = clock.date
@@ -325,16 +425,6 @@ function AgendaViewInner({
     return () => window.clearTimeout(timer)
   }, [data.yesterdayItems, today, nowMs])
 
-  const late = useMemo(
-    () =>
-      lateDeadlines({
-        items: data.lateCandidates,
-        today,
-        keptKeys: kept,
-      }),
-    [data.lateCandidates, today, kept],
-  )
-
   const handleToggle = useCallback(
     (item: CalendarItem) => {
       if (item.kind === 'deadline' && item.date < todayRef.current) {
@@ -374,17 +464,17 @@ function AgendaViewInner({
     todayEmpty &&
     !hasFutureDay &&
     days <= AGENDA_MAX_DAYS &&
-    (pending || days < AGENDA_MAX_DAYS)
+    (stillPending || days < AGENDA_MAX_DAYS)
 
   // 60 天里什么都没有时自动往后看，一直看到一年
   useEffect(() => {
-    if (status !== 'ready' || pending || failed) return
+    if (status !== 'ready' || stillPending || failed) return
     if (!todayEmpty || hasFutureDay) return
     if (days >= AGENDA_MAX_DAYS) return
     setDays(AGENDA_MAX_DAYS)
   }, [
     status,
-    pending,
+    stillPending,
     failed,
     todayEmpty,
     hasFutureDay,
@@ -442,8 +532,25 @@ function AgendaViewInner({
     }
   }, [setDays])
 
+  const handleScroll = useCallback((): void => {
+    const box = boxRef.current
+    const mountAll =
+      box !== null &&
+      chunkingRef.current &&
+      box.scrollHeight - box.scrollTop - box.clientHeight < 600 &&
+      status === 'ready' &&
+      renderLimit < targetChunks
+    if (mountAll) {
+      // 用户已经滑到底了：先把现在这边的组都挂上，不能停在一片空白
+      setRenderLimit(targetChunks)
+    }
+    bypassGate()
+    if (!mountAll) track()
+  }, [bypassGate, track, status, renderLimit, targetChunks])
+
   const goTo = useCallback(
     (date: string): void => {
+      bypassGate()
       const todayNow = todayRef.current
       if (!isAgendaListDate(date, todayNow)) return
       if (date === todayNow) {
@@ -464,7 +571,7 @@ function AgendaViewInner({
       }
       if (!scrollToDate(date)) pendingScrollRef.current = date
     },
-    [scrollToDate, setDays],
+    [bypassGate, scrollToDate, setDays],
   )
 
   useImperativeHandle(apiRef, () => ({ goTo }), [goTo])
@@ -472,9 +579,9 @@ function AgendaViewInner({
   useLayoutEffect(() => {
     if (status !== 'ready') return
     if (failed || searching) return
-    if (pending && nothing) return
+    if (stillPending && nothing) return
     track()
-  }, [data, status, pending, nothing, failed, searching, track])
+  }, [data, status, pending, stillPending, nothing, failed, searching, track])
 
   useLayoutEffect(() => {
     const wasChunking = wasChunkingRef.current
@@ -486,13 +593,22 @@ function AgendaViewInner({
   useLayoutEffect(() => {
     const pendingDate = pendingScrollRef.current
     if (!pendingDate) return
-    if (chunkingRef.current) return
+    if (status !== 'ready') return
     const box = boxRef.current
     if (!box) return
+    const targetIndex = data.dayChunks.findIndex((chunk) =>
+      chunk.days.some((entry) => entry.date === pendingDate),
+    )
+    if (targetIndex === -1) return
+    if (renderLimit < targetChunks) {
+      // 用户明确要去的那一天：先全部挂齐再滑，位置才准，也别等逐组补
+      setRenderLimit(targetChunks)
+      return
+    }
     if (!box.querySelector(`[data-day="${pendingDate}"]`)) return
     pendingScrollRef.current = null
     scrollToDate(pendingDate)
-  }, [data, shownChunks, status, searching, chunking, scrollToDate])
+  }, [data, renderLimit, targetChunks, status, scrollToDate])
 
   if (status === 'error') {
     return <div className="hd-cal hd-agenda" data-style="card" />
@@ -500,7 +616,7 @@ function AgendaViewInner({
   const showSkeleton =
     status === 'loading' ||
     searching ||
-    (!failed && pending && nothing)
+    (!failed && stillPending && nothing)
   if (showSkeleton && late.length === 0) {
     return (
       <div className="hd-cal hd-agenda" data-style="card">
@@ -531,6 +647,14 @@ function AgendaViewInner({
   if (nothing && failed) {
     return <div className="hd-cal hd-agenda" data-style="card" />
   }
+  const atEnd =
+    status === 'ready' &&
+    firstScreenReady &&
+    days >= AGENDA_MAX_DAYS &&
+    !chunking &&
+    !stillPending &&
+    !failed &&
+    !effectiveDefer
 
   return (
     <div className="hd-cal hd-agenda" data-style="card">
@@ -538,7 +662,7 @@ function AgendaViewInner({
       <div
         className="hd-agenda__scroll"
         ref={boxRef}
-        onScroll={track}
+        onScroll={handleScroll}
         data-chunking={chunking ? '' : undefined}
         tabIndex={0}
         role="group"
@@ -586,7 +710,7 @@ function AgendaViewInner({
         )}
         {showSkeleton ? null : (
           <p className="hd-text-sub hd-agenda__end">
-            {days < AGENDA_MAX_DAYS ? ' ' : '一年以后的，在月历里看'}
+            {atEnd ? '一年以后的，在月历里看' : ' '}
           </p>
         )}
       </div>
