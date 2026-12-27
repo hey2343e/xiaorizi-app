@@ -1564,3 +1564,56 @@ test('16. 同一天有两条同一个安排：拖的是按到的那一次，各�
   await expect(cell(page, '2026-12-19').locator('.hd-bar[data-placed]')).toHaveCount(1)
   await expect(cell(page, '2026-12-19').locator('.hd-bar[data-placed]')).toContainText('喝水（改）')
 })
+
+test('17. 刚切到月视图就拖着翻月：翻之前先补上前后两个月，翻的过程不是空的', async ({
+  page,
+}, testInfo) => {
+  await prepareDragUser(page, testInfo, 16)
+  await createEvent(page, { title: '马上翻月', date: '2026-12-24' })
+  await gotoCalendar(page)
+  // 先切到列表再切回月：让切视图的墨块停住，前后两个月一直挂不上。
+  await page.getByRole('radio', { name: '列表', exact: true }).click()
+  await expect(page.getByRole('radio', { name: '列表', exact: true })).toHaveAttribute(
+    'data-state',
+    'checked',
+  )
+  await page.evaluate(() => {
+    const original = Element.prototype.animate
+    Element.prototype.animate = function (
+      this: Element,
+      ...args: Parameters<Element['animate']>
+    ) {
+      const animation = original.apply(this, args)
+      if (this.closest('.hd-options')) animation.pause()
+      return animation
+    } as typeof Element.prototype.animate
+  })
+  await page.getByRole('radio', { name: '月', exact: true }).click()
+  await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
+  await expect(page.locator('.hd-cal .hd-page')).toHaveCount(1)
+
+  await openDay(page, '2026-12-24')
+  await beginDrag(page, '马上翻月')
+  const cal = await page.locator('.hd-cal').boundingBox()
+  if (!cal) throw new Error('找不到月历')
+  await page.mouse.move(cal.x + cal.width - 6, cal.y + cal.height / 2, {
+    steps: 8,
+  })
+  await expect(page.locator('.hd-cal .hd-pages')).toHaveAttribute(
+    'data-moving',
+    /.+/,
+    { timeout: 4000 },
+  )
+  await expect(page.locator('.hd-cal .hd-page')).toHaveCount(3)
+  await expect(page.locator('.hd-cal .hd-page[data-at="next"]')).toBeVisible()
+  // 移开边缘，等停稳以后回到 12 月。
+  await page.mouse.move(5, 5, { steps: 2 })
+  await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+  await expect(cell(page, '2026-12-24')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  )
+})

@@ -558,7 +558,11 @@ export function MonthCalendar({
           )
         })
       },
-      onTurn: (direction) => pagerRef.current?.go(direction),
+      onTurn: (direction) => {
+        // 和点「今天」一样：先把前后两个月补上再翻，翻的过程中不能是空的
+        finishHeavyNow()
+        pagerRef.current?.go(direction)
+      },
       onDrop: (id, from, to) => {
         const currentDrag = dragRef.current
         const item = currentDrag?.item ?? lookupItemRef.current(id, from)
@@ -594,7 +598,7 @@ export function MonthCalendar({
         return `${monthDay(from)} → ${monthDay(to)} ${weekdayLabel(to)}`
       },
     })
-  }, [dragAttached, backTo])
+  }, [dragAttached, backTo, finishHeavyNow])
 
   useCalendarLayout(view, ym, pagesRef, setHeight, setRem)
 
