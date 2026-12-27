@@ -769,6 +769,145 @@ describe('定时收消息：收的时候', () => {
     expect((await clawbotRow('u-race')).updates_cursor).toBe('web-new-cursor')
   })
 
+  it('网页和定时同时收消息：进度对不上时进度不动，但同一条绑定的新说话补写进去', async () => {
+    const seeded = await seedChannel({
+      userId: 'u-race-spoke',
+      state: 'paused',
+      lastError: 'paused',
+      cursor: 'c0',
+      sessionPlain: 'OLDSESSIONRACE0000',
+      lastSpokeAt: new Date(NOW - 60 * MS_PER_MINUTE).toISOString(),
+    })
+    let resolveStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      resolveStarted = resolve
+    })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const webFetch: FetchLike = async (input, init) => {
+      const call = parseCall(input, init)
+      if (call.token !== seeded.token) throw new Error('unexpected token')
+      resolveStarted()
+      await gate
+      return spokeResponse(
+        seeded.wxUserId,
+        'NEWSESSIONRACE0000',
+        'c1',
+        { createTime: NOW - 1000 },
+      )
+    }
+    const webPromise = pollClawbotOnce(
+      db(),
+      'u-race-spoke',
+      (await clawbotRow('u-race-spoke')) as unknown as ChannelRow,
+      {
+        key: testKey(),
+        fetch: webFetch,
+        now: () => NOW,
+        random: () => 1,
+      },
+      { timeoutMs: 4000 },
+    )
+    await started
+    // 定时那一路先收完空的，把进度推到 c2。
+    await execSql(
+      `UPDATE push_channels SET updates_cursor = 'c2'
+        WHERE id = ? AND user_id = 'u-race-spoke'`,
+      [seeded.id],
+    )
+    release()
+    expect(await webPromise).toBe('spoke')
+    const row = await clawbotRow('u-race-spoke')
+    expect(row.updates_cursor).toBe('c2')
+    expect(row.state).toBe('ok')
+    expect(row.last_error).toBeNull()
+    expect(row.last_spoke_at).toBe(new Date(NOW - 1000).toISOString())
+    expect(
+      await decryptText(testKey(), String(row.session_encrypted), {
+        userId: 'u-race-spoke',
+        purpose: 'push:clawbot-session',
+      }),
+    ).toBe('NEWSESSIONRACE0000')
+  })
+
+  it('旧的回应不能把更晚的说话时间和会话标识盖回去，两次都是 0 行不算 spoke', async () => {
+    const seeded = await seedChannel({
+      userId: 'u-race-older',
+      state: 'ok',
+      cursor: 'c0',
+      sessionPlain: 'LATESESSIONRACE0000',
+      lastSpokeAt: new Date(NOW - 500).toISOString(),
+    })
+    const laterIso = new Date(NOW - 500).toISOString()
+    await execSql(
+      `UPDATE push_channels SET updates_cursor = 'c2'
+        WHERE id = ? AND user_id = 'u-race-older'`,
+      [seeded.id],
+    )
+    const before = await clawbotRow('u-race-older')
+    const oldFetch: FetchLike = async () =>
+      spokeResponse(
+        seeded.wxUserId,
+        'OLDSESSIONRACE0000',
+        'c1',
+        { createTime: NOW - 5000 },
+      )
+    const outcome = await pollClawbotOnce(
+      db(),
+      'u-race-older',
+      before as unknown as ChannelRow,
+      {
+        key: testKey(),
+        fetch: oldFetch,
+        now: () => NOW,
+        random: () => 1,
+      },
+      { timeoutMs: 4000 },
+    )
+    expect(outcome).toBe('none')
+    expect(await clawbotRow('u-race-older')).toEqual(before)
+    expect(laterIso).toBe(before.last_spoke_at)
+  })
+
+  it('换绑后旧回应说话也不写、不算 spoke', async () => {
+    const seeded = await seedChannel({
+      userId: 'u-race-rebound',
+      state: 'ok',
+      cursor: 'c0',
+      lastSpokeAt: new Date(NOW - 60 * MS_PER_MINUTE).toISOString(),
+    })
+    const before = await clawbotRow('u-race-rebound')
+    await execSql(
+      `UPDATE push_channels SET id = ?, updates_cursor = 'c2'
+        WHERE id = ? AND user_id = 'u-race-rebound'`,
+      [newUuidV7(), seeded.id],
+    )
+    const afterRebind = await clawbotRow('u-race-rebound')
+    const fetchImpl: FetchLike = async () =>
+      spokeResponse(
+        seeded.wxUserId,
+        'NEWSESSIONREBIND0000',
+        'c1',
+        { createTime: NOW - 500 },
+      )
+    const outcome = await pollClawbotOnce(
+      db(),
+      'u-race-rebound',
+      before as unknown as ChannelRow,
+      {
+        key: testKey(),
+        fetch: fetchImpl,
+        now: () => NOW,
+        random: () => 1,
+      },
+      { timeoutMs: 4000 },
+    )
+    expect(outcome).toBe('none')
+    expect(await clawbotRow('u-race-rebound')).toEqual(afterRebind)
+  })
+
   it('收到一半他换绑了，旧请求说话也不写坏新的绑定', async () => {
     const seeded = await seedChannel({
       userId: 'u-rebind-mid',

@@ -307,6 +307,17 @@ async function loadChannelRows(
   return map
 }
 
+function batchChangedRows(results: D1Result<unknown>[]): number {
+  let total = 0
+  for (const result of results) {
+    const changes = result?.meta?.changes
+    if (typeof changes === 'number' && Number.isFinite(changes)) {
+      total += changes
+    }
+  }
+  return total
+}
+
 async function markChannelState(
   db: Database,
   channelId: string,
@@ -1086,7 +1097,9 @@ export async function pollClawbotOnce(
       PURPOSE_CLAWBOT_SESSION,
     )
   }
-  await batchRaw(db, [
+  const spokeIso = isoFromMs(spokeAtMs)
+  // 进度对得上就照常写进度和说话信息；旧回应不能盖掉更晚的说话时间。
+  const updated = await batchRaw(db, [
     {
       sql: `UPDATE push_channels
                SET updates_cursor = ?,
@@ -1095,18 +1108,41 @@ export async function pollClawbotOnce(
                    last_error = CASE WHEN state = 'broken' THEN last_error ELSE NULL END,
                    state = CASE WHEN state = 'broken' THEN 'broken' ELSE 'ok' END
              WHERE id = ? AND user_id = ? AND provider = 'clawbot'
-               AND COALESCE(updates_cursor, '') = ?`,
+               AND COALESCE(updates_cursor, '') = ?
+               AND (last_spoke_at IS NULL OR last_spoke_at <= ?)`,
       params: [
         result.cursor,
         sessionEncrypted,
-        isoFromMs(spokeAtMs),
+        spokeIso,
         row.id,
         userId,
         oldCursor,
+        spokeIso,
       ],
     },
   ])
-  return 'spoke'
+  if (batchChangedRows(updated) > 0) return 'spoke'
+  // 进度被另一路先推进了：进度不动，但同一条绑定（id 没变）且这次说话
+  // 比库里更晚（或库里没有）时，把说话时间、会话标识、state 补写进去。
+  const patched = await batchRaw(db, [
+    {
+      sql: `UPDATE push_channels
+               SET session_encrypted = COALESCE(?, session_encrypted),
+                   last_spoke_at = ?,
+                   last_error = CASE WHEN state = 'broken' THEN last_error ELSE NULL END,
+                   state = CASE WHEN state = 'broken' THEN 'broken' ELSE 'ok' END
+             WHERE id = ? AND user_id = ? AND provider = 'clawbot'
+               AND (last_spoke_at IS NULL OR last_spoke_at < ?)`,
+      params: [
+        sessionEncrypted,
+        spokeIso,
+        row.id,
+        userId,
+        spokeIso,
+      ],
+    },
+  ])
+  return batchChangedRows(patched) > 0 ? 'spoke' : 'none'
 }
 
 /**
