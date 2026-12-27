@@ -3683,6 +3683,43 @@ describe('微信助理代发', () => {
     expect(returnedRows).toBeLessThanOrEqual(1)
   })
 
+  it('文字和 ClawBot 一样拼：不转义、1500 封顶、拦词不发、不加还能再发几条', async () => {
+    await addAdmin('admin6')
+    let captured = ''
+    fake.assistant = (body) => {
+      captured = String(body?.text ?? '')
+      return { ok: true }
+    }
+    const longLine = '长'.repeat(2000)
+    const sent = await deliverForAdmin(
+      'k-assistant-long',
+      'auto',
+      undefined,
+      'admin6',
+    )
+    expect(sent.status).toBe('sent')
+    expect(captured.length).toBeLessThanOrEqual(1500)
+    expect(captured.startsWith('【小日子】标题\n')).toBe(true)
+    expect(captured).not.toContain('还能再发')
+    expect(captured).not.toContain('回我一个字')
+
+    fake.calls.length = 0
+    const banned = await deliver(
+      db(),
+      {
+        userId: 'admin6',
+        title: '今天：月经提醒',
+        lines: [],
+        kind: 'summary',
+        dedupeKey: 'k-assistant-banned',
+        via: 'auto',
+      },
+      adminDeps(),
+    )
+    expect(banned).toMatchObject({ status: 'failed', error: 'banned' })
+    expect(fake.assistantCalls()).toHaveLength(0)
+  })
+
   it('管理员缺一个密钥或不是管理员时走原来的路', async () => {
     const adminToken = await addAdmin('admin4')
     await bindClawbot(adminToken)
