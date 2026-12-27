@@ -968,12 +968,11 @@
   .hd-cell__top > .hd-cell__circle { margin-top: calc(-12px - .4375rem); }
   .hd-cell[data-selected] .hd-cell__top {
     border: 2px solid var(--ink);
-    border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px;
-    background: var(--card);
+    border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; /* 只有框，里面不填色，和外面的纸一样 */
   }
   .hd-cell[data-selected] .hd-cell__circle { display: none; } /* 今天被选中时只留选中框，和选日期一样 */
   /* 日视图上面那条日期不用方框：今天是墨色的圈，正在看的别的日子是灰色虚线圈（viewingCircle） */
-  .hd-strip .hd-cell[data-selected] .hd-cell__top { border: 0; background: transparent; }
+  .hd-strip .hd-cell[data-selected] .hd-cell__top { border: 0; }
   .hd-strip .hd-cell[data-selected] .hd-cell__circle { display: block; }
   .hd-strip .hd-cell[data-selected] .hd-cell__num { font-weight: 800; }
   .hd-cell__circle[data-viewing] { color: var(--ink-2); stroke-dasharray: 4.6 3.6; }
@@ -1042,7 +1041,6 @@
   /* 涂色上的农历：只有压在涂色上时才换深一点的字（02 §2.7） */
   .hd-cell[data-holiday="wide"] .hd-cell__lunar { color: var(--hd-on-holiday); }
   .hd-cell[data-period="recorded"] .hd-cell__lunar { color: var(--ink); }
-  .hd-cell:is([data-holiday], [data-period])[data-selected] .hd-cell__top { background: transparent; }
 
   /* 花期模式的其他标记 */
   .hd-cell[data-fertile] .hd-cell__top { border-bottom: 2px dotted var(--fertile); }
