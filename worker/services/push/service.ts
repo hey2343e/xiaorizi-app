@@ -1238,8 +1238,10 @@ export async function pollClawbotOnce(
     return 'none'
   }
   const now = deps.now()
-  const spokeAtMs =
+  const hasTime =
     result.lastSpokeAt !== null && Number.isFinite(result.lastSpokeAt)
+  const spokeAtMs =
+    hasTime && result.lastSpokeAt !== null
       ? Math.min(result.lastSpokeAt, now)
       : now
   let sessionEncrypted: string | null = null
@@ -1256,53 +1258,72 @@ export async function pollClawbotOnce(
     typeof result.refreshKey === 'string' && result.refreshKey.length > 0
       ? result.refreshKey
       : null
-  // 进度对得上就照常写进度和说话信息；旧回应不能盖掉更晚的说话时间。
-  const updated = await batchRaw(db, [
-    {
-      sql: `UPDATE push_channels
-               SET updates_cursor = ?,
-                   session_encrypted = COALESCE(?, session_encrypted),
-                   last_spoke_at = ?,
-                   last_error = CASE WHEN state = 'broken' THEN last_error ELSE NULL END,
-                   state = CASE WHEN state = 'broken' THEN 'broken' ELSE 'ok' END
-             WHERE id = ? AND user_id = ? AND provider = 'clawbot'
-               AND COALESCE(updates_cursor, '') = ?
-               AND (last_spoke_at IS NULL OR last_spoke_at <= ?)`,
-      params: [
-        result.cursor,
-        sessionEncrypted,
-        spokeIso,
-        row.id,
-        userId,
-        oldCursor,
-        spokeIso,
-      ],
-    },
-  ])
-  const progressAdvanced = batchChangedRows(updated) > 0
-  let spokeWritten = progressAdvanced
-  if (!progressAdvanced) {
-    // 进度被另一路先推进了：进度不动，但同一条绑定（id 没变）且这次说话
-    // 比库里更晚（或库里没有）时，把说话时间、会话标识、state 补写进去。
-    const patched = await batchRaw(db, [
+  // 只有进度真的变成新值、并且这一路按旧进度条件写进去了，才算推进了进度。
+  // 旧回应不能盖掉更晚的说话时间。
+  let progressAdvanced = false
+  let spokeWritten = false
+  if (result.cursor !== oldCursor) {
+    const updated = await batchRaw(db, [
       {
         sql: `UPDATE push_channels
-                 SET session_encrypted = COALESCE(?, session_encrypted),
+                 SET updates_cursor = ?,
+                     session_encrypted = COALESCE(?, session_encrypted),
                      last_spoke_at = ?,
                      last_error = CASE WHEN state = 'broken' THEN last_error ELSE NULL END,
                      state = CASE WHEN state = 'broken' THEN 'broken' ELSE 'ok' END
                WHERE id = ? AND user_id = ? AND provider = 'clawbot'
-                 AND (last_spoke_at IS NULL OR last_spoke_at < ?)`,
+                 AND COALESCE(updates_cursor, '') = ?
+                 AND (last_spoke_at IS NULL OR last_spoke_at <= ?)`,
         params: [
+          result.cursor,
           sessionEncrypted,
           spokeIso,
           row.id,
           userId,
+          oldCursor,
           spokeIso,
         ],
       },
     ])
-    spokeWritten = batchChangedRows(patched) > 0
+    progressAdvanced = batchChangedRows(updated) > 0
+    spokeWritten = progressAdvanced
+  }
+  if (!progressAdvanced) {
+    if (hasTime) {
+      // 进度被另一路先推进了或没变：进度不动，但同一条绑定（id 没变）且这次说话
+      // 比库里更晚（或库里没有）时，把说话时间、会话标识、state 补写进去。
+      const patched = await batchRaw(db, [
+        {
+          sql: `UPDATE push_channels
+                   SET session_encrypted = COALESCE(?, session_encrypted),
+                       last_spoke_at = ?,
+                       last_error = CASE WHEN state = 'broken' THEN last_error ELSE NULL END,
+                       state = CASE WHEN state = 'broken' THEN 'broken' ELSE 'ok' END
+                 WHERE id = ? AND user_id = ? AND provider = 'clawbot'
+                   AND (last_spoke_at IS NULL OR last_spoke_at < ?)`,
+          params: [
+            sessionEncrypted,
+            spokeIso,
+            row.id,
+            userId,
+            spokeIso,
+          ],
+        },
+      ])
+      spokeWritten = batchChangedRows(patched) > 0
+    } else {
+      // 没有时间、进度也没变：不把「最后说话」改成现在，只补会话标识和状态。
+      await batchRaw(db, [
+        {
+          sql: `UPDATE push_channels
+                   SET session_encrypted = COALESCE(?, session_encrypted),
+                       last_error = CASE WHEN state = 'broken' THEN last_error ELSE NULL END,
+                       state = CASE WHEN state = 'broken' THEN 'broken' ELSE 'ok' END
+                 WHERE id = ? AND user_id = ? AND provider = 'clawbot'`,
+          params: [sessionEncrypted, row.id, userId],
+        },
+      ])
+    }
   }
   if (
     result.refreshMatched === true &&
@@ -1312,35 +1333,37 @@ export async function pollClawbotOnce(
     // 回不回只看这一句回过没有，不看说话时间有没有写进去。
     // 两样键都没有时，只有真的把进度往前推成功的那一路才回。
     const replyKey = refreshKey === null ? null : `reply:${refreshKey}`
-    let sameBinding = progressAdvanced || spokeWritten
-    if (!sameBinding) {
-      const exists = await queryRaw<{ id: string }>(
-        db,
-        `SELECT id FROM push_channels
-          WHERE id = ? AND user_id = ? AND provider = 'clawbot'`,
-        [row.id, userId],
-      )
-      sameBinding = exists.length === 1
-    }
-    if (sameBinding && (replyKey !== null || progressAdvanced)) {
-      try {
-        await deliver(
+    if (replyKey !== null || progressAdvanced) {
+      let sameBinding = progressAdvanced || spokeWritten
+      if (!sameBinding) {
+        const exists = await queryRaw<{ id: string }>(
           db,
-          {
-            userId,
-            title: care.reply,
-            lines: [],
-            kind: 'alert',
-            // 按那一句刷新用的话本身的编号或原样时间去重；两样都没有时只由
-            // 推进了进度的那一路回，用这句的说话时间占位。
-            dedupeKey: replyKey ?? `reply:${spokeIso}`,
-            via: 'clawbot',
-            retryOnFailed: false,
-          },
-          deps,
+          `SELECT id FROM push_channels
+            WHERE id = ? AND user_id = ? AND provider = 'clawbot'`,
+          [row.id, userId],
         )
-      } catch {
-        // 自动回发不出去由 deliver 记下，不拦住收消息的结果。
+        sameBinding = exists.length === 1
+      }
+      if (sameBinding) {
+        try {
+          await deliver(
+            db,
+            {
+              userId,
+              title: care.reply,
+              lines: [],
+              kind: 'alert',
+              // 按那一句刷新用的话本身的编号或原样时间去重；两样都没有时只由
+              // 推进了进度的那一路回，用这句的说话时间占位。
+              dedupeKey: replyKey ?? `reply:${spokeIso}`,
+              via: 'clawbot',
+              retryOnFailed: false,
+            },
+            deps,
+          )
+        } catch {
+          // 自动回发不出去由 deliver 记下，不拦住收消息的结果。
+        }
       }
     }
   }

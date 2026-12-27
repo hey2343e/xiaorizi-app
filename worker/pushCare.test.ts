@@ -593,6 +593,160 @@ describe('刷新用的话和自动回', () => {
     }
   })
 
+  it('没有编号没有时间、进度没变：反复收 5 次也不自动回，也不改最后说话时间', async () => {
+    for (const variant of ['same-cursor', 'missing-cursor'] as const) {
+      await prepareDatabase()
+      const userId = `u-no-key-${variant}`
+      const originalSpokeAt = new Date(NOW - 21 * MS_PER_HOUR).toISOString()
+      await seedClawbot({
+        userId,
+        care: careWith({ word: '/', reply: '收到' }),
+        lastSpokeAt: originalSpokeAt,
+        cursor: 'cursor-0',
+      })
+      const fake = new FakePush()
+      fake.updates = (cursor) => {
+        const msg = {
+          from_user_id: `fake-wx-${userId}`,
+          context_token: 'FAKECONTEXT0000',
+          item_list: [{ type: 1, text_item: { text: '/' } }],
+        }
+        if (variant === 'same-cursor') {
+          return { ret: 0, get_updates_buf: cursor, msgs: [msg] }
+        }
+        return { ret: 0, msgs: [msg] }
+      }
+      for (let i = 0; i < 5; i += 1) {
+        const rows = await queryAll<ChannelRow>(
+          `SELECT p.*, up.notify AS prefs_notify
+             FROM push_channels p
+             LEFT JOIN user_prefs up ON up.user_id = p.user_id
+            WHERE p.user_id = ? AND p.provider = 'clawbot'`,
+          [userId],
+        )
+        const row = rows[0]
+        if (!row) throw new Error('找不到测试频道')
+        await pollClawbotOnce(
+          db(),
+          userId,
+          row,
+          deps(fake, { now: NOW + i * MS_PER_MINUTE }),
+          { timeoutMs: 100 },
+        )
+      }
+      expect(fake.sends(), variant).toEqual([])
+      const after = await queryAll<{ last_spoke_at: string | null }>(
+        `SELECT last_spoke_at FROM push_channels
+          WHERE user_id = ? AND provider = 'clawbot'`,
+        [userId],
+      )
+      expect(after[0].last_spoke_at, variant).toBe(originalSpokeAt)
+    }
+  })
+
+  it('没有编号没有时间、进度真的变了才回一次；之后进度没变不再回，也不改最后说话时间', async () => {
+    const userId = 'u-no-key-advance'
+    await seedClawbot({
+      userId,
+      care: careWith({ word: '/', reply: '收到' }),
+      lastSpokeAt: new Date(NOW - 5 * MS_PER_HOUR).toISOString(),
+      cursor: 'cursor-0',
+    })
+    const fake = new FakePush()
+    let advanced = false
+    fake.updates = (cursor) => {
+      const msg = {
+        from_user_id: `fake-wx-${userId}`,
+        context_token: 'FAKECONTEXT0000',
+        item_list: [{ type: 1, text_item: { text: '/' } }],
+      }
+      if (!advanced) {
+        advanced = true
+        return { ret: 0, get_updates_buf: 'cursor-1', msgs: [msg] }
+      }
+      return { ret: 0, get_updates_buf: cursor, msgs: [msg] }
+    }
+    const readRow = async (): Promise<ChannelRow> => {
+      const rows = await queryAll<ChannelRow>(
+        `SELECT p.*, up.notify AS prefs_notify
+           FROM push_channels p
+           LEFT JOIN user_prefs up ON up.user_id = p.user_id
+          WHERE p.user_id = ? AND p.provider = 'clawbot'`,
+        [userId],
+      )
+      const row = rows[0]
+      if (!row) throw new Error('找不到测试频道')
+      return row
+    }
+    await pollClawbotOnce(db(), userId, await readRow(), deps(fake, { now: NOW }), {
+      timeoutMs: 100,
+    })
+    expect(fake.sends()).toEqual(['【小日子】收到'])
+    const afterFirst = await queryAll<{ last_spoke_at: string | null }>(
+      `SELECT last_spoke_at FROM push_channels WHERE user_id = ? AND provider = 'clawbot'`,
+      [userId],
+    )
+    expect(afterFirst[0].last_spoke_at).toBe(new Date(NOW).toISOString())
+    for (let i = 1; i <= 3; i += 1) {
+      await pollClawbotOnce(
+        db(),
+        userId,
+        await readRow(),
+        deps(fake, { now: NOW + i * MS_PER_MINUTE }),
+        { timeoutMs: 100 },
+      )
+    }
+    expect(fake.sends()).toEqual(['【小日子】收到'])
+    const after = await queryAll<{ last_spoke_at: string | null }>(
+      `SELECT last_spoke_at FROM push_channels WHERE user_id = ? AND provider = 'clawbot'`,
+      [userId],
+    )
+    expect(after[0].last_spoke_at).toBe(new Date(NOW).toISOString())
+  })
+
+  it('有编号没有时间、进度没变：照旧回一次，但不改最后说话时间', async () => {
+    const userId = 'u-id-no-time'
+    const originalSpokeAt = new Date(NOW - 21 * MS_PER_HOUR).toISOString()
+    await seedClawbot({
+      userId,
+      care: careWith({ word: '/', reply: '收到' }),
+      lastSpokeAt: originalSpokeAt,
+      cursor: 'cursor-0',
+    })
+    const fake = new FakePush()
+    fake.updates = () =>
+      spokeUpdate(userId, {
+        cursor: 'cursor-0',
+        createTime: null,
+        messageId: 'msg-same-id',
+        text: '/',
+      })
+    for (let i = 0; i < 3; i += 1) {
+      const rows = await queryAll<ChannelRow>(
+        `SELECT p.*, up.notify AS prefs_notify
+           FROM push_channels p
+           LEFT JOIN user_prefs up ON up.user_id = p.user_id
+          WHERE p.user_id = ? AND p.provider = 'clawbot'`,
+        [userId],
+      )
+      const row = rows[0]
+      if (!row) throw new Error('找不到测试频道')
+      await pollClawbotOnce(
+        db(),
+        userId,
+        row,
+        deps(fake, { now: NOW + i * MS_PER_MINUTE }),
+        { timeoutMs: 100 },
+      )
+    }
+    expect(fake.sends()).toEqual(['【小日子】收到'])
+    const after = await queryAll<{ last_spoke_at: string | null }>(
+      `SELECT last_spoke_at FROM push_channels WHERE user_id = ? AND provider = 'clawbot'`,
+      [userId],
+    )
+    expect(after[0].last_spoke_at).toBe(originalSpokeAt)
+  })
+
   it('另一路已经收到更晚的一句时，这一句刷新用的话仍然回；按那一句的编号去重', async () => {
     const row = await seedClawbot({
       userId: 'u-older-slash',
