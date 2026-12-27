@@ -1,53 +1,28 @@
-# 任务 1a-07 第 2 份：周视图
+# 任务：日视图、周视图收尾的几处小修
 
-你是执行工程师，一次做完这一个任务。计划已经批准，样子用户已经定稿，不用再等确认。全程用中文写注释和报告。
+你是执行工程师，一次做完这一个小任务。计划已经批准，不用再等确认。全程用中文写注释和报告。
 
 ## 一、环境
-- 你在一次性的云端机器上，仓库已经装好依赖和浏览器（Chromium、WebKit）。不要部署，不要推送，不要连线上环境。
-- 在当前分支上直接提交，提交说明写 `[1a-07] …`。**提交说明里不要写「[派发DSH]」。** 每做完一大块就提交一次。
-- 总时间 100 分钟，88 分钟时停手写报告。**不要跑全套 e2e**。工具要直接调用，不要把调用写成文字。
-- 仓库是公开的：代码、测试、提交说明、报告里不写任何真实姓名、网址、密钥。
+- 一次性的云端机器，依赖和浏览器已经装好。不要部署，不要推送，不要连线上环境。
+- 在当前分支上直接提交，提交说明写 `[1a-07] …`，不要写「[派发DSH]」「[派发检查]」。
+- 总时间 50 分钟，42 分钟时停手写报告。工具要直接调用，不要把调用写成文字。仓库是公开的：不写真实姓名、网址、密钥。
 
-## 二、先读
-`AGENTS.md`（第 2、3 节不适用）；`docs/02-设计规范.md` 第 9.7、9.6、7.1、8.3 节；`src/design/assets/README.md`「日视图、周视图」「今天的圈」；`src/design/assets/dayTimeline.ts`（直接用，不改）；原型 `docs/原型/日视图和周视图/day.tsx.txt` 里周视图的部分（`weekText`、`lay`、`TimePage`、`TimeView`）；第 1 份已经写好的日视图代码。
+## 二、只能改
+`src/modules/calendar/WeekStrip.tsx`、`src/design/showcase/ComponentsSection.tsx`（只改一个名字）、`tests/e2e/day-view.spec.ts`、`tests/e2e/week-view.spec.ts`、`worker/jobs/reminders.prefilter.test.ts`。别的都不能改，不加依赖，不删文件。先读 `AGENTS.md`（第 2、3 节不适用）。
 
-## 三、只能改
-`src/modules/calendar/` 里日视图那几个文件（`TimeView.tsx`、`TimePage.tsx`、`WeekStrip.tsx`、`timeline.ts`、`hourHeight.ts`、`calendarSession.ts`）和测试，还有 `CalendarPage.tsx`、`MonthView.tsx`、`calendarView.ts`、`calendarMath.ts`、`calendarText.ts` 和测试，可以新建 `WeekPage.tsx`；新建 `tests/e2e/week-view.spec.ts`，`tests/e2e/accounts.ts` 和 `scripts/e2e-server.mjs` 只许为周视图加账号，账号照 `tests/e2e/accounts.ts` 的规矩领，每条测试用自己的；别的 e2e 只在必须时改，不能变弱。
+## 三、做什么
+1. **补一条 e2e**（`day-view.spec.ts`，两个浏览器）：「外观 → 日视图换天」是「按钮」时，用鼠标横拖一下画布，松手后马上（不等）点「后一天」，日期要换；再拖一次马上点日期条上的另一天，也要换；拖到箭头上才松手，不换天。只用鼠标，不用模拟触摸快速横甩（浏览器自己会丢点击）。改坏试验：把 `src/design/assets/dayTimeline.ts` 临时换成 `git show 45eadc0:src/design/assets/dayTimeline.ts`，这条要失败，再还原。
+2. `WeekStrip.tsx`：一周里有两段放假时，像 `MonthPage.tsx` 一样用 `holidaySegments` 分开画荧光笔，不能连成一段；加一条单元测试或 e2e。
+3. `WeekStrip.tsx`：周视图没有「选中」，日期按钮不要写 `aria-pressed`；日视图照旧有。在 `week-view.spec.ts` 加断言。
+4. `/design` 页里还叫「换月效果」的那处改成「翻页效果」。
+5. `reminders.prefilter.test.ts` 补固定场景，期望写死：12 月 1 日「放假安排更新」开着、关着；洛杉矶 11 月拨回去那天（2027-11-07），两遍的钟点只发第一遍；单独提醒提前 0 分钟、1440 分钟，全天的 -1439；截止提前 2、3、7 天。**发现产品代码算得不对，不要改，写进报告。**
 
-**不能改 `monthPager.ts` 和 `handdrawn.css` 里翻页的部分**（别人正在改），直接用现成的翻页。不能改 `src/design/assets/`、`docs/`、`worker/`、`shared/`、存日程的规则、数据库结构。不加依赖，不删文件。
-
-## 四、做什么
-0. **先补日视图漏掉的一行**（单独提交）：色块第三行「分类 · 备注」没做。上一份报告说 `CalendarItem` 里没有，其实有：`shared/logic/calendarItems.ts` 的 `CalendarItem` 有 `note` 和 `categoryId`，分类名从现有的分类数据里按 `categoryId` 找（「改日程」就是这样拿的）。没备注时只写分类，备注里的换行变成空格，太长截断；高度不够时整行藏起来，不露半行。照 02 第 9.6 节「一条安排」，加测试。
-1. 分段切换选「周」时显示周视图，全部照 02 第 9.7 节，没写的照 9.6。切半夜、并排、现在的线、放大缩小、看不见时的提示、点空白加日程，都用日视图已经写好的，不要再写一份。
-2. 页头的字：一般、跨月、跨年三种。周一开头。
-3. 日期下面的色条：一天最多两条，多了只露一条和「+2」。
-4. 三条及以上挤在一起的画竖线，不画色块；整组一个按钮，去那一天的日视图，读屏要把每一条念全。
-5. 点日期、「+2」、竖线：去那一天的日视图，按返回回到周视图的同一周、同一个钟点。
-6. 点色块打开「改日程」；周视图里不能勾，勾了的划掉。跨半夜的，两天点开的都是开始那天的那一次。
-7. 左右滑换一周，跟「翻页效果」，不跟「日视图换天」。换到别的周选中周一，回到本周选中今天。
-8. 取数据：看的那一周、前后各一周所在的月份都要有。换视图时换范围，已有的不能闪；没取到、断网的写法和日视图一样。
-9. **时间**：「今天」「现在」「这一周」都按手机当地时间，用日视图那一套，不许写死北京时间；夏令时那两天一天是 23 或 25 小时，画布还是照 0:00 到 24:00 画。记住的视图里，周视图也要能回到原来那一周，过了零点、过了周日都不能出错。
-10. 流畅：放大缩小、翻页时不重新渲染；改一条只重新渲染它所在的那几天。
-
-## 五、测试
-期望值写死，不能用被测函数算出来，时间固定。
-- 纯计算：页头三种写法；挤在一起的分组（正好两条、三条连环、只挨着的不算、跨半夜的）；色条露几条。
-- 两个浏览器：左右滑换周，两种翻页效果；点日期、「+2」、竖线去日视图再返回；点色块改标题存好；跨半夜第二天那段点开的是昨天那一次；今天的线和别的日子的线；过零点、过周日换周；没取到、断网、空的一周；320 宽、125% 字号、浅色和夜间没有页面横向滚动；周、日、月来回切换；返回键旧测试照过。
-- 改坏试验 5 条：①三条挤在一起也画色块；②跨半夜第二天点开成当天；③「日视图换天」影响周视图；④换周不换取数范围；⑤+2 的数目算错。
-
-## 六、完成后运行
-
+## 四、最后跑
 ```
-npm run build
 npm run check
 npm run test:worker
-npm run e2e -- tests/e2e/week-view.spec.ts tests/e2e/day-view.spec.ts tests/e2e/calendar.spec.ts tests/e2e/agenda.spec.ts tests/e2e/back-key.spec.ts --trace off
-npm run e2e -- tests/e2e/year-view.spec.ts tests/e2e/calendar-edit.spec.ts tests/e2e/day-drag.spec.ts --trace off
-npm run e2e -- tests/e2e/week-view.spec.ts --repeat-each=2 --trace off
+npm run e2e -- tests/e2e/day-view.spec.ts tests/e2e/week-view.spec.ts --trace off
 ```
 
-时过时不过的先查原因，不要只重跑，也不要加长等待。
-
-## 七、报告（不超过 800 字）
-
-1. 改了哪些文件；2. 每条命令过几个、不过几个、跳过几个；3. 第四节每条由哪条测试管着；4. 改坏试验；5. 旧测试改了哪里、为什么没有变弱；6. 没做完、没把握的、自己定的，没有就写「无」。
+## 五、报告（不超过 400 字）
+每条怎么做的、哪条测试管着；每条命令过几个、不过几个；改坏试验；没做完、没把握、自己定的，没有就写「无」。
