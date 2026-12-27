@@ -49,6 +49,10 @@ jobs:
         timeout-minutes: 110
         env:
           OPENDESIGN_KEY: ${{ contains(github.event.head_commit.message, '[派发检查]') && secrets.OPENDESIGN_KIMI_KEY || secrets.OPENDESIGN_DS_KEY }}
+          # 备用的（用户的另一个账号，额度分开算）：原来的明确报额度用完时，run.sh 才换上
+          SPARE_KEY: ${{ contains(github.event.head_commit.message, '[派发检查]') && secrets.SPARE_KIMI || secrets.SPARE_DS }}
+          # 提交说明里加 [用备用]，就一开始就用备用的
+          USE_SPARE: ${{ contains(github.event.head_commit.message, '[用备用]') }}
           DSH_HOME: ${{ runner.temp }}/dsh-home
           # 机器是一次性的，用完即销毁，所以不再套一层沙箱
           DSH_PERMISSION_MODE: danger-full-access
@@ -59,6 +63,12 @@ jobs:
           git config user.email "dsh@example.com"
           set -o pipefail
           cfg="$PWD/.github/dsh"
+          if [ "$USE_SPARE" = "true" ]; then
+            test -n "$SPARE_KEY" || { echo "::error::没有填备用密钥 SPARE_DS 或 SPARE_KIMI"; exit 1; }
+            export OPENDESIGN_KEY="$SPARE_KEY"
+            unset SPARE_KEY
+            echo "::notice::换了备用"
+          fi
           extra=(--patch "$cfg/models.patch.yml" --patch "$cfg/$ROLE.patch.yml")
           task="$cfg/task.md"
           if [ "$ROLE" = "review" ]; then task="$cfg/review.md"
