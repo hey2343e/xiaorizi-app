@@ -1132,10 +1132,9 @@ test.describe('网页只连自己网站', () => {
       .getByRole('radiogroup', { name: '看哪种' })
       .getByRole('radio', { name: '列表', exact: true })
       .click()
-    await expect(
-      page.getByRole('heading', { name: '日历', level: 1 }),
-    ).toBeVisible()
-    await expect(page.getByText('即将推出', { exact: true })).toBeVisible()
+    // 列表已经真的做出来了：确认列表容器出现，并且空数据时画出空状态而不是加载中或出错。
+    await expect(page.locator('.hd-cal.hd-agenda')).toBeVisible()
+    await expect(page.getByText('接下来没有安排')).toBeVisible()
     tracker.check()
 
     tracker.setPage('日历：月')

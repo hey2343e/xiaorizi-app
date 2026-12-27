@@ -373,8 +373,9 @@ test('打包后的页面正常显示、图片加载出来，没有 CSP 违规和
     .getByRole('radiogroup', { name: '看哪种' })
     .getByRole('radio', { name: '列表', exact: true })
     .click()
-  await expect(heading(page, '日历')).toBeVisible()
-  await expect(page.getByText('即将推出', { exact: true })).toBeVisible()
+  // 列表已经真的做出来了：确认列表容器出现，并且空数据时画出空状态而不是加载中或出错。
+  await expect(page.locator('.hd-cal.hd-agenda')).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toBeVisible()
   await page
     .getByRole('radiogroup', { name: '看哪种' })
     .getByRole('radio', { name: '月', exact: true })
