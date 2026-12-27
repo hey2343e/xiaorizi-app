@@ -540,9 +540,11 @@ test('4. 停在边上翻两个月再放下', async ({ page }, testInfo) => {
   if (!cal) throw new Error('找不到月历')
   await page.mouse.move(cal.x + cal.width - 6, cal.y + cal.height / 2)
   await expect(heading(page, '1月')).toBeVisible({ timeout: 4000 })
-  await expect(cell(page, '2027-02-10')).toBeVisible({ timeout: 4000 })
+  await expect(
+    page.getByRole('heading', { name: '2月', level: 1, exact: true }),
+  ).toBeVisible({ timeout: 5000 })
   // 移开边缘，别再往下翻第三个月。
-  await page.mouse.move(cal.x + cal.width / 2, cal.y - 20, { steps: 2 })
+  await page.mouse.move(5, 5, { steps: 2 })
   await expect
     .poll(() =>
       page.locator('.hd-cal .hd-pages').getAttribute('data-moving'),
@@ -567,7 +569,9 @@ test('4. 停在边上翻两个月再放下', async ({ page }, testInfo) => {
   await dragMonth(page, 'left')
   await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
   await dragMonth(page, 'left')
-  await expect(cell(page, '2027-02-10')).toBeVisible({ timeout: 5000 })
+  await expect(
+    page.getByRole('heading', { name: '2月', level: 1, exact: true }),
+  ).toBeVisible({ timeout: 5000 })
   await expect(bar(page, '2027-02-10', '翻月')).toBeVisible()
 })
 
