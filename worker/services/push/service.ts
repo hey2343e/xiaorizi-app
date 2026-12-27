@@ -24,6 +24,7 @@ import {
   buildPushPayloadWithHint,
   composePushText,
   composePushTextWithHints,
+  fitPushTitle,
 } from '../../../shared/logic/pushText.ts'
 import {
   DEFAULT_CLAWBOT_CARE,
@@ -135,9 +136,39 @@ interface PushLogRow {
   items: string
   kind: string
   created_at: string
+  dedupe_key?: string
 }
 
 const SERVERCHAN_LIMITED_RETRY_MS = 3 * 60 * 1000
+
+/** 定时提醒也要按同一套规则判断失败记录还能不能重试。 */
+export const PUSH_LIMITED_RETRY_MS = SERVERCHAN_LIMITED_RETRY_MS
+
+export function parsePushLogItems(raw: string): PushLogItems {
+  return parseItems(raw)
+}
+
+/** 只有确定没送到、还能重试的 failed 才不算发过。 */
+export function pushLogFailedCanRetry(
+  row: { status: string; kind: string; items: string; created_at: string },
+  now: number,
+): boolean {
+  if (row.status !== 'failed') return false
+  if (row.kind === 'test') return false
+  const items = parseItems(row.items)
+  const lastTried = items.tried[items.tried.length - 1]
+  if (lastTried?.result === 'unconfirmed') return false
+  if (lastTried?.result === 'limited') {
+    const createdMs = parseTimeMs(row.created_at)
+    if (
+      createdMs !== null &&
+      now - createdMs < SERVERCHAN_LIMITED_RETRY_MS
+    ) {
+      return false
+    }
+  }
+  return true
+}
 
 function requireKey(deps: PushServiceDeps): EncryptionKeyLike {
   if (!deps.key) {
@@ -1394,7 +1425,9 @@ export interface DeliverInput {
   title: string
   lines: readonly string[]
   kind: PushLogKind
-  dedupeKey: string
+  dedupeKey?: string
+  /** 同一分钟合并成一条时，按顺序列出所有 dedupe_key；第一条作为主 key。 */
+  dedupeKeys?: readonly string[]
   via: PushVia
   /** 发不出去也不重试（自动回、快满一天）：默认 true */
   retryOnFailed?: boolean
@@ -1418,64 +1451,101 @@ async function claimPushLog(
   db: Database,
   userId: string,
   kind: PushLogKind,
-  dedupeKey: string,
+  keys: readonly string[],
   nowIso: string,
   now: number,
   retryOnFailed = true,
 ): Promise<{ claimed: true; id: string } | { claimed: false }> {
+  const dedupeKey = keys[0]
+  if (!dedupeKey) return { claimed: false }
   const id = newUuidV7()
-  const initialItems = serializeItems({ keys: [dedupeKey], tried: [] })
+  const initialItems = serializeItems({ keys: [...keys], tried: [] })
+  const keysJson = JSON.stringify(keys)
+  const existing = await queryRaw<PushLogRow>(
+    db,
+    `SELECT id, status, items, kind, created_at, dedupe_key FROM push_log
+      WHERE user_id = ?
+        AND (
+          dedupe_key IN (SELECT value FROM json_each(?))
+          OR (
+            CASE
+              WHEN json_valid(items) AND json_type(items) = 'object'
+              THEN EXISTS (
+                SELECT 1 FROM json_each(items, '$.keys') AS je
+                WHERE je.value IN (SELECT value FROM json_each(?))
+              )
+              ELSE 0
+            END
+          )
+        )`,
+    [userId, keysJson, keysJson],
+  )
+  if (existing.length > 0) {
+    // 自动回、快满一天：同一个占位发不出去也不重试。
+    if (!retryOnFailed) return { claimed: false }
+    for (const row of existing) {
+      if (!pushLogFailedCanRetry(row, now)) return { claimed: false }
+    }
+    // 重试时并入新到的条：优先沿用主 key 所在的那一行。
+    const sorted = [...existing].sort((a, b) => {
+      if (a.created_at !== b.created_at) {
+        return a.created_at < b.created_at ? -1 : 1
+      }
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+    })
+    const target =
+      existing.find((row) => row.dedupe_key === dedupeKey) ?? sorted[0]
+    const claimed = await queryRaw<{ id: string }>(
+      db,
+      `UPDATE push_log
+          SET status = 'pending', kind = ?, dedupe_key = ?, items = ?,
+              error = NULL, created_at = ?
+        WHERE id = ? AND user_id = ? AND status = 'failed' AND items = ?
+        RETURNING id`,
+      [kind, dedupeKey, initialItems, nowIso, target.id, userId, target.items],
+    )
+    if (claimed.length !== 1) return { claimed: false }
+    return { claimed: true, id: target.id }
+  }
   const inserted = await queryRaw<{ id: string }>(
     db,
     `INSERT INTO push_log (
        id, user_id, kind, dedupe_key, status, items, error, created_at
-     ) VALUES (?, ?, ?, ?, 'pending', ?, NULL, ?)
+     )
+     SELECT ?, ?, ?, ?, 'pending', ?, NULL, ?
+     WHERE NOT EXISTS (
+       SELECT 1 FROM push_log
+        WHERE user_id = ?
+          AND (
+            dedupe_key IN (SELECT value FROM json_each(?))
+            OR (
+              CASE
+                WHEN json_valid(items) AND json_type(items) = 'object'
+                THEN EXISTS (
+                  SELECT 1 FROM json_each(items, '$.keys') AS je
+                  WHERE je.value IN (SELECT value FROM json_each(?))
+                )
+                ELSE 0
+              END
+            )
+          )
+     )
      ON CONFLICT(user_id, dedupe_key) DO NOTHING
      RETURNING id`,
-    [id, userId, kind, dedupeKey, initialItems, nowIso],
+    [
+      id,
+      userId,
+      kind,
+      dedupeKey,
+      initialItems,
+      nowIso,
+      userId,
+      keysJson,
+      keysJson,
+    ],
   )
-  if (inserted.length === 1) return { claimed: true, id }
-  const existing = await queryRaw<PushLogRow>(
-    db,
-    `SELECT id, status, items, kind, created_at FROM push_log
-      WHERE user_id = ? AND dedupe_key = ?`,
-    [userId, dedupeKey],
-  )
-  const row = existing[0]
-  if (!row) return { claimed: false }
-  // 自动回、快满一天：同一个占位发不出去也不重试。
-  if (!retryOnFailed) return { claimed: false }
-  // 测试的格号只认第一次占位，失败了同一格里也不再重来。
-  if (row.kind === 'test') return { claimed: false }
-  if (row.status !== 'failed') return { claimed: false }
-  const oldItems = parseItems(row.items)
-  const lastTried = oldItems.tried[oldItems.tried.length - 1]
-  // 只有最后一次是「分不清」才永不重发；前面分不清、最后 Server酱 429
-  // 的，等 3 分钟还可以重发（可能收到两遍，但比漏掉好）。
-  if (lastTried?.result === 'unconfirmed') {
-    return { claimed: false }
-  }
-  // Server酱 返回 429（limited）：从上次占位起 3 分钟内不再重发。
-  if (lastTried?.result === 'limited') {
-    const createdMs = parseTimeMs(row.created_at)
-    if (
-      createdMs !== null &&
-      now - createdMs < SERVERCHAN_LIMITED_RETRY_MS
-    ) {
-      return { claimed: false }
-    }
-  }
-  const claimed = await queryRaw<{ id: string }>(
-    db,
-    `UPDATE push_log
-        SET status = 'pending', kind = ?, items = ?, error = NULL,
-            created_at = ?
-      WHERE id = ? AND user_id = ? AND status = 'failed' AND items = ?
-      RETURNING id`,
-    [kind, initialItems, nowIso, row.id, userId, row.items],
-  )
-  if (claimed.length !== 1) return { claimed: false }
-  return { claimed: true, id: row.id }
+  if (inserted.length !== 1) return { claimed: false }
+  return { claimed: true, id }
 }
 
 async function finishPushLog(
@@ -1493,6 +1563,23 @@ async function finishPushLog(
       params: [status, serializeItems(items), error, id, userId],
     },
   ])
+}
+
+function resolveDeliverKeys(input: DeliverInput): string[] {
+  const raw = input.dedupeKeys && input.dedupeKeys.length > 0
+    ? input.dedupeKeys
+    : typeof input.dedupeKey === 'string'
+      ? [input.dedupeKey]
+      : []
+  const keys: string[] = []
+  const seen = new Set<string>()
+  for (const key of raw) {
+    if (typeof key !== 'string' || key.length === 0) continue
+    if (seen.has(key)) continue
+    seen.add(key)
+    keys.push(key)
+  }
+  return keys
 }
 
 function clawbotResultToken(result: string): string {
@@ -1643,7 +1730,14 @@ async function attemptServerchanSend(
   deps: PushServiceDeps,
   nowIso: string,
 ): Promise<AttemptOutcome> {
-  const bodyLines = input.lines.length > 0 ? input.lines : [input.title]
+  // 没有单独正文时旧行为是把标题当正文；标题太长会挪进正文，避免同一行写两遍。
+  const titleOverflows = fitPushTitle(input.title).overflow !== null
+  const bodyLines =
+    input.lines.length > 0
+      ? input.lines
+      : titleOverflows
+        ? []
+        : [input.title]
   const payload =
     hint === null
       ? buildPushPayload({
@@ -1707,6 +1801,14 @@ export async function deliver(
   deps: PushServiceDeps,
 ): Promise<DeliverResult> {
   const key = requireKey(deps)
+  const keys = resolveDeliverKeys(input)
+  if (keys.length === 0) {
+    throw new ApiError(
+      400,
+      ERROR_CODES.INVALID_INPUT,
+      '请求内容不完整或格式不对',
+    )
+  }
   const assistantActive = isAssistantAccount(deps)
   if (input.via === 'assistant' && !assistantActive) {
     throw new ApiError(
@@ -1730,7 +1832,7 @@ export async function deliver(
     db,
     input.userId,
     input.kind,
-    input.dedupeKey,
+    keys,
     nowIso,
     now,
     input.retryOnFailed !== false,
@@ -1752,7 +1854,7 @@ export async function deliver(
       claim.id,
       status === 'sent' ? 'sent' : 'failed',
       {
-        keys: [input.dedupeKey],
+        keys,
         tried,
         ...(tenSaidForLog ? { tenSaid: true } : {}),
       },
