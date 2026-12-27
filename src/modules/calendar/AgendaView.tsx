@@ -32,7 +32,10 @@ import { sameCalendarItems } from './calendarData'
 import { dateMonthSerial, sortCalendarItems } from './calendarMath'
 import { prefersReducedMotion } from './inkDeferral'
 import { useDeadlineClock } from './useDeadlineClock'
-import { shanghaiClock } from '../../../shared/logic/dateTime'
+import {
+  currentTimeZone,
+  localClock,
+} from '../../../shared/logic/dateTime'
 import type { CalendarItem } from './types'
 
 export interface AgendaHandle {
@@ -383,7 +386,8 @@ function AgendaViewInner({
   const clockDate = clock.date
   const clockTime = clock.time
 
-  const nowTime = shanghaiClock(nowMs).time
+  const timeZone = currentTimeZone()
+  const nowTime = localClock(nowMs, timeZone).time
 
   // 新数据取回来时，用取到的这一刻重新算「现在」，不能沿用打开页面时的时间
   useLayoutEffect(() => {
@@ -415,13 +419,13 @@ function AgendaViewInner({
 
   useEffect(() => {
     const now = Date.now()
-    const next = nextTailEnd(data.yesterdayItems, today, now)
+    const next = nextTailEnd(data.yesterdayItems, today, now, timeZone)
     if (next === null) return
     const timer = window.setTimeout(() => {
       setNowMs(Date.now())
     }, Math.max(0, next - now))
     return () => window.clearTimeout(timer)
-  }, [data.yesterdayItems, today, nowMs])
+  }, [data.yesterdayItems, today, nowMs, timeZone])
 
   const handleToggle = useCallback(
     (item: CalendarItem) => {

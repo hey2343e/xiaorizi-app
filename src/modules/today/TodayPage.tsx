@@ -14,7 +14,7 @@ import { IconButton } from '../../components/ui/IconButton'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { Skeleton } from '../../components/ui/Skeleton'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
-import { useShanghaiToday } from '../../lib/useShanghaiToday'
+import { useLocalToday } from '../../lib/useLocalToday'
 import { usePrefs } from '../prefs/prefs-context'
 import {
   agendaRangeForDays,
@@ -33,7 +33,7 @@ import { TodaySchedule } from './TodaySchedule'
  * 单独动态加载。小字没加载到只不写小字，不出提示条。
  */
 export function TodayPage() {
-  const today = useShanghaiToday()
+  const { today } = useLocalToday()
   const online = useBrowserOnline()
   const navigate = useNavigate()
   const { effects } = usePrefs()

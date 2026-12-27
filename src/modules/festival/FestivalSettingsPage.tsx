@@ -6,7 +6,7 @@ import { PageHeader } from '../../components/ui/PageHeader'
 import { RadioOptions } from '../../components/ui/RadioOptions'
 import { Switch } from '../../components/ui/Switch'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
-import { useShanghaiToday } from '../../lib/useShanghaiToday'
+import { useLocalToday } from '../../lib/useLocalToday'
 import type { FestivalPile } from '../../../shared/schemas/effects'
 import { usePrefs } from '../prefs/prefs-context'
 import { useFestival } from './FestivalProvider'
@@ -32,7 +32,7 @@ function parsePile(value: string): FestivalPile | null {
 /** 外观 › 节日装扮（docs/02 第 8.4 节、原型 Deco）。这一页自己也打扮着。 */
 export function FestivalSettingsPage() {
   const online = useBrowserOnline()
-  const today = useShanghaiToday()
+  const { today } = useLocalToday()
   const { effects, updateEffects } = usePrefs()
   const { displayId } = useFestival()
   const pageRef = useRef<HTMLDivElement>(null)

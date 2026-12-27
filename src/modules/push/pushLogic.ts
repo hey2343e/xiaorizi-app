@@ -6,6 +6,10 @@ import type {
   PushStatus,
   ServerchanStatusState,
 } from '../../../shared/schemas/index.ts'
+import {
+  currentTimeZone,
+  localToday,
+} from '../../../shared/logic/dateTime.ts'
 
 const TEN_NORMAL_BASE =
   '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下'
@@ -159,33 +163,25 @@ export function mainUnboundNote(): string {
   return MAIN_UNBOUND_NOTE
 }
 
-/** 按北京时间写「12月24日绑的」，不是今年带上年份。 */
+function parseYear(date: string): number {
+  return Number(date.slice(0, 4))
+}
+
+/** 按手机当地日期写「12月24日绑的」，不是今年带上年份。 */
 export function formatBoundDate(
   boundAt: string | null | undefined,
   now: Date = new Date(),
+  timeZone: string = currentTimeZone(),
 ): string {
   if (!boundAt) return ''
   const date = new Date(boundAt)
   if (Number.isNaN(date.getTime())) return ''
-  const partsOf = (value: Date): Record<string, string> => {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Shanghai',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-    }).formatToParts(value)
-    const result: Record<string, string> = {}
-    for (const part of parts) {
-      if (part.type !== 'literal') result[part.type] = part.value
-    }
-    return result
-  }
-  const target = partsOf(date)
-  const current = partsOf(now)
-  const year = target.year ?? ''
-  const month = Number(target.month ?? '1')
-  const day = Number(target.day ?? '1')
-  const prefix = year === current.year ? '' : `${year}年`
+  const target = localToday(date, timeZone)
+  const current = localToday(now, timeZone)
+  const year = parseYear(target)
+  const month = Number(target.slice(5, 7))
+  const day = Number(target.slice(8, 10))
+  const prefix = year === parseYear(current) ? '' : `${year}年`
   return `${prefix}${month}月${day}日绑的`
 }
 

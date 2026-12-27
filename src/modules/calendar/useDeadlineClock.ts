@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
-import { shanghaiClock } from '../../../shared/logic/dateTime'
-import type { ShanghaiClock } from '../../../shared/logic/dateTime'
+import {
+  currentTimeZone,
+  localClock,
+} from '../../../shared/logic/dateTime'
+import type { LocalClock } from '../../../shared/logic/dateTime'
 import { nextDeadlineUpdate } from './calendarPlainText'
 import type { CalendarItem } from './types'
 
@@ -12,7 +15,7 @@ const MAX_TIMEOUT_MS = 2_147_000_000
  */
 export function useDeadlineClock(
   items: readonly CalendarItem[],
-): ShanghaiClock {
+): LocalClock {
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
@@ -21,7 +24,7 @@ export function useDeadlineClock(
       if (timer !== undefined) window.clearTimeout(timer)
       const instant = Date.now()
       setNow(instant)
-      const next = nextDeadlineUpdate(items, instant)
+      const next = nextDeadlineUpdate(items, instant, currentTimeZone())
       if (next !== null) {
         const delay = Math.min(
           Math.max(0, next - instant) + 50,
@@ -48,5 +51,5 @@ export function useDeadlineClock(
     }
   }, [items])
 
-  return shanghaiClock(now)
+  return localClock(now, currentTimeZone())
 }

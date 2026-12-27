@@ -8,6 +8,10 @@ import {
   parseDateParts,
   parseTimeParts,
 } from '../../../shared/logic/dateTime'
+import {
+  DEFAULT_TIME_ZONE,
+  zonedDateTimeToInstant,
+} from '../../../shared/logic/timezone'
 import type { CalendarItem } from './types'
 import { dateMonthSerial, sortCalendarItems } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
@@ -191,23 +195,15 @@ export function nextTailEnd(
   yesterdayItems: readonly CalendarItem[],
   today: string,
   nowMs: number,
+  timeZone: string = DEFAULT_TIME_ZONE,
 ): number | null {
-  const dateParts = parseDateParts(today)
-  if (!dateParts) return null
+  if (!parseDateParts(today)) return null
   let next: number | null = null
   for (const item of yesterdayItems) {
     if (!isCrossMidnight(item) || item.endTime === null) continue
     const time = parseTimeParts(item.endTime)
     if (!time) continue
-    const endMs =
-      Date.UTC(
-        dateParts.year,
-        dateParts.month - 1,
-        dateParts.day,
-        time.hour,
-        time.minute,
-      ) -
-      8 * 60 * 60 * 1000
+    const endMs = zonedDateTimeToInstant(today, item.endTime, timeZone)
     if (endMs <= nowMs) continue
     if (next === null || endMs < next) next = endMs
   }

@@ -837,10 +837,28 @@ describe('微信推送 4 × 3 组合', () => {
 describe('绑定日期按北京时间', () => {
   it('今年写月日，不是今年带年份，跨过北京零点算第二天', () => {
     expect(
-      formatBoundDate('2026-12-23T17:00:00.000Z', new Date('2026-12-24T09:00:00+08:00')),
+      formatBoundDate(
+        '2026-12-23T17:00:00.000Z',
+        new Date('2026-12-24T09:00:00+08:00'),
+        'Asia/Shanghai',
+      ),
     ).toBe('12月24日绑的')
     expect(
-      formatBoundDate('2025-12-24T02:00:00.000Z', new Date('2026-12-24T09:00:00+08:00')),
+      formatBoundDate(
+        '2025-12-24T02:00:00.000Z',
+        new Date('2026-12-24T09:00:00+08:00'),
+        'Asia/Shanghai',
+      ),
     ).toBe('2025年12月24日绑的')
+  })
+
+  it('按手机当地日期算', () => {
+    expect(
+      formatBoundDate(
+        '2026-12-23T17:00:00.000Z',
+        new Date('2026-12-24T09:00:00+08:00'),
+        'America/Los_Angeles',
+      ),
+    ).toBe('12月23日绑的')
   })
 })

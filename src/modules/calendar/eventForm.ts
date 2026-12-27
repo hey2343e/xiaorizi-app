@@ -3,10 +3,11 @@
  * 日期和重复的联动，以及发给接口的 EventInput。
  */
 import {
-  currentHourTimeShanghai,
+  currentHourTime,
   formatTime,
   parseTimeParts,
 } from '../../../shared/logic/dateTime.ts'
+import { DEFAULT_TIME_ZONE } from '../../../shared/logic/timezone.ts'
 import {
   ALL_DAY_REMINDER_MAX,
   ALL_DAY_REMINDER_MIN,
@@ -85,8 +86,9 @@ export function defaultEventTimes(
   date: string,
   today: string,
   now: number | Date,
+  timeZone: string = DEFAULT_TIME_ZONE,
 ): { startTime: string; endTime: string } {
-  const hour = Number(currentHourTimeShanghai(now).slice(0, 2))
+  const hour = Number(currentHourTime(now, timeZone).slice(0, 2))
   const startHour = date === today ? Math.min(23, hour + 1) : 9
   const startTime = `${pad2(startHour)}:00`
   return { startTime, endTime: shiftTime(startTime, 60) }
@@ -107,10 +109,16 @@ export function blankEventForm(params: {
   date: string
   today: string
   now: number | Date
+  timeZone?: string
   categoryId: string | null
   kind?: EventKind
 }): EventFormState {
-  const times = defaultEventTimes(params.date, params.today, params.now)
+  const times = defaultEventTimes(
+    params.date,
+    params.today,
+    params.now,
+    params.timeZone,
+  )
   return {
     kind: params.kind ?? 'event',
     title: '',
@@ -132,6 +140,7 @@ export interface EventFormFromDtoParams {
   override?: EventOverrideDto
   occurrenceDate: string
   displayDate: string
+  timeZone?: string
   categories: readonly CategoryDto[]
   today: string
   now: number | Date
@@ -183,7 +192,12 @@ export function eventFormFromDto(
   const date = patchHas(patch, 'date') && typeof patch.date === 'string'
     ? patch.date
     : displayDate || occurrenceDate
-  const times = defaultEventTimes(date, params.today, params.now)
+  const times = defaultEventTimes(
+    date,
+    params.today,
+    params.now,
+    params.timeZone,
+  )
   const eventStart =
     kind === 'event' && !allDay && startTime !== null
       ? startTime
