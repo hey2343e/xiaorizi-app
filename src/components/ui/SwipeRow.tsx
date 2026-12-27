@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 
 const EDGE_ZONE = 20
@@ -38,10 +38,10 @@ export function SwipeRow({
   const actionsRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
-  const [actionsWidth, setActionsWidth] = useState(0)
   const [offset, setOffset] = useState(0)
   const openRef = useRef(false)
   const offsetRef = useRef(0)
+  const measuredWidthRef = useRef(0)
   const dragRef = useRef<DragState | null>(null)
   const suppressClickUntilRef = useRef(0)
 
@@ -56,31 +56,39 @@ export function SwipeRow({
     if (activeClose === closeSelf) activeClose = null
   }, [])
 
+  /** 用到时再量，没拉开的行挂上时不读布局 */
+  const measureActions = useCallback((): number => {
+    const actions = actionsRef.current
+    if (!actions) return 0
+    const width = actions.offsetWidth
+    measuredWidthRef.current = width
+    return width
+  }, [])
+
   const openSelf = useCallback(() => {
     if (activeClose && activeClose !== closeSelf) activeClose()
     activeClose = closeSelf
+    const width = measureActions()
     setOpen(true)
-    const width = actionsRef.current?.offsetWidth ?? actionsWidth
     if (width > 0) {
-      setActionsWidth(width)
       setOffset(-width)
       offsetRef.current = -width
     }
     openRef.current = true
-  }, [actionsWidth, closeSelf])
+  }, [closeSelf, measureActions])
 
-  useLayoutEffect(() => {
+  // 拉开以后字号变了、转屏，宽度照旧跟着变；没拉开时不各自监听
+  useEffect(() => {
+    if (!open) return
     const actions = actionsRef.current
     if (!actions) return
     const measure = (): void => {
-      const width = actions.offsetWidth
-      setActionsWidth(width)
+      const width = measureActions()
       if (openRef.current) {
         setOffset(-width)
         offsetRef.current = -width
       }
     }
-    measure()
     const observer =
       typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
     observer?.observe(actions)
@@ -88,9 +96,15 @@ export function SwipeRow({
     return () => {
       observer?.disconnect()
       window.removeEventListener('resize', measure)
-      if (activeClose === closeSelf) activeClose = null
     }
-  }, [closeSelf])
+  }, [open, measureActions])
+
+  useEffect(
+    () => () => {
+      if (activeClose === closeSelf) activeClose = null
+    },
+    [closeSelf],
+  )
 
   useEffect(() => {
     if (!open) return
@@ -126,11 +140,12 @@ export function SwipeRow({
     } else if (event.button !== 0) {
       return
     }
+    const width = measureActions()
     dragRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      startOffset: openRef.current ? -actionsWidth : 0,
+      startOffset: openRef.current ? -width : 0,
       dragging: false,
       cancelled: false,
       moved: false,
@@ -158,7 +173,7 @@ export function SwipeRow({
         // 合成指针事件或不支持捕获时忽略
       }
     }
-    const width = actionsWidth || actionsRef.current?.offsetWidth || 0
+    const width = measuredWidthRef.current || measureActions()
     const next = Math.min(0, Math.max(-width, drag.startOffset + dx))
     offsetRef.current = next
     containerRef.current?.style.setProperty('--hd-swipe', `${next}px`)
@@ -173,7 +188,7 @@ export function SwipeRow({
       containerRef.current?.removeAttribute('data-dragging')
       if (!drag.dragging) return
       suppressClickUntilRef.current = performance.now() + 350
-      const width = actionsWidth || actionsRef.current?.offsetWidth || 0
+      const width = measuredWidthRef.current || measureActions()
       const current = offsetRef.current
       if (current <= -width * 0.35 && width > 0) {
         openSelf()
@@ -184,7 +199,7 @@ export function SwipeRow({
         closeSelf()
       }
     },
-    [actionsWidth, closeSelf, openSelf],
+    [closeSelf, measureActions, openSelf],
   )
 
   const handleAction = (action?: () => void): void => {
@@ -288,7 +303,7 @@ export function SwipeRow({
         ref={contentRef}
         tabIndex={-1}
         className="hd-swipe__content outline-none"
-        onPointerDown={onPointerDown}
+        onPointerDownCapture={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(event) => finishDrag(event.pointerId)}
         onPointerCancel={(event) => finishDrag(event.pointerId)}

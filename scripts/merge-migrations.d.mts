@@ -3,3 +3,7 @@ export function stripStatementBreakpoints(content: string): string
 export function buildSchemaSql(
   migrations: Array<{ name: string; content: string }>,
 ): string
+export function buildUpgradeSql(
+  migrations: Array<{ name: string; content: string }>,
+  baseMigrationName?: string,
+): string

@@ -3,7 +3,7 @@
  * 按标题实际排成几行，每行现画一笔：基本水平、微微起伏，起笔收笔细，中间略粗。
  * 画的时候线的形状不变，只是从左往右一点点露出来，第一行画完再画第二行。
  * 取消勾选时，一块小橡皮从右往左把线擦掉，掉几粒橡皮屑。
- * 颜色、快慢在 handdrawn.css 的 .hd-strike，勾没勾由 .hd-row[data-done] 决定。
+ * 颜色、快慢在 handdrawn.css 的 .hd-strike，勾没勾由外面的 .hd-row 或 .hd-block 上的 data-done 决定。
  */
 
 export type StrikeKind = 'pen' | 'marker';
@@ -185,7 +185,7 @@ export function attachStrike(title: HTMLElement, kind: StrikeKind = 'pen'): () =
   resize.observe(holder);
   const text = new MutationObserver(draw);
   text.observe(title, { subtree: true, childList: true, characterData: true });
-  const row = title.closest('.hd-row');
+  const row = title.closest('.hd-row, .hd-block');
   let was = row?.hasAttribute('data-done') ?? false;
   const state = new MutationObserver(() => {
     const done = row?.hasAttribute('data-done') ?? false;

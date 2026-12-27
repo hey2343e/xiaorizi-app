@@ -1,0 +1,49 @@
+@import "tailwindcss" source(none);
+@source "../../xiaorizi/src/components";
+@source "./calendar.tsx";
+@import "../../xiaorizi/src/design/tokens.css";
+@import "../../xiaorizi/src/design/assets/handdrawn.css";
+.scroll>.hd-paper{overflow:clip}
+/* ===== 下面只是预览外壳，不属于应用 ===== */
+html,body{height:100%;margin:0}
+body{background:#d9d4c8;overflow:hidden;font-family:var(--font-sans)}
+#root{height:100dvh;display:flex;flex-direction:column}
+.phone{position:relative;flex:1;min-height:0;width:100%;overflow:hidden;transform:translateZ(0);background:var(--paper)}
+.scroll{height:100%;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+.scroll::-webkit-scrollbar{display:none}
+.scroll>.hd-paper{min-height:100%;box-sizing:border-box;display:flex;flex-direction:column}
+.main{box-sizing:border-box;flex:1;width:100%;max-width:480px;margin:0 auto;display:flex;flex-direction:column;gap:20px;padding:calc(var(--sat,0px) + 24px) 20px calc(var(--sab,0px) + 32px)}
+.main[data-nav]{padding-bottom:calc(var(--sab,0px) + 84px + 16px)}
+.main[data-center]>.hd-empty{flex:1;justify-content:center;padding-bottom:88px}
+.phone .hd-nav{min-height:calc(84px + var(--sab,0px));padding-bottom:var(--sab,0px)}
+.phone .hd-topbar-mini{min-height:calc(44px + var(--sat,0px));padding-top:var(--sat,0px)}
+.phone .hd-offline{padding-top:calc(var(--sat,0px) + 8px)}
+.phone .hd-offline + .scroll .main{padding-top:24px}
+.phone:has(.hd-offline){display:flex;flex-direction:column}.phone:has(.hd-offline) .scroll{flex:1;min-height:0;height:auto}
+.stat,.home{display:none}
+.ctl{flex:none;box-sizing:border-box;max-height:52dvh;overflow-y:auto;background:#2B2A28;color:#eee;font:14px/1.4 system-ui,sans-serif;padding:8px 12px;display:grid;gap:8px}
+.ctl .top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ctl .g{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px;align-items:start}.ctl .g>b{font-weight:600;color:#bdb8ad;padding-top:6px}
+.ctl .o{display:flex;flex-wrap:wrap;gap:6px}
+.ctl button{min-height:32px;padding:0 10px;border:0;border-radius:6px;background:#45433f;color:#eee;font:inherit;cursor:pointer}
+.ctl button[aria-pressed=true]{background:#F5D565;color:#1f1e1b;font-weight:600}
+.ctl button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.ctl i{font-style:normal;font-size:12px;opacity:.8;margin-left:4px}
+.ctl p{margin:0;color:#bdb8ad;font-size:13px}
+.ctl[data-fold] .g,.ctl[data-fold] p{display:none}
+@media(min-width:800px){
+  #root{flex-direction:row-reverse;align-items:center;justify-content:center;gap:48px;padding:20px;box-sizing:border-box}
+  .phone{--sat:44px;--sab:22px;flex:none;width:390px;height:min(844px,100%);border:10px solid #1b1a18;border-radius:48px;box-sizing:content-box;max-height:calc(100dvh - 60px)}
+  .stat{display:flex;position:absolute;z-index:18;top:0;left:0;right:0;height:44px;align-items:center;justify-content:space-between;padding:0 28px;font-size:14px;font-weight:700;color:var(--ink);pointer-events:none}
+  .stat::after{content:"";position:absolute;left:50%;top:9px;width:104px;height:27px;margin-left:-52px;border-radius:20px;background:#1b1a18}
+  .home{display:block;position:absolute;z-index:21;bottom:8px;left:50%;width:130px;height:5px;margin-left:-65px;border-radius:3px;background:var(--ink)}
+  .ctl{width:360px;max-height:100%;border-radius:14px;padding:20px;gap:16px}
+  .ctl .top button{display:none}.ctl .g{grid-template-columns:1fr;gap:6px}.ctl .g>b{padding:0}
+}
+/* 预览外壳：电脑上把弹窗和提示放进手机框里 */
+@media(min-width:800px){
+  .hd-scrim{inset:auto;left:var(--px);top:var(--py);width:var(--pw);height:var(--ph);border-radius:38px}
+  .hd-sheet{left:var(--px);right:auto;bottom:var(--pb);width:var(--pw);max-width:none;max-height:calc(var(--ph) - 68px);margin:0;border-bottom-left-radius:38px;border-bottom-right-radius:38px;animation:none!important}
+}
+/* 日历页高度固定，不滚动 */
+.scroll[data-fixed] .main{gap:14px;padding-top:calc(var(--sat,0px) + 12px);padding-bottom:calc(var(--sab,0px) + 84px)}

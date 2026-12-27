@@ -15,13 +15,17 @@ export interface FakePrefs {
     effects: Effects | null
     notify: Notify
     customTimes: string[]
+    customDates: Array<{ n: number; unit: 'day' | 'week' | 'month' }>
   }
   authPrefs: () => { theme: Theme | null; effects: Effects | null }
   fullPrefs: () => {
     theme: Theme
     effects: Effects
     notify: Notify
-    calendar: { customTimes: string[] }
+    calendar: {
+      customTimes: string[]
+      customDates: Array<{ n: number; unit: 'day' | 'week' | 'month' }>
+    }
   }
   applyPatch: (body: unknown) => void
 }
@@ -32,22 +36,29 @@ export function createFakePrefs(
     effects: Effects | null
     notify: Notify
     customTimes: string[]
+    customDates: Array<{ n: number; unit: 'day' | 'week' | 'month' }>
   }> = {},
 ): FakePrefs {
+  // 旧日历等测试固定在北京时间 12 月 24 日左右，关掉节日装扮，只测各自的功能。
+  const defaultEffects: Effects = { ...DEFAULT_EFFECTS, festival: false }
   const state = {
     theme: initial.theme ?? null,
-    effects: initial.effects ?? null,
+    effects: initial.effects === undefined ? defaultEffects : initial.effects,
     notify: initial.notify ? structuredClone(initial.notify) : structuredClone(DEFAULT_NOTIFY),
     customTimes: initial.customTimes ? [...initial.customTimes] : [],
+    customDates: initial.customDates ? [...initial.customDates] : [],
   }
   const fake: FakePrefs = {
     state,
     authPrefs: () => ({ theme: state.theme, effects: state.effects }),
     fullPrefs: () => ({
       theme: state.theme ?? DEFAULT_THEME,
-      effects: state.effects ?? DEFAULT_EFFECTS,
+      effects: state.effects ?? defaultEffects,
       notify: state.notify,
-      calendar: { customTimes: state.customTimes },
+      calendar: {
+        customTimes: state.customTimes,
+        customDates: state.customDates,
+      },
     }),
     applyPatch: (body: unknown) => {
       if (typeof body !== 'object' || body === null) return
@@ -55,7 +66,10 @@ export function createFakePrefs(
         theme?: Theme
         effects?: Partial<Effects>
         notify?: Partial<Notify>
-        calendar?: { customTimes?: string[] }
+        calendar?: {
+          customTimes?: string[]
+          customDates?: Array<{ n: number; unit: 'day' | 'week' | 'month' }>
+        }
       }
       if (patch.theme) state.theme = patch.theme
       if (patch.effects) {
@@ -66,6 +80,9 @@ export function createFakePrefs(
       }
       if (patch.calendar?.customTimes) {
         state.customTimes = [...patch.calendar.customTimes].sort()
+      }
+      if (patch.calendar?.customDates) {
+        state.customDates = [...patch.calendar.customDates]
       }
     },
   }
@@ -108,6 +125,207 @@ export async function mockPrefsApi(page: Page, fake: FakePrefs): Promise<void> {
       return
     }
     await route.fulfill({ status: 405, body: '' })
+  })
+  // 假登录的旧测试也会打开今天页：先补上一份空的日程和分类假接口，免得打到真服务器拿 401。
+  // 之后显式调用 mockCalendarApi 的测试会覆盖这一份。
+  await mockCalendarApi(page)
+}
+
+export interface FakeCalendarEvent {
+  id: string
+  kind: 'event' | 'deadline'
+  title: string
+  note?: string
+  categoryId?: string | null
+  date: string
+  allDay?: boolean
+  startTime?: string | null
+  endTime?: string | null
+  tz?: string
+  remindMinutes?: number | null
+  completedAt?: string | null
+  repeat?: unknown
+  rule?: unknown
+  saveId?: string
+  createdAt?: string
+  updatedAt?: string
+}
+
+/** 假的日程和分类接口：旧测试用假登录打开日历页时默认用空数据。 */
+export async function mockCalendarApi(
+  page: Page,
+  options: { events?: readonly FakeCalendarEvent[] } = {},
+): Promise<void> {
+  const stamp = '2026-12-01T00:00:00.000Z'
+  const events = (options.events ?? []).map((event) => ({
+    note: '',
+    categoryId: null,
+    allDay: false,
+    startTime: null,
+    endTime: null,
+    tz: 'Asia/Shanghai',
+    remindMinutes: null,
+    completedAt: null,
+    repeat: { type: 'none' },
+    rule: { type: 'none' },
+    saveId: `save-${event.id}`,
+    createdAt: stamp,
+    updatedAt: stamp,
+    ...event,
+  }))
+  await page.route('**/api/events**', async (route) => {
+    const url = new URL(route.request().url())
+    const method = route.request().method()
+    if (url.pathname === '/api/events' && method === 'GET') {
+      const from = url.searchParams.get('from')
+      const to = url.searchParams.get('to')
+      const list = events.filter(
+        (event) =>
+          (!from || event.date >= from) && (!to || event.date <= to),
+      )
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ events: list, overrides: [] }),
+      })
+      return
+    }
+    if (url.pathname === '/api/events' && method === 'POST') {
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      const id = typeof body.id === 'string' ? body.id : 'new-event'
+      const event = {
+        note: '',
+        categoryId: null,
+        allDay: false,
+        startTime: null,
+        endTime: null,
+        tz: 'Asia/Shanghai',
+        remindMinutes: null,
+        completedAt: null,
+        repeat: { type: 'none' },
+        rule: { type: 'none' },
+        saveId: 'save-new',
+        createdAt: stamp,
+        updatedAt: stamp,
+        ...body,
+        id,
+      }
+      events.push(event as (typeof events)[number])
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({ event }),
+      })
+      return
+    }
+    if (
+      method === 'GET' &&
+      /^\/api\/events\/[^/]+$/.test(url.pathname)
+    ) {
+      const id = decodeURIComponent(url.pathname.split('/')[3] ?? '')
+      const event = events.find((item) => item.id === id)
+      if (!event) {
+        await route.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          body: '{"error":{"code":"NOT_FOUND","message":"找不到这条安排"}}',
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ event, overrides: [], deleted: false }),
+      })
+      return
+    }
+    if (url.pathname.endsWith('/completion') && method === 'PUT') {
+      const parts = url.pathname.split('/')
+      const id = decodeURIComponent(parts[parts.length - 2] ?? '')
+      const body = route.request().postDataJSON() as {
+        completed?: boolean
+      }
+      const event = events.find((item) => item.id === id)
+      if (event) {
+        event.completedAt = body.completed ? stamp : null
+        event.updatedAt = stamp
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ event }),
+      })
+      return
+    }
+    if (method === 'PATCH' && /^\/api\/events\/[^/]+$/.test(url.pathname)) {
+      const id = decodeURIComponent(url.pathname.split('/')[3] ?? '')
+      const body = route.request().postDataJSON() as {
+        input?: Record<string, unknown>
+        saveId?: string
+      }
+      const index = events.findIndex((item) => item.id === id)
+      const current = index >= 0 ? events[index] : undefined
+      const event = {
+        ...current,
+        ...body.input,
+        id,
+        saveId: body.saveId ?? current?.saveId,
+        updatedAt: stamp,
+      }
+      if (index >= 0) events[index] = event as (typeof events)[number]
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ event }),
+      })
+      return
+    }
+    if (method === 'DELETE' && /^\/api\/events\/[^/]+$/.test(url.pathname)) {
+      const id = decodeURIComponent(url.pathname.split('/')[3] ?? '')
+      const index = events.findIndex((item) => item.id === id)
+      const current = index >= 0 ? events[index] : undefined
+      if (index >= 0) events.splice(index, 1)
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          scope: 'all',
+          previousSaveId: current?.saveId ?? 'save-deleted',
+          saveId: 'save-deleted',
+        }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"scope":"all"}',
+    })
+  })
+  await page.route('**/api/categories', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '{}',
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        categories: [
+          {
+            id: 'other',
+            name: '其他',
+            color: 'gray',
+            isDefault: true,
+            eventCount: 0,
+          },
+        ],
+      }),
+    })
   })
 }
 

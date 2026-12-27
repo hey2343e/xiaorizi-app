@@ -6,6 +6,7 @@ import { ListRow } from '../../components/ui/List'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { useAuth } from '../account/auth-context'
 import { usePrefs } from '../prefs/prefs-context'
+import { Egg } from '../festival/Egg'
 import { StickyNote } from './StickyNote'
 
 /** 我的页（docs/02 第 8.2 节、docs/03 第 3.9 节）。 */
@@ -59,7 +60,7 @@ export function MePage() {
         </div>
       </section>
 
-      <StickyNote flat={flat}>
+      <StickyNote flat={flat} behind={<Egg />}>
         {categories.map((category) => (
           <ListRow
             key={category.id}

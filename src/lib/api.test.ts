@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  api,
   ApiError,
   apiFetch,
   beginAuthSession,
@@ -387,6 +388,128 @@ describe('换人登录时中断重新生成恢复码的请求', () => {
     )
     await expect(pending).resolves.toEqual({
       recoveryCodes: ['CCCC-DDDD'],
+    })
+  })
+})
+
+describe('可选超时', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('传了 timeoutMs：到时间中断请求并抛出 NetworkError，不是取消错误', async () => {
+    vi.useFakeTimers()
+    let capturedSignal: AbortSignal | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((path: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined
+        return abortableResponse(path, init)
+      }),
+    )
+    const outcome = apiFetch<{ ok: boolean }>(
+      '/api/categories',
+      undefined,
+      { timeoutMs: 1000 },
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    )
+    expect(capturedSignal?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(capturedSignal?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(capturedSignal?.aborted).toBe(true)
+    const error = await outcome
+    expect(error).toBeInstanceOf(NetworkError)
+  })
+
+  it('不传 timeoutMs 就没有超时，久等也不中断', async () => {
+    vi.useFakeTimers()
+    let capturedSignal: AbortSignal | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((path: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined
+        return abortableResponse(path, init)
+      }),
+    )
+    let settled = false
+    void apiFetch<{ ok: boolean }>('/api/prefs').then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+    await vi.advanceTimersByTimeAsync(120000)
+    expect(capturedSignal?.aborted).toBe(false)
+    expect(settled).toBe(false)
+  })
+
+  it('分类的四个接口都按 20 秒超时', async () => {
+    vi.useFakeTimers()
+    const calls: Array<() => Promise<unknown>> = [
+      () => api.listCategories(),
+      () => api.createCategory({ name: '兼职', color: 'sky' }),
+      () => api.updateCategory('cat-1', { name: '副业' }),
+      () => api.deleteCategory('cat-1'),
+    ]
+    for (const call of calls) {
+      let capturedSignal: AbortSignal | undefined
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((path: string, init?: RequestInit) => {
+          capturedSignal = init?.signal ?? undefined
+          return abortableResponse(path, init)
+        }),
+      )
+      const outcome = call().then(
+        () => null,
+        (error: unknown) => error,
+      )
+      expect(capturedSignal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(19999)
+      expect(capturedSignal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(capturedSignal?.aborted).toBe(true)
+      expect(await outcome).toBeInstanceOf(NetworkError)
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('重新生成恢复码不带超时，不会被定时器中断', async () => {
+    vi.useFakeTimers()
+    let capturedSignal: AbortSignal | undefined
+    let resolveResponse!: (value: Response) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_path: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined
+        return new Promise<Response>((resolve, reject) => {
+          resolveResponse = resolve
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          )
+        })
+      }),
+    )
+    const pending = api.regenerateRecoveryCodes({
+      currentPassword: 'current-password-123',
+    })
+    await vi.advanceTimersByTimeAsync(120000)
+    expect(capturedSignal?.aborted).toBe(false)
+    resolveResponse(
+      new Response(JSON.stringify({ recoveryCodes: ['AAAA-BBBB'] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    await expect(pending).resolves.toEqual({
+      recoveryCodes: ['AAAA-BBBB'],
     })
   })
 })

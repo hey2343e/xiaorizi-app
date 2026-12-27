@@ -41,8 +41,28 @@ const REGEN_USERNAMES = ['regen0', 'regen1', 'regen2', 'regen3', 'regen4']
 const SWITCH_A_USERNAMES = ['switcha0', 'switcha1', 'switcha2']
 const SWITCH_B_USERNAMES = ['switchb0', 'switchb1', 'switchb2']
 const EXPIRE_A_USERNAMES = ['expirea0', 'expirea1', 'expirea2']
+const CALENDAR_USERNAMES = Array.from(
+  { length: 30 },
+  (_, index) => `calendar${index}`,
+)
+// 加日程、改日程弹窗测试用的普通用户：两套服务器都预置，不能是管理员。
+const CALENDAR_EDIT_USERNAMES = Array.from(
+  { length: 90 },
+  (_, index) => `calendaredit${index}`,
+)
 const EXPIRE_B_USERNAMES = ['expireb0', 'expireb1', 'expireb2']
 const RELOGIN_USERNAMES = ['relogin0', 'relogin1', 'relogin2']
+// 分类页测试用的普通用户：两套服务器都预置，不是管理员。
+const CATEGORY_USERNAMES = Array.from(
+  { length: 180 },
+  (_, index) => `category${index}`,
+)
+// 节日装扮测试专用的普通用户：和分类、返回键等其他测试分开；每个 repeat 留 54 个，
+// 重复 3 轮也不会撞到同一批账号。
+const FESTIVAL_USERNAMES = Array.from(
+  { length: 162 },
+  (_, index) => `festival${index}`,
+)
 const MIGRATE_USERNAMES = Array.from(
   { length: 40 },
   (_, index) => `migrate${index}`,
@@ -55,8 +75,12 @@ const PREFS_USERS = [
   ...SWITCH_A_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...SWITCH_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...EXPIRE_A_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...CALENDAR_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...CALENDAR_EDIT_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...EXPIRE_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...RELOGIN_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...CATEGORY_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...FESTIVAL_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...MIGRATE_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   { username: OTHER_USERNAME, nickname: '爱丽丝' },
 ]
@@ -175,12 +199,32 @@ const prefsInfo = {
     nickname: '小满',
     password: PREFS_PASSWORD,
   })),
+  calendarUsers: CALENDAR_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  calendarEditUsers: CALENDAR_EDIT_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
   expireBUsers: EXPIRE_B_USERNAMES.map((username) => ({
     username,
     nickname: '小满',
     password: PREFS_PASSWORD,
   })),
   reloginUsers: RELOGIN_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  categoryUsers: CATEGORY_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  festivalUsers: FESTIVAL_USERNAMES.map((username) => ({
     username,
     nickname: '小满',
     password: PREFS_PASSWORD,

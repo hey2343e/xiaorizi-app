@@ -1,0 +1,141 @@
+/* 节日装扮预览：今天、日历、我的、外观四页套上节日的一套。规范见 docs/02 第 8.4 节。用户 2026-12-24 定稿。 */
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router'
+import { BottomNav } from '../../xiaorizi/src/components/ui/BottomNav'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { RadioOptions } from '../../xiaorizi/src/components/ui/RadioOptions'
+import { Switch } from '../../xiaorizi/src/components/ui/Switch'
+import { PILE_SPEED, attachHoliday } from '../../xiaorizi/src/design/assets/holiday/holiday'
+import type { HolidayOptions, HolidayPart, HolidayPiece } from '../../xiaorizi/src/design/assets/holiday/holiday'
+import { childrensDay, christmas, dragonBoat, halloween, lanternFestival, midAutumn, nationalDay, newYear, qixi, springFestival, valentine } from '../../xiaorizi/src/design/assets/holiday/kits'
+import type { HolidayKit } from '../../xiaorizi/src/design/assets/holiday/kits'
+import { Calendar, setToday } from './holiday-calendar'
+import { Me, Today } from './holiday-home'
+import './holiday.css'
+
+const q = new URLSearchParams(location.search)
+const INIT = { fest: 'christmas', page: 'today', amount: '1', over: '', hat: '1', on: '1', sway: '1', drift: '1', fire: '1', pile: 'normal', forever: '', solo: '', paper: 'light', marker: 'yellow' }
+type Opt = typeof INIT
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+
+const turning = newYear(2026, 2027)
+const FEST: Record<string, { name: string; kit: HolidayKit | null; day: string; label: string }> = {
+  none: { name: '平常日子', kit: null, day: '2026-12-15', label: '12月15日 周二' },
+  christmas: { name: '圣诞', kit: christmas, day: '2026-12-25', label: '12月25日 周五 · 圣诞节' },
+  eve: { name: '跨年', kit: turning, day: '2026-12-31', label: '12月31日 周四' },
+  newyear: { name: '元旦', kit: newYear(2027), day: '2027-01-01', label: '1月1日 周五 · 元旦' },
+  first: { name: '元旦第一次打开', kit: turning, day: '2027-01-01', label: '1月1日 周五 · 元旦' },
+  spring: { name: '春节', kit: springFestival, day: '2027-02-06', label: '2月6日 周六 · 春节' },
+  lantern: { name: '元宵', kit: lanternFestival, day: '2027-02-20', label: '2月20日 周六 · 元宵节' },
+  love: { name: '情人节', kit: valentine, day: '2027-02-14', label: '2月14日 周日 · 情人节' },
+  qixi: { name: '七夕', kit: qixi, day: '2027-08-08', label: '8月8日 周日 · 七夕' },
+  kids: { name: '儿童节', kit: childrensDay, day: '2027-06-01', label: '6月1日 周二 · 儿童节' },
+  boat: { name: '端午', kit: dragonBoat, day: '2027-06-09', label: '6月9日 周三 · 端午节' },
+  nation: { name: '国庆', kit: nationalDay, day: '2027-10-01', label: '10月1日 周五 · 国庆节' },
+  ween: { name: '万圣夜', kit: halloween, day: '2027-10-31', label: '10月31日 周日 · 万圣夜' },
+  moon: { name: '中秋', kit: midAutumn, day: '2027-09-15', label: '9月15日 周三 · 中秋' },
+}
+const LIFE = [['christmas', '圣诞节'], ['newyear', '元旦'], ['spring', '春节'], ['lantern', '元宵节'], ['love', '情人节'], ['kids', '儿童节'], ['boat', '端午节'], ['qixi', '七夕'], ['moon', '中秋节'], ['nation', '国庆节'], ['ween', '万圣节']].map(([value, label]) => ({ value: value!, label: label! }))
+const OTHERS: [string, string, string][] = [
+  ['圣诞', '12月20日 到 26日', '彩灯、拐杖糖、姜饼人，飘雪花，堆雪'],
+  ['跨年、元旦', '12月30日 到 1月3日', '写年份的彩旗，放烟花，飘彩纸、堆彩纸'],
+  ['春节', '除夕前 3 天到初七', '灯笼、倒着的福，放烟花，堆梅花和元宝'],
+  ['元宵', '正月十四到十六', '兔子灯、鱼灯，孔明灯往上升，点空白处再放飞一个'],
+  ['情人节', '只有当天，可以不过', '爱心和情书，堆爱心'],
+  ['儿童节', '只有当天', '纸飞机、风车、棒棒糖、风筝，飘泡泡，堆积木和糖'],
+  ['端午', '前一天和当天', '粽子、香包、艾草，堆粽子、咸鸭蛋和叶子'],
+  ['七夕', '只有当天，可以不过', '喜鹊、月亮和星星，堆星星'],
+  ['中秋', '前 2 天到后 1 天', '星星和灯笼、月亮兔子，飘桂花，堆桂花和小月饼'],
+  ['国庆', '10月1日 到 7日', '灯笼、牡丹、红金小旗，放烟花，堆彩纸'],
+  ['万圣夜', '10月30日 到 31日', '笑脸南瓜、小幽灵、蝙蝠，飘枫叶，堆南瓜和糖'],
+]
+
+/** 一个空位置，交给 attachHoliday 画 */
+function Slot({ into, first, part, kit, options, keep }: { into: Element | null; first?: boolean; part: HolidayPart; kit: HolidayKit; options: HolidayOptions; keep: (p: HolidayPart, h: HolidayPiece | null) => void }) {
+  useLayoutEffect(() => {
+    if (!into) return
+    const el = document.createElement('div'); el.setAttribute('aria-hidden', 'true')
+    if (first) into.prepend(el); else into.append(el)
+    const h = attachHoliday(el, part, kit, options); keep(part, h)
+    return () => { h.destroy(); keep(part, null); el.remove() }
+  }, [into, first, part, kit, options])
+  return null
+}
+
+function Look({ o, set }: { o: Opt; set: (k: keyof Opt) => (v: string) => void }) {
+  const pick = (label: string, k: 'paper' | 'marker', options: [string, string][]) => <div className="hd-row hd-row--pick"><span className="hd-text-strong">{label}</span><RadioOptions label={label} value={o[k]} onValueChange={set(k)} options={options.map(([value, label]) => ({ value, label }))} /></div>
+  return <main className="main"><PageHeader title="外观" actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回我的" onClick={() => set('page')('me')} />]} />
+    <List>{pick('底色', 'paper', [['light', '浅色纸'], ['dark', '夜间手账']])}{pick('马克笔', 'marker', [['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']])}
+      <ListRow setting icon="star" title="节日装扮" subtitle={o.on ? '过节那几天打扮一下' : '已关'} arrow onClick={() => set('page')('deco')} /></List></main>
+}
+/** 外观 › 节日装扮：每种会动的都能单独关，堆积能调快慢 */
+function Deco({ o, set, fest }: { o: Opt; set: (k: keyof Opt) => (v: string) => void; fest: string }) {
+  const life = LIFE.find((x) => x.value === o.forever)?.label
+  const sw = (k: 'on' | 'sway' | 'drift' | 'fire', title: string, subtitle: string) => <ListRow setting title={title} subtitle={subtitle} control={<Switch aria-label={title} checked={o[k] === '1'} onCheckedChange={(v) => set(k)(v ? '1' : '')} />} />
+  return <main className="main"><PageHeader title="节日装扮" subtitle={o.on ? `现在看到的是「${fest}」` : '过节也不打扮'} actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回外观" onClick={() => set('page')('look')} />]} />
+    <List>{sw('on', '节日装扮', '过节那几天打扮一下，过了自己恢复')}</List>
+    {o.on && life ? <List><ListRow setting title={`我要过${life}一辈子！`} subtitle="天天都是这个节日" control={<Button variant="text" onClick={() => set('forever')('')}>恢复正常</Button>} /></List> : null}
+    {o.on && o.solo ? <List><ListRow setting title="单身狗保护计划" subtitle="情人节和七夕都和平常一样" control={<Button variant="text" onClick={() => set('solo')('')}>退出</Button>} /></List> : null}
+    {o.on ? <List title="会动的效果">
+      {sw('sway', '挂饰晃动', '顶上那一串轻轻晃，彩灯一闪一闪')}{sw('drift', '飘动', '雪花、彩纸、孔明灯')}{sw('fire', '烟花', '跨年、春节、国庆')}
+      <div className="hd-row hd-row--pick"><span className="hd-text-strong">堆积</span><RadioOptions label="堆积" value={o.pile} onValueChange={set('pile')} options={[['none', '不堆'], ['slow', '慢'], ['normal', '正常'], ['fast', '快']].map(([value, label]) => ({ value: value!, label }))} /></div>
+    </List> : null}
+    {o.on ? <p className="hd-text-sub">手机开了「减少动态效果」时，这些都会停住。</p> : null}</main>
+}
+const Plan = () => <main className="main" data-nav=""><PageHeader title="哪些节日" subtitle="按北京时间，过了自己恢复" />
+  <div className="fl">{OTHERS.map(([n, d, t]) => <div key={n} className="hd-card"><b className="hd-text-strong">{n}</b><span className="hd-text-sub hd-num">{d}</span><span className="hd-text-body">{t}</span></div>)}</div>
+  <p className="hd-text-sub">清明、教师节、母亲节这些不打扮。</p></main>
+
+const NAV = [{ key: 'today', to: '/', label: '今天', icon: 'nav-today' }, { key: 'calendar', to: '/calendar', label: '日历', icon: 'calendar' }, { key: 'study', to: '/study', label: '学习', icon: 'study' }, { key: 'social', to: '/social', label: '社交', icon: 'friends' }, { key: 'me', to: '/me', label: '我的', icon: 'me' }] as const
+function App() {
+  const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold') || innerWidth < 800), [night, setNight] = useState(0), phone = useRef<HTMLDivElement>(null), scroll = useRef<HTMLDivElement>(null), pieces = useRef(new Map<HolidayPart, HolidayPiece>())
+  const [root, setRoot] = useState<{ paper: Element | null; h1: Element | null; nav: Element | null }>({ paper: null, h1: null, nav: null })
+  const set = (k: keyof Opt) => (v: string) => setO((x) => ({ ...x, [k]: v }))
+  const [passed, setPassed] = useState(false)
+  const f = FEST[o.forever ? 'none' : o.fest]!, skip = !!o.solo && (o.fest === 'love' || o.fest === 'qixi'), base = o.on && o.page !== 'look' && o.page !== 'plan' ? (o.forever ? FEST[o.forever]!.kit : skip ? null : f.kit) ?? (o.page === 'deco' ? christmas : null) : null, kit = useMemo(() => base && !o.hat ? { ...base, hat: undefined } : base, [base, o.hat])
+  const options = useMemo((): HolidayOptions => ({ amount: Number(o.amount), over: !!o.over, speed: PILE_SPEED[o.pile as keyof typeof PILE_SPEED] ?? 1, off: [...(o.sway ? [] : ['sway' as const]), ...(o.drift ? [] : ['drift' as const]), ...(o.fire ? [] : ['fireworks' as const]), ...(o.pile === 'none' ? ['pile' as const] : [])] }), [o.amount, o.over, o.pile, o.sway, o.drift, o.fire])
+  setToday(f.day)
+  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper; d.marker = o.marker }, [o.paper, o.marker])
+  useLayoutEffect(() => { const p = phone.current!; scroll.current!.scrollTo(0, 0); setRoot({ paper: p.querySelector('.hd-paper'), h1: p.querySelector('h1'), nav: p.querySelector('.hd-nav') }) }, [o.page, o.fest, night, o.on, skip])
+  useLayoutEffect(() => { const g = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; g(); const ro = new ResizeObserver(g); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
+  const keep = (p: HolidayPart, h: HolidayPiece | null) => { if (h) pieces.current.set(p, h); else pieces.current.delete(p) }
+  // 放一次零点：先回到 2026，再翻
+  const [boom, setBoom] = useState(0)
+  const play = (fest: string) => () => { setO((x) => ({ ...x, fest, forever: '', on: '1', page: ['look', 'deco', 'plan'].includes(x.page) ? 'today' : x.page })); setNight((n) => n + 1); setPassed(false); setBoom((n) => n + 1) }
+  useEffect(() => { if (!boom) return; const t = setTimeout(() => { for (const p of pieces.current.values()) p.celebrate(); setPassed(true) }, 1100); return () => clearTimeout(t) }, [boom])
+  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, string][] }) =>
+    <div className={k === 'fest' ? 'g keep' : 'g'} role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={(k === 'fest' && o.forever ? 'none' : o[k]) === v} onClick={() => { set(k)(v); if (k === 'fest' && v !== 'none') set('forever')('') }}>{t}</button>)}</div></div>
+  const home = { page: o.page, paper: o.paper, marker: o.marker, today: 'full', admin: '1', long: '', flat: '' }, key = o.fest + night
+  const go = (k: string) => (v: string) => { if (k === 'page') { if (v === 'set:外观') set('page')('look') } }
+  return <>
+    <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
+      <div className="top"><strong>小日子 · 节日装扮</strong><button onClick={() => setFold(!fold)}>{fold ? '更多选项' : '收起选项'}</button></div>
+      <G k="fest" label="节日" items={[['christmas', '圣诞'], ['eve', '跨年'], ['newyear', '元旦'], ['spring', '春节'], ['lantern', '元宵'], ['love', '情人节'], ['kids', '儿童节'], ['boat', '端午'], ['qixi', '七夕'], ['moon', '中秋'], ['nation', '国庆'], ['ween', '万圣夜'], ['none', '平常日子']]} />
+      <div className="g keep"><b>零点</b><div className="o"><button className="go" onClick={play('eve')}>放一次跨年零点</button><button className="go" onClick={play('first')}>1月1日第一次打开</button></div></div>
+      <G k="page" label="页面" items={[['today', '今天'], ['calendar', '日历'], ['me', '我的'], ['egg', '便利贴后面'], ['deco', '开关和速度'], ['plan', '哪些节日']]} />
+      <G k="amount" label="飘多少" items={[['0.5', '少一点'], ['1', '正好（建议）'], ['1.8', '多一点']]} />
+      <G k="over" label="飘在哪" items={[['', '卡片后面（建议）'], ['1', '卡片前面']]} />
+      <G k="hat" label="标题" items={[['1', '戴一个（建议）'], ['', '不戴']]} />
+      <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
+      <p>手指（或鼠标）沿着卡片、导航的上沿划过去，堆着的会飞走，过一会儿再落回来。元宵不堆东西，点一下空白处会放飞一个孔明灯。名字和安排都是示例。</p>
+    </aside>
+    <div className="phone" ref={phone}>
+      <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
+      <div className="scroll" ref={scroll} data-fixed={o.page === 'calendar' ? '' : undefined}><div className="hd-paper" key={key + o.page}>
+        {o.page === 'today' ? <Today o={home} day={passed && o.fest === 'eve' ? FEST.newyear!.label : skip ? f.label.split(' · ')[0]! : f.label} /> : o.page === 'calendar' ? <Calendar o={{ state: 'ok', turn: 'turn', ink: 'wide', flower: '', paper: o.paper, marker: o.marker }} /> : o.page === 'look' ? <Look o={o} set={set} /> : o.page === 'deco' ? <Deco o={o} set={set} fest={o.forever ? LIFE.find((x) => x.value === o.forever)!.label : f.kit && !skip ? f.name : '圣诞'} /> : o.page === 'plan' ? <Plan /> : <Me o={home} set={go} open={o.page === 'egg'} forever={{ solo: !!o.solo, protect: (v) => set('solo')(v ? '1' : ''), value: o.forever, options: LIFE, pick: (v) => { setO((x) => ({ ...x, forever: v, on: v ? '1' : x.on })); if (v) setTimeout(() => { for (const p of pieces.current.values()) p.celebrate() }, 350) } }} />}
+      </div></div>
+      {o.page === 'look' || o.page === 'deco' ? null : <BottomNav items={NAV} active={o.page === 'egg' ? 'me' : o.page} onNavigate={(i, e) => { e.preventDefault(); if (['today', 'calendar', 'me'].includes(i.key!)) set('page')(i.key!) }} />}
+      <div className="home" aria-hidden="true" />
+    </div>
+    {kit ? <>
+      <Slot into={root.paper} first part="line" kit={kit} options={options} keep={keep} />
+      <Slot into={root.paper} part="air" kit={kit} options={options} keep={keep} />
+      {o.hat ? <Slot into={root.h1} part="hat" kit={kit} options={options} keep={keep} /> : null}
+    </> : null}
+  </>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><App /></MemoryRouter>)

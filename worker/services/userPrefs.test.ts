@@ -60,10 +60,10 @@ describe('user_prefs 读取与更新', () => {
     expect(first.effects).toEqual(DEFAULT_EFFECTS)
 
     const second = await updateUserPrefs(db, 'u1', {
-      effects: { strike: 'marker', monthTurn: 'slide', noteFlat: false },
+      effects: { ...DEFAULT_EFFECTS, strike: 'marker', monthTurn: 'slide', noteFlat: false },
     })
     expect(second.theme).toEqual({ v: 1, marker: 'pink', base: 'dark' })
-    expect(second.effects).toEqual({ strike: 'marker', monthTurn: 'slide', noteFlat: false })
+    expect(second.effects).toEqual({ ...DEFAULT_EFFECTS, strike: 'marker', monthTurn: 'slide', noteFlat: false })
     expect(second.calendar).toEqual(DEFAULT_CALENDAR)
 
     const third = await updateUserPrefs(db, 'u1', {
@@ -76,7 +76,7 @@ describe('user_prefs 读取与更新', () => {
     expect(third.calendar.showOffWeekCourses).toBe(true)
     expect(third.calendar.customTimes).toEqual(['08:25'])
     expect(third.theme).toEqual({ v: 1, marker: 'pink', base: 'dark' })
-    expect(third.effects).toEqual({ strike: 'marker', monthTurn: 'slide', noteFlat: false })
+    expect(third.effects).toEqual({ ...DEFAULT_EFFECTS, strike: 'marker', monthTurn: 'slide', noteFlat: false })
   })
 
   it('写入严格校验，非法或多余字段拒绝且不改动数据', async () => {
@@ -112,12 +112,12 @@ describe('user_prefs 读取与更新', () => {
         theme: { v: 1, marker: 'pink', base: 'dark' },
       }),
       updateUserPrefs(db, 'u1', {
-        effects: { strike: 'marker', monthTurn: 'slide', noteFlat: false },
+        effects: { ...DEFAULT_EFFECTS, strike: 'marker', monthTurn: 'slide', noteFlat: false },
       }),
     ])
     const prefs = await getUserPrefs(db, 'u1')
     expect(prefs.theme).toEqual({ v: 1, marker: 'pink', base: 'dark' })
-    expect(prefs.effects).toEqual({ strike: 'marker', monthTurn: 'slide', noteFlat: false })
+    expect(prefs.effects).toEqual({ ...DEFAULT_EFFECTS, strike: 'marker', monthTurn: 'slide', noteFlat: false })
     const rows = await queryAll<{ count: number }>(
       `SELECT count(*) AS count FROM user_prefs WHERE user_id = 'u1'`,
     )
@@ -131,7 +131,7 @@ describe('user_prefs 读取与更新', () => {
     await Promise.all([
       updateUserPrefs(db, 'u1', { nav: ['today', 'calendar', 'me'] }),
       updateUserPrefs(db, 'u1', {
-        effects: { strike: 'marker', monthTurn: 'slide', noteFlat: false },
+        effects: { ...DEFAULT_EFFECTS, strike: 'marker', monthTurn: 'slide', noteFlat: false },
       }),
       updateUserPrefs(db, 'u1', {
         calendar: {
@@ -143,7 +143,7 @@ describe('user_prefs 读取与更新', () => {
     const prefs = await getUserPrefs(db, 'u1')
     expect(prefs.theme).toEqual({ v: 1, marker: 'blue', base: 'light' })
     expect(prefs.nav).toEqual(['today', 'calendar', 'me'])
-    expect(prefs.effects).toEqual({ strike: 'marker', monthTurn: 'slide', noteFlat: false })
+    expect(prefs.effects).toEqual({ ...DEFAULT_EFFECTS, strike: 'marker', monthTurn: 'slide', noteFlat: false })
     expect(prefs.calendar.showOffWeekCourses).toBe(true)
   })
 
@@ -204,7 +204,7 @@ describe('user_prefs 读取与更新', () => {
   it('旧数据损坏时某一项回退默认，其他项仍能读出', async () => {
     await updateUserPrefs(db, 'u1', {
       theme: { v: 1, marker: 'pink', base: 'dark' },
-      effects: { strike: 'marker', monthTurn: 'slide', noteFlat: false },
+      effects: { ...DEFAULT_EFFECTS, strike: 'marker', monthTurn: 'slide', noteFlat: false },
     })
     await execSql(
       `UPDATE user_prefs SET notify = '{bad', period_items = '{"flow":"bad"}'
@@ -212,8 +212,22 @@ describe('user_prefs 读取与更新', () => {
     )
     const prefs = await getUserPrefs(db, 'u1')
     expect(prefs.theme).toEqual({ v: 1, marker: 'pink', base: 'dark' })
-    expect(prefs.effects).toEqual({ strike: 'marker', monthTurn: 'slide', noteFlat: false })
+    expect(prefs.effects).toEqual({ ...DEFAULT_EFFECTS, strike: 'marker', monthTurn: 'slide', noteFlat: false })
     expect(prefs.notify).toEqual(DEFAULT_NOTIFY)
     expect(prefs.period_items).toEqual(DEFAULT_PERIOD_ITEMS)
+  })
+
+  it('festivalNewYear 写入时只能变大', async () => {
+    await updateUserPrefs(db, 'u1', {
+      effects: { ...DEFAULT_EFFECTS, festivalNewYear: 2027 },
+    })
+    const smaller = await updateUserPrefs(db, 'u1', {
+      effects: { ...DEFAULT_EFFECTS, festivalNewYear: 2026 },
+    })
+    expect(smaller.effects.festivalNewYear).toBe(2027)
+    const bigger = await updateUserPrefs(db, 'u1', {
+      effects: { ...DEFAULT_EFFECTS, festivalNewYear: 2028 },
+    })
+    expect(bigger.effects.festivalNewYear).toBe(2028)
   })
 })

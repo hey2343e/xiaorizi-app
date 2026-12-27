@@ -12,9 +12,12 @@ import { Icon } from '../../components/ui/Icon'
 export function StickyNote({
   flat,
   children,
+  behind,
 }: {
   flat: boolean
   children: ReactNode
+  /** 掉下来以后、隐藏入口上面的彩蛋（便利贴后面的两个彩蛋） */
+  behind?: ReactNode
 }) {
   // off：掉下来以后，露出来的那一块要多高（等于便利贴高度）
   const [off, setOff] = useState(0)
@@ -64,6 +67,7 @@ export function StickyNote({
             >
               被你发现了
             </h3>
+            {behind}
             <Button variant="secondary" disabled>
               开发者模式（先留着）
             </Button>

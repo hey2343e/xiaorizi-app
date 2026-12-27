@@ -17,6 +17,9 @@ const EXPECTED_TABLES = [
   'alerts',
   'invites',
   'shares',
+  'categories',
+  'events',
+  'event_overrides',
 ]
 
 const EXPECTED_INDEXES = [
@@ -35,10 +38,16 @@ const EXPECTED_INDEXES = [
   'shares_active_unique',
   'shares_owner_user_id_idx',
   'shares_grantee_user_id_idx',
+  'categories_user_id_idx',
+  'categories_user_default_unique',
+  'events_user_date_idx',
+  'events_category_id_idx',
+  'event_overrides_event_occurrence_unique',
+  'event_overrides_user_id_idx',
 ]
 
 describe('D1 迁移', () => {
-  it('能在空数据库执行，10 张表都在', async () => {
+  it('能在空数据库执行，13 张表都在', async () => {
     expect(testMigrations.length).toBeGreaterThanOrEqual(1)
     await applyMigrations()
     const tables = await queryAll<{ name: string }>(
@@ -76,6 +85,16 @@ describe('D1 迁移', () => {
       (row) => row.name === 'shares_active_unique',
     )
     expect(sharesActive?.sql).toContain('WHERE revoked_at is null')
+    const defaultCategory = indexes.find(
+      (row) => row.name === 'categories_user_default_unique',
+    )
+    expect(defaultCategory?.sql).toContain('WHERE is_default = 1')
+    const overrideUnique = indexes.find(
+      (row) => row.name === 'event_overrides_event_occurrence_unique',
+    )
+    expect(overrideUnique?.sql).toContain(
+      '(`event_id`,`occurrence_date`)',
+    )
 
     const tables = await queryAll<{ name: string; sql: string }>(
       "SELECT name, sql FROM sqlite_master WHERE type = 'table'",
@@ -105,11 +124,62 @@ describe('D1 迁移', () => {
     )
     expect(tableSql.get('shares')).toContain('ON DELETE cascade')
     expect(tableSql.get('invites')).toContain('ON DELETE set null')
+    expect(tableSql.get('categories')).toContain('ON DELETE cascade')
+    expect(tableSql.get('categories')).toContain(
+      'categories_is_default_boolean_check',
+    )
+    expect(tableSql.get('events')).toContain('ON DELETE cascade')
+    expect(tableSql.get('events')).toContain('ON DELETE set null')
+    expect(tableSql.get('events')).toContain(
+      'events_all_day_boolean_check',
+    )
+    expect(tableSql.get('events')).toContain(
+      "`tz` text DEFAULT 'Asia/Shanghai' NOT NULL",
+    )
+    expect(tableSql.get('event_overrides')).toContain('ON DELETE cascade')
 
     const channelUnique = indexes.find(
       (row) => row.name === 'push_channels_user_provider_unique',
     )
     expect(channelUnique?.sql).toContain('(`user_id`,`provider`)')
+  })
+
+  it('0001 迁移只有 CREATE TABLE 和 CREATE INDEX，没有 DROP/ALTER，不碰已有表', () => {
+    const later = testMigrations.filter(
+      (migration) => migration.name !== '0000_init.sql',
+    )
+    expect(later.length).toBeGreaterThanOrEqual(1)
+    for (const migration of later) {
+      for (const query of migration.queries) {
+        const trimmed = query
+          .replace(/--> statement-breakpoint/g, '')
+          .trim()
+        expect(trimmed, migration.name).toMatch(
+          /^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\b/i,
+        )
+        expect(trimmed, migration.name).not.toMatch(/\bDROP\b/i)
+        expect(trimmed, migration.name).not.toMatch(/\bALTER\b/i)
+      }
+      const joined = migration.queries
+        .join('\n')
+        .replace(/--> statement-breakpoint/g, '')
+      for (const existing of [
+        'users',
+        'sessions',
+        'recovery_codes',
+        'login_attempts',
+        'user_prefs',
+        'push_channels',
+        'push_log',
+        'alerts',
+        'invites',
+        'shares',
+      ]) {
+        expect(joined).not.toMatch(
+          new RegExp('CREATE\\s+(?:UNIQUE\\s+)?TABLE\\s+`?' + existing + '`?\\b', 'i'),
+        )
+      }
+    }
   })
 
   it('user_prefs 的 JSON 列允许为空且没有 DEFAULT', async () => {

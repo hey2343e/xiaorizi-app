@@ -28,3 +28,34 @@ export function buildSchemaSql(migrations) {
   }
   return parts.filter((part) => part.length > 0).join('\n\n') + '\n'
 }
+
+/**
+ * 生成升级线上已有数据库用的 SQL：只含 baseMigrationName 之后的迁移
+ * （去掉 statement-breakpoint），以及往 d1_migrations 写迁移名的语句。
+ * 纯函数，不依赖文件系统。
+ *
+ * @param migrations Array<{ name: string; content: string }>
+ * @param baseMigrationName 空库建表用的第一份迁移文件名
+ */
+export function buildUpgradeSql(
+  migrations,
+  baseMigrationName = '0000_init.sql',
+) {
+  const baseIndex = migrations.findIndex(
+    (migration) => migration.name === baseMigrationName,
+  )
+  const later =
+    baseIndex === -1
+      ? migrations.filter((migration) => migration.name !== baseMigrationName)
+      : migrations.slice(baseIndex + 1)
+  const parts = []
+  for (const migration of later) {
+    const content = stripStatementBreakpoints(migration.content).trim()
+    if (content.length > 0) parts.push(content)
+  }
+  for (const migration of later) {
+    const name = migration.name.replace(/'/g, "''")
+    parts.push(`INSERT INTO "d1_migrations" (name)\nvalues ('${name}');`)
+  }
+  return parts.filter((part) => part.length > 0).join('\n\n') + '\n'
+}

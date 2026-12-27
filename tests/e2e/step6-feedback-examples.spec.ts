@@ -5,6 +5,7 @@ import {
   expectHomeAfterLeavingDesign,
   gotoDesign,
   gotoHarness,
+  mockAdminSession,
 } from './helpers.ts'
 
 async function installPausedClock(page: Page): Promise<void> {
@@ -535,7 +536,6 @@ test.describe('反馈组件', () => {
           offline: listeners.get('offline')?.size ?? 0,
         })
     })
-    await gotoDesign(page)
     const read = () =>
       page.evaluate(
         () =>
@@ -545,6 +545,17 @@ test.describe('反馈组件', () => {
             }
           ).__netListeners(),
       )
+    // 先直接打开今天页量一次：今天页自己也听联网、断网，作为后面对照的基准。
+    await mockAdminSession(page)
+    await page.goto('/')
+    await expect(
+      page.getByRole('heading', { name: '今天', level: 1 }),
+    ).toBeVisible({ timeout: 15000 })
+    const todayListeners = await read()
+    expect(todayListeners.online).toBeGreaterThanOrEqual(1)
+    expect(todayListeners.offline).toBeGreaterThanOrEqual(1)
+
+    await gotoDesign(page)
     expect(await read()).toEqual({ online: 1, offline: 1 })
     await page.evaluate(() => {
       window.history.pushState({}, '', '/left-design')
@@ -552,8 +563,8 @@ test.describe('反馈组件', () => {
     })
     await expectHomeAfterLeavingDesign(page)
     await expect(page.locator('canvas')).toHaveCount(0)
-    // 离开后只剩布局外框的 OfflineBar（今天页也有断网条）；展示页的没清理会变成 2 对
-    expect(await read()).toEqual({ online: 1, offline: 1 })
+    // 离开展示页后和直接打开今天页一样多；展示页的没清理会多出来。
+    expect(await read()).toEqual(todayListeners)
     await expect(page.locator('.hd-offline')).toHaveCount(0)
   })
 

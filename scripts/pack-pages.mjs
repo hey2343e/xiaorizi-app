@@ -14,7 +14,7 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildSchemaSql } from './merge-migrations.mjs'
+import { buildSchemaSql, buildUpgradeSql } from './merge-migrations.mjs'
 import {
   findLeakedSecretFiles,
   parseDevVarsValues,
@@ -131,6 +131,7 @@ writeFileSync(
 // 5. 建表.sql。
 const migrations = readMigrations(join(root, 'migrations'))
 writeFileSync(join(distPages, '建表.sql'), buildSchemaSql(migrations))
+writeFileSync(join(distPages, '升级.sql'), buildUpgradeSql(migrations))
 
 // 6. 最后检查。
 assertNoSecrets()

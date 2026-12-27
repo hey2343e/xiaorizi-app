@@ -1,0 +1,122 @@
+/* 预览：分类管理页（1a-01），和加日程里的「分类」小弹窗 */
+import { useLayoutEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router'
+import * as RadioGroup from '@radix-ui/react-radio-group'
+import { AlertBar } from '../../xiaorizi/src/components/ui/AlertBar'
+import { BottomSheet } from '../../xiaorizi/src/components/ui/BottomSheet'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { Icon } from '../../xiaorizi/src/components/ui/Icon'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { Input } from '../../xiaorizi/src/components/ui/Input'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { OfflineBar } from '../../xiaorizi/src/components/ui/OfflineBar'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { RadioOptions } from '../../xiaorizi/src/components/ui/RadioOptions'
+import './category.css'
+
+const q = new URLSearchParams(location.search)
+const INIT = { where: 'page', state: 'ok', paper: 'light', marker: 'yellow' }
+type Opt = typeof INIT
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+
+type Cat = { id: number; name: string; color: string; count: number; other?: boolean }
+const COLORS: [string, string][] = [['blue', '蓝'], ['sky', '天蓝'], ['teal', '青'], ['green', '绿'], ['lime', '黄绿'], ['amber', '琥珀'], ['orange', '橙'], ['red', '红'], ['pink', '粉'], ['purple', '紫'], ['indigo', '靛'], ['gray', '灰']]
+const SEED: Cat[] = [['学习', 'blue', 6], ['课程', 'green', 0], ['作业考试', 'orange', 4], ['生活', 'amber', 3], ['运动', 'teal', 2], ['娱乐', 'pink', 2], ['社交', 'purple', 2]].map(([name, color, count], i) => ({ id: i + 1, name: name as string, color: color as string, count: count as number }))
+SEED.push({ id: 8, name: '其他', color: 'gray', count: 5, other: true })
+
+const Swatch = ({ c, className = '' }: { c: string; className?: string }) => <span className={`hd-swatch ${className}`} data-cat={c} aria-hidden="true" />
+const Part = ({ title, children }: { title: string; children: ReactNode }) => <div className="hd-field"><span className="hd-field__label">{title}</span>{children}</div>
+
+/* ===== 新分类、改分类 ===== */
+function CatSheet({ cat, cats, fail, close, save, del }: { cat: Cat | null; cats: Cat[]; fail: boolean; close: () => void; save: (name: string, color: string) => void; del: () => void }) {
+  const first = cat?.color ?? COLORS.find(([c]) => !cats.some((x) => x.color === c))?.[0] ?? 'blue'
+  const [name, setName] = useState(cat?.name ?? q.get('name') ?? ''), [color, setColor] = useState(first), [tried, setTried] = useState(q.has('tried')), [err, setErr] = useState(false), [leave, setLeave] = useState(false), alert = useRef<HTMLDivElement>(null)
+  const n = name.trim(), others = cats.filter((c) => c.id !== cat?.id), dup = others.some((c) => c.name === n), same = others.find((c) => c.color === color)
+  const dirty = n !== (cat?.name ?? '') || (!!cat && color !== cat.color)
+  const out = () => (dirty ? setLeave(true) : close())
+  const ok = async () => { if (!n || dup) { setTried(true); return } await new Promise((r) => setTimeout(r, 600)); if (fail) { setErr(true); requestAnimationFrame(() => alert.current?.scrollIntoView({ block: 'nearest' })); return } save(n, color) }
+  return <>
+    <BottomSheet open onOpenChange={(x) => !x && out()} title={cat ? '改分类' : '新分类'} footer={<><Button variant="secondary" block onClick={out}>取消</Button><Button variant="primary" block onClick={ok}>保存</Button></>}>
+      <div className="flex min-w-0 flex-col gap-4">
+        {err ? <AlertBar ref={alert}>没存上，写的都还在，再点一次「保存」</AlertBar> : null}
+        <Input label="名字" placeholder="比如 兼职" maxLength={10} enterKeyHint="done" value={name} onChange={(e) => setName(e.target.value)} error={tried && !n ? '写个名字吧' : dup ? `已经有「${n}」了，换一个` : undefined} />
+        <Part title="颜色">
+          <RadioGroup.Root className="hd-colors" aria-label="颜色" value={color} onValueChange={setColor}>
+            {COLORS.map(([c, t]) => <RadioGroup.Item key={c} value={c} className="hd-color" data-cat={c}><i aria-hidden="true"><Icon name="check-small" /></i>{t}</RadioGroup.Item>)}
+          </RadioGroup.Root>
+          <p className="hd-text-sub" role="status">{same ? `「${same.name}」也是这个颜色，月历上会分不清` : '月历上的小色条就是这个颜色'}</p>
+        </Part>
+        {cat?.other ? <p className="hd-text-sub">这一个删不掉。删了别的分类，里面的安排会放到这里。</p> : cat ? <Button variant="danger" block onClick={del}>删除</Button> : null}
+      </div>
+    </BottomSheet>
+    {leave ? <BottomSheet open onOpenChange={(x) => !x && setLeave(false)} title={cat ? '改的不要了？' : '写的不要了？'} footer={<><Button variant="danger" block onClick={close}>不要了</Button><Button variant="primary" block onClick={() => setLeave(false)}>接着写</Button></>}><p className="hd-text-body">还没保存，关掉就没有了。</p></BottomSheet> : null}
+  </>
+}
+function DelSheet({ cat, to, close, ok }: { cat: Cat; to: string; close: () => void; ok: () => void }) {
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title={`删掉「${cat.name}」？`} footer={<><Button variant="danger" block onClick={ok}>删掉</Button><Button variant="primary" block onClick={close}>先留着</Button></>}>
+    <p className="hd-text-body hd-num">{cat.count ? `里面的 ${cat.count} 个安排不会删，会放到「${to}」，颜色也跟着变。` : '里面没有安排。'}</p></BottomSheet>
+}
+
+/* ===== 分类页 ===== */
+type Edit = { cat: Cat | null }
+function useCats() {
+  const [cats, setCats] = useState(SEED), id = useRef(100)
+  const add = (name: string, color: string) => { const c = { id: ++id.current, name, color, count: 0 }; setCats((l) => [...l.filter((x) => !x.other), c, ...l.filter((x) => x.other)]); return c }
+  const change = (c: Cat, name: string, color: string) => setCats((l) => l.map((x) => x.id === c.id ? { ...x, name, color } : x))
+  const remove = (c: Cat) => setCats((l) => l.filter((x) => x.id !== c.id).map((x) => x.other ? { ...x, count: x.count + c.count } : x))
+  return { cats, add, change, remove }
+}
+function Page({ o }: { o: Opt }) {
+  const { cats, add, change, remove } = useCats(), off = o.state === 'off', other = cats.find((c) => c.other)!
+  const [edit, setEdit] = useState<Edit | null>(() => q.has('add') ? { cat: null } : q.has('edit') ? { cat: SEED[+q.get('edit')! - 1]! } : null), [del, setDel] = useState(q.has('del')), [failed, setFailed] = useState(o.state === 'error')
+  return <main className="main">
+    <PageHeader title="分类" subtitle="给安排分类，月历上按颜色区分" actions={[<IconButton key="a" icon="plus" variant="ink" aria-label="新分类" disabled={off || failed} onClick={() => setEdit({ cat: null })} />, <IconButton key="b" icon="back" variant="sketch" aria-label="返回我的" />]} />
+    {failed ? <AlertBar tone="warning" dismissLabel="重试" onDismiss={() => setFailed(false)}>分类没加载出来</AlertBar>
+      : <List>{cats.map((c) => <ListRow key={c.id} setting icon={<Swatch c={c.color} />} title={c.name} end={<span className="hd-text-sub hd-num">{c.count ? `${c.count} 个安排` : ''}</span>} arrow={!off} aria-label={`${c.name}，${COLORS.find(([k]) => k === c.color)![1]}色，${c.count} 个安排`} onClick={off ? undefined : () => setEdit({ cat: c })} />)}</List>}
+    {edit ? <CatSheet cat={edit.cat} cats={cats} fail={o.state === 'fail'} close={() => setEdit(null)} save={(n, c) => { if (edit.cat) change(edit.cat, n, c); else add(n, c); setEdit(null) }} del={() => setDel(true)} /> : null}
+    {edit?.cat && del ? <DelSheet cat={edit.cat} to={other.name} close={() => setDel(false)} ok={() => { remove(edit.cat!); setDel(false); setEdit(null) }} /> : null}
+  </main>
+}
+
+/* ===== 加日程里选分类：最后多一个「＋ 新分类」 ===== */
+function Pick({ o }: { o: Opt }) {
+  const { cats, add } = useCats(), [open, setOpen] = useState(true), [v, setV] = useState('8'), [saved, setSaved] = useState('8'), [make, setMake] = useState(q.has('make')), now = cats.find((c) => String(c.id) === saved)!
+  return <main className="main">
+    <PageHeader title="添加日程" subtitle="这里只演示选分类" />
+    <List><ListRow setting icon="tag" title="分类" end={<span className="hd-text-sub"><Swatch c={now.color} />{now.name}</span>} arrow onClick={() => { setV(saved); setOpen(true) }} /></List>
+    {open ? <BottomSheet open onOpenChange={(x) => !x && setOpen(false)} title="分类" footer={<><Button variant="secondary" block onClick={() => setOpen(false)}>取消</Button><Button variant="primary" block onClick={() => { setSaved(v); setOpen(false) }}>确定</Button></>}>
+      <div className="flex min-w-0 flex-col items-start gap-4">
+        <RadioOptions label="分类" value={v} onValueChange={setV} options={cats.map((c) => ({ value: String(c.id), label: <><Swatch c={c.color} />{c.name}</> }))} />
+        <button type="button" className="hd-chip--add" disabled={o.state === 'off'} onClick={() => setMake(true)}>＋ 新分类</button>
+      </div></BottomSheet> : null}
+    {make ? <CatSheet cat={null} cats={cats} fail={o.state === 'fail'} close={() => setMake(false)} save={(n, c) => { setV(String(add(n, c).id)); setMake(false) }} del={() => {}} /> : null}
+  </main>
+}
+
+/* ===== 预览外壳 ===== */
+function App() {
+  const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold') || innerWidth < 800), phone = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper; d.marker = o.marker }, [o.paper, o.marker])
+  useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
+  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, string][] }) =>
+    <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => setO((x) => ({ ...x, [k]: v }))}>{t}</button>)}</div></div>
+  return <>
+    <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
+      <div className="top"><strong>小日子 · 分类</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
+      <G k="where" label="看哪里" items={[['page', '分类页'], ['pick', '加日程时选分类']]} />
+      <G k="state" label="情况" items={[['ok', '平时'], ['error', '没加载出来'], ['off', '断网'], ['fail', '没存上']]} />
+      <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
+      <G k="marker" label="马克笔" items={[['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']]} />
+      <p>安排的个数都是示例。</p>
+    </aside>
+    <div className="phone" ref={phone}>
+      <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
+      {o.state === 'off' ? <OfflineBar online={false} /> : null}
+      <div className="scroll"><div className="hd-paper">{o.where === 'page' ? <Page key={o.state} o={o} /> : <Pick key={o.state} o={o} />}</div></div>
+      <div className="home" aria-hidden="true" />
+    </div>
+  </>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><App /></MemoryRouter>)

@@ -10,6 +10,7 @@ export type PageId =
   | 'me'
   | 'categories'
   | 'appearance'
+  | 'festival'
   | 'reminders'
   | 'schedule'
   | 'accountData'
@@ -58,7 +59,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '日历',
     module: 'calendar',
     icon: 'calendar',
-    soon: true,
   },
   study: {
     id: 'study',
@@ -89,7 +89,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '分类',
     parent: 'me',
     icon: 'tag',
-    soon: true,
   },
   appearance: {
     id: 'appearance',
@@ -97,6 +96,13 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '外观',
     parent: 'me',
     icon: 'palette',
+  },
+  festival: {
+    id: 'festival',
+    path: '/settings/festival',
+    title: '节日装扮',
+    parent: 'appearance',
+    icon: 'star',
   },
   reminders: {
     id: 'reminders',
@@ -275,7 +281,7 @@ const CATEGORY_FEATURE: NavLinkItem = {
   path: PAGES.categories.path,
   label: PAGES.categories.title,
   icon: PAGES.categories.icon,
-  soon: true,
+  soon: PAGES.categories.soon === true,
 }
 
 /**
@@ -342,7 +348,7 @@ const CATEGORY_DEFS: Record<CategoryId, SettingsCategoryDef> = {
     id: 'appearance',
     title: PAGES.appearance.title,
     icon: PAGES.appearance.icon,
-    items: ['navigation'],
+    items: ['festival', 'navigation'],
   },
   reminders: {
     id: 'reminders',

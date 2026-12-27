@@ -24,15 +24,24 @@ import { RecoveryCodesProvider } from './modules/account/recovery-codes'
 import { useRecoveryCodes } from './modules/account/recovery-codes-context'
 import { RecoveryCodesView } from './modules/account/RecoveryCodesView'
 import { SetupPage } from './modules/account/SetupPage'
+import { CategoriesPage } from './modules/categories/CategoriesPage'
 import { MePage } from './modules/me/MePage'
 import { NotifySettingsPage } from './modules/settings/NotifySettingsPage'
 import { SettingsCategoryPage } from './modules/settings/SettingsCategoryPage'
 import { SoonPage } from './modules/settings/SoonPage'
 import { TodayPage } from './modules/today/TodayPage'
+import { FestivalProvider } from './modules/festival/FestivalProvider'
+import { FestivalSettingsPage } from './modules/festival/FestivalSettingsPage'
 
 const DesignPage = lazy(() =>
   import('./design/DesignPage').then((module) => ({
     default: module.DesignPage,
+  })),
+)
+
+const CalendarPage = lazy(() =>
+  import('./modules/calendar/CalendarPage').then((module) => ({
+    default: module.CalendarPage,
   })),
 )
 
@@ -47,6 +56,14 @@ function LoadingView() {
         <Skeleton rows={4} label="正在加载" />
       </main>
     </AccountPaper>
+  )
+}
+
+function CalendarLoading() {
+  return (
+    <div className="flex flex-1 flex-col justify-center">
+      <Skeleton rows={4} label="正在加载" />
+    </div>
   )
 }
 
@@ -153,6 +170,14 @@ function AppRoutes() {
         <Route element={<RequireAuth />}>
           <Route element={<TabLayout />}>
             <Route path={PAGES.today.path} element={<TodayPage />} />
+            <Route
+              path={PAGES.calendar.path}
+              element={
+                <Suspense fallback={<CalendarLoading />}>
+                  <CalendarPage />
+                </Suspense>
+              }
+            />
             <Route path={PAGES.me.path} element={<MePage />} />
             {tabSoonPages.map((page) => (
               <Route
@@ -163,6 +188,14 @@ function AppRoutes() {
             ))}
           </Route>
           <Route element={<PlainLayout />}>
+            <Route
+              path={PAGES.festival.path}
+              element={<FestivalSettingsPage />}
+            />
+            <Route
+              path={PAGES.categories.path}
+              element={<CategoriesPage />}
+            />
             <Route
               path={PAGES.notifications.path}
               element={<NotifySettingsPage />}
@@ -212,9 +245,11 @@ function App() {
   return (
     <AuthProvider>
       <PrefsProvider>
-        <RecoveryCodesProvider>
-          <AppRoutes />
-        </RecoveryCodesProvider>
+        <FestivalProvider>
+          <RecoveryCodesProvider>
+            <AppRoutes />
+          </RecoveryCodesProvider>
+        </FestivalProvider>
       </PrefsProvider>
     </AuthProvider>
   )

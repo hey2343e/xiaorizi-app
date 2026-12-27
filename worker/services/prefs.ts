@@ -1,5 +1,5 @@
 // 偏好的读取、合并与保存。只依赖 platform/ 适配层与 shared/schemas。
-import { eq } from 'drizzle-orm'
+import { eq, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   DEFAULT_CALENDAR,
@@ -9,6 +9,7 @@ import {
   DEFAULT_PERIOD_ITEMS,
   DEFAULT_THEME,
   calendarSchema,
+  customDatesSchema,
   customTimesSchema,
   effectsPatchSchema,
   effectsSchema,
@@ -35,7 +36,10 @@ import {
   type PeriodItems,
   type Nav,
 } from '../../shared/schemas/index.ts'
-import { normalizeCustomTimes } from '../../shared/logic/dateTime.ts'
+import {
+  normalizeCustomTimes,
+  type CustomDate,
+} from '../../shared/logic/dateTime.ts'
 import { ApiError, ERROR_CODES } from '../errors.ts'
 import { nowIso } from '../platform/clock.ts'
 import type { Database } from '../platform/db.ts'
@@ -55,7 +59,7 @@ export interface ClientPrefs {
   theme: Theme
   effects: Effects
   notify: Notify
-  calendar: { customTimes: string[] }
+  calendar: { customTimes: string[]; customDates: CustomDate[] }
 }
 
 /** 登录、me、setup 返回的偏好；从来没存过时各组是 null。 */
@@ -82,7 +86,18 @@ const clientPatchSchema = z
     theme: themeSchema.optional(),
     effects: effectsPatchSchema.optional(),
     notify: notifyPatchSchema.optional(),
-    calendar: z.object({ customTimes: customTimesSchema }).strict().optional(),
+    calendar: z
+      .object({
+        customTimes: customTimesSchema.optional(),
+        customDates: customDatesSchema.optional(),
+      })
+      .strict()
+      .refine(
+        (value) =>
+          value.customTimes !== undefined || value.customDates !== undefined,
+        { message: '至少带一样设置' },
+      )
+      .optional(),
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, {
@@ -174,7 +189,7 @@ export async function updateUserPrefs(
     changes.calendar = JSON.stringify(parsed.calendar)
   }
   if (parsed.effects !== undefined) {
-    changes.effects = JSON.stringify(parsed.effects)
+    changes.effects = effectsInsertValue(parsed.effects)
   }
 
   if (Object.keys(changes).length === 0) {
@@ -182,13 +197,7 @@ export async function updateUserPrefs(
   }
 
   const updatedAt = nowIso()
-  await db
-    .insert(userPrefs)
-    .values({ userId, ...changes, updatedAt })
-    .onConflictDoUpdate({
-      target: userPrefs.userId,
-      set: { ...changes, updatedAt },
-    })
+  await upsertUserPrefs(db, userId, changes, parsed.effects, updatedAt)
 
   return getUserPrefs(db, userId)
 }
@@ -207,7 +216,10 @@ export async function getClientPrefs(
     theme: parseTheme(row?.theme ?? null),
     effects: parseEffects(row?.effects ?? null),
     notify: parseNotify(row?.notify ?? null),
-    calendar: { customTimes: parseCalendar(row?.calendar ?? null).customTimes },
+    calendar: {
+      customTimes: parseCalendar(row?.calendar ?? null).customTimes,
+      customDates: parseCalendar(row?.calendar ?? null).customDates,
+    },
   }
 }
 
@@ -272,7 +284,119 @@ function mergeEffects(base: Effects, patch: EffectsPatch): Effects {
     strike: patch.strike ?? base.strike,
     monthTurn: patch.monthTurn ?? base.monthTurn,
     noteFlat: patch.noteFlat ?? base.noteFlat,
+    festival: patch.festival ?? base.festival,
+    festivalSway: patch.festivalSway ?? base.festivalSway,
+    festivalDrift: patch.festivalDrift ?? base.festivalDrift,
+    festivalFireworks: patch.festivalFireworks ?? base.festivalFireworks,
+    festivalPile: patch.festivalPile ?? base.festivalPile,
+    festivalForever: patch.festivalForever ?? base.festivalForever,
+    festivalSolo: patch.festivalSolo ?? base.festivalSolo,
+    // 跨年放过的年份只能变大，不能被旧手机改小。
+    festivalNewYear: Math.max(
+      base.festivalNewYear,
+      patch.festivalNewYear ?? 0,
+    ),
   }
+}
+
+/** 新行、没有这一行时的 effects：默认值上合并本次带了的格子。 */
+function effectsInsertValue(patch: EffectsPatch): string {
+  return JSON.stringify(mergeEffects(DEFAULT_EFFECTS, patch))
+}
+
+/**
+ * 在一条 SQL 里把 effects 合并进数据库里当时的内容：
+ * - 只改本次带了的格子；
+ * - 没带、缺失或坏掉的格子按默认值补好；
+ * - festivalNewYear 取两边大的。
+ */
+function mergeEffectsSql(patch: EffectsPatch): SQL {
+  // 库里是空、不是 JSON、不是对象时都当成空对象，后面逐格补默认值。
+  const existing = sql`(CASE
+    WHEN json_valid(effects) THEN
+      CASE WHEN json_type(effects) = 'object' THEN effects ELSE '{}' END
+    ELSE '{}' END)`
+  const path = (key: keyof Effects): SQL => sql.raw(`'$.${key}'`)
+  const boolLiteral = (value: boolean): SQL =>
+    value ? sql`json('true')` : sql`json('false')`
+
+  const boolField = (
+    value: boolean | undefined,
+    fallback: boolean,
+    key: keyof Effects,
+  ): SQL => {
+    if (value !== undefined) return boolLiteral(value)
+    return sql`CASE
+      WHEN json_type(${existing}, ${path(key)}) = 'true' THEN json('true')
+      WHEN json_type(${existing}, ${path(key)}) = 'false' THEN json('false')
+      ELSE ${boolLiteral(fallback)}
+    END`
+  }
+
+  const enumField = (
+    value: string | undefined,
+    allowed: readonly string[],
+    fallback: string,
+    key: keyof Effects,
+  ): SQL => {
+    if (value !== undefined) return sql`${value}`
+    const values = sql.raw(allowed.map((item) => `'${item}'`).join(', '))
+    return sql`CASE
+      WHEN json_type(${existing}, ${path(key)}) = 'text'
+        AND json_extract(${existing}, ${path(key)}) IN (${values})
+        THEN json_extract(${existing}, ${path(key)})
+      ELSE ${fallback}
+    END`
+  }
+
+  const existingYear = sql`CASE
+    WHEN json_type(${existing}, ${path('festivalNewYear')}) = 'integer'
+      AND json_extract(${existing}, ${path('festivalNewYear')}) >= 0
+      AND json_extract(${existing}, ${path('festivalNewYear')}) <= 9007199254740991
+      THEN json_extract(${existing}, ${path('festivalNewYear')})
+    ELSE 0
+  END`
+  const patchYear =
+    patch.festivalNewYear !== undefined
+      ? sql`CAST(${patch.festivalNewYear} AS INTEGER)`
+      : sql`0`
+
+  return sql`json_object(
+    'strike', ${enumField(patch.strike, ['marker', 'pen'], DEFAULT_EFFECTS.strike, 'strike')},
+    'monthTurn', ${enumField(patch.monthTurn, ['turn', 'slide'], DEFAULT_EFFECTS.monthTurn, 'monthTurn')},
+    'noteFlat', ${boolField(patch.noteFlat, DEFAULT_EFFECTS.noteFlat, 'noteFlat')},
+    'festival', ${boolField(patch.festival, DEFAULT_EFFECTS.festival, 'festival')},
+    'festivalSway', ${boolField(patch.festivalSway, DEFAULT_EFFECTS.festivalSway, 'festivalSway')},
+    'festivalDrift', ${boolField(patch.festivalDrift, DEFAULT_EFFECTS.festivalDrift, 'festivalDrift')},
+    'festivalFireworks', ${boolField(patch.festivalFireworks, DEFAULT_EFFECTS.festivalFireworks, 'festivalFireworks')},
+    'festivalPile', ${enumField(patch.festivalPile, ['off', 'slow', 'normal', 'fast'], DEFAULT_EFFECTS.festivalPile, 'festivalPile')},
+    'festivalForever', ${enumField(patch.festivalForever, ['none', 'christmas', 'newyear', 'spring', 'lantern', 'love', 'kids', 'boat', 'qixi', 'moon', 'nation', 'ween'], DEFAULT_EFFECTS.festivalForever, 'festivalForever')},
+    'festivalSolo', ${boolField(patch.festivalSolo, DEFAULT_EFFECTS.festivalSolo, 'festivalSolo')},
+    'festivalNewYear', max(${patchYear}, ${existingYear})
+  )`
+}
+
+async function upsertUserPrefs(
+  db: Database,
+  userId: string,
+  changes: Partial<typeof userPrefs.$inferInsert>,
+  effectsPatch: EffectsPatch | undefined,
+  updatedAt: string,
+): Promise<void> {
+  const set = {
+    ...changes,
+    ...(effectsPatch !== undefined
+      ? { effects: mergeEffectsSql(effectsPatch) }
+      : {}),
+    updatedAt,
+  }
+  await db
+    .insert(userPrefs)
+    .values({ userId, ...changes, updatedAt })
+    .onConflictDoUpdate({
+      target: userPrefs.userId,
+      set,
+    })
 }
 
 /**
@@ -280,7 +404,7 @@ function mergeEffects(base: Effects, patch: EffectsPatch): Effects {
  * - 只更新带了的列和 updated_at，没带的列原样不动；
  * - effects 只带几项时和已有合并；
  * - notify 带了的条目整条替换，没带的不动；text 没带就是清掉；
- * - calendar 只收 customTimes，该列其他内容原样保留；
+ * - calendar 收 customTimes / customDates，只改带了的那个，另一个原样保留；
  * - 没有这一行时新建；库里内容坏了就在默认值上合并。
  */
 export async function patchClientPrefs(
@@ -295,19 +419,22 @@ export async function patchClientPrefs(
     throw toApiError(error)
   }
 
-  const row = await db
-    .select()
-    .from(userPrefs)
-    .where(eq(userPrefs.userId, userId))
-    .get()
+  // 只有 notify / calendar 还需要在内存里合并；effects 完全交给 SQL。
+  const row =
+    parsed.notify !== undefined || parsed.calendar !== undefined
+      ? await db
+          .select()
+          .from(userPrefs)
+          .where(eq(userPrefs.userId, userId))
+          .get()
+      : undefined
 
   const changes: Partial<typeof userPrefs.$inferInsert> = {}
   if (parsed.theme !== undefined) {
     changes.theme = JSON.stringify(parsed.theme)
   }
   if (parsed.effects !== undefined) {
-    const base = parseEffects(row?.effects ?? null)
-    changes.effects = JSON.stringify(mergeEffects(base, parsed.effects))
+    changes.effects = effectsInsertValue(parsed.effects)
   }
   if (parsed.notify !== undefined) {
     const base = parseNotify(row?.notify ?? null)
@@ -319,7 +446,12 @@ export async function patchClientPrefs(
     const base = parseCalendar(row?.calendar ?? null)
     changes.calendar = JSON.stringify({
       ...base,
-      customTimes: normalizeCustomTimes(parsed.calendar.customTimes),
+      ...(parsed.calendar.customTimes !== undefined
+        ? { customTimes: normalizeCustomTimes(parsed.calendar.customTimes) }
+        : {}),
+      ...(parsed.calendar.customDates !== undefined
+        ? { customDates: parsed.calendar.customDates }
+        : {}),
     })
   }
 
@@ -328,13 +460,7 @@ export async function patchClientPrefs(
   }
 
   const updatedAt = nowIso()
-  await db
-    .insert(userPrefs)
-    .values({ userId, ...changes, updatedAt })
-    .onConflictDoUpdate({
-      target: userPrefs.userId,
-      set: { ...changes, updatedAt },
-    })
+  await upsertUserPrefs(db, userId, changes, parsed.effects, updatedAt)
 
   return getClientPrefs(db, userId)
 }

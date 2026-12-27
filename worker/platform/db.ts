@@ -26,6 +26,17 @@ export async function batchRaw(
   return client.batch(prepared)
 }
 
+/** 只读查询：执行一条原始 SQL，返回结果行。 */
+export async function queryRaw<T = Record<string, unknown>>(
+  db: Database,
+  sqlText: string,
+  params: unknown[] = [],
+): Promise<T[]> {
+  const client = (db as unknown as { $client: D1Database }).$client
+  const result = await client.prepare(sqlText).bind(...params).all<T>()
+  return result.results ?? []
+}
+
 /** 健康检查：数据库可查询返回 true，不向调用方暴露错误细节。 */
 export async function isDbHealthy(env: Pick<Env, 'DB'>): Promise<boolean> {
   try {

@@ -622,6 +622,7 @@ test.describe('选日期翻页', () => {
   test('换月效果可选平移，刷新后两组展示页选项恢复默认且不写存储', async ({
     page,
   }) => {
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
     await gotoDesign(page)
     const effectGroup = page.getByRole('radiogroup', { name: '换月效果' })
     await expect(
@@ -1059,6 +1060,7 @@ test.describe('动效、外观与适配', () => {
   })
 
   test('四种马克笔外观在浅色和夜间都正常', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
     await gotoDesign(page)
     const theme = page.locator('#root [data-section="theme"]')
     const baseGroup = theme.getByRole('radiogroup', { name: '底色' })
@@ -1895,6 +1897,7 @@ test.describe('选日期补充修复', () => {
     browserName,
   }) => {
     test.setTimeout(240_000)
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
     const seeds = [101, 202, 303]
     for (const kind of ['turn', 'slide'] as const) {
       for (const seed of seeds) {

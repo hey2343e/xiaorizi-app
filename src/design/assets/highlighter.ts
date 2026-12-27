@@ -136,7 +136,7 @@ function curve(points: Point[]): string {
     .join('');
 }
 
-function createRandom(seed: number): () => number {
+export function createRandom(seed: number): () => number {
   let state = Math.imul(seed, 7919) + 13;
   return () => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
