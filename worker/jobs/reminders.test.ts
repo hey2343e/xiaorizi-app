@@ -267,6 +267,7 @@ type RecordedSend =
 class FakePush {
   sends: RecordedSend[] = []
   calls = 0
+  getUpdatesCalls = 0
   failClawbotUsers = new Set<string>()
   serverchanStatus = 200
   serverchanBody: unknown = { code: 0, message: 'ok' }
@@ -288,6 +289,7 @@ class FakePush {
     const url = String(input)
     const headers = (init?.headers ?? {}) as Record<string, string>
     if (url.includes('/ilink/bot/getupdates')) {
+      this.getUpdatesCalls += 1
       const body = JSON.parse(String(init?.body ?? '{}')) as {
         get_updates_buf?: string
       }
@@ -396,6 +398,73 @@ async function logsFor(userId: string): Promise<
       WHERE user_id = ? ORDER BY created_at ASC`,
     [userId],
   )
+}
+
+function createInspectDb(options: {
+  failSkipped?: boolean
+  onSkippedBatch?: () => void
+  onBatch?: (count: number) => void
+} = {}): Env['DB'] {
+  const raw = Reflect.get(env, 'DB') as Env['DB']
+  const sqlByStatement = new WeakMap<object, string>()
+  const wrapStatement = (
+    statement: D1PreparedStatement,
+    sql: string,
+  ): D1PreparedStatement => {
+    const wrapped = new Proxy(statement, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target)
+        if (typeof value !== 'function') return value
+        if (prop === 'bind') {
+          return (...args: unknown[]) =>
+            wrapStatement(
+              (
+                value as (...a: unknown[]) => D1PreparedStatement
+              ).apply(target, args),
+              sql,
+            )
+        }
+        return (...args: unknown[]) =>
+          (value as (...a: unknown[]) => unknown).apply(target, args)
+      },
+    }) as D1PreparedStatement
+    sqlByStatement.set(statement as unknown as object, sql)
+    sqlByStatement.set(wrapped as unknown as object, sql)
+    return wrapped
+  }
+  return new Proxy(raw, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      if (prop === 'prepare') {
+        return (sql: string) =>
+          wrapStatement(
+            (value as (q: string) => D1PreparedStatement).call(target, sql),
+            sql,
+          )
+      }
+      if (prop === 'batch') {
+        return (statements: D1PreparedStatement[]) => {
+          options.onBatch?.(statements.length)
+          const sqls = statements.map(
+            (statement) =>
+              sqlByStatement.get(statement as unknown as object) ?? '',
+          )
+          if (sqls.some((sql) => sql.includes('skipped'))) {
+            options.onSkippedBatch?.()
+            if (options.failSkipped) {
+              return Promise.reject(new Error('模拟写 skipped 失败'))
+            }
+          }
+          return (
+            value as (s: D1PreparedStatement[]) => Promise<unknown>
+          ).call(target, statements)
+        }
+      }
+      return (...args: unknown[]) =>
+        (value as (...a: unknown[]) => unknown).apply(target, args)
+    },
+  }) as unknown as Env['DB']
 }
 
 describe('从定时入口发提醒（docs/07 N1–N7、N10、N11、N14、N15、N16）', () => {
@@ -2078,5 +2147,211 @@ describe('返工 2：检查出来的 4 处', () => {
     ])
     await runScheduled(Date.parse('2026-12-15T01:45:00Z'), allDayFake)
     expect(allDayFake.texts()).toHaveLength(1)
+  })
+
+  it('记 skipped 放到这一分钟该发的都发完之后，出错只写数，不影响发消息和收消息', async () => {
+    const normalUser = 'u-skip-normal'
+    const lateUser = 'u-skip-late'
+    const pollUser = 'u-skip-poll'
+    for (const userId of [normalUser, lateUser]) {
+      await insertUser(userId, userId.replace(/-/g, '_'))
+      await seedServerchan(userId)
+      await setNotify(
+        userId,
+        makeNotify({
+          summary: { enabled: false },
+          deadline: { enabled: false },
+        }),
+      )
+    }
+    await seedEvent({
+      id: 'ev-skip-normal',
+      userId: normalUser,
+      title: '到点要发',
+      date: '2026-12-15',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    await seedEvent({
+      id: 'ev-skip-late',
+      userId: lateUser,
+      title: '早过了',
+      date: '2026-12-15',
+      startTime: '09:00',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    await seedClawbot(pollUser)
+    await setNotify(
+      pollUser,
+      makeNotify({
+        master: false,
+      }),
+    )
+    const fake = new FakePush()
+    fake.registerServerchan(normalUser)
+    fake.registerServerchan(lateUser)
+    const order: string[] = []
+    const fetchImpl: FetchLike = async (input, init) => {
+      order.push('fetch')
+      return fake.fetch(input, init)
+    }
+    const inspectDb = createInspectDb({
+      failSkipped: true,
+      onSkippedBatch: () => {
+        order.push('skipped-batch')
+      },
+    })
+    await execSql(
+      `UPDATE push_channels
+          SET created_at = ?, last_spoke_at = ?
+        WHERE provider = 'clawbot'`,
+      [
+        new Date(Date.parse('2026-12-15T00:00:00Z')).toISOString(),
+        new Date(Date.parse('2026-12-15T00:59:30Z')).toISOString(),
+      ],
+    )
+    vi.stubGlobal('fetch', fetchImpl)
+    const result = await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv({ DB: inspectDb })),
+      fetch: fetchImpl,
+      now: () => Date.parse('2026-12-15T01:00:00Z'),
+    })
+    expect(result.sent).toBe(1)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 15 分钟后：到点要发'])
+    expect(order.indexOf('fetch')).toBeLessThan(
+      order.indexOf('skipped-batch'),
+    )
+    expect(fake.getUpdatesCalls).toBe(0)
+    const allOutput = output.join('\n')
+    expect(allOutput).not.toContain('模拟写 skipped 失败')
+    expect(allOutput).not.toContain(normalUser)
+    expect(allOutput).not.toContain(lateUser)
+    expect(
+      output.some((line) => /^cron skipped error count=\d+$/.test(line)),
+    ).toBe(true)
+
+    // 走定时入口时，记 skipped 出错也不能拦住后面的收消息。
+    await prepareDatabase()
+    for (const userId of [normalUser, lateUser]) {
+      await insertUser(userId, userId.replace(/-/g, '_'))
+      await seedServerchan(userId)
+      await setNotify(
+        userId,
+        makeNotify({
+          summary: { enabled: false },
+          deadline: { enabled: false },
+        }),
+      )
+    }
+    await seedEvent({
+      id: 'ev-skip-normal',
+      userId: normalUser,
+      title: '到点要发',
+      date: '2026-12-15',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    await seedEvent({
+      id: 'ev-skip-late',
+      userId: lateUser,
+      title: '早过了',
+      date: '2026-12-15',
+      startTime: '09:00',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    await seedClawbot(pollUser)
+    await execSql(
+      `UPDATE push_channels SET state = 'paused' WHERE user_id = ? AND provider = 'clawbot'`,
+      [pollUser],
+    )
+    await setNotify(pollUser, makeNotify({ master: false }))
+    const cronFake = new FakePush()
+    cronFake.registerServerchan(normalUser)
+    cronFake.registerServerchan(lateUser)
+    await runScheduled(
+      Date.parse('2026-12-15T01:00:00Z'),
+      cronFake,
+      { DB: inspectDb },
+    )
+    expect(cronFake.texts()).toEqual(['【小日子】⏰ 15 分钟后：到点要发'])
+    expect(cronFake.getUpdatesCalls).toBeGreaterThan(0)
+  })
+
+  it('一次最多记 50 条 skipped，剩下的下一分钟记，每次 batch 不超过 50 条', async () => {
+    const lateUser = 'u-skip-many'
+    const normalUser = 'u-skip-many-normal'
+    for (const userId of [lateUser, normalUser]) {
+      await insertUser(userId, userId.replace(/-/g, '_'))
+      await seedServerchan(userId)
+      await setNotify(
+        userId,
+        makeNotify({
+          summary: { enabled: false },
+          deadline: { enabled: false },
+        }),
+      )
+    }
+    for (let i = 0; i < 70; i += 1) {
+      await seedEvent({
+        id: `ev-many-${String(i).padStart(3, '0')}`,
+        userId: lateUser,
+        title: `晚了的${i}`,
+        date: '2026-12-15',
+        startTime: '09:00',
+        endTime: '10:00',
+        remindMinutes: 15,
+      })
+    }
+    await seedEvent({
+      id: 'ev-many-normal',
+      userId: normalUser,
+      title: '正常到点',
+      date: '2026-12-15',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    const fake = new FakePush()
+    fake.registerServerchan(lateUser)
+    fake.registerServerchan(normalUser)
+    let maxBatchStatements = 0
+    const inspectDb = createInspectDb({
+      onBatch: (count) => {
+        if (count > maxBatchStatements) maxBatchStatements = count
+      },
+    })
+    const first = await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv({ DB: inspectDb })),
+      fetch: fake.fetch,
+      now: () => Date.parse('2026-12-15T01:00:00Z'),
+    })
+    expect(first.sent).toBe(1)
+    expect(first.skipped).toBe(50)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 15 分钟后：正常到点'])
+    const countSkipped = async (): Promise<number> => {
+      const rows = await queryAll<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM push_log
+          WHERE user_id = ? AND status = 'skipped'`,
+        [lateUser],
+      )
+      return rows[0]?.count ?? 0
+    }
+    expect(await countSkipped()).toBe(50)
+    const second = await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv({ DB: inspectDb })),
+      fetch: fake.fetch,
+      now: () => Date.parse('2026-12-15T01:01:00Z'),
+    })
+    expect(second.sent).toBe(0)
+    expect(second.skipped).toBe(20)
+    expect(await countSkipped()).toBe(70)
+    expect(maxBatchStatements).toBeLessThanOrEqual(50)
   })
 })

@@ -831,81 +831,191 @@ function kindForKey(key: string): PushLogKind {
   return 'alert'
 }
 
-async function recordSkippedRows(
-  db: Database,
-  userId: string,
-  keys: readonly string[],
-  nowIso: string,
-): Promise<void> {
-  if (keys.length === 0) return
-  const statements = skippedStatements(userId, keys, nowIso)
-  await batchRaw(db, statements)
+const MAX_SKIPPED_PER_RUN = 50
+const MAX_BATCH_STATEMENTS = 50
+
+interface PendingSkipped {
+  userId: string
+  key: string
 }
 
-function skippedStatements(
-  userId: string,
-  keys: readonly string[],
+interface TaggedStatement {
+  sql: string
+  params: unknown[]
+  /** 这条语句是为了记下哪些 key，出错时只报数量。 */
+  tag: string
+}
+
+/**
+ * 把这一分钟超时的 key 记成 skipped。
+ * - 一次运行最多 50 条，剩下的留到下一分钟；
+ * - 每批最多 50 条语句；
+ * - 合并的一行里还有没超时的，只把超时的 key 拆出来，那一行留给没超时的重试；
+ * - 出错只写数量日志，不影响已经发出去的推送。
+ */
+async function recordSkippedAfterSends(
+  db: Database,
+  entries: readonly PendingSkipped[],
+  logsByUser: ReadonlyMap<string, ReminderLogRow[]>,
   nowIso: string,
-): Array<{ sql: string; params: unknown[] }> {
-  const statements: Array<{ sql: string; params: unknown[] }> = []
-  for (const key of keys) {
-    // 合并的一行里还有没超时的：只把超时的这个 key 从失败行里拆出来，
-    // 失败行留给没超时的继续重试；只有整行都超时了才整行改成 skipped。
-    statements.push({
-      sql: `UPDATE push_log
-               SET dedupe_key = (
-                     SELECT value FROM json_each(push_log.items, '$.keys')
-                      WHERE value <> ? LIMIT 1
-                   ),
-                   items = json_set(
-                     push_log.items,
-                     '$.keys',
-                     json((
-                       SELECT json_group_array(value)
-                         FROM json_each(push_log.items, '$.keys')
-                        WHERE value <> ?
-                     ))
-                   )
-             WHERE user_id = ? AND dedupe_key = ? AND status = 'failed'
-               AND json_valid(items) AND json_type(items) = 'object'
-               AND EXISTS (
-                 SELECT 1 FROM json_each(push_log.items, '$.keys')
-                  WHERE value <> ?
-               )`,
-      params: [key, key, userId, key, key],
-    })
-    statements.push({
-      sql: `INSERT INTO push_log (
+): Promise<number> {
+  const unique: PendingSkipped[] = []
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    const composite = `${entry.userId}\u0000${entry.key}`
+    if (seen.has(composite)) continue
+    seen.add(composite)
+    unique.push(entry)
+    if (unique.length >= MAX_SKIPPED_PER_RUN) break
+  }
+  if (unique.length === 0) return 0
+
+  const failedRowByComposite = new Map<string, ReminderLogRow>()
+  for (const [userId, rows] of logsByUser) {
+    for (const row of rows) {
+      if (row.status !== 'failed') continue
+      const rowKeys = new Set<string>()
+      if (row.dedupe_key.length > 0) rowKeys.add(row.dedupe_key)
+      for (const key of parsePushLogItems(row.items).keys) rowKeys.add(key)
+      for (const key of rowKeys) {
+        failedRowByComposite.set(`${userId}\u0000${key}`, row)
+      }
+    }
+  }
+
+  const byRow = new Map<string, PendingSkipped[]>()
+  const noRow: PendingSkipped[] = []
+  for (const entry of unique) {
+    const composite = `${entry.userId}\u0000${entry.key}`
+    const row = failedRowByComposite.get(composite)
+    if (!row) {
+      noRow.push(entry)
+      continue
+    }
+    const list = byRow.get(row.id) ?? []
+    list.push(entry)
+    byRow.set(row.id, list)
+  }
+
+  const statements: TaggedStatement[] = []
+  const skippedInsert = (
+    userId: string,
+    key: string,
+  ): TaggedStatement => ({
+    sql: `INSERT INTO push_log (
             id, user_id, kind, dedupe_key, status, items, error, created_at
           ) VALUES (?, ?, ?, ?, 'skipped', ?, NULL, ?)
           ON CONFLICT(user_id, dedupe_key) DO UPDATE SET
             status = 'skipped',
             error = NULL
           WHERE push_log.status = 'failed'`,
-      params: [
-        newUuidV7(),
-        userId,
-        kindForKey(key),
-        key,
-        JSON.stringify({ keys: [key], tried: [] }),
-        nowIso,
-      ],
-    })
-  }
-  return statements
-}
+    params: [
+      newUuidV7(),
+      userId,
+      kindForKey(key),
+      key,
+      JSON.stringify({ keys: [key], tried: [] }),
+      nowIso,
+    ],
+    tag: `${userId}\u0000${key}`,
+  })
 
-async function recordSkippedRowsMany(
-  db: Database,
-  entries: ReadonlyArray<{ userId: string; keys: readonly string[] }>,
-  nowIso: string,
-): Promise<void> {
-  const statements: Array<{ sql: string; params: unknown[] }> = []
-  for (const entry of entries) {
-    statements.push(...skippedStatements(entry.userId, entry.keys, nowIso))
+  const rowById = new Map<string, ReminderLogRow>()
+  for (const rows of logsByUser.values()) {
+    for (const row of rows) rowById.set(row.id, row)
   }
-  if (statements.length === 0) return
-  await batchRaw(db, statements)
+  for (const [rowId, rowEntries] of byRow) {
+    const row = rowById.get(rowId)
+    if (!row) continue
+    const first = rowEntries[0]
+    if (!first) continue
+    const parsed = parsePushLogItems(row.items)
+    const rowKeys: string[] = []
+    const pushKey = (key: string): void => {
+      if (key.length > 0 && !rowKeys.includes(key)) rowKeys.push(key)
+    }
+    pushKey(row.dedupe_key)
+    for (const key of parsed.keys) pushKey(key)
+    const skippedComposites = new Set(
+      rowEntries.map((entry) => `${entry.userId}\u0000${entry.key}`),
+    )
+    const remaining = rowKeys.filter(
+      (key) => !skippedComposites.has(`${row.user_id}\u0000${key}`),
+    )
+    if (remaining.length === 0) {
+      // 整行都超时了：整行改成 skipped，保留原来的 keys。
+      statements.push({
+        sql: `UPDATE push_log
+                 SET status = 'skipped', error = NULL
+               WHERE id = ? AND user_id = ? AND status = 'failed'`,
+        params: [row.id, row.user_id],
+        tag: `${row.user_id}\u0000${rowEntries
+          .map((entry) => entry.key)
+          .join(',')}`,
+      })
+      continue
+    }
+    // 还有没超时的 key：把超时的拆出去，失败行留给剩下的继续重试。
+    const nextItems = JSON.stringify({ ...parsed, keys: remaining })
+    statements.push({
+      sql: `UPDATE push_log
+               SET dedupe_key = ?, items = ?
+             WHERE id = ? AND user_id = ? AND status = 'failed' AND items = ?`,
+      params: [
+        remaining[0],
+        nextItems,
+        row.id,
+        row.user_id,
+        row.items,
+      ],
+      tag: `${row.user_id}\u0000${rowEntries
+        .map((entry) => entry.key)
+        .join(',')}`,
+    })
+    for (const entry of rowEntries) {
+      statements.push(skippedInsert(entry.userId, entry.key))
+    }
+  }
+  for (const entry of noRow) {
+    statements.push(skippedInsert(entry.userId, entry.key))
+  }
+
+  let failedTags = new Set<string>()
+  for (
+    let start = 0;
+    start < statements.length;
+    start += MAX_BATCH_STATEMENTS
+  ) {
+    const chunk = statements.slice(start, start + MAX_BATCH_STATEMENTS)
+    try {
+      await batchRaw(
+        db,
+        chunk.map((statement) => ({
+          sql: statement.sql,
+          params: statement.params,
+        })),
+      )
+    } catch {
+      for (const statement of chunk) failedTags.add(statement.tag)
+    }
+  }
+  if (failedTags.size > 0) {
+    // 不写用户、key 或错误原文，只写没记成的数量。
+    const failedCount = unique.filter((entry) =>
+      failedTags.has(`${entry.userId}\u0000${entry.key}`),
+    ).length
+    const count = failedCount > 0 ? failedCount : failedTags.size
+    console.log(`cron skipped error count=${count}`)
+    const failedComposites = new Set(
+      unique
+        .map((entry) => `${entry.userId}\u0000${entry.key}`)
+        .filter((composite) =>
+          [...failedTags].some((tag) => tag.includes(composite)),
+        ),
+    )
+    return unique.length - failedComposites.size
+  }
+  return unique.length
 }
 
 function narrowNotify(
@@ -1050,6 +1160,7 @@ export async function runReminderJob(
   }
   if (!deps.key) return stats
   const now = deps.now()
+  const nowIso = new Date(now).toISOString()
   const db = deps.getDb()
   const assistant = deps.assistant ?? null
   const assistantActive = assistant !== null
@@ -1184,11 +1295,22 @@ export async function runReminderJob(
       buildLogState(logsByUser, user.userId, now),
     )
   }
+  const pendingSkipped: PendingSkipped[] = []
+  const flushSkipped = async (): Promise<void> => {
+    if (pendingSkipped.length === 0) return
+    cpuPause()
+    stats.skipped += await recordSkippedAfterSends(
+      db,
+      pendingSkipped,
+      logsByUser,
+      nowIso,
+    )
+    cpuResume()
+  }
 
   // 便宜判断每个人这一分钟到底有没有要发的 key：
   // 汇总/节假日只算固定钟点；单独提醒只展开碰上的那几条；截止只展开截止那一类。
   const evaluated = new Map<string, EvaluatedUser>()
-  const skippedEntries: Array<{ userId: string; keys: string[] }> = []
   for (const user of preUsers) {
     const logState =
       logStates.get(user.userId) ??
@@ -1282,8 +1404,8 @@ export async function runReminderJob(
     const skippedUnique = [...new Set(skippedKeys)].filter(
       (key) => !settled.has(key) && !dueUnique.includes(key),
     )
-    if (skippedUnique.length > 0) {
-      skippedEntries.push({ userId: user.userId, keys: skippedUnique })
+    for (const key of skippedUnique) {
+      pendingSkipped.push({ userId: user.userId, key })
     }
     evaluated.set(user.userId, {
       dueKeys: dueUnique,
@@ -1291,23 +1413,6 @@ export async function runReminderJob(
       needsSummary,
       maxLagMs,
     })
-  }
-
-  const nowIso = new Date(now).toISOString()
-  // 超过补发时间的只记一次 skipped；请求额度不够这个人用就整分钟先不碰他。
-  if (budget.remaining >= MAX_REQUESTS_PER_USER) {
-    if (skippedEntries.length > 0) {
-      cpuPause()
-      await recordSkippedRowsMany(db, skippedEntries, nowIso)
-      cpuResume()
-      for (const entry of skippedEntries) {
-        const logState = logStates.get(entry.userId)
-        if (logState) {
-          for (const key of entry.keys) logState.settled.add(key)
-        }
-        stats.skipped += entry.keys.length
-      }
-    }
   }
 
   const candidates: CandidateUser[] = []
@@ -1337,6 +1442,7 @@ export async function runReminderJob(
     })
   }
   if (candidates.length === 0) {
+    await flushSkipped()
     cpuPause()
     deps.onCpu?.(cpuMs)
     return stats
@@ -1369,6 +1475,7 @@ export async function runReminderJob(
   }
   stats.selected = selected.length
   if (selected.length === 0) {
+    await flushSkipped()
     cpuPause()
     deps.onCpu?.(cpuMs)
     return stats
@@ -1444,16 +1551,10 @@ export async function runReminderJob(
         sentKeys: user.settledKeys,
       })
       if (result.skipped.length > 0) {
-        cpuPause()
-        await recordSkippedRows(
-          db,
-          user.userId,
-          result.skipped,
-          nowIso,
-        )
-        cpuResume()
-        stats.skipped += result.skipped.length
-        for (const key of result.skipped) user.settledKeys.add(key)
+        for (const key of result.skipped) {
+          pendingSkipped.push({ userId: user.userId, key })
+          user.settledKeys.add(key)
+        }
       }
       if (result.due.length === 0) continue
       stats.due += result.due.length
@@ -1497,9 +1598,12 @@ export async function runReminderJob(
     }
   }
 
+  // 这一分钟该发的都发完以后再记 skipped；记不进去只写数量，不影响发送和收消息。
+  await flushSkipped()
+
   cpuPause()
   deps.onCpu?.(cpuMs)
-  if (stats.due > 0 || stats.failed > 0) {
+  if (stats.due > 0 || stats.failed > 0 || stats.skipped > 0) {
     console.log(
       `cron remind users=${stats.selected} due=${stats.due} sent=${stats.sent} failed=${stats.failed} skipped=${stats.skipped}`,
     )
