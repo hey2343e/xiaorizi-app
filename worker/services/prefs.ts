@@ -320,6 +320,7 @@ function mergeEffects(base: Effects, patch: EffectsPatch): Effects {
   return {
     strike: patch.strike ?? base.strike,
     monthTurn: patch.monthTurn ?? base.monthTurn,
+    listStyle: patch.listStyle ?? base.listStyle,
     noteFlat: patch.noteFlat ?? base.noteFlat,
     festival: patch.festival ?? base.festival,
     festivalSway: patch.festivalSway ?? base.festivalSway,
@@ -425,6 +426,7 @@ function mergeEffectsSql(patch: EffectsPatch): SQL {
   return sql`json_object(
     'strike', ${enumField(patch.strike, ['marker', 'pen'], DEFAULT_EFFECTS.strike, 'strike')},
     'monthTurn', ${enumField(patch.monthTurn, ['turn', 'slide'], DEFAULT_EFFECTS.monthTurn, 'monthTurn')},
+    'listStyle', ${enumField(patch.listStyle, ['card', 'side'], DEFAULT_EFFECTS.listStyle, 'listStyle')},
     'noteFlat', ${boolField(patch.noteFlat, DEFAULT_EFFECTS.noteFlat, 'noteFlat')},
     'festival', ${boolField(patch.festival, DEFAULT_EFFECTS.festival, 'festival')},
     'festivalSway', ${boolField(patch.festivalSway, DEFAULT_EFFECTS.festivalSway, 'festivalSway')},

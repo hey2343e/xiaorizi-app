@@ -10,6 +10,7 @@ import {
   DEFAULT_EFFECTS,
   DEFAULT_NOTIFY,
   DEFAULT_THEME,
+  parseEffects,
   type Effects,
   type Notify,
   type Theme,
@@ -600,7 +601,8 @@ export function createPrefsStore(
     }
 
     if (prefs.effects !== null) {
-      effects = prefs.effects
+      // 旧版本服务器/旧数据可能缺新格子或不认识，读的时候统一补成默认值。
+      effects = parseEffects(prefs.effects)
     } else if (!synced && flatStored !== null) {
       effects = { ...DEFAULT_EFFECTS, noteFlat: flatStored }
       migratePatch.effects = { noteFlat: flatStored }

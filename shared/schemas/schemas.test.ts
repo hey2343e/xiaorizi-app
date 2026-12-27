@@ -92,10 +92,11 @@ describe('默认值', () => {
     expect(parseCalendar(undefined)).toEqual(DEFAULT_CALENDAR)
   })
 
-  it('effects 8 格默认值：细笔 + 翻页 + 不粘角；节日装扮全开、正常堆积、不过哪个节、没放过跨年', () => {
+  it('effects 9 格默认值：细笔 + 翻页 + 列表卡片 + 不粘角；节日装扮全开、正常堆积、不过哪个节、没放过跨年', () => {
     expect(DEFAULT_EFFECTS).toEqual({
       strike: 'pen',
       monthTurn: 'turn',
+      listStyle: 'card',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -217,6 +218,7 @@ describe('读取容错', () => {
     ).toEqual({
       strike: 'marker',
       monthTurn: 'turn',
+      listStyle: 'card',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -230,6 +232,7 @@ describe('读取容错', () => {
     expect(parseEffects({ strike: 'bad', monthTurn: 'slide' })).toEqual({
       strike: 'pen',
       monthTurn: 'slide',
+      listStyle: 'card',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -257,6 +260,7 @@ describe('读取容错', () => {
     ).toEqual({
       strike: 'marker',
       monthTurn: 'slide',
+      listStyle: 'card',
       noteFlat: true,
       festival: false,
       festivalSway: false,
@@ -284,6 +288,7 @@ describe('读取容错', () => {
     ).toEqual({
       strike: 'pen',
       monthTurn: 'turn',
+      listStyle: 'card',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -305,6 +310,33 @@ describe('读取容错', () => {
       'ween',
     )
     expect(parseEffects('{bad')).toEqual(DEFAULT_EFFECTS)
+  })
+
+  it('effects 的列表样子：旧数据没有这一格、值不认识都读成卡片，别的格不受影响', () => {
+    const old = parseEffects({
+      strike: 'marker',
+      monthTurn: 'slide',
+      noteFlat: true,
+    })
+    expect(old).toEqual({
+      ...DEFAULT_EFFECTS,
+      strike: 'marker',
+      monthTurn: 'slide',
+      noteFlat: true,
+    })
+    expect(old.listStyle).toBe('card')
+    const unknown = parseEffects({
+      listStyle: 'grid',
+      strike: 'marker',
+      festival: false,
+      festivalNewYear: 2027,
+    })
+    expect(unknown.listStyle).toBe('card')
+    expect(unknown.strike).toBe('marker')
+    expect(unknown.festival).toBe(false)
+    expect(unknown.festivalNewYear).toBe(2027)
+    expect(parseEffects({ listStyle: 'side' }).listStyle).toBe('side')
+    expect(effectsSchema.parse({ ...DEFAULT_EFFECTS, listStyle: 'side' }).listStyle).toBe('side')
   })
 
   it('notify 的 text 不合格/空/等于默认文字时当作没写过，合格的保留', () => {
@@ -432,6 +464,9 @@ describe('写入严格校验', () => {
     ).toThrow()
     expect(() =>
       effectsSchema.parse({ strike: 'brush', monthTurn: 'turn' }),
+    ).toThrow()
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, listStyle: 'grid' }),
     ).toThrow()
     expect(() =>
       navSchema.parse(['today', 'calendar']),

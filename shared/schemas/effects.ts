@@ -4,6 +4,9 @@ import { asRecord } from './parse.ts'
 export const FESTIVAL_PILES = ['off', 'slow', 'normal', 'fast'] as const
 export type FestivalPile = (typeof FESTIVAL_PILES)[number]
 
+export const LIST_STYLES = ['card', 'side'] as const
+export type ListStyle = (typeof LIST_STYLES)[number]
+
 /** 和 shared/logic/festival.ts 的 FESTIVAL_FOREVER_VALUES 一致；这里单独放，避免 schema 把农历库带进主包。 */
 export const FESTIVAL_FOREVER_VALUES = [
   'none',
@@ -25,6 +28,7 @@ export const effectsSchema = z
   .object({
     strike: z.enum(['marker', 'pen']),
     monthTurn: z.enum(['turn', 'slide']),
+    listStyle: z.enum(LIST_STYLES),
     noteFlat: z.boolean(),
     festival: z.boolean(),
     festivalSway: z.boolean(),
@@ -42,6 +46,7 @@ export const effectsPatchSchema = z
   .object({
     strike: z.enum(['marker', 'pen']).optional(),
     monthTurn: z.enum(['turn', 'slide']).optional(),
+    listStyle: z.enum(LIST_STYLES).optional(),
     noteFlat: z.boolean().optional(),
     festival: z.boolean().optional(),
     festivalSway: z.boolean().optional(),
@@ -60,10 +65,11 @@ export const effectsPatchSchema = z
 export type Effects = z.infer<typeof effectsSchema>
 export type EffectsPatch = z.infer<typeof effectsPatchSchema>
 
-/** 默认值：细笔 + 翻页 + 不粘住便利贴的角；节日装扮全开、堆积正常、不过哪个节、不启动保护计划、还没放过跨年。 */
+/** 默认值：细笔 + 翻页 + 列表卡片 + 不粘住便利贴的角；节日装扮全开、堆积正常、不过哪个节、不启动保护计划、还没放过跨年。 */
 export const DEFAULT_EFFECTS: Effects = {
   strike: 'pen',
   monthTurn: 'turn',
+  listStyle: 'card',
   noteFlat: false,
   festival: true,
   festivalSway: true,
@@ -85,6 +91,12 @@ function parseMonthTurn(value: unknown): Effects['monthTurn'] {
   return value === 'turn' || value === 'slide'
     ? value
     : DEFAULT_EFFECTS.monthTurn
+}
+
+function parseListStyle(value: unknown): ListStyle {
+  return value === 'card' || value === 'side'
+    ? value
+    : DEFAULT_EFFECTS.listStyle
 }
 
 function parseBool(value: unknown, fallback: boolean): boolean {
@@ -120,6 +132,7 @@ export function parseEffects(raw: unknown): Effects {
   return {
     strike: parseStrike(record.strike),
     monthTurn: parseMonthTurn(record.monthTurn),
+    listStyle: parseListStyle(record.listStyle),
     noteFlat: parseBool(record.noteFlat, DEFAULT_EFFECTS.noteFlat),
     festival: parseBool(record.festival, DEFAULT_EFFECTS.festival),
     festivalSway: parseBool(

@@ -900,6 +900,31 @@ describe('节日装扮设置', () => {
   })
 })
 
+describe('列表样子设置', () => {
+  it('改成日期在左只发 listStyle；换人登录后回到默认卡片，不串', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    expect(h.store.getSnapshot().effects.listStyle).toBe('card')
+    h.store.updateEffects({ listStyle: 'side' })
+    expect(h.store.getSnapshot().effects.listStyle).toBe('side')
+    expect(h.backend.calls).toEqual([
+      { effects: { listStyle: 'side' } },
+    ])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects.listStyle).toBe('side')
+    h.store.setAuth('bob', {
+      theme: DEFAULT_THEME,
+      effects: { ...DEFAULT_EFFECTS },
+    })
+    expect(h.store.getSnapshot().effects.listStyle).toBe('card')
+  })
+})
+
 describe('悄悄存时区', () => {
   it('和存着的一样不发；不一样只 PATCH tz、不弹提示、别的设置不变', async () => {
     const h = createHarness()

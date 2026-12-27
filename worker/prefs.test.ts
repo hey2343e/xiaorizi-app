@@ -787,6 +787,7 @@ describe('节日装扮的 8 格设置', () => {
     expect((await json<typeof DEFAULT_CLIENT_PREFS>(res)).effects).toEqual({
       strike: 'marker',
       monthTurn: 'slide',
+      listStyle: 'card',
       noteFlat: true,
       festival: false,
       festivalSway: true,
@@ -797,6 +798,81 @@ describe('节日装扮的 8 格设置', () => {
       festivalSolo: false,
       festivalNewYear: 0,
     })
+  })
+
+  it('旧数据没有列表样子、或者列表样子不认识：读成卡片，别的格原样保留；存好看的样子换设备一致', async () => {
+    await execSql(
+      `INSERT INTO user_prefs (user_id, effects) VALUES ('u1', ?)`,
+      [
+        JSON.stringify({
+          strike: 'marker',
+          monthTurn: 'slide',
+          noteFlat: true,
+          festival: false,
+        }),
+      ],
+    )
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const old = await request('GET', '/api/prefs', undefined, ck)
+    expect(old.status).toBe(200)
+    const oldEffects = (await json<typeof DEFAULT_CLIENT_PREFS>(old)).effects
+    expect(oldEffects).toEqual({
+      ...DEFAULT_EFFECTS,
+      strike: 'marker',
+      monthTurn: 'slide',
+      noteFlat: true,
+      festival: false,
+    })
+    expect(oldEffects.listStyle).toBe('card')
+
+    // 只 PATCH 别的格：旧数据没有的列表样子补成卡片，别的格不被冲掉
+    const patchOther = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { festivalSway: false } },
+      ck,
+    )
+    expect(patchOther.status).toBe(200)
+    const merged = (await json<typeof DEFAULT_CLIENT_PREFS>(patchOther)).effects
+    expect(merged.strike).toBe('marker')
+    expect(merged.listStyle).toBe('card')
+    expect(merged.festivalSway).toBe(false)
+
+    // 库里存了不认识的值：GET 读成卡片，再 PATCH 别的格也不会写回坏值
+    await execSql(`UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`, [
+      JSON.stringify({ strike: 'marker', listStyle: 'grid' }),
+    ])
+    const unknown = await request('GET', '/api/prefs', undefined, ck)
+    const unknownEffects = (await json<typeof DEFAULT_CLIENT_PREFS>(unknown)).effects
+    expect(unknownEffects.listStyle).toBe('card')
+    expect(unknownEffects.strike).toBe('marker')
+    const patchUnknown = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { noteFlat: true } },
+      ck,
+    )
+    const fixed = (await json<typeof DEFAULT_CLIENT_PREFS>(patchUnknown)).effects
+    expect(fixed.listStyle).toBe('card')
+    expect(fixed.strike).toBe('marker')
+    expect(fixed.noteFlat).toBe(true)
+
+    // 存日期在左：刷新/换设备都读到同样的值
+    const saved = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { listStyle: 'side' } },
+      ck,
+    )
+    expect(saved.status).toBe(200)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(saved)).effects.listStyle).toBe(
+      'side',
+    )
+    const again = await request('GET', '/api/prefs', undefined, ck)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(again)).effects.listStyle).toBe(
+      'side',
+    )
   })
 
   it('festivalNewYear 只能变大，旧手机传小年份不会改小', async () => {
