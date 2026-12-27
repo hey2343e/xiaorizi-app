@@ -37,6 +37,10 @@ import {
   type Nav,
 } from '../../shared/schemas/index.ts'
 import {
+  normalizeClawbotCare,
+  validateClawbotCare,
+} from '../../shared/logic/clawbotCare.ts'
+import {
   normalizeCustomTimes,
   type CustomDate,
 } from '../../shared/logic/dateTime.ts'
@@ -129,7 +133,26 @@ function toApiError(error: unknown): unknown {
   if (!issue) return invalidInput()
   const message = issue.message
   if (issue.path.includes('text')) {
-    if (message.includes('提醒文字') || message.includes('微信通知')) {
+    if (
+      message.includes('提醒文字') ||
+      message.includes('微信通知') ||
+      message.includes('不能换行') ||
+      message.includes('最多') ||
+      message.includes('写一句')
+    ) {
+      return invalidInput(message)
+    }
+    return invalidInput()
+  }
+  if (issue.path.includes('clawbot') || issue.path.includes('tz')) {
+    if (
+      message.includes('微信通知') ||
+      message.includes('不能换行') ||
+      message.includes('最多') ||
+      message.includes('写一句') ||
+      message.includes('时区') ||
+      message.includes('几条没回')
+    ) {
       return invalidInput(message)
     }
     return invalidInput()
@@ -276,6 +299,13 @@ function cleanNotifyPatch(patch: NotifyPatch): Partial<Notify> {
   if (patch.holiday !== undefined) result.holiday = patch.holiday
   if (patch.system !== undefined) result.system = patch.system
   if (patch.wish !== undefined) result.wish = patch.wish
+  if (patch.clawbot !== undefined) {
+    const normalized = normalizeClawbotCare(patch.clawbot)
+    const error = validateClawbotCare(normalized)
+    if (error) throw invalidInput(error)
+    result.clawbot = normalized
+  }
+  if (patch.tz !== undefined) result.tz = patch.tz
   return result
 }
 

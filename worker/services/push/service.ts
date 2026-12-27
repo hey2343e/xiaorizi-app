@@ -17,13 +17,23 @@ import {
   type PushVia,
   type ServerchanPushStatus,
 } from '../../../shared/schemas/push.ts'
+import { parseNotify, type Notify } from '../../../shared/schemas/notify.ts'
 import {
   CLAWBOT_FALLBACK_HINTS,
   buildPushPayload,
   buildPushPayloadWithHint,
   composePushText,
-  composePushTextWithHint,
+  composePushTextWithHints,
 } from '../../../shared/logic/pushText.ts'
+import {
+  DEFAULT_CLAWBOT_CARE,
+  renderClawbotTenText,
+  renderedClawbotTextHasBanned,
+  type ClawbotCare,
+} from '../../../shared/logic/clawbotCare.ts'
+import { DEFAULT_TIME_ZONE } from '../../../shared/logic/timezone.ts'
+import { shouldSendNearDayNudge } from '../../../shared/logic/clawbotNudge.ts'
+import { renderClawbotNudgeText } from '../../../shared/logic/clawbotCare.ts'
 import { ApiError, ERROR_CODES } from '../../errors.ts'
 import {
   decryptText,
@@ -89,6 +99,8 @@ export interface ChannelRow {
   last_spoke_at: string | null
   state: string | null
   created_at: string
+  /** 通过 user_prefs 联表带出来的 notify；没有这一行或旧查询里可能没有 */
+  prefs_notify?: string | null
 }
 
 interface ClawbotSecret {
@@ -310,11 +322,13 @@ async function loadChannelRows(
 ): Promise<Map<Provider, ChannelRow>> {
   const rows = await queryRaw<ChannelRow>(
     db,
-    `SELECT id, user_id, provider, secret_encrypted, enabled,
-            last_success_at, last_error, session_encrypted,
-            updates_cursor, last_spoke_at, state, created_at
-       FROM push_channels
-      WHERE user_id = ?`,
+    `SELECT p.id, p.user_id, p.provider, p.secret_encrypted, p.enabled,
+            p.last_success_at, p.last_error, p.session_encrypted,
+            p.updates_cursor, p.last_spoke_at, p.state, p.created_at,
+            up.notify AS prefs_notify
+       FROM push_channels p
+       LEFT JOIN user_prefs up ON up.user_id = p.user_id
+      WHERE p.user_id = ?`,
     [userId],
   )
   const map = new Map<Provider, ChannelRow>()
@@ -495,6 +509,43 @@ async function loadClawbotLogs(
   }))
 }
 
+function defaultCare(): ClawbotCare {
+  return {
+    word: DEFAULT_CLAWBOT_CARE.word,
+    reply: DEFAULT_CLAWBOT_CARE.reply,
+    ten: { ...DEFAULT_CLAWBOT_CARE.ten },
+    nudge: { ...DEFAULT_CLAWBOT_CARE.nudge },
+  }
+}
+
+function parseRowNotify(row: ChannelRow): { care: ClawbotCare; tz: string } {
+  if (typeof row.prefs_notify !== 'string') {
+    return { care: defaultCare(), tz: DEFAULT_TIME_ZONE }
+  }
+  try {
+    const parsed: unknown = JSON.parse(row.prefs_notify)
+    const notify: Notify = parseNotify(parsed)
+    return { care: notify.clawbot, tz: notify.tz }
+  } catch {
+    return { care: defaultCare(), tz: DEFAULT_TIME_ZONE }
+  }
+}
+
+function hasTenSaidSince(
+  logs: Array<{ createdAt: string; items: PushLogItems }>,
+  lastSpokeAt: string | null,
+): boolean {
+  if (lastSpokeAt === null) return false
+  const spokeMs = parseTimeMs(lastSpokeAt)
+  if (spokeMs === null) return false
+  for (const log of logs) {
+    const logMs = parseTimeMs(log.createdAt)
+    if (logMs === null || logMs <= spokeMs) continue
+    if (log.items.tenSaid === true) return true
+  }
+  return false
+}
+
 function countClawbotSendsSince(
   logs: Array<{ createdAt: string; items: PushLogItems }>,
   lastSpokeAt: string | null,
@@ -575,6 +626,10 @@ interface ClawbotChannelInfo {
   lastSpokeAt: string | null
   lastSendAt: number | null
   lastSendResult: ClawbotLastSendResult
+  sentSinceSpoke: number
+  tenSaid: boolean
+  care: ClawbotCare
+  tz: string
 }
 
 async function describeClawbotChannel(
@@ -589,6 +644,7 @@ async function describeClawbotChannel(
   const decrypted = await decryptClawbot(key, userId, row)
   if (!decrypted) {
     // 解不开只是这一次用不了，不改数据库；换回对的钥匙就能恢复。
+    const parsedNotify = parseRowNotify(row)
     return {
       id: row.id,
       state: 'broken',
@@ -599,10 +655,16 @@ async function describeClawbotChannel(
       lastSpokeAt: row.last_spoke_at,
       lastSendAt: null,
       lastSendResult: 'needRebind',
+      sentSinceSpoke: 0,
+      tenSaid: false,
+      care: parsedNotify.care,
+      tz: parsedNotify.tz,
     }
   }
   const logs = await loadClawbotLogs(db, userId, row.last_spoke_at)
   const sentSinceSpoke = countClawbotSendsSince(logs, row.last_spoke_at)
+  const tenSaid = hasTenSaidSince(logs, row.last_spoke_at)
+  const rowNotify = parseRowNotify(row)
   const remaining = Math.max(
     0,
     CLAWBOT_WINDOW.maxSendsPerHello - sentSinceSpoke,
@@ -620,6 +682,10 @@ async function describeClawbotChannel(
       lastSpokeAt: row.last_spoke_at,
       lastSendAt: latestClawbotAttemptMs(logs),
       lastSendResult: 'needRebind',
+      sentSinceSpoke,
+      tenSaid,
+      care: rowNotify.care,
+      tz: rowNotify.tz,
     }
   }
   const boundAtMs = parseTimeMs(row.created_at) ?? now
@@ -654,6 +720,10 @@ async function describeClawbotChannel(
         : rowState === 'paused'
           ? 'paused'
           : null,
+    sentSinceSpoke,
+    tenSaid,
+    care: rowNotify.care,
+    tz: rowNotify.tz,
   }
 }
 
@@ -1126,6 +1196,8 @@ export async function pollClawbotOnce(
     return 'undecryptable'
   }
   const oldCursor = row.updates_cursor ?? ''
+  const assistantActive = isAssistantAccount(deps)
+  const care = parseRowNotify(row).care
   const result = await getUpdates(
     {
       token: decrypted.secret.token,
@@ -1133,6 +1205,7 @@ export async function pollClawbotOnce(
       cursor: oldCursor,
       timeoutMs: options.timeoutMs ?? CLAWBOT_WAIT_MAX_MS,
       userId: decrypted.secret.userId,
+      ...(assistantActive ? {} : { refreshWord: care.word }),
     },
     clawbotDeps(deps),
   )
@@ -1202,7 +1275,35 @@ export async function pollClawbotOnce(
       ],
     },
   ])
-  if (batchChangedRows(updated) > 0) return 'spoke'
+  const maybeReply = async (spoke: boolean): Promise<ClawbotPollOutcome> => {
+    if (
+      spoke &&
+      result.refreshMatched === true &&
+      care.reply !== null &&
+      !assistantActive
+    ) {
+      try {
+        await deliver(
+          db,
+          {
+            userId,
+            title: care.reply,
+            lines: [],
+            kind: 'alert',
+            // 带上那次说话的时间：网页和定时同时收到、进度没写成重来时只回一次。
+            dedupeKey: `reply:${spokeIso}`,
+            via: 'clawbot',
+            retryOnFailed: false,
+          },
+          deps,
+        )
+      } catch {
+        // 自动回发不出去由 deliver 记下，不拦住收消息的结果。
+      }
+    }
+    return spoke ? 'spoke' : 'none'
+  }
+  if (batchChangedRows(updated) > 0) return maybeReply(true)
   // 进度被另一路先推进了：进度不动，但同一条绑定（id 没变）且这次说话
   // 比库里更晚（或库里没有）时，把说话时间、会话标识、state 补写进去。
   const patched = await batchRaw(db, [
@@ -1223,7 +1324,7 @@ export async function pollClawbotOnce(
       ],
     },
   ])
-  return batchChangedRows(patched) > 0 ? 'spoke' : 'none'
+  return maybeReply(batchChangedRows(patched) > 0)
 }
 
 /**
@@ -1252,6 +1353,10 @@ export interface DeliverInput {
   kind: PushLogKind
   dedupeKey: string
   via: PushVia
+  /** 发不出去也不重试（自动回、快满一天）：默认 true */
+  retryOnFailed?: boolean
+  /** 快满一天那句：不接「几条没回」，发出去也算说过了 */
+  suppressTenHint?: boolean
 }
 
 export interface DeliverResult {
@@ -1268,6 +1373,7 @@ async function claimPushLog(
   dedupeKey: string,
   nowIso: string,
   now: number,
+  retryOnFailed = true,
 ): Promise<{ claimed: true; id: string } | { claimed: false }> {
   const id = newUuidV7()
   const initialItems = serializeItems({ keys: [dedupeKey], tried: [] })
@@ -1289,6 +1395,8 @@ async function claimPushLog(
   )
   const row = existing[0]
   if (!row) return { claimed: false }
+  // 自动回、快满一天：同一个占位发不出去也不重试。
+  if (!retryOnFailed) return { claimed: false }
   // 测试的格号只认第一次占位，失败了同一格里也不再重来。
   if (row.kind === 'test') return { claimed: false }
   if (row.status !== 'failed') return { claimed: false }
@@ -1399,6 +1507,8 @@ function shortErrorForResult(result: string): string {
 interface AttemptOutcome {
   token: string
   attemptedVia: AttemptVia | null
+  /** 这条发出去以后要把「几条没回」记成说过了 */
+  markTenSaid?: boolean
 }
 
 async function attemptClawbotSend(
@@ -1420,10 +1530,31 @@ async function attemptClawbotSend(
         ? '（这是最后一条了，回我一个字就能接着收）'
         : `（还能再发 ${info.remaining - 1} 条，回我一个字就能接着收）`
   }
+  let tenHint: string | null = null
+  if (
+    input.suppressTenHint !== true &&
+    info.care.ten.enabled &&
+    !info.tenSaid
+  ) {
+    // 这一条会是第几条：已经发出去的条数加这一条。
+    const sendNumber = info.sentSinceSpoke + 1
+    if (sendNumber >= info.care.ten.at) {
+      const rendered = renderClawbotTenText(
+        info.care.ten.text,
+        info.care.word,
+        sendNumber,
+      )
+      if (!renderedClawbotTextHasBanned(rendered)) tenHint = rendered
+    }
+  }
   const bodyLines = [input.title, ...input.lines]
-  const text = hint
-    ? composePushTextWithHint(bodyLines, hint, { escapeMarkdown: false })
-    : composePushText(bodyLines, { escapeMarkdown: false })
+  const hints = [hint, tenHint].filter(
+    (line): line is string => line !== null,
+  )
+  const text =
+    hints.length > 0
+      ? composePushTextWithHints(bodyLines, hints, { escapeMarkdown: false })
+      : composePushText(bodyLines, { escapeMarkdown: false })
   if (!text.ok) {
     return { token: 'banned', attemptedVia: null }
   }
@@ -1448,7 +1579,10 @@ async function attemptClawbotSend(
     nowIso,
     info.lastSpokeAt,
   )
-  return { token, attemptedVia: 'clawbot' }
+  const delivered = token === 'sent' || token === 'unconfirmed'
+  const markTenSaid =
+    delivered && (tenHint !== null || input.suppressTenHint === true)
+  return { token, attemptedVia: 'clawbot', markTenSaid }
 }
 
 async function attemptServerchanSend(
@@ -1542,11 +1676,13 @@ export async function deliver(
     input.dedupeKey,
     nowIso,
     now,
+    input.retryOnFailed !== false,
   )
   if (!claim.claimed) {
     return { status: 'duplicate', via: null, fellBack: false, error: null }
   }
   const tried: PushLogTried[] = []
+  let tenSaidForLog = false
   const finish = async (
     status: 'sent' | 'failed' | 'quota',
     via: AttemptVia | null,
@@ -1558,7 +1694,11 @@ export async function deliver(
       input.userId,
       claim.id,
       status === 'sent' ? 'sent' : 'failed',
-      { keys: [input.dedupeKey], tried },
+      {
+        keys: [input.dedupeKey],
+        tried,
+        ...(tenSaidForLog ? { tenSaid: true } : {}),
+      },
       errorToken,
     )
     return { status, via, fellBack, error: errorToken }
@@ -1635,6 +1775,7 @@ export async function deliver(
     return attemptAssistantSend(input, deps.assistant, deps)
   }
   const recordTried = (outcome: AttemptOutcome): void => {
+    if (outcome.markTenSaid === true) tenSaidForLog = true
     if (!outcome.attemptedVia) return
     tried.push({ via: outcome.attemptedVia, result: outcome.token })
   }
@@ -1791,6 +1932,122 @@ export async function deliver(
         ? 'broken'
         : 'noChannel'
   return finish('failed', null, false, shortErrorForResult(reason))
+}
+
+interface NearDayCandidate {
+  row: ChannelRow
+  care: ClawbotCare
+  lastSpokeAt: number
+  lastSpokeIso: string
+  dedupeKey: string
+}
+
+/**
+ * 定时 Worker 每分钟顺便看「快满一天」：一次查出候选人的发送记录，合并成一条查询。
+ * 只用 ClawBot，发不出去不改用 Server酱也不重试；条数用完、夜里都不发。
+ * 返回这次发出去（或尝试占位）的人数，日志只记数字。
+ */
+export async function dispatchNearDayNudges(
+  db: Database,
+  rows: readonly ChannelRow[],
+  skipUserIds: ReadonlySet<string>,
+  deps: PushServiceDeps,
+  now: number,
+): Promise<number> {
+  if (isAssistantAccount(deps)) return 0
+  const candidates: NearDayCandidate[] = []
+  for (const row of rows) {
+    if (skipUserIds.has(row.user_id)) continue
+    if (row.state === 'paused' || row.state === 'broken') continue
+    const { care, tz } = parseRowNotify(row)
+    if (!care.nudge.enabled) continue
+    let master = true
+    if (typeof row.prefs_notify === 'string') {
+      try {
+        master = parseNotify(JSON.parse(row.prefs_notify)).master
+      } catch {
+        master = true
+      }
+    }
+    if (!master) continue
+    const lastSpokeAt = parseTimeMs(row.last_spoke_at)
+    if (lastSpokeAt === null) continue
+    if (!shouldSendNearDayNudge({ lastSpokeAt, now, timeZone: tz })) {
+      continue
+    }
+    const lastSpokeIso = isoFromMs(lastSpokeAt)
+    candidates.push({
+      row,
+      care,
+      lastSpokeAt,
+      lastSpokeIso,
+      dedupeKey: `nudge:${lastSpokeIso}`,
+    })
+  }
+  if (candidates.length === 0) return 0
+
+  const userIds = [...new Set(candidates.map((item) => item.row.user_id))]
+  const placeholders = userIds.map(() => '?').join(', ')
+  const logRows = await queryRaw<{
+    user_id: string
+    created_at: string
+    items: string
+  }>(
+    db,
+    `SELECT user_id, created_at, items
+       FROM push_log
+      WHERE user_id IN (${placeholders}) AND items LIKE '%clawbot%'
+      ORDER BY created_at DESC`,
+    userIds,
+  )
+  const logsByUser = new Map<
+    string,
+    Array<{ createdAt: string; items: PushLogItems }>
+  >()
+  for (const log of logRows) {
+    const list = logsByUser.get(log.user_id) ?? []
+    list.push({ createdAt: log.created_at, items: parseItems(log.items) })
+    logsByUser.set(log.user_id, list)
+  }
+
+  let attempted = 0
+  for (const candidate of candidates) {
+    const logs = (logsByUser.get(candidate.row.user_id) ?? []).filter((log) => {
+      const logMs = parseTimeMs(log.createdAt)
+      return logMs !== null && logMs > candidate.lastSpokeAt
+    })
+    const sent = countClawbotSendsSince(logs, candidate.lastSpokeIso)
+    if (sent >= CLAWBOT_WINDOW.maxSendsPerHello) continue
+    // 已经占过位（发成功、没跑完或失败不再试）就跳过。
+    if (logs.some((log) => log.items.keys.includes(candidate.dedupeKey))) {
+      continue
+    }
+    const rendered = renderClawbotNudgeText(
+      candidate.care.nudge.text,
+      candidate.care.word,
+    )
+    if (renderedClawbotTextHasBanned(rendered)) continue
+    attempted += 1
+    try {
+      await deliver(
+        db,
+        {
+          userId: candidate.row.user_id,
+          title: rendered,
+          lines: [],
+          kind: 'alert',
+          dedupeKey: candidate.dedupeKey,
+          via: 'clawbot',
+          retryOnFailed: false,
+          suppressTenHint: true,
+        },
+        deps,
+      )
+    } catch {
+      // 这一次发不出去也不影响别人，不再重试。
+    }
+  }
+  return attempted
 }
 
 /** POST /api/push/test：发一条测试，同一个人 5 秒一次、10 分钟最多 10 次。 */

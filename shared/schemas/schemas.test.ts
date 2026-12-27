@@ -56,6 +56,13 @@ describe('默认值', () => {
       holiday: { enabled: true },
       system: { enabled: true },
       wish: { enabled: false, kinds: ['traditional', 'modern'] },
+      clawbot: {
+        word: '/',
+        reply: null,
+        ten: { enabled: true, at: 8 },
+        nudge: { enabled: true },
+      },
+      tz: 'Asia/Shanghai',
     })
     expect(parseNotify(undefined)).toEqual(DEFAULT_NOTIFY)
     expect(notifySchema.parse(DEFAULT_NOTIFY)).toEqual(DEFAULT_NOTIFY)
@@ -151,6 +158,13 @@ describe('读取容错', () => {
       holiday: { enabled: true },
       system: { enabled: true },
       wish: { enabled: false, kinds: ['traditional', 'modern'] },
+      clawbot: {
+        word: '/',
+        reply: null,
+        ten: { enabled: true, at: 8 },
+        nudge: { enabled: true },
+      },
+      tz: 'Asia/Shanghai',
     })
   })
 

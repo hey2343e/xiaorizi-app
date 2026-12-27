@@ -75,6 +75,8 @@ export type GetUpdatesResult =
       lastSpokeAt: number | null
       contextToken: string | null
       userId: string | null
+      /** 传了 refreshWord 才有：这批本人消息里有没有一句正好是刷新用的话 */
+      refreshMatched?: boolean
     }
   | { status: 'needRebind' }
   | { status: 'failed'; reason: ClawbotFailureReason; code?: number }
@@ -461,7 +463,8 @@ export async function checkQr(
 /**
  * 拉一次消息。只接受 from_user_id 等于绑定用户的消息，
  * 只保留有没有说话、最后一次时间、最新 context_token、是谁说的；
- * 不读取也不返回 item_list 里的内容。
+ * 传了 refreshWord 时，只看本人文字消息里的文字和它比一下，比完就丢；
+ * 图片、语音、表情等没有文字的不算。文字一个字都不保存、不返回。
  */
 export async function getUpdates(
   input: {
@@ -470,6 +473,8 @@ export async function getUpdates(
     cursor: string
     timeoutMs?: number
     userId: string
+    /** 刷新用的话（已整理）；只在内存里和本人文字消息比对 */
+    refreshWord?: string
   },
   deps: ClawbotDeps,
 ): Promise<GetUpdatesResult> {
@@ -546,6 +551,11 @@ export async function getUpdates(
   let lastSpokeAt: number | null = null
   let contextToken: string | null = null
   let contextTokenTime: number | null = null
+  let refreshMatched = false
+  const refreshWord =
+    typeof input.refreshWord === 'string' && input.refreshWord.length > 0
+      ? input.refreshWord.trim()
+      : null
   if (Array.isArray(msgsRaw)) {
     for (const msg of msgsRaw) {
       // 坏消息（null、不是对象）直接跳过，不影响同一批里其他消息和进度。
@@ -553,6 +563,18 @@ export async function getUpdates(
       // 不是本人的消息先跳过，不检查它的时间、会话标识、内容列表。
       if (msg.from_user_id !== input.userId) continue
       spoke = true
+      if (refreshWord !== null && Array.isArray(msg.item_list)) {
+        for (const item of msg.item_list) {
+          if (!isRecord(item) || item.type !== 1) continue
+          const textItem = item.text_item
+          if (!isRecord(textItem) || typeof textItem.text !== 'string') {
+            continue
+          }
+          if (textItem.text.trim() === refreshWord) {
+            refreshMatched = true
+          }
+        }
+      }
       const createTimeRaw = msg.create_time_ms
       const createTime =
         typeof createTimeRaw === 'number' && Number.isFinite(createTimeRaw)
@@ -587,6 +609,7 @@ export async function getUpdates(
     lastSpokeAt,
     contextToken,
     userId: spoke ? input.userId : null,
+    ...(input.refreshWord !== undefined ? { refreshMatched } : {}),
   }
 }
 

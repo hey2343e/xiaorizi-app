@@ -85,6 +85,8 @@ export const pushLogItemsSchema = z
   .object({
     keys: z.array(z.string()),
     tried: z.array(pushLogTriedSchema),
+    // 这次说话以后「几条没回」那句已经说过了（只在新记录里有，旧数据没有这一项）。
+    tenSaid: z.boolean().optional(),
   })
   .strict()
 export type PushLogItems = z.infer<typeof pushLogItemsSchema>

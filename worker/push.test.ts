@@ -2886,10 +2886,14 @@ describe('整条路走一遍 + 全称防泄漏', () => {
     }
     const sends = fake.clawbotSends()
     expect(sends).toHaveLength(10)
-    for (let i = 0; i < 8; i += 1) {
+    for (let i = 0; i < 7; i += 1) {
       expect(sends[i]).toBe(`${PREFIX}消息${i + 1}`)
       expect(sends[i]).not.toContain('还能再发')
+      expect(sends[i]).not.toContain('条没回了')
     }
+    expect(sends[7]).toBe(
+      `${PREFIX}消息8\n连着 8 条没回了，回我一个「/」，就能接着收提醒`,
+    )
     expect(sends[8]).toBe(
       `${PREFIX}消息9\n（还能再发 1 条，回我一个字就能接着收）`,
     )

@@ -3,10 +3,27 @@ import { isValidTimeString } from '../logic/dateTime.ts'
 import {
   NOTIFY_TEXT_MAX_LENGTH,
   NOTIFY_TEXT_META,
+  findBannedWord,
   parseNotifyTextValue,
   validateNotifyText,
 } from '../logic/notifyText.ts'
 import type { NotifyTextKey } from '../logic/notifyText.ts'
+import {
+  CLAWBOT_DEFAULT_WORD,
+  DEFAULT_CLAWBOT_CARE,
+  isClawbotTenAt,
+  renderClawbotNudgeText,
+  renderClawbotTenText,
+  resolveClawbotCareText,
+  validateClawbotCare,
+  validateClawbotCareText,
+  validateClawbotReply,
+  validateClawbotWord,
+  type ClawbotCare,
+  type ClawbotNudgeSetting,
+  type ClawbotTenAt,
+} from '../logic/clawbotCare.ts'
+import { DEFAULT_TIME_ZONE, isValidTimeZone } from '../logic/timezone.ts'
 import { asRecord } from './parse.ts'
 
 /** 提醒设置中表示时间的字段，格式复用 dateTime 的 HH:mm 规则。 */
@@ -80,6 +97,65 @@ export const notifyWishSchema = z
   })
   .strict()
 
+export const clawbotWordSchema = z.string().superRefine((value, ctx) => {
+  const error = validateClawbotWord(value)
+  if (error) ctx.addIssue({ code: 'custom', message: error })
+})
+
+export const clawbotReplySchema = z.union([
+  z.null(),
+  z.string().superRefine((value, ctx) => {
+    const error = validateClawbotReply(value)
+    if (error) ctx.addIssue({ code: 'custom', message: error })
+  }),
+])
+
+export const clawbotTenSchema = z
+  .object({
+    enabled: z.boolean(),
+    at: z.union([z.literal(8), z.literal(9), z.literal(10)]),
+    text: z
+      .string()
+      .superRefine((value, ctx) => {
+        const error = validateClawbotCareText(value)
+        if (error) ctx.addIssue({ code: 'custom', message: error })
+      })
+      .optional(),
+  })
+  .strict()
+
+export const clawbotNudgeSchema = z
+  .object({
+    enabled: z.boolean(),
+    text: z
+      .string()
+      .superRefine((value, ctx) => {
+        const error = validateClawbotCareText(value)
+        if (error) ctx.addIssue({ code: 'custom', message: error })
+      })
+      .optional(),
+  })
+  .strict()
+
+export const clawbotCareSchema = z
+  .object({
+    word: clawbotWordSchema,
+    reply: clawbotReplySchema,
+    ten: clawbotTenSchema,
+    nudge: clawbotNudgeSchema,
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const error = validateClawbotCare(value as ClawbotCare)
+    if (error) ctx.addIssue({ code: 'custom', message: error })
+  })
+
+export const timeZoneSchema = z.string().superRefine((value, ctx) => {
+  if (!isValidTimeZone(value)) {
+    ctx.addIssue({ code: 'custom', message: '不认识的时区' })
+  }
+})
+
 export const notifySchema = z
   .object({
     master: z.boolean(),
@@ -92,6 +168,8 @@ export const notifySchema = z
     holiday: switchOnlySchema,
     system: switchOnlySchema,
     wish: notifyWishSchema,
+    clawbot: clawbotCareSchema,
+    tz: timeZoneSchema,
   })
   .strict()
 
@@ -108,6 +186,8 @@ export const notifyPatchSchema = z
     holiday: switchOnlySchema.optional(),
     system: switchOnlySchema.optional(),
     wish: notifyWishSchema.optional(),
+    clawbot: clawbotCareSchema.optional(),
+    tz: timeZoneSchema.optional(),
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, {
@@ -117,6 +197,8 @@ export const notifyPatchSchema = z
 export type Notify = z.infer<typeof notifySchema>
 export type NotifyPatch = z.infer<typeof notifyPatchSchema>
 export type NotifyWish = z.infer<typeof notifyWishSchema>
+export type NotifyClawbot = z.infer<typeof clawbotCareSchema>
+export type NotifyClawbotTen = z.infer<typeof clawbotTenSchema>
 
 export const DEFAULT_NOTIFY_WISH: NotifyWish = {
   enabled: false,
@@ -135,6 +217,13 @@ export const DEFAULT_NOTIFY: Notify = {
   holiday: { enabled: true },
   system: { enabled: true },
   wish: { enabled: false, kinds: ['traditional', 'modern'] },
+  clawbot: {
+    word: DEFAULT_CLAWBOT_CARE.word,
+    reply: DEFAULT_CLAWBOT_CARE.reply,
+    ten: { ...DEFAULT_CLAWBOT_CARE.ten },
+    nudge: { ...DEFAULT_CLAWBOT_CARE.nudge },
+  },
+  tz: DEFAULT_TIME_ZONE,
 }
 
 function boolOr(value: unknown, fallback: boolean): boolean {
@@ -201,6 +290,75 @@ function parseWish(raw: unknown): NotifyWish {
   return { enabled: record.enabled, kinds: kinds as WishKind[] }
 }
 
+function parseClawbotWord(raw: unknown): string {
+  if (typeof raw !== 'string') return CLAWBOT_DEFAULT_WORD
+  if (validateClawbotWord(raw) !== null) return CLAWBOT_DEFAULT_WORD
+  return raw.trim() || CLAWBOT_DEFAULT_WORD
+}
+
+function parseClawbotReply(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  if (validateClawbotReply(raw) !== null) return null
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function parseClawbotTenText(
+  raw: unknown,
+  word: string,
+  at: ClawbotTenAt,
+): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  if (validateClawbotCareText(raw) !== null) return undefined
+  const resolved = resolveClawbotCareText('ten', raw)
+  if (resolved === undefined) return undefined
+  if (findBannedWord(renderClawbotTenText(resolved, word, at))) return undefined
+  return resolved
+}
+
+function parseClawbotNudgeText(
+  raw: unknown,
+  word: string,
+): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  if (validateClawbotCareText(raw) !== null) return undefined
+  const resolved = resolveClawbotCareText('nudge', raw)
+  if (resolved === undefined) return undefined
+  if (findBannedWord(renderClawbotNudgeText(resolved, word))) return undefined
+  return resolved
+}
+
+function parseClawbot(raw: unknown): NotifyClawbot {
+  const record = asRecord(raw)
+  if (!record) {
+    return {
+      word: DEFAULT_CLAWBOT_CARE.word,
+      reply: DEFAULT_CLAWBOT_CARE.reply,
+      ten: { ...DEFAULT_CLAWBOT_CARE.ten },
+      nudge: { ...DEFAULT_CLAWBOT_CARE.nudge },
+    }
+  }
+  const word = parseClawbotWord(record.word)
+  const reply = parseClawbotReply(record.reply)
+  const tenRecord = asRecord(record.ten)
+  const nudgeRecord = asRecord(record.nudge)
+  const at: ClawbotTenAt = isClawbotTenAt(tenRecord?.at)
+    ? tenRecord.at
+    : DEFAULT_CLAWBOT_CARE.ten.at
+  const tenText = parseClawbotTenText(tenRecord?.text, word, at)
+  const ten: NotifyClawbotTen = {
+    enabled: boolOr(tenRecord?.enabled, DEFAULT_CLAWBOT_CARE.ten.enabled),
+    at,
+    ...(tenText === undefined ? {} : { text: tenText }),
+  }
+  const nudgeText = parseClawbotNudgeText(nudgeRecord?.text, word)
+  const nudge: ClawbotNudgeSetting = {
+    enabled: boolOr(nudgeRecord?.enabled, DEFAULT_CLAWBOT_CARE.nudge.enabled),
+    ...(nudgeText === undefined ? {} : { text: nudgeText }),
+  }
+  return { word, reply, ten, nudge }
+}
+
 /** 读取容错：缺失字段用默认值补上，某一项损坏只退回该项的默认值。 */
 export function parseNotify(raw: unknown): Notify {
   const record = asRecord(raw)
@@ -252,6 +410,11 @@ export function parseNotify(raw: unknown): Notify {
     ),
     system: parseSwitch(asRecord(record.system), DEFAULT_NOTIFY.system.enabled),
     wish: parseWish(record.wish),
+    clawbot: parseClawbot(record.clawbot),
+    tz:
+      typeof record.tz === 'string' && isValidTimeZone(record.tz)
+        ? record.tz
+        : DEFAULT_TIME_ZONE,
   }
 }
 

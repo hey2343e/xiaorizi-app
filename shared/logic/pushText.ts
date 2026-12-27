@@ -159,14 +159,14 @@ export function composePushText(
  * - 一条完整正文都放不下时，留第一条开头，再写还有 N 条和提示。
  * 任一条或提示含拦词时返回 { ok: false, error: '不能发' }。
  */
-export function composePushTextWithHint(
+export function composePushTextWithHints(
   lines: readonly string[],
-  hint: string,
+  hints: readonly string[],
   options: { escapeMarkdown?: boolean } = {},
 ): PushTextResult {
   const rawLines = lines.filter((line) => typeof line === 'string')
-  const rawHint = typeof hint === 'string' ? hint : ''
-  if (hasBannedOutgoingText([...rawLines, rawHint])) {
+  const rawHints = hints.filter((hint) => typeof hint === 'string')
+  if (hasBannedOutgoingText([...rawLines, ...rawHints])) {
     return { ok: false, error: PUSH_BANNED_ERROR }
   }
   const escape = options.escapeMarkdown === true
@@ -174,11 +174,11 @@ export function composePushTextWithHint(
     .map(normalizeLine)
     .filter((line) => line.length > 0)
     .map((line) => (escape ? escapePushMarkdown(line) : line))
-  const normalizedHint = normalizeLine(rawHint)
-  const hintLine = escape
-    ? escapePushMarkdown(normalizedHint)
-    : normalizedHint
-  const suffix = hintLine.length > 0 ? `\n${hintLine}` : ''
+  const normalizedHints = rawHints
+    .map(normalizeLine)
+    .filter((line) => line.length > 0)
+    .map((line) => (escape ? escapePushMarkdown(line) : line))
+  const suffix = normalizedHints.map((line) => `\n${line}`).join('')
   const body = normalized.join('\n')
   const full = `${NOTIFY_TEXT_PREFIX}${body}${suffix}`
   if (full.length <= PUSH_TEXT_MAX_LENGTH) {
@@ -210,6 +210,18 @@ export function composePushTextWithHint(
     }
   }
   return { ok: true, text: `${NOTIFY_TEXT_PREFIX}${tail}` }
+}
+
+export function composePushTextWithHint(
+  lines: readonly string[],
+  hint: string,
+  options: { escapeMarkdown?: boolean } = {},
+): PushTextResult {
+  return composePushTextWithHints(
+    lines,
+    typeof hint === 'string' ? [hint] : [],
+    options,
+  )
 }
 
 export type PushPayloadResult =

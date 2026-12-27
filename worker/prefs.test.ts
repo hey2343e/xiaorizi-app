@@ -1041,3 +1041,185 @@ describe('effects 在数据库里用单条 SQL 合并', () => {
     })
   })
 })
+
+describe('省条数和时区', () => {
+  const care = {
+    word: '/',
+    reply: null,
+    ten: { enabled: true, at: 8 },
+    nudge: { enabled: true },
+  } as const
+
+  it('默认值、PATCH 时区只改时区，不认识的时区 400', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const got = await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )
+    expect(got.notify.clawbot).toEqual(care)
+    expect(got.notify.tz).toBe('Asia/Shanghai')
+
+    const other = await request(
+      'PATCH',
+      '/api/prefs',
+      { notify: { summary: { enabled: true, time: '09:00', text: '早起' } } },
+      ck,
+    )
+    expect(other.status).toBe(200)
+
+    const la = await request(
+      'PATCH',
+      '/api/prefs',
+      { notify: { tz: 'America/Los_Angeles' } },
+      ck,
+    )
+    expect(la.status).toBe(200)
+    const body = await json<typeof DEFAULT_CLIENT_PREFS>(la)
+    expect(body.notify.tz).toBe('America/Los_Angeles')
+    expect(body.notify.clawbot).toEqual(care)
+    expect(body.notify.summary).toEqual({
+      enabled: true,
+      time: '09:00',
+      text: '早起',
+    })
+
+    for (const bad of ['Mars/Nowhere', 'Asia/Shanghai ', '+08:00', '']) {
+      const res = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { tz: bad } },
+        ck,
+      )
+      expect(res.status, bad).toBe(400)
+    }
+    const unchanged = await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )
+    expect(unchanged.notify.tz).toBe('America/Los_Angeles')
+  })
+
+  it('省条数写入整理、拦词和范围都照规范', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const saved = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          clawbot: {
+            word: ' 在 ',
+            reply: ' 收到 ',
+            ten: { enabled: false, at: 9, text: '还有 {几条} 条，回「{刷新用的话}」' },
+            nudge: { enabled: true, text: ' 快一天没说话了，回我一个「{刷新用的话}」，就能接着收提醒 ' },
+          },
+        },
+      },
+      ck,
+    )
+    expect(saved.status).toBe(200)
+    const body = await json<typeof DEFAULT_CLIENT_PREFS>(saved)
+    expect(body.notify.clawbot).toEqual({
+      word: '在',
+      reply: '收到',
+      ten: { enabled: false, at: 9, text: '还有 {几条} 条，回「{刷新用的话}」' },
+      nudge: { enabled: true },
+    })
+    expect('text' in body.notify.clawbot.nudge).toBe(false)
+
+    // 空着、超长、换行、拦词、第几条不对都 400
+    const invalids: Array<[string, unknown]> = [
+      ['空的话', { word: '  ' }],
+      ['21 字', { word: 'a'.repeat(21) }],
+      ['换行', { word: 'a\nb' }],
+      ['拦词', { word: '月经' }],
+      ['空回', { reply: '   ' }],
+      ['41 字回', { reply: 'a'.repeat(41) }],
+      ['回拦词', { reply: '姨妈' }],
+      ['第 7 条', { ten: { enabled: true, at: 7 } }],
+      ['文字 41 字', { nudge: { enabled: true, text: 'a'.repeat(41) } }],
+      ['文字换行', { nudge: { enabled: true, text: 'a\nb' } }],
+      ['文字拦词', { nudge: { enabled: true, text: '排卵' } }],
+      ['换完拦词', { word: '经', nudge: { enabled: true, text: '月{刷新用的话}' } }],
+    ]
+    for (const [name, patch] of invalids) {
+      const res = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { clawbot: { ...care, ...(patch as object) } } },
+        ck,
+      )
+      expect(res.status, name).toBe(400)
+    }
+    // 空的提醒文字 / 和默认一样 -> 存成没写过
+    const cleared = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          clawbot: {
+            word: '/',
+            reply: null,
+            ten: { enabled: true, at: 10 },
+            nudge: { enabled: true, text: '快一天没说话了，回我一个「{刷新用的话}」，就能接着收提醒' },
+          },
+        },
+      },
+      ck,
+    )
+    expect(cleared.status).toBe(200)
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(cleared)).notify.clawbot,
+    ).toEqual({
+      word: '/',
+      reply: null,
+      ten: { enabled: true, at: 10 },
+      nudge: { enabled: true },
+    })
+    // 改省条数不影响时区和其他提醒
+    const after = await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('PATCH', '/api/prefs', { notify: { tz: 'Asia/Kolkata' } }, ck),
+    )
+    expect(after.notify.tz).toBe('Asia/Kolkata')
+    expect(after.notify.clawbot.ten.at).toBe(10)
+  })
+
+  it('旧数据缺 clawbot/tz 给默认；某一项坏了只退回那一项', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    await execSql(
+      `INSERT INTO user_prefs (user_id, notify) VALUES ('u1', ?)`,
+      [
+        JSON.stringify({
+          master: true,
+          clawbot: {
+            word: '月 经',
+            reply: '收到',
+            ten: { enabled: false, at: 7, text: '还有 {几条}' },
+            nudge: { enabled: true, text: '排卵' },
+          },
+          tz: 'Mars/Nowhere',
+        }),
+      ],
+    )
+    const body = await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )
+    expect(body.notify.clawbot).toEqual({
+      word: '/',
+      reply: '收到',
+      ten: { enabled: false, at: 8, text: '还有 {几条}' },
+      nudge: { enabled: true },
+    })
+    expect(body.notify.tz).toBe('Asia/Shanghai')
+
+    // 旧版本根本没有 clawbot 和 tz
+    await execSql(`UPDATE user_prefs SET notify = ? WHERE user_id = 'u1'`, [
+      JSON.stringify({ master: true }),
+    ])
+    const old = await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )
+    expect(old.notify.clawbot).toEqual(care)
+    expect(old.notify.tz).toBe('Asia/Shanghai')
+  })
+})
