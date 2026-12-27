@@ -79,11 +79,34 @@ export function agendaMonthStartDates(dates: readonly string[]): string[] {
   for (let index = 1; index < dates.length; index += 1) {
     const current = parseDateParts(dates[index] ?? '')
     const previous = parseDateParts(dates[index - 1] ?? '')
-    if (current && previous && current.month !== previous.month) {
+    if (
+      current &&
+      previous &&
+      (current.year !== previous.year || current.month !== previous.month)
+    ) {
       starts.push(dates[index]!)
     }
   }
   return starts
+}
+
+/**
+ * 「日期在左」换月那一行用的 Set：内容没变时给回上一次的同一个，
+ * 勾一条时列表分块不会因为新 Set 全部重算。
+ */
+export function agreeMonthStarts(
+  previous: Set<string> | null,
+  dates: readonly string[],
+): Set<string> {
+  const starts = agendaMonthStartDates(dates)
+  if (
+    previous !== null &&
+    previous.size === starts.length &&
+    starts.every((date) => previous.has(date))
+  ) {
+    return previous
+  }
+  return new Set(starts)
 }
 
 /** 非全天、非截止，结束时间比开始时间早（到第二天）。 */

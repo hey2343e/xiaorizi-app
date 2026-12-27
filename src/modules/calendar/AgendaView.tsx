@@ -18,9 +18,9 @@ import {
   AGENDA_LATE_DAYS,
   AGENDA_MAX_DAYS,
   AGENDA_STEP,
+  agreeMonthStarts,
   agendaDayGroups,
   agendaMonths,
-  agendaMonthStartDates,
   agendaOccurrenceKey,
   agendaVisibleDays,
   isAgendaListDate,
@@ -285,10 +285,12 @@ function AgendaViewInner({
       }),
     [data.lateCandidates, today, kept],
   )
-  const monthStarts = useMemo(
-    () => new Set(agendaMonthStartDates(data.visibleDates)),
-    [data.visibleDates],
-  )
+  const monthStartsRef = useRef<Set<string> | null>(null)
+  const monthStarts = useMemo(() => {
+    const next = agreeMonthStarts(monthStartsRef.current, data.visibleDates)
+    monthStartsRef.current = next
+    return next
+  }, [data.visibleDates])
 
   const targetChunks =
     status === 'ready' ? data.dayChunks.length : 0

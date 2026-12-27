@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  agreeMonthStarts,
   agendaDates,
   agendaDayGroupKey,
   agendaDayGroups,
@@ -477,5 +478,23 @@ describe('日期在左：时间和月份行', () => {
       ]),
     ).toEqual(['2027-01-01', '2027-02-01'])
     expect(agendaMonthStartDates(['2026-12-24'])).toEqual([])
+  })
+
+  it('跨年但月份数字一样时也算换月，标题写年份', () => {
+    expect(
+      agendaMonthStartDates(['2026-12-14', '2026-12-20', '2027-12-10']),
+    ).toEqual(['2027-12-10'])
+    expect(agendaMonthHeading('2027-12-10', '2026-12-24')).toBe('2027年12月')
+  })
+
+  it('换月标记内容没变时沿用同一个 Set，变了才换新的', () => {
+    const dates = ['2026-12-24', '2027-01-01']
+    const first = agreeMonthStarts(null, dates)
+    expect([...first]).toEqual(['2027-01-01'])
+    expect(agreeMonthStarts(first, dates)).toBe(first)
+    expect(agreeMonthStarts(first, [...dates])).toBe(first)
+    const next = agreeMonthStarts(first, ['2026-12-24', '2027-02-01'])
+    expect(next).not.toBe(first)
+    expect([...next]).toEqual(['2027-02-01'])
   })
 })
