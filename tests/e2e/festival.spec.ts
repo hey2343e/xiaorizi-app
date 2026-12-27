@@ -817,6 +817,110 @@ test.describe('节日装扮', () => {
       .toBe('none')
   })
 
+  test('选了节日以后两个文字按钮：读屏名字不变、只有它们带大于号图标，390 和 320 宽都不换行不横向滚动、高不小于 44', async ({
+    page,
+    browserName,
+  }, testInfo) => {
+    const [user] = usersFor(browserName, 18, testInfo.repeatEachIndex)
+    const origin = baseUrl(testInfo)
+    await openSignedIn(page, origin, user, CHRISTMAS)
+    await page.goto('/me')
+    await expect(heading(page, '我的')).toBeVisible()
+    await openStickyBehind(page)
+    const behind = page.locator('.hd-behind')
+    await behind.getByRole('button', { name: '我要过 xx 节日一辈子！' }).click()
+    await behind.getByRole('radio', { name: '春节' }).click()
+    await expect(
+      behind.getByText('我要过春节一辈子！', { exact: true }),
+    ).toBeVisible()
+
+    const change = behind.getByRole('button', { name: '换一个', exact: true })
+    const restore = behind.getByRole('button', {
+      name: '不过了，恢复正常',
+      exact: true,
+    })
+    await expect(change).toHaveCount(1)
+    await expect(restore).toHaveCount(1)
+    // 两个按钮的图标只是装饰，读屏名字还是原来的字；其他按钮都没有图标。
+    await expect(change.locator('svg')).toHaveCount(1)
+    await expect(restore.locator('svg')).toHaveCount(1)
+    await expect(change.locator('svg')).toHaveAttribute('aria-hidden', 'true')
+    await expect(restore.locator('svg')).toHaveAttribute('aria-hidden', 'true')
+    const allButtons = await behind.locator('button').evaluateAll((buttons) =>
+      buttons.map((button) => ({
+        text:
+          button.querySelector('.hd-btn__label')?.textContent?.trim() ?? '',
+        icons: button.querySelectorAll('svg').length,
+      })),
+    )
+    const otherButtons = allButtons.filter(
+      (button) => !['换一个', '不过了，恢复正常'].includes(button.text),
+    )
+    expect(otherButtons.length).toBeGreaterThan(0)
+    expect(otherButtons, JSON.stringify(allButtons)).toEqual(
+      otherButtons.map((button) => ({ ...button, icons: 0 })),
+    )
+
+    // 换一个、算了、退出计划、设置页里都不加图标。
+    await change.click()
+    const cancel = behind.getByRole('button', { name: '算了', exact: true })
+    await expect(cancel.locator('svg')).toHaveCount(0)
+    await cancel.click()
+    await behind.getByRole('button', { name: '单身狗保护计划' }).click()
+    const quit = behind.getByRole('button', { name: '退出计划', exact: true })
+    await expect(quit.locator('svg')).toHaveCount(0)
+    await page.goto('/settings/festival')
+    await expect(heading(page, '节日装扮')).toBeVisible()
+    const foreverRow = page.locator('.hd-row').filter({
+      hasText: '我要过春节一辈子！',
+    })
+    await expect(
+      foreverRow.getByRole('button', { name: '恢复正常', exact: true }).locator('svg'),
+    ).toHaveCount(0)
+    await page.goto('/me')
+    await expect(heading(page, '我的')).toBeVisible()
+    await openStickyBehind(page)
+    const buttons = {
+      change: page
+        .locator('.hd-behind')
+        .getByRole('button', { name: '换一个', exact: true }),
+      restore: page
+        .locator('.hd-behind')
+        .getByRole('button', { name: '不过了，恢复正常', exact: true }),
+    }
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 780 })
+      for (const [name, button] of Object.entries(buttons)) {
+        await expect(button, `${width} ${name}`).toBeVisible()
+        const result = await button.evaluate((element) => {
+          const label = element.querySelector('.hd-btn__label')!
+          const range = document.createRange()
+          let lines = 0
+          for (const node of label.childNodes) {
+            if (
+              node.nodeType === Node.TEXT_NODE &&
+              (node.textContent ?? '').trim()
+            ) {
+              range.selectNodeContents(node)
+              lines += range.getClientRects().length
+            }
+          }
+          return {
+            lines,
+            height: element.getBoundingClientRect().height,
+            label: label.textContent?.trim() ?? '',
+          }
+        })
+        expect(result.label, `${width} ${name}`).toBe(
+          name === 'change' ? '换一个' : '不过了，恢复正常',
+        )
+        expect(result.lines, `${width} ${name}`).toBe(1)
+        expect(result.height, `${width} ${name}`).toBeGreaterThanOrEqual(44)
+      }
+      await expectNoHorizontalOverflow(page)
+    }
+  })
+
   test('单身狗保护计划：启动、退出、2月14日没有情人节装扮、选情人节一辈子按一辈子的来', async ({
     page,
     browserName,

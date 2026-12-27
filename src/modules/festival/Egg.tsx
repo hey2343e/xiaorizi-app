@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '../../components/ui/Button'
+import { Icon } from '../../components/ui/Icon'
 import { RadioOptions } from '../../components/ui/RadioOptions'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import type { FestivalForever } from '../../../shared/logic/festival'
@@ -107,7 +108,7 @@ export function Egg() {
               role="status"
             >
               <p className="hd-text-strong">我要过{name}一辈子！</p>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap justify-center gap-x-2">
                 <Button
                   variant="text"
                   disabled={!online}
@@ -116,6 +117,7 @@ export function Egg() {
                     setChoosing(true)
                   }}
                 >
+                  <Icon name="chevron-right" />
                   换一个
                 </Button>
                 <Button
@@ -123,6 +125,7 @@ export function Egg() {
                   disabled={!online}
                   onClick={() => pick('none')}
                 >
+                  <Icon name="chevron-right" />
                   不过了，恢复正常
                 </Button>
               </div>
