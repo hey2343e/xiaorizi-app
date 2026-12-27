@@ -129,7 +129,10 @@ pager.destroy()  // 组件卸载、换成编辑滚轮时调用，会自己清干
   2. 读**最新的**当前月份（`onChange` 刚改过），再算和目标差几个月。相同就不用翻。
   3. 用 `flushSync` 把那一侧的页换成目标月份，再 `go()`，只翻一次。
 - 键盘方向键跨月时不放动画：先 `settle()`，再直接换月份，焦点才跟得上。不用重新 `attachMonthPager`。
-- `--hd-under`、`--hd-lift` 同样不往下继承：`--hd-under` 写在底下那页的直接子元素上，`--hd-lift` 写在翻起的那页上，`::after` 自己取。
+- 翻页（翻书）时，`monthPager.ts` 把要翻的那一页复印成 12 条，放进 `.hd-pages` 里的 `.hd-leaf`（`inert`、`aria-hidden`），翻完自己拿走，原来那页写 `data-leaf` 变透明，焦点还在上面。组件和测试数格子时别数到 `.hd-leaf` 里：用 `.hd-page[data-at="now"]` 找。复印件上没有 `data-at`、`id`。
+- 复印的是翻起那一刻的样子，翻的过程中页面里变了什么，翻完才看得到。
+- 松手后用浏览器的动画（`element.animate`）放，不是每帧 `requestAnimationFrame`。测试要知道翻没翻，看 `.hd-pages` 上有没有 `data-moving`。
+- 页里新加了能滚动的一块，要把选择器加进 `monthPager.ts` 的 `ROLLS`，不然翻的时候会跳回最上面。
 - 翻的时候点日期一律不选中，按下时在翻、松手时翻完了也一样。组件里不用再拦，也不用自己清 `style` 和 `data-moving`。
 - 手指左右滑、松手后翻或弹回、滑完防误点，都已处理；上下滑仍归弹窗。
 - 三页都有月份标题，对读屏隐藏；另放一个只给读屏的 `aria-live="polite"` 写当前月份。

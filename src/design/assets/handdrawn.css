@@ -8,10 +8,8 @@
 
 /* 日视图里看得见的宽度。登记成长度，才能在外面算好、里面直接用 */
 @property --hd-view { syntax: "<length>"; inherits: true; initial-value: 0px; }
-/* 点开一天、翻月的进度，每一帧都变。不往下传，里面的日期和安排才不用跟着重算；太旧的浏览器不认识这几条，样子一样，只是没那么顺 */
+/* 点开一天的进度，每一帧都变。不往下传，里面的日期和安排才不用跟着重算；太旧的浏览器不认识这一条，样子一样，只是没那么顺 */
 @property --hd-open { syntax: "<number>"; inherits: false; initial-value: 0; }
-@property --hd-under { syntax: "<number>"; inherits: false; initial-value: 0; }
-@property --hd-lift { syntax: "<number>"; inherits: false; initial-value: 0; }
 
 @layer components {
   /* ========== 浅色和夜间不同的「形状」 ==========
@@ -703,7 +701,6 @@
   .hd-pages { position: relative; margin: -14px calc(var(--hd-side) * -1); padding: 14px 0; overflow: hidden; touch-action: pan-y; pointer-events: none; }
   .hd-page { position: relative; padding: 0 var(--hd-side); background: var(--hd-page, var(--paper)); transform-origin: 0 50%; pointer-events: auto; }
   .hd-page:not([data-at="now"]) { position: absolute; inset: 14px 0 auto; visibility: hidden; }
-  .hd-page > * { opacity: calc(1 - var(--hd-under, 0)); } /* 还压在下面的那页淡一点，monthPager.ts 直接写在这几块上 */
   .hd-page__title { display: flex; align-items: center; justify-content: center; height: 44px; margin-bottom: 4px; }
   .hd-book > .hd-icon-btn { position: absolute; top: 0; left: 0; z-index: 3; }
   .hd-book:has(> [data-moving="slide"]) > .hd-icon-btn { background: var(--hd-page, var(--paper)); }
@@ -713,8 +710,21 @@
   /* 翻的时候点不到日期，但手指仍可以接着滑 */
   .hd-pages[data-moving] { pointer-events: auto; }
   .hd-pages[data-moving] .hd-day { pointer-events: none; }
-  /* 掀起来的纸边 */
-  .hd-page::after { --hd-lift: inherit; content: ""; position: absolute; inset: 0 0 0 auto; width: 14px; border: solid var(--ink); border-width: 0 2px 0 0; border-radius: 0 9px 14px 0 / 0 40% 60% 0; opacity: var(--hd-lift, 0); pointer-events: none; }
+  /* 翻书：一张纸顺着弯的方向切成几条，由 monthPager.ts 一条条转过去，连起来是弯的。纸背是素的；明暗用很淡的渐变接起来，看着才是弯的（只有这里可以，别处照旧不用渐变） */
+  .hd-page[data-shown] { visibility: visible !important; }
+  .hd-pages[data-moving="turn"] .hd-page { will-change: auto; } /* 两页本身不动，动的是复印出来的那张 */
+  .hd-page[data-leaf] { opacity: 0; } /* 不用 visibility 藏，不然键盘焦点会丢 */
+  .hd-leaf { position: absolute; z-index: 2; left: 0; width: 100%; pointer-events: none; perspective: 2200px; perspective-origin: 50% 45%; }
+  .hd-leaf__strip { position: absolute; left: 0; overflow: hidden; transform-origin: 0 50%; will-change: transform; }
+  .hd-leaf__sheet { position: absolute; overflow: hidden; will-change: transform; }
+  .hd-leaf__edge { position: absolute; inset: 0 0 0 auto; width: 2px; background: var(--ink); transform-origin: 100% 50%; will-change: transform; } /* 纸边 */
+  .hd-leaf__dim { position: absolute; transform-origin: 0 50%; will-change: transform; }
+  .hd-leaf .hd-page.hd-leaf__page { position: absolute; inset: 0 auto 0 0; box-sizing: border-box; isolation: isolate; visibility: visible; will-change: auto; }
+  .hd-leaf .hd-scroll, .hd-time[data-kind="day"] .hd-leaf .hd-cols { overflow: hidden; } /* 复印件停在原来滚到的地方，自己不滚 */
+  :is(.hd-leaf__sheet > b, .hd-leaf__dim > i) { position: absolute; inset: 0; opacity: 0; will-change: opacity; }
+  .hd-leaf__sheet > b { background: color-mix(in srgb, var(--ink) 3%, var(--hd-page, var(--paper))); }
+  .hd-leaf__dim > i { --hd-dim: color-mix(in srgb, var(--ink) 11%, transparent); background: linear-gradient(90deg, var(--hd-dim), transparent); }
+  .hd-leaf__dim > i:last-child { background: linear-gradient(270deg, var(--hd-dim), transparent); }
 
   /* 选时间：两个滚轮，每格 44，露出 5 格，中间一条马克笔 */
   .hd-wheels { position: relative; display: grid; grid-template-columns: 1fr 20px 1fr; align-items: center; max-width: 260px; height: 220px; margin-inline: auto; }
