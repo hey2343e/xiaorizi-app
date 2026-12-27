@@ -136,6 +136,36 @@ async function expectServerPrefs(
     .toMatchObject(expected)
 }
 
+/** 换人登录时只允许新行为里的「悄悄存时区」那一笔，不能带旧用户的其他设置。 */
+function otherThanTimezoneSync(patches: readonly string[]): string[] {
+  const rest: string[] = []
+  for (const raw of patches) {
+    try {
+      const parsed = JSON.parse(raw) as {
+        notify?: Record<string, unknown>
+        [key: string]: unknown
+      }
+      const topKeys = Object.keys(parsed)
+      const notifyKeys =
+        parsed.notify && typeof parsed.notify === 'object'
+          ? Object.keys(parsed.notify)
+          : []
+      if (
+        topKeys.length === 1 &&
+        topKeys[0] === 'notify' &&
+        notifyKeys.length === 1 &&
+        notifyKeys[0] === 'tz'
+      ) {
+        continue
+      }
+    } catch {
+      // 解析不了的原样算进去
+    }
+    rest.push(raw)
+  }
+  return rest
+}
+
 function notificationRow(page: Page, title: string): Locator {
   return page.locator('.hd-row').filter({ hasText: title }).first()
 }
@@ -414,7 +444,8 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
 
   await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
-  expect(patchesForB).toEqual([])
+  expect(otherThanTimezoneSync(patchesForB)).toEqual([])
+  expect(patchesForB.length).toBeLessThanOrEqual(1)
   await expect.poll(async () => readAuthPrefs(page)).toEqual({
     theme: null,
     effects: null,
@@ -621,7 +652,8 @@ test('重现一：搬一次失败后甲不刷新退出，乙登录不会拿到�
   await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
   await waitUiTurn(page)
-  expect(patchesForB).toEqual([])
+  expect(otherThanTimezoneSync(patchesForB)).toEqual([])
+  expect(patchesForB.length).toBeLessThanOrEqual(1)
   await expect.poll(async () => readAuthPrefs(page)).toEqual({
     theme: null,
     effects: null,
@@ -1127,7 +1159,8 @@ test('重现二：搬一次失败后甲改绿存成功再退出，乙登录仍�
   await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
   await waitUiTurn(page)
-  expect(patchesForB).toEqual([])
+  expect(otherThanTimezoneSync(patchesForB)).toEqual([])
+  expect(patchesForB.length).toBeLessThanOrEqual(1)
   await expect.poll(async () => readAuthPrefs(page)).toEqual({
     theme: null,
     effects: null,
@@ -2168,7 +2201,8 @@ test('登录过期时也写标记：搬失败后甲真过期，不刷新换乙�
   await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
   await waitUiTurn(page)
-  expect(patchesForB).toEqual([])
+  expect(otherThanTimezoneSync(patchesForB)).toEqual([])
+  expect(patchesForB.length).toBeLessThanOrEqual(1)
   await expect.poll(async () => readAuthPrefs(page)).toEqual({
     theme: null,
     effects: null,
