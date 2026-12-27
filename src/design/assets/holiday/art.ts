@@ -7,6 +7,8 @@ export interface Art {
   w: number
   h: number
   svg: string
+  /** 往下堆的时候怎么落：heavy 沉的，越落越快、落地颠两下、坐得正；light 轻的，左右荡着落、平平躺下。不写就是匀速转着落 */
+  fall?: 'heavy' | 'light'
 }
 
 export const art = (w: number, h: number, body: string, line = 1.6): Art => ({

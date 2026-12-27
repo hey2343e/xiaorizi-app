@@ -5,7 +5,7 @@
  */
 import type { Art } from './art'
 import { BLUE, DARK, GOLD, GREEN, ORANGE, PINK, PURPLE, RED, WHITE, art, bulb, candy, cane, flag, flake, fu, gift, gingerbread, happyNewYear, lantern, osmanthus, paper, plum, ribbon, snowDot, speck, star, stocking } from './art'
-import { ball, bat, block, bow, bubble, cornCandy, crumb, egg, envelope, fishLamp, ghost, heart, heartHang, ingot, kite, leaf, lollipop, loveLetter, magpie, magpieHang, maple, moon, mooncake, pennant, peony, pinwheel, plane, propellerCap, pumpkin, pumpkinBit, rabbitLamp, rosette, sachet, skyLantern, tinyStar, witchHat, wormwood, zongzi, zongziFace } from './figures'
+import { ball, bambooLeaf, bat, block, bow, bubble, cornCandy, crumb, egg, envelope, fishLamp, ghost, heart, heartHang, ingot, kite, lollipop, loveLetter, magpie, magpieHang, maple, moon, mooncake, pennant, peony, pinwheel, plane, propellerCap, pumpkin, pumpkinBit, rabbitLamp, rosette, sachet, skyLantern, tinyStar, witchHat, wormwood, zongzi, zongziHang } from './figures'
 import { drift } from './drift'
 import type { Effect } from './effect'
 import { fireworks } from './fireworks'
@@ -115,12 +115,12 @@ export const childrensDay: HolidayKit = {
 
 /* ---------- 端午 ---------- */
 export const dragonBoat: HolidayKit = {
-  line: { gap: 44, arcs: 2, sag: 8, middle: mirror(sachet, zongzi, wormwood, zongzi), more: [plain(sachet)] },
+  line: { gap: 44, arcs: 2, sag: 8, middle: mirror(sachet, zongziHang, wormwood, zongziHang), more: [plain(sachet)] },
   effects: [
-    drift({ arts: [leaf(GREEN)], count: 14, size: [.5, .9], seconds: [15, 26], way: 'tumble' }),
-    pile({ bits: [zongziFace, leaf(GREEN), egg, leaf(GREEN)], size: .62 }),
+    drift({ arts: [bambooLeaf], count: 13, size: [.5, .85], seconds: [16, 27], way: 'flutter' }),
+    pile({ bits: [zongzi, bambooLeaf, zongzi, bambooLeaf, zongzi, bambooLeaf, egg], size: .7 }),
   ],
-  hat: zongziFace,
+  hat: zongzi,
 }
 
 /* ---------- 中秋 ---------- */
