@@ -103,7 +103,10 @@ interface PushLogRow {
   status: string
   items: string
   kind: string
+  created_at: string
 }
+
+const SERVERCHAN_LIMITED_RETRY_MS = 3 * 60 * 1000
 
 function requireKey(deps: PushServiceDeps): Uint8Array {
   if (!deps.key) {
@@ -334,7 +337,8 @@ async function updateClawbotChannel(
     await batchRaw(db, [
       {
         sql: `UPDATE push_channels
-                 SET last_success_at = ?, last_error = NULL
+                 SET last_success_at = ?,
+                     last_error = CASE WHEN state = 'ok' THEN NULL ELSE last_error END
                WHERE id = ? AND user_id = ? AND provider = 'clawbot'`,
         params: [nowIso, channelId, userId],
       },
@@ -400,7 +404,8 @@ async function updateServerchanChannel(
     await batchRaw(db, [
       {
         sql: `UPDATE push_channels
-                 SET last_success_at = ?, last_error = NULL
+                 SET last_success_at = ?,
+                     last_error = CASE WHEN state = 'ok' THEN NULL ELSE last_error END
                WHERE id = ? AND user_id = ? AND provider = 'serverchan'`,
         params: [nowIso, channelId, userId],
       },
@@ -1145,6 +1150,7 @@ async function claimPushLog(
   kind: PushLogKind,
   dedupeKey: string,
   nowIso: string,
+  now: number,
 ): Promise<{ claimed: true; id: string } | { claimed: false }> {
   const id = newUuidV7()
   const initialItems = serializeItems({ keys: [dedupeKey], tried: [] })
@@ -1160,7 +1166,7 @@ async function claimPushLog(
   if (inserted.length === 1) return { claimed: true, id }
   const existing = await queryRaw<PushLogRow>(
     db,
-    `SELECT id, status, items, kind FROM push_log
+    `SELECT id, status, items, kind, created_at FROM push_log
       WHERE user_id = ? AND dedupe_key = ?`,
     [userId, dedupeKey],
   )
@@ -1172,6 +1178,17 @@ async function claimPushLog(
   const oldItems = parseItems(row.items)
   if (oldItems.tried.some((entry) => entry.result === 'unconfirmed')) {
     return { claimed: false }
+  }
+  // Server酱 返回 429（limited）：从上次占位起 3 分钟内不再重发。
+  const lastTried = oldItems.tried[oldItems.tried.length - 1]
+  if (lastTried?.result === 'limited') {
+    const createdMs = parseTimeMs(row.created_at)
+    if (
+      createdMs !== null &&
+      now - createdMs < SERVERCHAN_LIMITED_RETRY_MS
+    ) {
+      return { claimed: false }
+    }
   }
   const claimed = await queryRaw<{ id: string }>(
     db,
@@ -1369,6 +1386,7 @@ export async function deliver(
     input.kind,
     input.dedupeKey,
     nowIso,
+    now,
   )
   if (!claim.claimed) {
     return { status: 'duplicate', via: null, fellBack: false, error: null }

@@ -2310,6 +2310,176 @@ describe('改用 Server酱 时正文最后多带一句', () => {
   })
 })
 
+describe('429 冷却和发成功时保留错误说明', () => {
+  it('Server酱 返回 429：2 分 59 秒内不重发，3 分钟可以；别的失败马上可以', async () => {
+    const token = await login('u1')
+    await bindServerchan(token)
+    fake.serverchan = () => new Response('rate', { status: 429 })
+    let res = await deliverOne({
+      via: 'serverchan',
+      dedupeKey: 'k-limited-retry',
+    })
+    expect(res.status).toBe('failed')
+    expect(res.error).toBe('limited')
+    const callsAfterLimited = fake.serverchanCalls().length
+    expect(callsAfterLimited).toBe(2) // 绑定 1 次 + 这条 1 次
+
+    setClock(() => NOW + 2 * 60_000 + 59_000)
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    res = await deliverOne({
+      via: 'serverchan',
+      dedupeKey: 'k-limited-retry',
+    })
+    expect(res.status).toBe('duplicate')
+    expect(fake.serverchanCalls().length).toBe(callsAfterLimited)
+
+    setClock(() => NOW + 3 * 60_000)
+    res = await deliverOne({
+      via: 'serverchan',
+      dedupeKey: 'k-limited-retry',
+    })
+    expect(res).toMatchObject({
+      status: 'sent',
+      via: 'serverchan',
+      fellBack: false,
+    })
+    expect(fake.serverchanCalls().length).toBe(callsAfterLimited + 1)
+    const log = (await pushLogRows('u1')).find(
+      (r) => r.dedupe_key === 'k-limited-retry',
+    )
+    expect(log?.status).toBe('sent')
+    expect(log?.created_at).toBe(new Date(NOW + 3 * 60_000).toISOString())
+
+    // quota 失败马上可以重来
+    setClock(() => NOW + 4 * 60_000)
+    fake.serverchan = () => ({ code: 40002, message: '次数超过' })
+    res = await deliverOne({
+      via: 'serverchan',
+      dedupeKey: 'k-quota-retry',
+    })
+    expect(res.status).toBe('quota')
+    const quotaCalls = fake.serverchanCalls().length
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    res = await deliverOne({
+      via: 'serverchan',
+      dedupeKey: 'k-quota-retry',
+    })
+    expect(res.status).toBe('sent')
+    expect(fake.serverchanCalls().length).toBe(quotaCalls + 1)
+
+    // 普通 failed 马上可以重来
+    fake.serverchan = () => new Response('oops', { status: 500 })
+    res = await deliverOne({
+      via: 'serverchan',
+      dedupeKey: 'k-failed-retry',
+    })
+    expect(res.status).toBe('failed')
+    const failedCalls = fake.serverchanCalls().length
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    res = await deliverOne({
+      via: 'serverchan',
+      dedupeKey: 'k-failed-retry',
+    })
+    expect(res.status).toBe('sent')
+    expect(fake.serverchanCalls().length).toBe(failedCalls + 1)
+  })
+
+  it('发成功时只有状态 ok 才清 last_error；停了、断开的留着，last_success_at 照写（两种推送）', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    await bindServerchan(token)
+    const cases: Array<{
+      provider: 'clawbot' | 'serverchan'
+      state: 'ok' | 'paused' | 'broken'
+      startError: string
+      expectedError: string | null
+    }> = [
+      {
+        provider: 'clawbot',
+        state: 'ok',
+        startError: 'failed',
+        expectedError: null,
+      },
+      {
+        provider: 'clawbot',
+        state: 'paused',
+        startError: 'paused',
+        expectedError: 'paused',
+      },
+      {
+        provider: 'clawbot',
+        state: 'broken',
+        startError: 'needRebind',
+        expectedError: 'needRebind',
+      },
+      {
+        provider: 'serverchan',
+        state: 'ok',
+        startError: 'failed',
+        expectedError: null,
+      },
+      {
+        provider: 'serverchan',
+        state: 'paused',
+        startError: 'paused',
+        expectedError: 'paused',
+      },
+      {
+        provider: 'serverchan',
+        state: 'broken',
+        startError: 'badKey',
+        expectedError: 'badKey',
+      },
+    ]
+    let index = 0
+    for (const item of cases) {
+      await execSql(
+        `UPDATE push_channels SET state = 'ok', last_error = ?
+          WHERE user_id = 'u1' AND provider = ?`,
+        [item.startError, item.provider],
+      )
+      const sentAt = NOW + 50_000 + index * 1000
+      setClock(() => sentAt)
+      const mutateState = async () => {
+        if (item.state !== 'ok') {
+          await execSql(
+            `UPDATE push_channels SET state = ?
+              WHERE user_id = 'u1' AND provider = ?`,
+            [item.state, item.provider],
+          )
+        }
+      }
+      if (item.provider === 'clawbot') {
+        fake.sendClawbot = async () => {
+          await mutateState()
+          return { ret: 0, message_id: `ok-retain-${index}` }
+        }
+      } else {
+        fake.serverchan = async () => {
+          await mutateState()
+          return { code: 0, message: 'ok' }
+        }
+      }
+      const res = await deliverOne({
+        via: item.provider,
+        dedupeKey: `k-retain-${index}`,
+      })
+      index += 1
+      expect(res.status, `${item.provider} ${item.state}`).toBe('sent')
+      const row = (await channelRows('u1')).find(
+        (r) => r.provider === item.provider,
+      )
+      expect(row?.state, `${item.provider} ${item.state}`).toBe(item.state)
+      expect(row?.last_error, `${item.provider} ${item.state}`).toBe(
+        item.expectedError,
+      )
+      expect(row?.last_success_at, `${item.provider} ${item.state}`).toBe(
+        new Date(sentAt).toISOString(),
+      )
+    }
+  })
+})
+
 describe('发一条测试 POST /api/push/test', () => {
   it('内容固定；两种都绑时外面的先用 ClawBot，失败改用 Server酱；via/fellBack/push 都对', async () => {
     const token = await login('u1')
