@@ -1844,3 +1844,78 @@ describe('返工 1：人多不漏发、先后与上限', () => {
     expect(fake.sends).toEqual([])
   })
 })
+
+describe('返工 2：检查出来的 4 处', () => {
+  it('几条合着发失败，其中一条超时后只记这一条 skipped，没超时的照常重试发出', async () => {
+    const userId = 'u-partial-skip'
+    await insertUser(userId, 'u_partial_skip')
+    await seedServerchan(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-partial-a',
+      userId,
+      title: '先到点',
+      date: '2026-12-15',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    await seedEvent({
+      id: 'ev-partial-b',
+      userId,
+      title: '后到点',
+      date: '2026-12-15',
+      startTime: '09:23',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    const fake = new FakePush()
+    fake.registerServerchan(userId)
+    fake.serverchanStatus = 500
+    fake.serverchanBody = { code: 500, message: 'factory error' }
+    await runScheduled(Date.parse('2026-12-15T01:08:00Z'), fake)
+    const failed = await logsFor(userId)
+    expect(failed).toHaveLength(1)
+    expect(failed[0].status).toBe('failed')
+    expect(failed[0].dedupe_key).toBe('event:ev-partial-a:2026-12-15')
+    expect(JSON.parse(failed[0].items).keys).toEqual([
+      'event:ev-partial-a:2026-12-15',
+      'event:ev-partial-b:2026-12-15',
+    ])
+
+    fake.serverchanStatus = 200
+    fake.serverchanBody = { code: 0, message: 'ok' }
+    await runScheduled(Date.parse('2026-12-15T01:11:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 15 分钟后：后到点'])
+    const rows = await queryAll<{
+      status: string
+      dedupe_key: string
+      items: string
+    }>(
+      `SELECT status, dedupe_key, items FROM push_log
+        WHERE user_id = ? ORDER BY dedupe_key`,
+      [userId],
+    )
+    expect(
+      rows.map((row) => ({
+        status: row.status,
+        dedupe_key: row.dedupe_key,
+      })),
+    ).toEqual([
+      {
+        status: 'skipped',
+        dedupe_key: 'event:ev-partial-a:2026-12-15',
+      },
+      {
+        status: 'sent',
+        dedupe_key: 'event:ev-partial-b:2026-12-15',
+      },
+    ])
+  })
+})

@@ -824,23 +824,52 @@ function skippedStatements(
   keys: readonly string[],
   nowIso: string,
 ): Array<{ sql: string; params: unknown[] }> {
-  return keys.map((key) => ({
-    sql: `INSERT INTO push_log (
+  const statements: Array<{ sql: string; params: unknown[] }> = []
+  for (const key of keys) {
+    // 合并的一行里还有没超时的：只把超时的这个 key 从失败行里拆出来，
+    // 失败行留给没超时的继续重试；只有整行都超时了才整行改成 skipped。
+    statements.push({
+      sql: `UPDATE push_log
+               SET dedupe_key = (
+                     SELECT value FROM json_each(push_log.items, '$.keys')
+                      WHERE value <> ? LIMIT 1
+                   ),
+                   items = json_set(
+                     push_log.items,
+                     '$.keys',
+                     json((
+                       SELECT json_group_array(value)
+                         FROM json_each(push_log.items, '$.keys')
+                        WHERE value <> ?
+                     ))
+                   )
+             WHERE user_id = ? AND dedupe_key = ? AND status = 'failed'
+               AND json_valid(items) AND json_type(items) = 'object'
+               AND EXISTS (
+                 SELECT 1 FROM json_each(push_log.items, '$.keys')
+                  WHERE value <> ?
+               )`,
+      params: [key, key, userId, key, key],
+    })
+    statements.push({
+      sql: `INSERT INTO push_log (
             id, user_id, kind, dedupe_key, status, items, error, created_at
           ) VALUES (?, ?, ?, ?, 'skipped', ?, NULL, ?)
           ON CONFLICT(user_id, dedupe_key) DO UPDATE SET
             status = 'skipped',
             error = NULL
           WHERE push_log.status = 'failed'`,
-    params: [
-      newUuidV7(),
-      userId,
-      kindForKey(key),
-      key,
-      JSON.stringify({ keys: [key], tried: [] }),
-      nowIso,
-    ],
-  }))
+      params: [
+        newUuidV7(),
+        userId,
+        kindForKey(key),
+        key,
+        JSON.stringify({ keys: [key], tried: [] }),
+        nowIso,
+      ],
+    })
+  }
+  return statements
 }
 
 async function recordSkippedRowsMany(
