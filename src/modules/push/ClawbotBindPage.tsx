@@ -17,6 +17,10 @@ import {
   readClawbotPending,
   writeClawbotPending,
 } from './pending'
+import type {
+  ClawbotPendingState,
+  ClawbotPendingStep,
+} from './pending'
 import { CopyLink, NumberBadge, SpeakSteps, TenAlert, Waiting } from './PushShared'
 import { useDocumentVisible } from './usePushRuntime'
 
@@ -38,6 +42,22 @@ type ScanStatus = 'waiting' | 'scanned'
 type FailContext = 'scan' | 'hello' | 'code'
 type QrMode = 'this' | 'other'
 
+function phaseFromStep(step: ClawbotPendingStep | undefined): Phase {
+  if (step === undefined) return 'starting'
+  if (step === 'code' || step === 'failed-code') return step === 'code' ? 'code' : 'failed'
+  if (step === 'hello' || step === 'failed-hello') {
+    return step === 'hello' ? 'hello' : 'failed'
+  }
+  if (step === 'failed-scan') return 'failed'
+  return 'scan'
+}
+
+function failedFromStep(step: ClawbotPendingStep | undefined): FailContext {
+  if (step === 'failed-code') return 'code'
+  if (step === 'failed-hello') return 'hello'
+  return 'scan'
+}
+
 interface ClawbotBindPageProps {
   status: PushStatus
   onHelloChange: (hello: boolean) => void
@@ -51,17 +71,27 @@ export function ClawbotBindPage({
 }: ClawbotBindPageProps) {
   const online = useBrowserOnline()
   const visible = useDocumentVisible()
-  const [initialPending] = useState<string | null>(() =>
+  const [initialPending] = useState<ClawbotPendingState | null>(() =>
     readClawbotPending(),
   )
-  const pendingRef = useRef<string | null>(initialPending)
-  const [phase, setPhase] = useState<Phase>(
-    initialPending === null ? 'starting' : 'scan',
+  const pendingRef = useRef<string | null>(
+    initialPending?.pending ?? null,
+  )
+  const stepRef = useRef<ClawbotPendingStep | null>(
+    initialPending?.step ?? null,
+  )
+  const resumedRef = useRef(initialPending !== null)
+  const [phase, setPhase] = useState<Phase>(() =>
+    phaseFromStep(initialPending?.step),
   )
   const phaseRef = useRef(phase)
   phaseRef.current = phase
-  const [scanStatus, setScanStatus] = useState<ScanStatus>('waiting')
-  const [failedFrom, setFailedFrom] = useState<FailContext>('scan')
+  const [scanStatus, setScanStatus] = useState<ScanStatus>(() =>
+    initialPending?.step === 'scanned' ? 'scanned' : 'waiting',
+  )
+  const [failedFrom, setFailedFrom] = useState<FailContext>(() =>
+    failedFromStep(initialPending?.step),
+  )
   const [qrInfo, setQrInfo] = useState<{
     url: string
     expiresAt: string
@@ -83,13 +113,33 @@ export function ClawbotBindPage({
   const onBoundRef = useRef(onBound)
   onBoundRef.current = onBound
 
-  const applyPending = (next: string): void => {
-    pendingRef.current = next
-    writeClawbotPending(next)
+  const updateStep = (step: ClawbotPendingStep): void => {
+    const pending = pendingRef.current
+    if (pending === null) {
+      stepRef.current = null
+      return
+    }
+    if (stepRef.current === step) return
+    stepRef.current = step
+    writeClawbotPending({ pending, step })
+  }
+
+  const applyPending = (
+    next: string | undefined,
+    step: ClawbotPendingStep,
+  ): void => {
+    if (next) {
+      pendingRef.current = next
+      stepRef.current = step
+      writeClawbotPending({ pending: next, step })
+      return
+    }
+    updateStep(step)
   }
 
   const dropPending = (): void => {
     pendingRef.current = null
+    stepRef.current = null
     clearClawbotPending()
   }
 
@@ -100,6 +150,7 @@ export function ClawbotBindPage({
     qrAbortRef.current = controller
     setQrInfo(null)
     dropPending()
+    resumedRef.current = false
     setCode('')
     setCodeError(null)
     setSubmittingCode(false)
@@ -110,7 +161,7 @@ export function ClawbotBindPage({
       const result = await api.startClawbotQr({ signal: controller.signal })
       if (!mountedRef.current || controller.signal.aborted) return
       setQrInfo({ url: result.url, expiresAt: result.expiresAt })
-      applyPending(result.pending)
+      applyPending(result.pending, 'waiting')
       failRef.current = 0
       setPhase('scan')
     } catch (error) {
@@ -129,6 +180,17 @@ export function ClawbotBindPage({
 
   function handleExpired(): void {
     if (!mountedRef.current || renewingRef.current) return
+    if (resumedRef.current) {
+      // 回来时存的 pending 已经过期：当成没有，正常从头要新码。
+      resumedRef.current = false
+      renewsRef.current = 0
+      failRef.current = 0
+      renewingRef.current = true
+      void requestNewQr().finally(() => {
+        renewingRef.current = false
+      })
+      return
+    }
     if (renewsRef.current >= MAX_AUTO_RENEW) {
       dropPending()
       setPhase('expired')
@@ -153,6 +215,13 @@ export function ClawbotBindPage({
     if (failRef.current >= 3) {
       setFailedFrom(context)
       setPhase('failed')
+      updateStep(
+        context === 'scan'
+          ? 'failed-scan'
+          : context === 'code'
+            ? 'failed-code'
+            : 'failed-hello',
+      )
       return false
     }
     return true
@@ -162,6 +231,15 @@ export function ClawbotBindPage({
     failRef.current = 0
     setCodeError(null)
     setPhase(failedFrom)
+    updateStep(
+      failedFrom === 'hello'
+        ? 'hello'
+        : failedFrom === 'code'
+          ? 'code'
+          : scanStatus === 'scanned'
+            ? 'scanned'
+            : 'waiting',
+    )
   }
 
   function handleCheckResult(
@@ -169,25 +247,33 @@ export function ClawbotBindPage({
   ): boolean {
     switch (result.status) {
       case 'waiting':
+        resumedRef.current = false
         failRef.current = 0
-        if (result.pending) applyPending(result.pending)
+        applyPending(result.pending, 'waiting')
+        updateStep('waiting')
         setScanStatus('waiting')
         return true
       case 'scanned':
+        resumedRef.current = false
         failRef.current = 0
-        if (result.pending) applyPending(result.pending)
+        applyPending(result.pending, 'scanned')
+        updateStep('scanned')
         setScanStatus('scanned')
         return true
       case 'needCode':
+        resumedRef.current = false
         failRef.current = 0
-        if (result.pending) applyPending(result.pending)
+        applyPending(result.pending, 'code')
+        updateStep('code')
         setCode('')
         setCodeError(null)
         setPhase('code')
         return false
       case 'wrongCode':
+        resumedRef.current = false
         failRef.current = 0
-        if (result.pending) applyPending(result.pending)
+        applyPending(result.pending, 'code')
+        updateStep('code')
         setCode('')
         setCodeError('数字不对')
         setPhase('code')
@@ -196,8 +282,10 @@ export function ClawbotBindPage({
         handleExpired()
         return false
       case 'hello':
+        resumedRef.current = false
         failRef.current = 0
-        if (result.pending) applyPending(result.pending)
+        applyPending(result.pending, 'hello')
+        updateStep('hello')
         setPhase('hello')
         return false
       case 'failed':
@@ -210,10 +298,13 @@ export function ClawbotBindPage({
   ): boolean {
     switch (result.status) {
       case 'waiting':
+        resumedRef.current = false
         failRef.current = 0
-        if (result.pending) applyPending(result.pending)
+        applyPending(result.pending, 'hello')
+        updateStep('hello')
         return true
       case 'bound':
+        resumedRef.current = false
         failRef.current = 0
         dropPending()
         if (result.push) onBoundRef.current(result.push)
@@ -248,21 +339,31 @@ export function ClawbotBindPage({
         { signal: controller.signal },
       )
       if (!mountedRef.current || controller.signal.aborted) return
-      if (result.status !== 'failed') failRef.current = 0
-      if (result.pending) applyPending(result.pending)
+      if (result.status !== 'failed') {
+        resumedRef.current = false
+        failRef.current = 0
+      }
       switch (result.status) {
         case 'hello':
+          applyPending(result.pending, 'hello')
+          updateStep('hello')
           setCode('')
           setPhase('hello')
           break
         case 'wrongCode':
+          applyPending(result.pending, 'code')
+          updateStep('code')
           setCodeError('数字不对')
           inputRef.current?.focus()
           break
         case 'needCode':
+          applyPending(result.pending, 'code')
+          updateStep('code')
           break
         case 'waiting':
         case 'scanned':
+          applyPending(result.pending, result.status)
+          updateStep(result.status)
           setCode('')
           setScanStatus(result.status)
           setPhase('scan')
@@ -271,6 +372,7 @@ export function ClawbotBindPage({
           handleExpired()
           break
         case 'failed':
+          applyPending(result.pending, stepRef.current ?? 'code')
           if (registerFailure('code')) {
             setCodeError('没连上，点重试接着来')
           }

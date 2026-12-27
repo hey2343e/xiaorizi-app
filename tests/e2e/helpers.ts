@@ -594,6 +594,51 @@ export async function mockPushApi(
     maxInflight: 0,
   }
   let qrSeq = 0
+  // 照服务器真的规矩：每个 pending 记着它是 qr 步骤还是 hello 步骤；
+  // 拿 hello 的 pending 问 check、拿 qr 的 pending 问 hello，都算过期。
+  const pendingSteps = new Map<string, 'qr' | 'hello'>()
+
+  const rememberPending = (path: string, result: unknown): void => {
+    if (
+      result instanceof Response ||
+      isFakeHttp(result) ||
+      isFakeNetworkError(result)
+    ) {
+      return
+    }
+    if (typeof result !== 'object' || result === null) return
+    const record = result as { status?: unknown; pending?: unknown }
+    if (typeof record.pending !== 'string' || record.pending.length === 0) {
+      return
+    }
+    if (path === '/api/push/clawbot/qr') {
+      pendingSteps.set(record.pending, 'qr')
+      return
+    }
+    if (path === '/api/push/clawbot/check') {
+      if (record.status === 'hello') {
+        pendingSteps.set(record.pending, 'hello')
+      } else if (
+        record.status === 'waiting' ||
+        record.status === 'scanned' ||
+        record.status === 'needCode' ||
+        record.status === 'wrongCode'
+      ) {
+        pendingSteps.set(record.pending, 'qr')
+      }
+      return
+    }
+    if (path === '/api/push/clawbot/hello') {
+      pendingSteps.set(record.pending, 'hello')
+    }
+  }
+
+  const pendingStep = (body: unknown): 'qr' | 'hello' | null => {
+    if (typeof body !== 'object' || body === null) return null
+    const pending = (body as { pending?: unknown }).pending
+    if (typeof pending !== 'string') return null
+    return pendingSteps.get(pending) ?? null
+  }
 
   const send = async (
     route: Route,
@@ -666,26 +711,37 @@ export async function mockPushApi(
             expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
           }
         }
+        rememberPending(path, result)
         await send(route, result)
         return
       }
       if (method === 'POST' && path === '/api/push/clawbot/check') {
+        if (pendingStep(body) === 'hello') {
+          await send(route, { status: 'expired' })
+          return
+        }
         const result = api.handlers.check
           ? await api.handlers.check(body)
           : {
               status: 'waiting',
               pending: (body as { pending?: string } | undefined)?.pending,
             }
+        rememberPending(path, result)
         await send(route, result)
         return
       }
       if (method === 'POST' && path === '/api/push/clawbot/hello') {
+        if (pendingStep(body) === 'qr') {
+          await send(route, { status: 'expired' })
+          return
+        }
         const result = api.handlers.hello
           ? await api.handlers.hello(body)
           : {
               status: 'waiting',
               pending: (body as { pending?: string } | undefined)?.pending,
             }
+        rememberPending(path, result)
         await send(route, result)
         return
       }

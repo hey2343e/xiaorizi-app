@@ -1126,6 +1126,413 @@ test.describe('微信推送：扫码绑定', () => {
     })
   })
 
+  test('五种步骤各自刷新都接着走：等扫、扫到了、要填数字、差一句话、没连上', async ({
+    page,
+  }) => {
+    test.setTimeout(60000)
+    const setup = await setupPush(page, notBoundState())
+    const expiresAt = new Date(FIXED_NOW_MS + 60 * 60_000).toISOString()
+    const pendingKey = 'xiaorizi:push:clawbot-pending'
+    const stored = () =>
+      page.evaluate((key) => {
+        const raw = sessionStorage.getItem(key)
+        return raw === null ? null : (JSON.parse(raw) as unknown)
+      }, pendingKey)
+
+    // 1. 等扫
+    const waitPending = 'FAKEPENDINGREFRESHWAIT0001'
+    setup.fake.requests.length = 0
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: waitPending,
+      expiresAt,
+    })
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBeGreaterThanOrEqual(1)
+    const waitChecksBefore = requestCount(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    await page.reload()
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBeGreaterThan(waitChecksBefore)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+    expect(
+      requestsFor(setup.fake, '/api/push/clawbot/check', 'POST').at(-1)?.body,
+    ).toEqual({ pending: waitPending })
+    await expect(
+      page.getByText('连好以后，这里会自己变', { exact: true }),
+    ).toBeVisible()
+    expect(await stored()).toEqual({ pending: waitPending, step: 'waiting' })
+
+    // 2. 扫到了
+    const scannedPending = 'FAKEPENDINGREFRESHSCANNED0002'
+    await page.evaluate(() => sessionStorage.clear())
+    setup.fake.requests.length = 0
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: scannedPending,
+      expiresAt,
+    })
+    setup.fake.handlers.check = (body) => ({
+      status: 'scanned',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect(
+      page.getByText('扫到了，在微信里点确认', { exact: true }),
+    ).toBeVisible()
+    const scannedChecksBefore = requestCount(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    await page.reload()
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect(
+      page.getByText('扫到了，在微信里点确认', { exact: true }),
+    ).toBeVisible()
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBeGreaterThan(scannedChecksBefore)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+    expect(
+      requestsFor(setup.fake, '/api/push/clawbot/check', 'POST').at(-1)?.body,
+    ).toEqual({ pending: scannedPending })
+    expect(await stored()).toEqual({
+      pending: scannedPending,
+      step: 'scanned',
+    })
+
+    // 3. 要填数字：刷新后直接停在输入框，不重新问 check 直到填好
+    const codePending = 'FAKEPENDINGREFRESHCODE0003'
+    const helloAfterCode = 'FAKEPENDINGREFRESHHELLO0003'
+    await page.evaluate(() => sessionStorage.clear())
+    setup.fake.requests.length = 0
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: codePending,
+      expiresAt,
+    })
+    setup.fake.handlers.check = (body) => ({
+      status: 'needCode',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect(
+      page.getByLabel('微信上显示的数字', { exact: true }),
+    ).toBeVisible()
+    const codeChecksBefore = requestCount(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    await page.reload()
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    const codeInput = page.getByLabel('微信上显示的数字', { exact: true })
+    await expect(codeInput).toBeVisible()
+    await page.clock.fastForward(2000)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(codeChecksBefore)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+    expect(await stored()).toEqual({ pending: codePending, step: 'code' })
+    setup.fake.handlers.check = (body) => {
+      const payload = body as { pending: string; code?: string }
+      if (payload.code !== undefined) {
+        return { status: 'hello', pending: helloAfterCode }
+      }
+      return { status: 'needCode', pending: payload.pending }
+    }
+    await codeInput.fill('123456')
+    await page.getByRole('button', { name: '填好了' }).click()
+    await expect(heading(page, '微信推送')).toBeVisible()
+    const codeCheck = requestsFor(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    ).find((item) => (item.body as { code?: string }).code === '123456')
+    expect(codeCheck?.body).toEqual({
+      pending: codePending,
+      code: '123456',
+    })
+
+    // 4. 差一句话：刷新后直接问 hello，不问 check，不换码
+    const helloQrPending = 'FAKEPENDINGREFRESHHELLOQR0004'
+    const helloPending = 'FAKEPENDINGREFRESHHELLO0004'
+    await page.evaluate(() => sessionStorage.clear())
+    setup.fake.requests.length = 0
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: helloQrPending,
+      expiresAt,
+    })
+    setup.fake.handlers.check = () => ({
+      status: 'hello',
+      pending: helloPending,
+    })
+    setup.fake.handlers.hello = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '微信推送')).toBeVisible({ timeout: 15000 })
+    await expect(
+      page.getByText('连上了，还差一句话', { exact: true }),
+    ).toBeVisible()
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/hello', 'POST'))
+      .toBeGreaterThanOrEqual(1)
+    const helloChecksBefore = requestCount(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    const hellosBefore = requestCount(
+      setup.fake,
+      '/api/push/clawbot/hello',
+      'POST',
+    )
+    await page.reload()
+    await expect(heading(page, '微信推送')).toBeVisible({ timeout: 15000 })
+    await expect(
+      page.getByText('连上了，还差一句话', { exact: true }),
+    ).toBeVisible()
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/hello', 'POST'))
+      .toBeGreaterThan(hellosBefore)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(helloChecksBefore)
+    expect(
+      requestsFor(setup.fake, '/api/push/clawbot/hello', 'POST').at(-1)?.body,
+    ).toEqual({ pending: helloPending })
+    expect(await stored()).toEqual({ pending: helloPending, step: 'hello' })
+
+    // 5. 连着没连上：刷新后停在出错页，重试继续用原来的 pending
+    const failedPending = 'FAKEPENDINGREFRESHFAILED0005'
+    await page.evaluate(() => sessionStorage.clear())
+    setup.fake.requests.length = 0
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: failedPending,
+      expiresAt,
+    })
+    setup.fake.handlers.check = () => ({ status: 'failed' })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    const errorText = page.getByText('没连上，点重试接着来', {
+      exact: true,
+    })
+    await expect(errorText).toBeVisible({ timeout: 6000 })
+    expect(await stored()).toEqual({
+      pending: failedPending,
+      step: 'failed-scan',
+    })
+    const failedQrCount = requestCount(
+      setup.fake,
+      '/api/push/clawbot/qr',
+      'POST',
+    )
+    const failedChecksBefore = requestCount(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    await page.reload()
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect(errorText).toBeVisible()
+    await page.clock.fastForward(2000)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(failedChecksBefore)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(failedQrCount)
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.getByRole('button', { name: '重试', exact: true }).click()
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBeGreaterThan(failedChecksBefore)
+    expect(
+      requestsFor(setup.fake, '/api/push/clawbot/check', 'POST').at(-1)?.body,
+    ).toEqual({ pending: failedPending })
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(failedQrCount)
+    await expect(
+      page.getByText('连好以后，这里会自己变', { exact: true }),
+    ).toBeVisible()
+  })
+
+  test('存的 pending 坏了、旧格式、已经过期都当成没有，从头要码', async ({
+    page,
+  }) => {
+    test.setTimeout(60000)
+    const setup = await setupPush(page, notBoundState())
+    const pendingKey = 'xiaorizi:push:clawbot-pending'
+    const expiresAt = new Date(FIXED_NOW_MS + 60 * 60_000).toISOString()
+    let seq = 0
+    setup.fake.handlers.qr = () => {
+      seq += 1
+      return {
+        url: `https://weixin.qq.com/qr/fake-resume-${seq}`,
+        pending: `FAKEPENDINGFRESHFROMBROKEN0${seq}`,
+        expiresAt,
+      }
+    }
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    const badValues = [
+      'FAKEPENDINGOLDFORMAT',
+      '{bad json',
+      JSON.stringify({ pending: '', step: 'waiting' }),
+      JSON.stringify({ pending: 'FAKEPENDINGBADSTEP', step: 'unknown' }),
+    ]
+    for (const raw of badValues) {
+      await page.goto('/settings/push')
+      await expect(heading(page, '微信推送')).toBeVisible({ timeout: 15000 })
+      await page.evaluate(
+        ([key, value]) => sessionStorage.setItem(key, value),
+        [pendingKey, raw] as const,
+      )
+      setup.fake.requests.length = 0
+      await page.goto('/settings/push/clawbot/bind')
+      await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+      await expect
+        .poll(() => requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'))
+        .toBe(1)
+      await expect
+        .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+        .toBeGreaterThanOrEqual(1)
+      expect(
+        requestsFor(setup.fake, '/api/push/clawbot/check', 'POST')[0]?.body,
+      ).toEqual({ pending: `FAKEPENDINGFRESHFROMBROKEN0${seq}` })
+    }
+
+    // 存着的 pending 在服务器那边已经过期：不显示过期页，直接要新码。
+    const expiredPending = 'FAKEPENDINGEXPIREDFROMBEFORE'
+    await page.goto('/settings/push')
+    await expect(heading(page, '微信推送')).toBeVisible({ timeout: 15000 })
+    await page.evaluate(
+      ([key, value]) => sessionStorage.setItem(key, value),
+      [pendingKey, JSON.stringify({ pending: expiredPending, step: 'waiting' })] as const,
+    )
+    setup.fake.requests.length = 0
+    setup.fake.handlers.check = (body) => {
+      const pending = (body as { pending: string }).pending
+      if (pending === expiredPending) return { status: 'expired' }
+      return { status: 'waiting', pending }
+    }
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'))
+      .toBe(1)
+    await expect(
+      page.getByText('链接过期了', { exact: true }),
+    ).toHaveCount(0)
+    await expect(
+      page.getByText('连好以后，这里会自己变', { exact: true }),
+    ).toBeVisible()
+    const checks = requestsFor(setup.fake, '/api/push/clawbot/check', 'POST')
+    expect(checks[0]?.body).toEqual({ pending: expiredPending })
+    await expect
+      .poll(() =>
+        requestsFor(setup.fake, '/api/push/clawbot/check', 'POST').some(
+          (item) =>
+            (item.body as { pending: string }).pending ===
+            `FAKEPENDINGFRESHFROMBROKEN0${seq}`,
+        ),
+      )
+      .toBe(true)
+  })
+
+  test('整个标签页关掉再从头打开 /clawbot/bind，sessionStorage 没了就从头要码', async ({
+    page,
+  }) => {
+    const firstSetup = await setupPush(page, notBoundState())
+    const expiresAt = new Date(FIXED_NOW_MS + 60 * 60_000).toISOString()
+    const firstPending = 'FAKEPENDINGCLOSEDTAB0000001'
+    firstSetup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: firstPending,
+      expiresAt,
+    })
+    firstSetup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(() =>
+        page.evaluate(() => Object.values(sessionStorage).join('|')),
+      )
+      .toContain(firstPending)
+
+    const secondPage = await page.context().newPage()
+    const secondSetup = await setupPush(secondPage, notBoundState())
+    const secondPending = 'FAKEPENDINGNEWTAB000000002'
+    secondSetup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: secondPending,
+      expiresAt,
+    })
+    secondSetup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await secondPage.goto('/settings/push/clawbot/bind')
+    await expect(heading(secondPage, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    await expect
+      .poll(() =>
+        requestCount(secondSetup.fake, '/api/push/clawbot/qr', 'POST'),
+      )
+      .toBe(1)
+    await expect
+      .poll(() =>
+        requestCount(secondSetup.fake, '/api/push/clawbot/check', 'POST'),
+      )
+      .toBeGreaterThanOrEqual(1)
+    expect(
+      requestsFor(
+        secondSetup.fake,
+        '/api/push/clawbot/check',
+        'POST',
+      )[0]?.body,
+    ).toEqual({ pending: secondPending })
+    await secondPage.close()
+  })
+
   test('切到后台就停，切回来马上接着问', async ({ page }) => {
     const setup = await setupPush(page, notBoundState())
     setup.fake.handlers.qr = () => ({
