@@ -1160,6 +1160,11 @@ describe('回应丢了、核对也连不上：再核对两次，最后说不知�
       actionLabel: '知道了',
       action: 'none',
     })
+    // 恢复联网或切回前台时重取：按服务器上真实的那天显示。
+    await h.store.refresh()
+    await flush()
+    expect(findItem(h.store, 'e1', '2026-12-19')).toBeDefined()
+    expect(findItem(h.store, 'e1', '2026-12-24')).toBeUndefined()
   })
 
   it('第 1 秒或第 3 秒核对出来已经存上：算成功，不弹不知道，不重发挪动', async () => {
