@@ -1,4 +1,4 @@
-# 任务 1a-07 第 1 份：日视图、「外观 → 日视图换天」
+# 任务 1a-07 第 2 份：周视图
 
 你是执行工程师，一次做完这一个任务。计划已经批准，样子用户已经定稿，不用再等确认。全程用中文写注释和报告。
 
@@ -9,35 +9,31 @@
 - 仓库是公开的：代码、测试、提交说明、报告里不写任何真实姓名、网址、密钥。
 
 ## 二、先读
-`AGENTS.md`（第 2、3 节不适用）；`docs/02-设计规范.md` 第 9.6、8.3、9 节；`src/design/assets/README.md`「今天的圈」「日视图、周视图」；`src/design/assets/dayTimeline.ts`、`todayCircle.ts`（已经写好，直接用，不改）；原型 `docs/原型/日视图和周视图/day.tsx.txt` 的 `entriesOf`、`lay`、`Block`、`DayTops`、`WeekRow`、`TimePage`、`TimeView`、`dayText`。
+`AGENTS.md`（第 2、3 节不适用）；`docs/02-设计规范.md` 第 9.7、9.6、7.1、8.3 节；`src/design/assets/README.md`「日视图、周视图」「今天的圈」；`src/design/assets/dayTimeline.ts`（直接用，不改）；原型 `docs/原型/日视图和周视图/day.tsx.txt` 里周视图的部分（`weekText`、`lay`、`TimePage`、`TimeView`）；第 1 份已经写好的日视图代码。
 
 ## 三、只能改
-- 新建（`src/modules/calendar/`）：`TimeView.tsx`、`TimePage.tsx`、`WeekStrip.tsx`、`timeline.ts` 和 `timeline.test.ts`（切半夜、并排、标题文字这些纯计算）、`hourHeight.ts`（放大到哪一档，存在这台设备）
-- 改：`CalendarPage.tsx`、`MonthView.tsx`、`calendarSession.ts`、`calendarView.ts`、`calendarMath.ts`、`calendarText.ts` 和测试；`SettingsCategoryPage.tsx`；`shared/schemas/effects.ts`、`worker/services/prefs.ts` 和测试；`src/design/showcase/CalendarSection.tsx`（只为类型能过）
-- 测试：新建 `tests/e2e/day-view.spec.ts`，账号照 `tests/e2e/accounts.ts` 的规矩领，每条测试用自己的；`prefs.spec.ts` 见第四节第 9 条；别的只在必须时改，不能变弱
+`src/modules/calendar/` 里日视图那几个文件（`TimeView.tsx`、`TimePage.tsx`、`WeekStrip.tsx`、`timeline.ts`、`hourHeight.ts`、`calendarSession.ts`）和测试，还有 `CalendarPage.tsx`、`MonthView.tsx`、`calendarView.ts`、`calendarMath.ts`、`calendarText.ts` 和测试，可以新建 `WeekPage.tsx`；新建 `tests/e2e/week-view.spec.ts`，`tests/e2e/accounts.ts` 和 `scripts/e2e-server.mjs` 只许为周视图加账号，账号照 `tests/e2e/accounts.ts` 的规矩领，每条测试用自己的；别的 e2e 只在必须时改，不能变弱。
 
-不能改 `src/design/assets/`、`docs/`、存日程的规则、数据库结构。不加依赖，不删文件。
+**不能改 `monthPager.ts` 和 `handdrawn.css` 里翻页的部分**（别人正在改），直接用现成的翻页。不能改 `src/design/assets/`、`docs/`、`worker/`、`shared/`、存日程的规则、数据库结构。不加依赖，不删文件。
 
 ## 四、做什么
-0. **先修「日期在左」的两处**（单独提交；`agenda.ts`、`AgendaView.tsx`、`agenda.test.ts` 可以为这一条改）：
-   - `agendaMonthStartDates` 只比了月份。`['2026-12-14','2026-12-20','2027-12-10']` 应当得到 `['2027-12-10']`，那一行写「2027年12月」。年份也要比，加单元测试。
-   - `monthStarts` 每次都是新的 `Set`，勾一条就让所有 `AgendaDayChunk` 重算（62 次，原来 1 次）。内容没变时用同一个，加测试管着。
-1. **今天的圈**：月和列表已经换好，`which` 在 `MonthView.tsx` 里共用；日视图接着用同一个，正在看的别的日子用 `viewingCircle`。
-2. **日视图**：分段切换选「日」时显示。样子、文字、换天、停在哪、放大缩小、现在的时间、点空白加日程，全部照 02 第 9.6 节和 README。周视图还是「即将推出」。
-3. **跨半夜**：头一天和第二天都画，勾、改、删的都是开始那天的那一次。
-4. **并排**：同一时间的一组按原型 `lay`；只挨着、不重叠的（10:00 结束、10:00 开始）不算同时。
-5. **取数据**：按整月取，正在看的那天、前后各一周所在的月份都要有。规则和列表视图一样：换视图时换范围，屏幕上已有的不能闪；没取到、断网的写法和月视图一样；没取到时不能写「还没有安排」。
-6. **加、改、删**：用 `useCalendarEditing`。点空白加的，开始是那半个钟头，长 1 小时，23:30 的到第二天 00:30。存好以后换到那一天。
-7. **设置**：`effects` 多一格 `dayTurn: 'button' | 'turn' | 'slide'`，默认 `button`，存服务器，旧数据读成默认。外观页加「日视图换天」；「换月效果」只改显示的名字叫「翻页效果」，键 `monthTurn` 不变，包括预览弹窗和读屏文字。
-8. **时间**：「今天」「现在」都按手机当地时间，用 `useLocalToday`、`localClock`，不许写死北京时间；一天可能是 23 或 25 小时，画布还是照 0:00 到 24:00 画。`calendarSession.ts` 记住的视图里，日视图也要能回到原来那天，过了零点、那天太远都不能出错。
-9. **顺手修一处测试**：`prefs.spec.ts` 里退出登录后直接等 `/login` 的几条，照 `festival.spec.ts` 的 `mockSetupNotNeeded` 挡住 `/api/setup/status`，断言不变；不和 `auth.spec.ts` 一起、单独跑这份文件也要全过。
-10. **流畅**：放大缩小、拖画布时不重新渲染；勾一条只重新渲染那一条所在的那一页。
+0. **先补日视图漏掉的一行**（单独提交）：色块第三行「分类 · 备注」没做。上一份报告说 `CalendarItem` 里没有，其实有：`shared/logic/calendarItems.ts` 的 `CalendarItem` 有 `note` 和 `categoryId`，分类名从现有的分类数据里按 `categoryId` 找（「改日程」就是这样拿的）。没备注时只写分类，备注里的换行变成空格，太长截断；高度不够时整行藏起来，不露半行。照 02 第 9.6 节「一条安排」，加测试。
+1. 分段切换选「周」时显示周视图，全部照 02 第 9.7 节，没写的照 9.6。切半夜、并排、现在的线、放大缩小、看不见时的提示、点空白加日程，都用日视图已经写好的，不要再写一份。
+2. 页头的字：一般、跨月、跨年三种。周一开头。
+3. 日期下面的色条：一天最多两条，多了只露一条和「+2」。
+4. 三条及以上挤在一起的画竖线，不画色块；整组一个按钮，去那一天的日视图，读屏要把每一条念全。
+5. 点日期、「+2」、竖线：去那一天的日视图，按返回回到周视图的同一周、同一个钟点。
+6. 点色块打开「改日程」；周视图里不能勾，勾了的划掉。跨半夜的，两天点开的都是开始那天的那一次。
+7. 左右滑换一周，跟「翻页效果」，不跟「日视图换天」。换到别的周选中周一，回到本周选中今天。
+8. 取数据：看的那一周、前后各一周所在的月份都要有。换视图时换范围，已有的不能闪；没取到、断网的写法和日视图一样。
+9. **时间**：「今天」「现在」「这一周」都按手机当地时间，用日视图那一套，不许写死北京时间；夏令时那两天一天是 23 或 25 小时，画布还是照 0:00 到 24:00 画。记住的视图里，周视图也要能回到原来那一周，过了零点、过了周日都不能出错。
+10. 流畅：放大缩小、翻页时不重新渲染；改一条只重新渲染它所在的那几天。
 
 ## 五、测试
-期望值写死，不能用被测函数算出来。
-- 纯计算：切半夜（正好 24:00、00:00 结束）、并排（3 条连环重叠、只挨着的、一条包住两条）、开始等于 23:59 的、标题每一种写法（跨年、放假、调休、节日、节气）。
-- 两个浏览器，时间固定：三种换天各一遍；画布没到头时左右滑绝不换天；日期条点、滑；点空白冒框再点打开，开始时间对；跨半夜在第二天勾，看发出去的请求是昨天那一次；现在的线每分钟动、过零点换；「下面还有几个」；放大一档后重新打开还在；没取到、断网、空的一天；320 宽、125% 字号、浅色和夜间没有页面横向滚动；月视图、年历、返回键旧测试照过。
-- 改坏试验 6 条：①第二天那段勾成今天；②挨着的当成重叠；③没到头也换天；④过零点不更新；⑤换视图不换范围；⑥旧数据没有 `dayTurn` 时出错。
+期望值写死，不能用被测函数算出来，时间固定。
+- 纯计算：页头三种写法；挤在一起的分组（正好两条、三条连环、只挨着的不算、跨半夜的）；色条露几条。
+- 两个浏览器：左右滑换周，两种翻页效果；点日期、「+2」、竖线去日视图再返回；点色块改标题存好；跨半夜第二天那段点开的是昨天那一次；今天的线和别的日子的线；过零点、过周日换周；没取到、断网、空的一周；320 宽、125% 字号、浅色和夜间没有页面横向滚动；周、日、月来回切换；返回键旧测试照过。
+- 改坏试验 5 条：①三条挤在一起也画色块；②跨半夜第二天点开成当天；③「日视图换天」影响周视图；④换周不换取数范围；⑤+2 的数目算错。
 
 ## 六、完成后运行
 
@@ -45,12 +41,13 @@
 npm run build
 npm run check
 npm run test:worker
-npm run e2e -- tests/e2e/day-view.spec.ts tests/e2e/calendar.spec.ts tests/e2e/agenda.spec.ts tests/e2e/list-style.spec.ts tests/e2e/back-key.spec.ts --trace off
-npm run e2e -- tests/e2e/prefs.spec.ts tests/e2e/year-view.spec.ts tests/e2e/calendar-edit.spec.ts tests/e2e/day-drag.spec.ts tests/e2e/calendar-switch-smooth.spec.ts --trace off
+npm run e2e -- tests/e2e/week-view.spec.ts tests/e2e/day-view.spec.ts tests/e2e/calendar.spec.ts tests/e2e/agenda.spec.ts tests/e2e/back-key.spec.ts --trace off
+npm run e2e -- tests/e2e/year-view.spec.ts tests/e2e/calendar-edit.spec.ts tests/e2e/day-drag.spec.ts --trace off
+npm run e2e -- tests/e2e/week-view.spec.ts --repeat-each=2 --trace off
 ```
 
 时过时不过的先查原因，不要只重跑，也不要加长等待。
 
 ## 七、报告（不超过 800 字）
 
-1. 改了哪些文件；2. 每条命令过几个、不过几个、跳过几个；3. 第四节每条由哪条测试管着；4. 改坏试验；5. 旧测试改了哪里、为什么没有变弱；6. 首页那一包大了多少；7. 没做完、没把握的、自己定的，没有就写「无」。
+1. 改了哪些文件；2. 每条命令过几个、不过几个、跳过几个；3. 第四节每条由哪条测试管着；4. 改坏试验；5. 旧测试改了哪里、为什么没有变弱；6. 没做完、没把握的、自己定的，没有就写「无」。
