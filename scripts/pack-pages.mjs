@@ -15,6 +15,7 @@ import {
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildSchemaSql, buildUpgradeSql } from './merge-migrations.mjs'
+import { buildCsp } from './csp.mjs'
 import {
   findLeakedSecretFiles,
   parseDevVarsValues,
@@ -184,17 +185,24 @@ writeFileSync(
 )
 
 // 4. _headers。
-writeFileSync(
-  join(site, '_headers'),
-  [
-    '/*',
-    '  X-Robots-Tag: noindex, nofollow',
-    '  X-Content-Type-Options: nosniff',
-    '  X-Frame-Options: DENY',
-    '  Referrer-Policy: same-origin',
-    '',
-  ].join('\n'),
-)
+const headerLines = [
+  '/*',
+  '  X-Robots-Tag: noindex, nofollow',
+  '  X-Content-Type-Options: nosniff',
+  '  X-Frame-Options: DENY',
+  '  Referrer-Policy: same-origin',
+  `  Content-Security-Policy: ${buildCsp(
+    readFileSync(join(site, 'index.html'), 'utf8'),
+  )}`,
+  '',
+]
+// Cloudflare 的 _headers 每一行最多 2000 个字符。
+for (const line of headerLines) {
+  if (line.length > 2000) {
+    fail(`_headers 有一行超过 2000 个字符（${line.length} 个）`)
+  }
+}
+writeFileSync(join(site, '_headers'), headerLines.join('\n'))
 
 // 5. 建表.sql。
 const migrations = readMigrations(join(root, 'migrations'))

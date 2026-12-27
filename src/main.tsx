@@ -1,3 +1,5 @@
+// 必须最先加载：在第一次 zod 校验前关掉 eval 探测，避免触发 CSP 违规。
+import './lib/zodJitless.ts'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router'
