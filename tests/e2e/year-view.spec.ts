@@ -1085,61 +1085,82 @@ async function radioPoint(
   return { x, y }
 }
 
-/** 等缩放走到分段切换露出来，再在它中心真的点一下，并确认点的那一刻还在动。 */
+/** 等缩放走到分段切换露出来，在同一帧里确认它在最上面并点下去，确认点的那一刻还在动。 */
 async function clickRadioDuringZoom(
   page: Page,
   name: '列表' | '周',
+  options: { month?: string } = {},
 ): Promise<{ x: number; y: number }> {
-  await page.waitForFunction(
-    (label) => {
-      const root = document.querySelector<HTMLElement>('.hd-zoom')
-      if (!root || !root.hasAttribute('data-zooming')) return false
-      const month = root.querySelector<HTMLElement>('.hd-zoom__month')
-      if (!month) return false
-      if (Number.parseFloat(getComputedStyle(month).opacity) < 0.3) {
-        return false
-      }
-      const radio = [
-        ...root.querySelectorAll<HTMLElement>('[role="radio"]'),
-      ].find((item) => item.textContent?.trim() === label)
-      if (!radio) return false
-      const rect = radio.getBoundingClientRect()
-      if (rect.width === 0 || rect.height === 0) return false
-      const style = getComputedStyle(radio)
-      if (style.visibility === 'hidden' || style.pointerEvents === 'none') {
-        return false
-      }
-      const top = document.elementFromPoint(
-        rect.left + rect.width / 2,
-        rect.top + rect.height / 2,
-      )
-      return top?.closest('[role="radio"]') === radio
-    },
-    name,
-    { timeout: 3000, polling: 'raf' },
+  const clicked = await page.evaluate(
+    ({ label, month }: { label: string; month: string }) =>
+      new Promise<{ x: number; y: number; zooming: boolean }>(
+        (resolve, reject) => {
+          const started = performance.now()
+          const wait = (): void => {
+            const root = document.querySelector<HTMLElement>('.hd-zoom')
+            const monthEl = root?.querySelector<HTMLElement>(
+              '.hd-zoom__month',
+            )
+            const radio = root
+              ? [...root.querySelectorAll<HTMLElement>('[role="radio"]')].find(
+                  (item) => item.textContent?.trim() === label,
+                )
+              : undefined
+            let ready =
+              root?.hasAttribute('data-zooming') === true &&
+              monthEl !== null &&
+              monthEl !== undefined &&
+              Number.parseFloat(getComputedStyle(monthEl).opacity) >= 0.3 &&
+              radio !== undefined
+            if (ready && month) {
+              ready =
+                root?.querySelector(
+                  `.hd-page[data-at="now"] .hd-cell[data-date^="${month}-"]`,
+                ) !== null
+            }
+            if (ready && radio) {
+              const rect = radio.getBoundingClientRect()
+              if (rect.width > 0 && rect.height > 0) {
+                const style = getComputedStyle(radio)
+                const x = rect.left + rect.width / 2
+                const y = rect.top + rect.height / 2
+                const top = document.elementFromPoint(x, y)
+                const canClick =
+                  style.visibility !== 'hidden' &&
+                  style.pointerEvents !== 'none' &&
+                  top?.closest('[role="radio"]') === radio
+                if (canClick && top instanceof HTMLElement) {
+                  let zooming = false
+                  const listener = (): void => {
+                    zooming =
+                      document
+                        .querySelector<HTMLElement>('.hd-zoom')
+                        ?.hasAttribute('data-zooming') ?? false
+                  }
+                  document.addEventListener('click', listener, {
+                    capture: true,
+                    once: true,
+                  })
+                  top.click()
+                  document.removeEventListener('click', listener, true)
+                  resolve({ x, y, zooming })
+                  return
+                }
+              }
+            }
+            if (performance.now() - started > 3000) {
+              reject(new Error(`等不到「${label}」在缩放途中可点`))
+              return
+            }
+            requestAnimationFrame(wait)
+          }
+          wait()
+        },
+      ),
+    { label: name, month: options.month ?? '' },
   )
-  const point = await radioPoint(page, name)
-  await page.evaluate(() => {
-    const state = window as unknown as { __zoomingAtClick?: boolean }
-    state.__zoomingAtClick = undefined
-    window.addEventListener(
-      'click',
-      () => {
-        state.__zoomingAtClick =
-          document
-            .querySelector<HTMLElement>('.hd-zoom')
-            ?.hasAttribute('data-zooming') ?? false
-      },
-      { capture: true, once: true },
-    )
-  })
-  await page.mouse.click(point.x, point.y)
-  const zooming = await page.evaluate(
-    () =>
-      (window as unknown as { __zoomingAtClick?: boolean }).__zoomingAtClick,
-  )
-  expect(zooming, `点「${name}」那一刻动画还在走`).toBe(true)
-  return point
+  expect(clicked.zooming, `点「${name}」那一刻动画还在走`).toBe(true)
+  return { x: clicked.x, y: clicked.y }
 }
 
 /** 等真的列表内容出来，并确认分段切换看得见、点得到。 */
@@ -3537,9 +3558,8 @@ test.describe('年视图（日历页）', () => {
     await waitZoomSettled(page, 'month')
 
     await page.getByRole('button', { name: '今天', exact: true }).click()
-    // 先缩回年历再滚到本月，最后一段才是往本月放大；这时标题已经是 12 月
-    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
-    await clickRadioDuringZoom(page, '列表')
+    // 先缩回年历再滚到本月，最后一段才是往本月放大；月份换成 12 月后才在途中点
+    await clickRadioDuringZoom(page, '列表', { month: '2026-12' })
     await expectAgendaListReady(page)
 
     const monthPoint = await radioPoint(page, '月')
