@@ -413,7 +413,7 @@ function attachPile(sky: HTMLElement, page: HTMLElement | null, kind: PileKind, 
   // 卡片一出来，赶在画到屏幕上之前就接上，不等下一轮
   let soon = 0
   const watch = new MutationObserver((list) => {
-    if (list.some(({ target }) => !(target instanceof Element && target.closest('.hd-fest')))) soon ||= requestAnimationFrame(() => { soon = 0; sync() })
+    if (list.some(({ target }) => !(target instanceof Element && target.closest('.hd-fest, .hd-leaf, .hd-pages[data-moving]')))) soon ||= requestAnimationFrame(() => { soon = 0; sync() })
   })
   if (page) watch.observe(page, { childList: true, subtree: true })
   let timer = 0, turn = 0
