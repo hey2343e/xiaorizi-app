@@ -2189,3 +2189,150 @@ test('登录过期时也写标记：搬失败后甲真过期，不刷新换乙�
   ).toBeChecked()
   await page.unroute('**/api/prefs')
 })
+
+test('时区悄悄存：登录后和切回来时只改时区、别的设置不变、断网不发、没存上不打扰', async ({
+  browser,
+  browserName,
+}, testInfo) => {
+  const info = readInfo(browserName)
+  const user = userFor(info, testInfo.repeatEachIndex)
+  const baseURL = testInfo.project.use.baseURL as string
+
+  const contextA = await browser.newContext({ baseURL, timezoneId: 'Asia/Shanghai' })
+  const pageA = await contextA.newPage()
+  await resetPrefs(pageA, user)
+  const customCare = {
+    word: '在',
+    reply: '收到',
+    ten: { enabled: true, at: 9, text: '还有 {几条} 条' },
+    nudge: { enabled: false },
+  }
+  const seedRes = await pageA.evaluate(async (care) => {
+    const res = await fetch('/api/prefs', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        notify: {
+          summary: { enabled: true, time: '09:15', text: '早起' },
+          clawbot: care,
+          tz: 'Asia/Shanghai',
+        },
+      }),
+    })
+    return res.status
+  }, customCare)
+  expect(seedRes).toBe(200)
+  await contextA.close()
+
+  const contextB = await browser.newContext({
+    baseURL,
+    timezoneId: 'America/Los_Angeles',
+  })
+  const pageB = await contextB.newPage()
+  const patchBodies: string[] = []
+  const allPrefsRequests: string[] = []
+  await pageB.route('**/api/prefs', async (route) => {
+    const method = route.request().method()
+    if (method === 'PATCH') {
+      patchBodies.push(route.request().postData() ?? '')
+    }
+    allPrefsRequests.push(method)
+    await route.continue()
+  })
+  await loginWith(pageB, user)
+  await expect
+    .poll(async () => {
+      const prefs = await readServerPrefs(pageB)
+      return (prefs.notify as { tz?: string }).tz
+    })
+    .toBe('America/Los_Angeles')
+  // 只发一次修改，只带 tz；别的设置一个字不变
+  expect(patchBodies).toEqual([
+    JSON.stringify({ notify: { tz: 'America/Los_Angeles' } }),
+  ])
+  await expectServerPrefs(pageB, {
+    notify: {
+      tz: 'America/Los_Angeles',
+      summary: { enabled: true, time: '09:15', text: '早起' },
+      clawbot: customCare,
+    },
+  })
+  await expect(pageB.locator('.hd-toast')).toHaveCount(0)
+  await expect(pageB.getByText('已保存')).toHaveCount(0)
+
+  // 切回来时手机时区变了：只改时区；断网不发，联网后再补
+  await pageB.evaluate(() => {
+    const original = Intl.DateTimeFormat.prototype.resolvedOptions
+    ;(window as unknown as { __fakeTz: string }).__fakeTz = 'Asia/Tokyo'
+    Intl.DateTimeFormat.prototype.resolvedOptions = function (
+      this: Intl.DateTimeFormat,
+    ) {
+      const result = original.call(this)
+      const fake = (window as unknown as { __fakeTz?: string }).__fakeTz
+      return fake ? { ...result, timeZone: fake } : result
+    }
+  })
+  const patchesBefore = patchBodies.length
+  await contextB.setOffline(true)
+  await pageB.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await waitUiTurn(pageB)
+  expect(patchBodies.length).toBe(patchesBefore)
+  await contextB.setOffline(false)
+
+  await pageB.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect
+    .poll(async () => {
+      const prefs = await readServerPrefs(pageB)
+      return (prefs.notify as { tz?: string }).tz
+    })
+    .toBe('Asia/Tokyo')
+  expect(patchBodies.length).toBe(patchesBefore + 1)
+  expect(patchBodies.at(-1)).toBe(
+    JSON.stringify({ notify: { tz: 'Asia/Tokyo' } }),
+  )
+  const after = await readServerPrefs(pageB)
+  expect(after.notify).toMatchObject({
+    tz: 'Asia/Tokyo',
+    summary: { enabled: true, time: '09:15', text: '早起' },
+    clawbot: customCare,
+  })
+  await expect(pageB.locator('.hd-toast')).toHaveCount(0)
+
+  // 没存上不打扰、下次再试
+  await pageB.unroute('**/api/prefs')
+  let failNext = true
+  const retryPatches: string[] = []
+  await pageB.route('**/api/prefs', async (route) => {
+    if (route.request().method() === 'PATCH' && failNext) {
+      failNext = false
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    if (route.request().method() === 'PATCH') {
+      retryPatches.push(route.request().postData() ?? '')
+    }
+    await route.continue()
+  })
+  await pageB.evaluate(() => {
+    ;(window as unknown as { __fakeTz: string }).__fakeTz = 'Europe/London'
+    window.dispatchEvent(new Event('focus'))
+  })
+  await waitUiTurn(pageB)
+  await expect(pageB.locator('.hd-toast')).toHaveCount(0)
+  await pageB.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect
+    .poll(async () => {
+      const prefs = await readServerPrefs(pageB)
+      return (prefs.notify as { tz?: string }).tz
+    })
+    .toBe('Europe/London')
+  expect(retryPatches).toEqual([
+    JSON.stringify({ notify: { tz: 'Europe/London' } }),
+  ])
+  await pageB.unroute('**/api/prefs')
+  await contextB.close()
+})

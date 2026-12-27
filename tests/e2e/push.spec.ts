@@ -9,7 +9,7 @@ import {
   mockPrefsApi,
   mockPushApi,
 } from './helpers.ts'
-import type { FakePushApi, FakePushRequest } from './helpers.ts'
+import type { FakePrefs, FakePushApi, FakePushRequest } from './helpers.ts'
 
 const FIXED_NOW = new Date('2026-12-24T09:00:00+08:00')
 const FIXED_NOW_MS = FIXED_NOW.getTime()
@@ -18,11 +18,16 @@ const OLD_BOUND_AT = '2025-12-24T02:00:00.000Z'
 const FAKE_SENDKEY = 'SCTFAKEKEYFORTEST0000000001'
 const FAKE_PENDING = 'FAKEPENDINGTOKENFORTEST0000000001'
 const FAKE_QR_URL = 'https://weixin.qq.com/qr/fake-scan-check'
-const TEN_NORMAL =
+const TEN_NORMAL_BASE =
   '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下'
-const TEN_NORMAL_ALONE = `${TEN_NORMAL}，建议两种都绑上`
-const TEN_SPARE =
+const TEN_SPARE_BASE =
   '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就先改用 Server酱 发，再回一句就换回来。记得每天随手回一下'
+const TEN_NORMAL = `${TEN_NORMAL_BASE}，不想聊就发「/」`
+const TEN_NORMAL_ALONE = `${TEN_NORMAL}。建议两种都绑上`
+const TEN_SPARE = `${TEN_SPARE_BASE}，不想聊就发「/」`
+const TEN_ASSISTANT_NORMAL = TEN_NORMAL_BASE
+const TEN_ASSISTANT_NORMAL_ALONE = `${TEN_ASSISTANT_NORMAL}，建议两种都绑上`
+const TEN_ASSISTANT_SPARE = TEN_SPARE_BASE
 const UNBIND_CLAW_SPARE =
   '以后提醒只用 Server酱 发，免费的每天只有 5 条。设好的提醒都还在。'
 const UNBIND_SC_SPARE =
@@ -36,6 +41,7 @@ interface TestUser {
 
 interface SetupResult {
   fake: FakePushApi
+  prefs: FakePrefs
   setUser: (user: TestUser) => void
   consoleMessages: string[]
 }
@@ -98,6 +104,7 @@ async function setupPush(
   page.on('console', (message) => consoleMessages.push(message.text()))
   return {
     fake,
+    prefs: fakePrefs,
     setUser: (user) => {
       currentUser = user
     },
@@ -3275,7 +3282,7 @@ test.describe('微信推送：由微信助理代发', () => {
         scSub: ASSISTANT_ROW_SUB_UNBOUND,
         scEnd: '没绑',
         action: '发一条测试',
-        ten: TEN_NORMAL_ALONE,
+        ten: TEN_ASSISTANT_NORMAL_ALONE,
         testNote: false,
         tag: '已绑定',
         detailAlert: null,
@@ -3291,7 +3298,7 @@ test.describe('微信推送：由微信助理代发', () => {
         scSub: '微信助理发不出去时，自动改用它',
         scEnd: '备用',
         action: '发一条测试',
-        ten: TEN_SPARE,
+        ten: TEN_ASSISTANT_SPARE,
         testNote: false,
         tag: '已绑定',
         detailAlert: null,
@@ -3307,7 +3314,7 @@ test.describe('微信推送：由微信助理代发', () => {
         scSub: '要重新填一次 SendKey',
         scEnd: '用不了了',
         action: '重新填 SendKey',
-        ten: TEN_NORMAL,
+        ten: TEN_ASSISTANT_NORMAL,
         testNote: false,
         tag: '备用的要重新填',
         detailAlert: null,
@@ -3323,7 +3330,7 @@ test.describe('微信推送：由微信助理代发', () => {
         scSub: ASSISTANT_ROW_SUB_UNBOUND,
         scEnd: '没绑',
         action: '发一条测试',
-        ten: TEN_NORMAL_ALONE,
+        ten: TEN_ASSISTANT_NORMAL_ALONE,
         testNote: false,
         tag: '要说句话',
         detailAlert: '它停了，去微信里说一句就好',
@@ -3340,7 +3347,7 @@ test.describe('微信推送：由微信助理代发', () => {
         scSub: '微信助理发不出去时，自动改用它',
         scEnd: '在用',
         action: '发一条测试',
-        ten: TEN_SPARE,
+        ten: TEN_ASSISTANT_SPARE,
         testNote: false,
         tag: '先用 Server酱',
         detailAlert: '它停了，去微信里说一句就好',
@@ -3356,7 +3363,7 @@ test.describe('微信推送：由微信助理代发', () => {
         scSub: '要重新填一次 SendKey',
         scEnd: '用不了了',
         action: '发一条测试',
-        ten: TEN_NORMAL,
+        ten: TEN_ASSISTANT_NORMAL,
         testNote: false,
         tag: '要说句话',
         detailAlert: '它停了，去微信里说一句就好',
@@ -3457,10 +3464,10 @@ test.describe('微信推送：由微信助理代发', () => {
         ).toHaveCount(1)
       } else {
         await expect(
-          page.locator('.hd-alert').filter({ hasText: TEN_NORMAL }),
+          page.locator('.hd-alert').filter({ hasText: TEN_ASSISTANT_NORMAL }),
         ).toHaveCount(0)
         await expect(
-          page.locator('.hd-alert').filter({ hasText: TEN_SPARE }),
+          page.locator('.hd-alert').filter({ hasText: TEN_ASSISTANT_SPARE }),
         ).toHaveCount(0)
       }
       if (item.testNote) {
@@ -3522,15 +3529,15 @@ test.describe('微信推送：由微信助理代发', () => {
       await expect(page.getByRole('button', { name: '解除绑定' })).toHaveCount(0)
       if (item.a === 'failed') {
         await expect(page.getByText(ASSISTANT_NOTE, { exact: true })).toHaveCount(0)
-        await expect(page.getByText(TEN_NORMAL, { exact: true })).toHaveCount(0)
-        await expect(page.getByText(TEN_NORMAL_ALONE, { exact: true })).toHaveCount(0)
-        await expect(page.getByText(TEN_SPARE, { exact: true })).toHaveCount(0)
+        await expect(page.getByText(TEN_ASSISTANT_NORMAL, { exact: true })).toHaveCount(0)
+        await expect(page.getByText(TEN_ASSISTANT_NORMAL_ALONE, { exact: true })).toHaveCount(0)
+        await expect(page.getByText(TEN_ASSISTANT_SPARE, { exact: true })).toHaveCount(0)
       } else if (item.sc === 'none') {
-        await expect(page.getByText(TEN_NORMAL_ALONE, { exact: true })).toBeVisible()
+        await expect(page.getByText(TEN_ASSISTANT_NORMAL_ALONE, { exact: true })).toBeVisible()
       } else if (item.sc === 'ok') {
-        await expect(page.getByText(TEN_SPARE, { exact: true })).toBeVisible()
+        await expect(page.getByText(TEN_ASSISTANT_SPARE, { exact: true })).toBeVisible()
       } else {
-        await expect(page.getByText(TEN_NORMAL, { exact: true })).toBeVisible()
+        await expect(page.getByText(TEN_ASSISTANT_NORMAL, { exact: true })).toBeVisible()
       }
 
       // 提醒页那一行。
@@ -3722,5 +3729,355 @@ test.describe('微信推送：由微信助理代发', () => {
         { exact: true },
       ),
     ).toBeVisible()
+  })
+})
+
+test.describe('微信推送：省条数', () => {
+  const boundClawOk = {
+    ready: true,
+    clawbot: {
+      state: 'ok' as const,
+      boundAt: BOUND_AT,
+      lastSpokeAt: '2026-12-24T01:00:00.000Z',
+      remaining: 10,
+    },
+    serverchan: { state: 'none' as const, boundAt: null, last4: null },
+  }
+
+  async function openClawbotDetail(page: Page): Promise<void> {
+    await gotoPush(page, '/settings/push/clawbot', '微信ClawBot')
+    await expect(page.getByRole('heading', { name: '省条数' })).toBeVisible({
+      timeout: 15000,
+    })
+  }
+
+  test('省条数三行和三个弹窗：每个选项、拦词、空着、插字、取消不存、确定才存', async ({
+    page,
+  }) => {
+    test.setTimeout(90000)
+    const setup = await setupPush(page, boundClawOk)
+    await openClawbotDetail(page)
+
+    const refreshRow = rowByTitle(page, '刷新用的话')
+    const tenRow = rowByTitle(page, '几条没回提醒我')
+    const nudgeRow = rowByTitle(page, '快满一天提醒我')
+    await expect(refreshRow.locator('.hd-row__sub')).toHaveText(
+      '发「/」就重新算条数，它不回',
+    )
+    await expect(tenRow.locator('.hd-row__sub')).toHaveText(
+      '连着 8 条没回，顺带提醒你回一句',
+    )
+    await expect(tenRow.locator('.hd-row__end')).toHaveText('开')
+    await expect(nudgeRow.locator('.hd-row__sub')).toHaveText(
+      '约 20 小时没说话，提醒你回一句',
+    )
+    await expect(nudgeRow.locator('.hd-row__end')).toHaveText('开')
+    await expect(page.getByText(TEN_NORMAL_ALONE, { exact: true })).toBeVisible()
+
+    // 刷新用的话：说明、默认值、两个选项
+    await refreshRow.click()
+    let dialog = page.getByRole('dialog', { name: '刷新用的话' })
+    await expect(dialog).toBeVisible()
+    await expect(
+      dialog.getByText('跟 ClawBot 说什么都能重新算条数。不想聊，就发这句。', {
+        exact: true,
+      }),
+    ).toBeVisible()
+    const wordInput = dialog.getByLabel('发这句', { exact: true })
+    await expect(wordInput).toHaveValue('/')
+    await expect(wordInput).toHaveAttribute('maxlength', '20')
+    await expect(
+      dialog.getByText('要一字不差。可以换成顺手的，比如「在」', {
+        exact: true,
+      }),
+    ).toBeVisible()
+    await expect(dialog.getByRole('radio', { name: '不回' })).toBeChecked()
+    await expect(dialog.getByText('不占条数', { exact: true })).toBeVisible()
+    await expect(dialog.getByLabel('回什么', { exact: true })).toHaveCount(0)
+
+    await dialog.getByRole('radio', { name: '回一句' }).click()
+    await expect(dialog.getByText('回的这句也算 1 条', { exact: true })).toBeVisible()
+    const replyInput = dialog.getByLabel('回什么', { exact: true })
+    await expect(replyInput).toHaveValue('收到，接着给你发提醒')
+    await expect(replyInput).toHaveAttribute('maxlength', '40')
+    await expect(dialog.getByText('微信里会看到', { exact: true })).toBeVisible()
+    await expect(
+      dialog.getByText('【小日子】收到，接着给你发提醒', { exact: true }),
+    ).toBeVisible()
+
+    // 空着和拦词
+    await wordInput.fill('   ')
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(dialog.getByText('写一句，不能空着', { exact: true })).toBeVisible()
+    await expect(dialog).toBeVisible()
+    await wordInput.fill('月 经')
+    await expect(
+      dialog.getByText('微信通知别人也看得到，换个说法吧，比如「特殊日子」', {
+        exact: true,
+      }),
+    ).toBeVisible()
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(dialog).toBeVisible()
+    await expect(refreshRow.locator('.hd-row__sub')).toHaveText(
+      '发「/」就重新算条数，它不回',
+    )
+
+    // 改了再取消不存
+    await wordInput.fill('在')
+    await replyInput.fill('收到啦')
+    await dialog.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(setup.prefs.state.notify.clawbot).toEqual({
+      word: '/',
+      reply: null,
+      ten: { enabled: true, at: 8 },
+      nudge: { enabled: true },
+    })
+
+    // 点确定才存：刷新用的话跟着变，10 条的提示也跟着变
+    await refreshRow.click()
+    dialog = page.getByRole('dialog', { name: '刷新用的话' })
+    await dialog.getByLabel('发这句', { exact: true }).fill('在')
+    await dialog.getByRole('radio', { name: '回一句' }).click()
+    const reply2 = dialog.getByLabel('回什么', { exact: true })
+    await reply2.fill('收到啦')
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(refreshRow.locator('.hd-row__sub')).toHaveText(
+      '发「在」就重新算条数，它回一句',
+    )
+    await expect(
+      page.getByText(
+        `${TEN_NORMAL_BASE}，不想聊就发「在」。建议两种都绑上`,
+        { exact: true },
+      ),
+    ).toBeVisible()
+    expect(setup.prefs.state.notify.clawbot).toEqual({
+      word: '在',
+      reply: '收到啦',
+      ten: { enabled: true, at: 8 },
+      nudge: { enabled: true },
+    })
+    // 回来默认选回一句时用存着的回来
+    await refreshRow.click()
+    dialog = page.getByRole('dialog', { name: '刷新用的话' })
+    await expect(dialog.getByLabel('发这句', { exact: true })).toHaveValue('在')
+    await expect(dialog.getByRole('radio', { name: '回一句' })).toBeChecked()
+    await expect(dialog.getByLabel('回什么', { exact: true })).toHaveValue('收到啦')
+    await dialog.getByRole('radio', { name: '不回' }).click()
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(setup.prefs.state.notify.clawbot.reply).toBeNull()
+    await expect(refreshRow.locator('.hd-row__sub')).toHaveText(
+      '发「在」就重新算条数，它不回',
+    )
+
+    // 几条没回：默认文字、三种条数、说明跟着变
+    await tenRow.click()
+    dialog = page.getByRole('dialog', { name: '几条没回提醒我' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole('switch', { name: '提醒我' })).toBeChecked()
+    await expect(dialog.getByText('连着几条没回', { exact: true })).toBeVisible()
+    const tenBox = dialog.getByLabel('提醒的话', { exact: true })
+    await expect(tenBox).toHaveValue(
+      '连着 {几条} 条没回了，回我一个「{刷新用的话}」，就能接着收提醒',
+    )
+    await expect(tenBox).toHaveAttribute('maxlength', '40')
+    await expect(dialog.getByRole('radio', { name: '8 条' })).toBeChecked()
+    await expect(
+      dialog.getByText(
+        '发到第 8 条就说，最稳。这句跟在那条提醒后面，不多占条数。你回了，就重新数。',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await expect(dialog.getByText('微信里会看到', { exact: true })).toBeVisible()
+    await expect(dialog.locator('.hd-card')).toContainText(
+      '连着 8 条没回了，回我一个「在」，就能接着收提醒',
+    )
+    await dialog.getByRole('radio', { name: '9 条' }).click()
+    await expect(
+      dialog.getByText(
+        '发到第 9 条才说，后面大约只剩 1 条。这句跟在那条提醒后面，不多占条数。你回了，就重新数。',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await dialog.getByRole('radio', { name: '10 条' }).click()
+    await expect(
+      dialog.getByText(
+        '发到第 10 条才说。大约就是最后一条，偶尔会来不及。这句跟在那条提醒后面，不多占条数。你回了，就重新数。',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await expect(dialog.locator('.hd-card')).toContainText(
+      '连着 10 条没回了，回我一个「在」，就能接着收提醒',
+    )
+
+    // 插入按钮插到光标处；满字数时不插
+    await tenBox.fill('ab')
+    await tenBox.evaluate((element: HTMLTextAreaElement) => {
+      element.focus()
+      element.setSelectionRange(1, 1)
+    })
+    await dialog.getByRole('button', { name: '＋ 几条' }).click()
+    await expect(tenBox).toHaveValue('a{几条}b')
+    await tenBox.fill('a'.repeat(39))
+    await dialog.getByRole('button', { name: '＋ 几条' }).click()
+    await expect(tenBox).toHaveValue('a'.repeat(39))
+    await tenBox.fill('a'.repeat(40))
+    await dialog.getByRole('button', { name: '＋ 刷新用的话' }).click()
+    await expect(tenBox).toHaveValue('a'.repeat(40))
+    await dialog.getByRole('button', { name: '用回原来的' }).click()
+    await expect(tenBox).toHaveValue(
+      '连着 {几条} 条没回了，回我一个「{刷新用的话}」，就能接着收提醒',
+    )
+    // 拦词不能存
+    await tenBox.fill('月经')
+    await expect(
+      dialog.getByText('微信通知别人也看得到，换个说法吧，比如「特殊日子」', {
+        exact: true,
+      }),
+    ).toBeVisible()
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(dialog).toBeVisible()
+    await tenBox.fill('还有 {几条} 条，回「{刷新用的话}」')
+    await expect(dialog.locator('.hd-card')).toContainText(
+      '还有 10 条，回「在」',
+    )
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(tenRow.locator('.hd-row__sub')).toHaveText(
+      '连着 10 条没回，顺带提醒你回一句',
+    )
+    expect(setup.prefs.state.notify.clawbot.ten).toEqual({
+      enabled: true,
+      at: 10,
+      text: '还有 {几条} 条，回「{刷新用的话}」',
+    })
+
+    // 关了提醒我：下面收起，存成关
+    await tenRow.click()
+    dialog = page.getByRole('dialog', { name: '几条没回提醒我' })
+    await dialog.getByRole('switch', { name: '提醒我' }).click()
+    await expect(dialog.getByText('连着几条没回', { exact: true })).toHaveCount(0)
+    await expect(dialog.getByLabel('提醒的话', { exact: true })).toHaveCount(0)
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(tenRow.locator('.hd-row__end')).toHaveText('关')
+    expect(setup.prefs.state.notify.clawbot.ten.enabled).toBe(false)
+
+    // 快满一天的弹窗：默认文字、说明、只有刷新用的话按钮；没改存成空的
+    await nudgeRow.click()
+    dialog = page.getByRole('dialog', { name: '快满一天提醒我' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole('switch', { name: '提醒我' })).toBeChecked()
+    await expect(
+      dialog.getByText(
+        '约 20 小时没跟 ClawBot 说话，就提醒一次，也算 1 条。你不回，它就不再催。晚上 11 点到早上 8 点不发，会提前到 11 点以前，按你手机的时间算。',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    const nudgeBox = dialog.getByLabel('提醒的话', { exact: true })
+    await expect(nudgeBox).toHaveValue(
+      '快一天没说话了，回我一个「{刷新用的话}」，就能接着收提醒',
+    )
+    await expect(dialog.getByRole('button', { name: '＋ 几条' })).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: '＋ 刷新用的话' })).toBeVisible()
+    await expect(dialog.locator('.hd-card')).toContainText(
+      '快一天没说话了，回我一个「在」，就能接着收提醒',
+    )
+    await nudgeBox.fill('快一天了，回「{刷新用的话}」')
+    await dialog.getByRole('button', { name: '用回原来的' }).click()
+    await expect(nudgeBox).toHaveValue(
+      '快一天没说话了，回我一个「{刷新用的话}」，就能接着收提醒',
+    )
+    await nudgeBox.fill('   ')
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(setup.prefs.state.notify.clawbot.nudge).toEqual({ enabled: true })
+    expect('text' in setup.prefs.state.notify.clawbot.nudge).toBe(false)
+    // 关掉快满一天
+    await nudgeRow.click()
+    dialog = page.getByRole('dialog', { name: '快满一天提醒我' })
+    await dialog.getByRole('switch', { name: '提醒我' }).click()
+    await expect(dialog.getByLabel('提醒的话', { exact: true })).toHaveCount(0)
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(nudgeRow.locator('.hd-row__end')).toHaveText('关')
+    expect(setup.prefs.state.notify.clawbot.nudge).toEqual({ enabled: false })
+  })
+
+  test('省条数：320/390 宽、浅色夜间 125% 不溢出；断网点不开；没存上回升并提示', async ({
+    page,
+  }) => {
+    test.setTimeout(90000)
+    const setup = await setupPush(page, boundClawOk)
+    await openClawbotDetail(page)
+
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 800 })
+      for (const paper of ['light', 'dark']) {
+        await page.evaluate(
+          ([value]) => {
+            document.documentElement.dataset.paper = value
+            document.documentElement.style.fontSize = '125%'
+          },
+          [paper],
+        )
+        await expectNoOverflow(page)
+        for (const title of ['刷新用的话', '几条没回提醒我', '快满一天提醒我']) {
+          await rowByTitle(page, title).click()
+          const dialog = page.getByRole('dialog', { name: title })
+          await expect(dialog).toBeVisible()
+          await expectNoOverflow(page)
+          await dialog.getByRole('button', { name: '取消', exact: true }).click()
+          await expect(dialog).toHaveCount(0)
+        }
+      }
+    }
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = ''
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+
+    // 断网：三行收起箭头，点不开
+    await page.context().setOffline(true)
+    await expect(page.locator('.hd-offline')).toBeVisible()
+    for (const title of ['刷新用的话', '几条没回提醒我', '快满一天提醒我']) {
+      const row = rowByTitle(page, title)
+      await expect(row.locator('.hd-row__end svg')).toHaveCount(0)
+      await row.click()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+    }
+    await page.context().setOffline(false)
+    await expect(page.locator('.hd-offline')).toHaveCount(0)
+
+    // 没存上：弹窗关闭、底部提示、回到原来的值
+    await page.unroute('**/api/prefs')
+    await page.route('**/api/prefs', async (route) => {
+      if (route.request().method() === 'PATCH') {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(setup.prefs.fullPrefs()),
+      })
+    })
+    await rowByTitle(page, '快满一天提醒我').click()
+    const nudgeDialog = page.getByRole('dialog', { name: '快满一天提醒我' })
+    await nudgeDialog.getByRole('switch', { name: '提醒我' }).click()
+    await nudgeDialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(nudgeDialog).toHaveCount(0)
+    const toast = page.locator('.hd-toast')
+    await expect(toast).toContainText('没存上，已经改回来了')
+    await expect(toast.getByRole('button', { name: '知道了' })).toBeVisible()
+    await expect(rowByTitle(page, '快满一天提醒我').locator('.hd-row__end')).toHaveText(
+      '开',
+    )
+    expect(setup.prefs.state.notify.clawbot.nudge).toEqual({ enabled: true })
   })
 })
