@@ -8,7 +8,7 @@ import { weekdayLabel } from './calendarPlainText'
 import type { DeadlineClock } from './calendarPlainText'
 import { itemKey } from './calendarMath'
 import { ItemRow } from './ItemRow'
-import type { CalendarItem } from './types'
+import type { CalendarItem, DragGhost, PlacedMark } from './types'
 
 export interface DayViewProps {
   date: string
@@ -23,6 +23,21 @@ export interface DayViewProps {
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void
   onAdd?: (date: string) => void
+  drag?: DragGhost | null
+  placed?: PlacedMark | null
+}
+
+function compareItems(a: CalendarItem, b: CalendarItem): number {
+  if (a.allDay !== b.allDay) return a.allDay ? -1 : 1
+  const at = a.allDay ? '' : (a.startTime ?? '')
+  const bt = b.allDay ? '' : (b.startTime ?? '')
+  if (at !== bt) return at < bt ? -1 : 1
+  if (a.title !== b.title) return a.title < b.title ? -1 : 1
+  if (a.eventId !== b.eventId) return a.eventId < b.eventId ? -1 : 1
+  if (a.originalDate !== b.originalDate) {
+    return a.originalDate < b.originalDate ? -1 : 1
+  }
+  return 0
 }
 
 /** 点开一天以后展开的当天安排卡片。 */
@@ -38,12 +53,24 @@ export function DayView({
   onEdit,
   onDelete,
   onAdd,
+  drag = null,
+  placed = null,
 }: DayViewProps) {
   const parts = parseDateParts(date)
   const month = parts?.month ?? 1
   const day = parts?.day ?? 1
   const sectionRef = useRef<HTMLElement>(null)
   const [listMounted, setListMounted] = useState(open)
+  const ghost: CalendarItem | null =
+    drag && drag.shown && drag.from !== date
+      ? { ...drag.item, date }
+      : null
+  const ordered =
+    ghost === null
+      ? items.map((item) => ({ item, ghost: false }))
+      : [...items.map((item) => ({ item, ghost: false })), { item: ghost, ghost: true }].sort(
+          (a, b) => compareItems(a.item, b.item),
+        )
 
   useLayoutEffect(() => {
     if (open) {
@@ -71,6 +98,7 @@ export function DayView({
     <section
       ref={sectionRef}
       className="hd-card hd-dayview"
+      data-date={date}
       aria-label={`${month}月${day}日的安排`}
     >
       <div className="hd-dayview__head">
@@ -84,27 +112,51 @@ export function DayView({
         </div>
       </div>
       <div className="hd-dayview__list" key={date}>
-        {!listMounted ? null : items.map((item, index) => (
-          <div
-            key={itemKey(item)}
-            style={{ '--hd-n': index } as CSSProperties}
-          >
-            {index > 0 ? <hr className="hd-divider" /> : null}
-            <ItemRow
-              item={item}
-              today={today}
-              clockDate={clock.date}
-              clockTime={clock.time}
-              strike={strike}
-              online={online}
-              onToggle={onToggle}
-              onEdit={onEdit}
-              onDelete={onDelete}
-            />
-          </div>
-        ))}
-        {!listMounted ? null : items.length > 0 ? (
-          <div style={{ '--hd-n': items.length } as CSSProperties}>
+        {!listMounted
+          ? null
+          : ordered.map((entry, index) => {
+              const { item, ghost: isGhostEntry } = entry
+              const mine =
+                drag !== null &&
+                drag.from === date &&
+                item.eventId === drag.eventId &&
+                item.originalDate === drag.occurrenceDate
+              const showGhost = isGhostEntry || (mine && drag?.shown === true)
+              const showLifted = mine && !showGhost
+              const showPlaced =
+                !isGhostEntry &&
+                placed !== null &&
+                placed !== undefined &&
+                item.eventId === placed.eventId &&
+                item.date === placed.date
+              return (
+                <div
+                  key={isGhostEntry ? `ghost-${itemKey(item)}` : itemKey(item)}
+                  data-event={online ? item.eventId : undefined}
+                  data-cat={item.color}
+                  data-title={item.title}
+                  data-ghost={showGhost ? '' : undefined}
+                  data-lifted={showLifted ? '' : undefined}
+                  data-placed={showPlaced ? '' : undefined}
+                  style={{ '--hd-n': index } as CSSProperties}
+                >
+                  {index > 0 ? <hr className="hd-divider" /> : null}
+                  <ItemRow
+                    item={item}
+                    today={today}
+                    clockDate={clock.date}
+                    clockTime={clock.time}
+                    strike={strike}
+                    online={online}
+                    onToggle={onToggle}
+                    onEdit={onEdit}
+                    onDelete={onDelete}
+                  />
+                </div>
+              )
+            })}
+        {!listMounted ? null : ordered.length > 0 ? (
+          <div style={{ '--hd-n': ordered.length } as CSSProperties}>
             <hr className="hd-divider" />
             {online && onAdd ? (
               <Button

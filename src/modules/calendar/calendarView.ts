@@ -64,6 +64,8 @@ export interface MonthCalendarProps {
   onRetry: () => void
   onRangesChange: (ranges: CalendarDateRange[]) => void
   onToggle: (item: CalendarItem) => void
+  /** 长按拖动把这一条只改日期挪到 to；返回 false 表示现在不能挪。 */
+  onMove?: (item: CalendarItem, to: string) => boolean
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void
   onAdd?: (date: string) => void

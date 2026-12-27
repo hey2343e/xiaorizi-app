@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
+import { parseDateParts } from '../../../shared/logic/dateTime'
 import { AlertBar } from '../../components/ui/AlertBar'
 import { Button } from '../../components/ui/Button'
 import { Icon } from '../../components/ui/Icon'
@@ -9,13 +10,16 @@ import { PageHeader } from '../../components/ui/PageHeader'
 import { RadioOptions } from '../../components/ui/RadioOptions'
 import { attachDayOpen } from '../../design/assets/dayOpen'
 import type { DayOpen } from '../../design/assets/dayOpen'
+import { attachDayDrag } from '../../design/assets/dayDrag'
 import { attachMonthPager } from '../../design/assets/monthPager'
 import type { MonthPager, PagerKind } from '../../design/assets/monthPager'
+import { useBackLayer } from '../../lib/backLayers'
 import { AGENDA_STEP, agendaRanges } from './agenda'
 import { AgendaView } from './AgendaView'
 import type { AgendaHandle } from './AgendaView'
 import {
   calendarRanges,
+  buildMonthWeeks,
   clampMonthSerial,
   dateMonthSerial,
   firstDateOfMonth,
@@ -25,7 +29,12 @@ import {
 } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
 import { CALENDAR_VIEW_OPTIONS, NO_CALENDAR_ITEMS } from './calendarView'
-import type { CalendarItem } from './types'
+import { weekdayLabel } from './calendarPlainText'
+import type {
+  CalendarItem,
+  DragGhost,
+  PlacedMark,
+} from './types'
 import type { CalendarView, MonthCalendarProps } from './calendarView'
 import { DayView } from './DayView'
 import { MonthPage } from './MonthPage'
@@ -49,6 +58,7 @@ export function MonthCalendar({
   onRetry,
   onRangesChange,
   onToggle,
+  onMove,
   onEdit,
   onDelete,
   onAdd,
@@ -79,10 +89,14 @@ export function MonthCalendar({
   )
   const [height, setHeight] = useState(0)
   const [rem, setRem] = useState(16)
+  const [drag, setDrag] = useState<DragGhost | null>(null)
+  const [placed, setPlaced] = useState<PlacedMark | null>(null)
+  const [dragAnnounce, setDragAnnounce] = useState('')
   const [yearBuilt, setYearBuilt] = useState(false)
   const [yearAwake, setYearAwake] = useState(false)
   const pagesRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLDivElement>(null)
+  const calRef = useRef<HTMLDivElement>(null)
   const pagerRef = useRef<MonthPager | null>(null)
   const dayRef = useRef<DayOpen | null>(null)
   const aliveRef = useRef(true)
@@ -105,6 +119,13 @@ export function MonthCalendar({
   const viewRef = useRef<CalendarView>(view)
   const handledFocusKeyRef = useRef<number | null>(null)
   const changeViewRef = useRef<(next: string) => void>(() => undefined)
+  const dragRef = useRef<DragGhost | null>(null)
+  const onlineRef = useRef(online)
+  const onMoveRef = useRef(onMove)
+  const lookupItemRef = useRef<
+    (eventId: string, date: string) => CalendarItem | undefined
+  >(() => undefined)
+  const cancelDragRef = useRef<() => void>(() => undefined)
   ymRef.current = ym
   sideRef.current = side
   selRef.current = selected
@@ -116,6 +137,9 @@ export function MonthCalendar({
   viewRef.current = view
   yearBuiltRef.current = yearBuilt
   yearAwakeRef.current = yearAwake
+  dragRef.current = drag
+  onlineRef.current = online
+  onMoveRef.current = onMove
 
   const applyRanges = useCallback(
     (ranges: CalendarDateRange[]): void => {
@@ -323,6 +347,127 @@ export function MonthCalendar({
     }
   }, [view, ym, handleDayChange])
 
+  const backTo = useCallback((from: string): void => {
+    pagerRef.current?.settle()
+    dayRef.current?.snap(false)
+    const target = clampMonthSerial(dateMonthSerial(from))
+    flushSync(() => {
+      setDrag(null)
+      setPlaced(null)
+      setDragAnnounce('')
+      landRef.current(target, from)
+    })
+    const { year: targetYear, month: targetMonth } = yearMonthOf(target)
+    const week = buildMonthWeeks(targetYear, targetMonth).findIndex(
+      (dates) => dates.includes(from),
+    )
+    dayRef.current?.open(week >= 0 ? week : 0)
+  }, [])
+
+  cancelDragRef.current = (): void => {
+    const current = dragRef.current
+    if (!current) return
+    const cal = calRef.current
+    if (cal?.hasAttribute('data-dragging')) {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    } else {
+      backTo(current.from)
+    }
+  }
+  useBackLayer(drag !== null, () => cancelDragRef.current())
+
+  const dragging = drag !== null
+  useEffect(() => {
+    if (!dragging) return
+    const cancel = (): void => cancelDragRef.current()
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'hidden') cancel()
+    }
+    window.addEventListener('blur', cancel)
+    window.addEventListener('offline', cancel)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('blur', cancel)
+      window.removeEventListener('offline', cancel)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [dragging])
+
+  const canDrag = onMove !== undefined
+  useLayoutEffect(() => {
+    if (view !== 'month' || !canDrag) return
+    const root = calRef.current
+    if (!root) return
+    const monthDay = (date: string): string => {
+      const parts = parseDateParts(date)
+      return parts ? `${parts.month}月${parts.day}日` : date
+    }
+    return attachDayDrag(root, {
+      day: () => dayRef.current,
+      onLift: (id, from) => {
+        const item = lookupItemRef.current(id, from)
+        if (!item || !onlineRef.current || id === '') {
+          queueMicrotask(() => cancelDragRef.current())
+          return
+        }
+        setPlaced(null)
+        setDragAnnounce('')
+        setDrag({
+          eventId: id,
+          occurrenceDate: item.originalDate,
+          from,
+          shown: false,
+          item,
+        })
+      },
+      onShow: (date) => {
+        flushSync(() => {
+          setSelected(date)
+          setDrag((current) =>
+            current ? { ...current, shown: true } : current,
+          )
+        })
+      },
+      onTurn: (direction) => pagerRef.current?.go(direction),
+      onDrop: (id, from, to) => {
+        const currentDrag = dragRef.current
+        const item = currentDrag?.item ?? lookupItemRef.current(id, from)
+        if (!item || !onlineRef.current) {
+          backTo(from)
+          return
+        }
+        let accepted = false
+        flushSync(() => {
+          setDrag(null)
+          setSelected(to)
+          accepted = onMoveRef.current?.(item, to) ?? false
+          if (accepted) {
+            setPlaced({ eventId: item.eventId, date: to })
+            setDragAnnounce(
+              `已挪到 ${monthDay(to)} ${weekdayLabel(to)}`,
+            )
+          }
+        })
+        if (!accepted) backTo(from)
+      },
+      onCancel: (from, here) => {
+        if (here) setDrag(null)
+        else backTo(from)
+      },
+      text: (from, to) => {
+        if (!to) return '松手就不挪了'
+        if (to === from) return `${monthDay(from)} · 拖到别的日子`
+        return `${monthDay(from)} → ${monthDay(to)} ${weekdayLabel(to)}`
+      },
+    })
+  }, [view, canDrag, backTo])
+
   useCalendarLayout(view, ym, pagesRef, setHeight, setRem)
 
   useEffect(() => {
@@ -465,6 +610,9 @@ export function MonthCalendar({
 
   const shown = status === 'error' ? NO_CALENDAR_ITEMS : items
   const { year, month } = yearMonthOf(ym)
+  useEffect(() => {
+    setDragAnnounce('')
+  }, [year, month])
   const agendaYm = yearMonthOf(agendaMonth)
   const requiredAgendaKey = rangesKey(agendaRanges(today, agendaDays))
   const agendaLoaded =
@@ -494,6 +642,15 @@ export function MonthCalendar({
     () => nowItems.filter((item) => item.date === selected),
     [nowItems, selected],
   )
+  lookupItemRef.current = (eventId, date) => {
+    const direct = dayItems.find(
+      (item) => item.eventId === eventId && item.date === date,
+    )
+    if (direct) return direct
+    return listFor(dateMonthSerial(date)).find(
+      (item) => item.eventId === eventId && item.date === date,
+    )
+  }
   const clockItems = useMemo(() => {
     const unique = new Map<string, CalendarItem>()
     for (const item of [...nowItems, ...dayItems]) unique.set(itemKey(item), item)
@@ -602,7 +759,7 @@ export function MonthCalendar({
           </div>
         ) : (
           <>
-            <div className="hd-cal" inert={inYear}>
+            <div className="hd-cal" ref={calRef} inert={inYear}>
               <div className="hd-pages" ref={pagesRef}>
                 {(
                   [
@@ -622,6 +779,16 @@ export function MonthCalendar({
                     today={today}
                     items={listFor(monthSerial)}
                     onPick={pick}
+                    lifted={
+                      drag
+                        ? {
+                            eventId: drag.eventId,
+                            occurrenceDate: drag.occurrenceDate,
+                            from: drag.from,
+                          }
+                        : null
+                    }
+                    placed={placed}
                   >
                     {at === 'now' ? (
                       <DayView
@@ -636,6 +803,8 @@ export function MonthCalendar({
                         onEdit={onEdit}
                         onDelete={onDelete}
                         onAdd={onAdd}
+                        drag={drag}
+                        placed={placed}
                       />
                     ) : null}
                   </MonthPage>
@@ -651,7 +820,8 @@ export function MonthCalendar({
               onTopYear={setTopYear}
             />
             <span className="sr-only" aria-live="polite">
-              {inYear ? `${topYear}年，年历` : `${year}年${month}月`}
+              {dragAnnounce ||
+                (inYear ? `${topYear}年，年历` : `${year}年${month}月`)}
             </span>
           </>
         )}

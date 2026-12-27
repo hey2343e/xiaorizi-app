@@ -47,6 +47,100 @@ function toSeriesOverride(override: EventOverrideDto): SeriesOverride {
   }
 }
 
+function eventOverridesOf(
+  ctx: CalendarStoreContext,
+  eventId: string,
+): EventOverrideDto[] {
+  return [...ctx.eventOverrides.values()]
+    .filter((override) => override.eventId === eventId)
+    .map(cloneOverride)
+}
+
+function normalizeCategoryFor(
+  ctx: CalendarStoreContext,
+  value: string | null,
+): string | null {
+  const categories = ctx.getCategories()
+  if (categories.length === 0) return value
+  if (value !== null && categories.some((item) => item.id === value)) {
+    return value
+  }
+  const fallback =
+    categories.find((item) => item.isDefault) ?? categories[0]
+  return fallback?.id ?? value
+}
+
+/** 把一次修改的结果合进本地事件和单次改动（保存和长按拖动共用）。 */
+export function applySavedMutationTo(
+  ctx: CalendarStoreContext,
+  params: SavedMutationParams,
+): void {
+  if (!ctx.isAuthActive()) return
+  const { result } = params
+  const before = ctx.events.get(params.eventId)
+  const writeResult = (): void => {
+    ctx.events.set(result.event.id, result.event)
+    if (result.newEvent) ctx.events.set(result.newEvent.id, result.newEvent)
+    ctx.setDataChanged()
+    ctx.emit()
+  }
+  if (!before) {
+    writeResult()
+    return
+  }
+  try {
+    const oldOverrides = eventOverridesOf(ctx, params.eventId).map(
+      toSeriesOverride,
+    )
+    const plan = planEventSeriesChange({
+      event: toSeriesEvent(before),
+      overrides: oldOverrides,
+      scope: params.scope,
+      occurrenceDate: params.occurrenceDate,
+      input: params.input,
+      normalizeCategory: (value) => normalizeCategoryFor(ctx, value),
+    })
+    const idByKey = new Map<string, string>()
+    for (const override of ctx.eventOverrides.values()) {
+      idByKey.set(
+        `${override.eventId}|${override.occurrenceDate}`,
+        override.id,
+      )
+    }
+    const affected = new Set<string>([params.eventId])
+    if (result.newEvent) affected.add(result.newEvent.id)
+    for (const [id, override] of [...ctx.eventOverrides]) {
+      if (affected.has(override.eventId)) ctx.eventOverrides.delete(id)
+    }
+    const addOverrides = (
+      eventId: string,
+      list: readonly SeriesOverride[] | undefined,
+    ): void => {
+      for (const override of list ?? []) {
+        const key = `${eventId}|${override.occurrenceDate}`
+        setOverride(ctx.eventOverrides, {
+          id: idByKey.get(key) ?? `local:${key}`,
+          eventId,
+          occurrenceDate: override.occurrenceDate,
+          action: override.action,
+          patch: structuredClone(override.patch),
+          completedAt: override.completedAt ?? null,
+        })
+      }
+    }
+    addOverrides(params.eventId, plan.overrides)
+    ctx.events.set(result.event.id, result.event)
+    if (result.newEvent) {
+      ctx.events.set(result.newEvent.id, result.newEvent)
+      addOverrides(result.newEvent.id, plan.newOverrides ?? [])
+    }
+    ctx.setDataChanged()
+    ctx.emit()
+  } catch {
+    writeResult()
+  }
+}
+
 export function createEditActions(
   ctx: CalendarStoreContext,
   deps: CalendarStoreDeps,
@@ -73,86 +167,10 @@ export function createEditActions(
   }
 
   const getEventOverrides = (eventId: string): EventOverrideDto[] =>
-    [...ctx.eventOverrides.values()]
-      .filter((override) => override.eventId === eventId)
-      .map(cloneOverride)
-
-  const normalizeCategory = (value: string | null): string | null => {
-    const categories = ctx.getCategories()
-    if (categories.length === 0) return value
-    if (value !== null && categories.some((item) => item.id === value)) {
-      return value
-    }
-    const fallback =
-      categories.find((item) => item.isDefault) ?? categories[0]
-    return fallback?.id ?? value
-  }
+    eventOverridesOf(ctx, eventId)
 
   const applySavedMutation = (params: SavedMutationParams): void => {
-    if (!ctx.isAuthActive()) return
-    const { result } = params
-    const before = ctx.events.get(params.eventId)
-    const writeResult = (): void => {
-      ctx.events.set(result.event.id, result.event)
-      if (result.newEvent) ctx.events.set(result.newEvent.id, result.newEvent)
-      ctx.setDataChanged()
-      ctx.emit()
-    }
-    if (!before) {
-      writeResult()
-      return
-    }
-    try {
-      const oldOverrides = getEventOverrides(params.eventId).map(
-        toSeriesOverride,
-      )
-      const plan = planEventSeriesChange({
-        event: toSeriesEvent(before),
-        overrides: oldOverrides,
-        scope: params.scope,
-        occurrenceDate: params.occurrenceDate,
-        input: params.input,
-        normalizeCategory,
-      })
-      const idByKey = new Map<string, string>()
-      for (const override of ctx.eventOverrides.values()) {
-        idByKey.set(
-          `${override.eventId}|${override.occurrenceDate}`,
-          override.id,
-        )
-      }
-      const affected = new Set<string>([params.eventId])
-      if (result.newEvent) affected.add(result.newEvent.id)
-      for (const [id, override] of [...ctx.eventOverrides]) {
-        if (affected.has(override.eventId)) ctx.eventOverrides.delete(id)
-      }
-      const addOverrides = (
-        eventId: string,
-        list: readonly SeriesOverride[] | undefined,
-      ): void => {
-        for (const override of list ?? []) {
-          const key = `${eventId}|${override.occurrenceDate}`
-          setOverride(ctx.eventOverrides, {
-            id: idByKey.get(key) ?? `local:${key}`,
-            eventId,
-            occurrenceDate: override.occurrenceDate,
-            action: override.action,
-            patch: structuredClone(override.patch),
-            completedAt: override.completedAt ?? null,
-          })
-        }
-      }
-      addOverrides(params.eventId, plan.overrides)
-      ctx.events.set(result.event.id, result.event)
-      if (result.newEvent) {
-        ctx.events.set(result.newEvent.id, result.newEvent)
-        addOverrides(result.newEvent.id, plan.newOverrides ?? [])
-      }
-      ctx.setDataChanged()
-      ctx.emit()
-    } catch {
-      writeResult()
-    }
+    applySavedMutationTo(ctx, params)
   }
 
   const removeLocalEvent = (eventId: string): void => {

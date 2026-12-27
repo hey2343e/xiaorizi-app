@@ -20,7 +20,7 @@ import {
   safeCellNote,
   safeIsoWeekNumber,
 } from './calendarText'
-import type { CalendarItem } from './types'
+import type { CalendarItem, LiftedMark, PlacedMark } from './types'
 
 export interface MonthPageProps {
   month: number
@@ -32,6 +32,8 @@ export interface MonthPageProps {
   today: string
   items: readonly CalendarItem[]
   onPick: (date: string, week: number) => void
+  lifted?: LiftedMark | null
+  placed?: PlacedMark | null
   children?: ReactNode
 }
 
@@ -46,6 +48,8 @@ export const MonthPage = memo(function MonthPage({
   today,
   items,
   onPick,
+  lifted,
+  placed,
   children,
 }: MonthPageProps) {
   const itemsByDate = useMemo(() => groupItemsByDate(items), [items])
@@ -180,20 +184,35 @@ export const MonthPage = memo(function MonthPage({
                         </span>
                       </span>
                       <span className="hd-cell__bars">
-                        {items.slice(0, show).map((item) => (
-                          <span
-                            key={itemKey(item)}
-                            className="hd-bar"
-                            data-cat={item.color}
-                            data-done={item.completed ? '' : undefined}
-                          >
-                            {item.kind === 'deadline' &&
-                            !item.completed ? (
-                              <Icon name="alert" />
-                            ) : null}
-                            {item.title}
-                          </span>
-                        ))}
+                        {items.slice(0, show).map((item) => {
+                          const isLifted =
+                            lifted !== null &&
+                            lifted !== undefined &&
+                            item.eventId === lifted.eventId &&
+                            item.originalDate === lifted.occurrenceDate &&
+                            date === lifted.from
+                          const isPlaced =
+                            placed !== null &&
+                            placed !== undefined &&
+                            item.eventId === placed.eventId &&
+                            item.date === placed.date
+                          return (
+                            <span
+                              key={itemKey(item)}
+                              className="hd-bar"
+                              data-cat={item.color}
+                              data-done={item.completed ? '' : undefined}
+                              data-lifted={isLifted ? '' : undefined}
+                              data-placed={isPlaced ? '' : undefined}
+                            >
+                              {item.kind === 'deadline' &&
+                              !item.completed ? (
+                                <Icon name="alert" />
+                              ) : null}
+                              {item.title}
+                            </span>
+                          )
+                        })}
                         {items.length > show ? (
                           <span className="hd-cell__more">
                             +{items.length - show}

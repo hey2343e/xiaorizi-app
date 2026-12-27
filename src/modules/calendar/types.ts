@@ -18,3 +18,25 @@ export interface CalendarItem {
   completed: boolean
   recurring: boolean
 }
+
+/** 正在拖的那一条：原来在哪天、松开准备放哪天。 */
+export interface DragGhost {
+  eventId: string
+  occurrenceDate: string
+  from: string
+  shown: boolean
+  item: CalendarItem
+}
+
+/** 正在拖的那一条在原来那天的标记。 */
+export interface LiftedMark {
+  eventId: string
+  occurrenceDate: string
+  from: string
+}
+
+/** 刚放下的那一条的标记。 */
+export interface PlacedMark {
+  eventId: string
+  date: string
+}

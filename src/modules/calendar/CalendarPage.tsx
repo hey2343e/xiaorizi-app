@@ -131,6 +131,9 @@ export function CalendarPage() {
   const handleToggle = useCallback((item: CalendarItem) => {
     calendarStore.toggleItem(item)
   }, [])
+  const handleMove = useCallback((item: CalendarItem, to: string) => {
+    return calendarStore.moveItem(item, to)
+  }, [])
   const handleRangesChange = useCallback(
     (ranges: Parameters<typeof calendarStore.setRanges>[0]) => {
       if (!enteredRangesRef.current) {
@@ -204,6 +207,7 @@ export function CalendarPage() {
         onRetry={handleRetry}
         onRangesChange={handleRangesChange}
         onToggle={handleToggle}
+        onMove={handleMove}
         onEdit={requestEdit}
         onDelete={requestDelete}
         onAdd={requestAdd}

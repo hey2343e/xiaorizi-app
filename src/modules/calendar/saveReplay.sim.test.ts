@@ -1200,6 +1200,8 @@ async function runSimulation(seed: number, groups: number) {
           }
           return callWorker(() => worker.getEvent(db, USER, id))
         },
+        updateEvent: async (id, body) =>
+          callWorker(() => worker.updateEvent(db, USER, id, body)),
       }
       const store: CalendarStoreType = createCalendarStore(deps)
       store.setAuth(`sim-${groupIndex}`)

@@ -20,6 +20,7 @@ import {
   listEvents as apiListEvents,
   restoreEvent as apiRestoreEvent,
   setEventCompletion as apiSetEventCompletion,
+  updateEvent as apiUpdateEvent,
   type CategoryDto,
   type EventDto,
   type EventListResult,
@@ -28,6 +29,7 @@ import {
 import { createToggleActions } from './calendarToggle.ts'
 import { createDeleteActions } from './calendarDelete.ts'
 import { createEditActions } from './calendarEdit.ts'
+import { createMoveActions } from './calendarMove.ts'
 import {
   isAborted,
   isUnauthorized,
@@ -60,6 +62,7 @@ const defaultDeps: CalendarStoreDeps = {
   deleteEvent: apiDeleteEvent,
   restoreEvent: apiRestoreEvent,
   getEvent: apiGetEvent,
+  updateEvent: apiUpdateEvent,
 }
 
 export function createCalendarStore(
@@ -72,6 +75,16 @@ export function createCalendarStore(
   const completionOverlay = new Map<string, boolean>()
   const toggles = new Map<string, ToggleState>()
   const deleteOps: DeleteOp[] = []
+  const moveOverlays = new Map<
+    number,
+    {
+      eventId: string
+      occurrenceDate: string
+      from: string
+      to: string
+      recurring: boolean
+    }
+  >()
   const monthCache = new Map<number, { revision: number; items: CalendarItem[] }>()
   const eventQueues = new Map<string, Promise<unknown>>()
   const activeRanges: CalendarDateRange[] = []
@@ -357,6 +370,7 @@ export function createCalendarStore(
     completionOverlay.clear()
     toggles.clear()
     deleteOps.length = 0
+    moveOverlays.clear()
     eventQueues.clear()
     activeRanges.length = 0
     fetchedMonths.clear()
@@ -470,6 +484,7 @@ export function createCalendarStore(
       categories,
       completionOverlay,
       deletes: deleteOps.filter((op) => op.hide),
+      moves: [...moveOverlays.values()],
       serial,
     })
     if (cached && sameCalendarItems(cached.items, fresh)) {
@@ -569,7 +584,7 @@ export function createCalendarStore(
 
   const ctx: CalendarStoreContext = {
     deps, events, eventOverrides,
-    completionOverlay, toggles, deleteOps,
+    completionOverlay, toggles, deleteOps, moveOverlays,
     activeRanges,
     getCategories: () => categories,
     getSession: () => session,
@@ -588,6 +603,7 @@ export function createCalendarStore(
   const toggleActions = createToggleActions(ctx, deps)
   const deleteActions = createDeleteActions(ctx, deps)
   const editActions = createEditActions(ctx, deps)
+  const moveActions = createMoveActions(ctx, deps)
 
   const dismissToast = (key?: number): void => {
     if (!snapshot.toast) return
@@ -627,8 +643,23 @@ export function createCalendarStore(
     },
     setAuth, signOut, setRanges, enterRanges, refresh, retry, verifyRanges, getMonthItems,
     toggleItem: toggleActions.toggleItem,
+    moveItem: moveActions.moveItem,
     deleteItem: deleteActions.deleteItem,
-    undoToast: deleteActions.undoToast,
+    undoToast: () => {
+      const toast = snapshot.toast
+      if (
+        !toast ||
+        toast.action !== 'undo' ||
+        toast.opId === undefined
+      ) {
+        return
+      }
+      if (moveActions.hasOp(toast.opId)) {
+        moveActions.undoToast()
+      } else {
+        deleteActions.undoToast()
+      }
+    },
     dismissToast, putEvent, putServerData,
     applyServerEvent: putServerEvent,
     ...editActions,
