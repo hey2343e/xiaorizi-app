@@ -161,17 +161,6 @@ async function preparePage(
   })
   page.on('pageerror', (error) => errors.push(error.message))
   await page.addInitScript(VIOLATION_LISTENER)
-  // zod 在严格 CSP 下会用 Function('') 探测能否 eval；被挡虽被吞掉也会发 securitypolicyviolation。
-  // zod 自带严格 CSP 用的 jitless 开关，这里按它的约定打开，避免探测本身触发违规事件。
-  await page.addInitScript(() => {
-    const scope = globalThis as unknown as {
-      __zod_globalConfig?: { jitless?: boolean }
-    }
-    scope.__zod_globalConfig = {
-      ...(scope.__zod_globalConfig ?? {}),
-      jitless: true,
-    }
-  })
 
   const fakePrefs = options.fakePrefs ?? createFakePrefs()
   const setupNeeded = options.setupNeeded ?? (() => false)
