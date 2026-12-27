@@ -15,7 +15,7 @@ import {
   type PushStatus,
   type PushVia,
   type ServerchanPushStatus,
-} from '../../../shared/schemas/index.ts'
+} from '../../../shared/schemas/push.ts'
 import {
   buildPushPayload,
   composePushText,
@@ -55,7 +55,7 @@ const DEFAULT_CLAWBOT_STATE = 'ok' as const
 
 type Provider = 'clawbot' | 'serverchan'
 
-interface ChannelRow {
+export interface ChannelRow {
   id: string
   user_id: string
   provider: string
@@ -1003,23 +1003,29 @@ export async function deleteChannel(
   return getPushStatus(db, userId, deps)
 }
 
+export type ClawbotPollOutcome =
+  | 'none'
+  | 'spoke'
+  | 'needRebind'
+  | 'failed'
+  | 'undecryptable'
+
 /**
- * 收一次 ClawBot 消息（网页「停了」页和以后的定时任务共用）。
- * 写回时带上「进度还是我拿到时的那个」，不一致就不写，避免把新进度盖成旧的。
+ * 收一次 ClawBot 消息并把结果写回数据库，不再查状态。
+ * 定时任务直接用它和已经取出来的那一行；网页的 pollClawbot 在它外面包一层。
+ * 写回时带上「进度还是我拿到时的那个」，不一致就不写；换绑后 id 变了也不写。
  */
-export async function pollClawbot(
+export async function pollClawbotOnce(
   db: Database,
   userId: string,
+  row: ChannelRow,
   deps: PushServiceDeps,
   options: { timeoutMs?: number } = {},
-): Promise<PushStatus> {
+): Promise<ClawbotPollOutcome> {
   const key = requireKey(deps)
-  const rows = await loadChannelRows(db, userId)
-  const row = rows.get('clawbot')
-  if (!row) return getPushStatus(db, userId, deps)
   const decrypted = await decryptClawbot(key, userId, row)
   if (!decrypted) {
-    return getPushStatus(db, userId, deps)
+    return 'undecryptable'
   }
   const oldCursor = row.updates_cursor ?? ''
   const result = await getUpdates(
@@ -1041,11 +1047,11 @@ export async function pollClawbot(
       'broken',
       PUSH_ERROR_WORDS.needRebind,
     )
-    return getPushStatus(db, userId, deps)
+    return 'needRebind'
   }
   if (result.status !== 'ok') {
     // 超时算没说话；其他失败也不改状态和进度。
-    return getPushStatus(db, userId, deps)
+    return result.reason === 'timeout' ? 'none' : 'failed'
   }
   if (!result.spoke) {
     await batchRaw(db, [
@@ -1057,7 +1063,7 @@ export async function pollClawbot(
         params: [result.cursor, row.id, userId, oldCursor],
       },
     ])
-    return getPushStatus(db, userId, deps)
+    return 'none'
   }
   const now = deps.now()
   const spokeAtMs =
@@ -1093,6 +1099,25 @@ export async function pollClawbot(
       ],
     },
   ])
+  return 'spoke'
+}
+
+/**
+ * 收一次 ClawBot 消息（网页「停了」页用），返回最新状态。
+ * 写回时带上「进度还是我拿到时的那个」，不一致就不写，避免把新进度盖成旧的。
+ */
+export async function pollClawbot(
+  db: Database,
+  userId: string,
+  deps: PushServiceDeps,
+  options: { timeoutMs?: number } = {},
+): Promise<PushStatus> {
+  requireKey(deps)
+  const rows = await loadChannelRows(db, userId)
+  const row = rows.get('clawbot')
+  if (row) {
+    await pollClawbotOnce(db, userId, row, deps, options)
+  }
   return getPushStatus(db, userId, deps)
 }
 
