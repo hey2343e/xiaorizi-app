@@ -241,7 +241,8 @@ async function startPileRecorder(
           const line = pile.querySelector<SVGGraphicsElement>('svg path')
           if (!line) continue
           try {
-            height = Math.max(height, line.getBBox().height)
+            // 只把浮点抖动归一，真在动的高度变化远大于 0.001px
+            height = Math.max(height, Math.round(line.getBBox().height * 1000) / 1000)
           } catch {
             // 空线没有盒子，高度就是 0。
           }
@@ -365,7 +366,7 @@ async function measurePile(
         const line = pile.querySelector<SVGGraphicsElement>('svg path')
         if (!line) continue
         try {
-          height = Math.max(height, line.getBBox().height)
+          height = Math.max(height, Math.round(line.getBBox().height * 1000) / 1000)
         } catch {
           // 空线没有盒子，高度就是 0。
         }
@@ -485,6 +486,12 @@ async function runPileSwitchRapid(
     await markOldPileEls(page)
     await nav(page).getByRole('link', { name: label, exact: true }).click()
     await expect(heading(page, expected)).toBeVisible({ timeout: 15000 })
+    // 等这一页的堆积挂上再换下一页，确保换页前老堆积已经记下来
+    await page.waitForFunction(
+      () => document.querySelector('.hd-fest-pile') !== null,
+      undefined,
+      { polling: 'raf', timeout: 3000 },
+    )
   }
 
   // 今天堆了一些以后，去日历、再回今天。
