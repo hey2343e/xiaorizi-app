@@ -64,6 +64,26 @@ describe('pack-pages 的 CSP 生成', () => {
     ])
   })
 
+  it('只有属性名真的叫 src 才当外部脚本跳过，data-src、xsrc 和属性值里的 src= 都照算哈希', () => {
+    const dataSrc = `<script data-src="/fake-data.js">${THEME_SCRIPT}</script>`
+    const xsrc = '<script xsrc="/fake-x.js">console.log("xsrc")</script>'
+    const quoted = '<script data-note=" src=/fake-quoted.js">console.log("quoted")</script>'
+    const singleQuoted =
+      "<script data-note=' src=/fake-single.js'>console.log('single')</script>"
+    const real =
+      '<script data-src="/fake.js" SRC="/real.js" data-other="x">console.log("skip")</script>'
+    const csp: string = buildCsp(
+      `${dataSrc}${xsrc}${quoted}${singleQuoted}${real}`,
+    )
+    const hashes = [...csp.matchAll(/'sha256-([^']+)'/g)].map((match) => match[1])
+    expect(hashes).toEqual([
+      expectedHash(THEME_SCRIPT),
+      expectedHash('console.log("xsrc")'),
+      expectedHash('console.log("quoted")'),
+      expectedHash("console.log('single')"),
+    ])
+  })
+
   it('找不到开头设置 data-paper 的内联脚本时报错', () => {
     expect(() => buildCsp('<!doctype html><script src="/a.js"></script>')).toThrow(
       /data-paper/,

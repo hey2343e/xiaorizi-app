@@ -3,13 +3,45 @@
 import { createHash } from 'node:crypto'
 
 const SCRIPT_TAG = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi
-const SRC_ATTR = /\bsrc\s*=/i
 // 开头那段换主题的内联脚本必须存在，否则说明打包后的页面变了，直接报错。
 const THEME_SCRIPT = /setAttribute\(\s*['"]data-paper['"]/
 
 /**
+ * 判断开始标签的属性表里有没有名叫 src 的属性（不区分大小写）。
+ * 不能用正则直接找 src=：那样会把 data-src、xsrc 或别的属性值里的「 src=」认错。
+ * @param {string} attrs
+ * @returns {boolean}
+ */
+function hasSrcAttribute(attrs) {
+  let index = 0
+  while (index < attrs.length) {
+    // 跳过空白和结尾的斜杠。
+    while (index < attrs.length && /[\s/]/.test(attrs[index])) index += 1
+    if (index >= attrs.length) break
+    const nameStart = index
+    while (index < attrs.length && !/[\s=/]/.test(attrs[index])) index += 1
+    const name = attrs.slice(nameStart, index).toLowerCase()
+    while (index < attrs.length && /\s/.test(attrs[index])) index += 1
+    if (attrs[index] === '=') {
+      index += 1
+      while (index < attrs.length && /\s/.test(attrs[index])) index += 1
+      const quote = attrs[index]
+      if (quote === '"' || quote === "'") {
+        index += 1
+        while (index < attrs.length && attrs[index] !== quote) index += 1
+        if (index < attrs.length) index += 1
+      } else {
+        while (index < attrs.length && !/[\s>]/.test(attrs[index])) index += 1
+      }
+    }
+    if (name === 'src') return true
+  }
+  return false
+}
+
+/**
  * 找出打包后 index.html 里所有内联脚本（带 src 的不算）的内容。
- * 内容原样保留，包含换行和空格，浏览器就是按这些字符算哈希的。
+ * 内容原样保留换行和空格；算哈希时再按浏览器规则统一换行。
  * @param {string} indexHtml
  * @returns {string[]}
  */
@@ -20,7 +52,7 @@ function findInlineScripts(indexHtml) {
   while ((match = SCRIPT_TAG.exec(indexHtml)) !== null) {
     const attrs = match[1]
     const content = match[2]
-    if (SRC_ATTR.test(attrs)) continue
+    if (hasSrcAttribute(attrs)) continue
     contents.push(content)
   }
   return contents
