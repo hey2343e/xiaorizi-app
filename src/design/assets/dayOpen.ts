@@ -3,6 +3,7 @@
  *
  * 结构：容器 .hd-days 里放一张 .hd-dayview 卡片和每周一行 .hd-weekrow。
  * 一个 0 到 1 的进度（CSS 变量 --hd-open）带动所有东西：周往上走、下面的周让开、卡片变高。
+ * 进度只写在真正要动的那几个元素上，不写在 .hd-days 上：写在外面，每一帧都要把整个月和当天的安排重算一遍，安排多时会卡。
  * 手指拖动时直接改进度，松手后用弹簧走完，所以随时可以打断、反向。
  */
 
@@ -33,7 +34,13 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
   const still = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   const list = (): HTMLElement | null => root.querySelector<HTMLElement>('.hd-dayview__list');
   const scrolls = (el: HTMLElement | null): boolean => !!el && el.scrollHeight > el.clientHeight + 1;
-  const paint = (): void => root.style.setProperty('--hd-open', String(Math.max(0, position)));
+  /** 每一周、卡片，和卡片里的标题、列表 */
+  const parts = (): NodeListOf<HTMLElement> => root.querySelectorAll<HTMLElement>(':scope > :is(.hd-weekrow, .hd-dayview), :scope > .hd-dayview > *');
+  let moving: Iterable<HTMLElement> = parts();
+  const paint = (): void => {
+    const now = String(Math.max(0, position));
+    for (const el of moving) el.style.setProperty('--hd-open', now);
+  };
 
   const aim = (to: 0 | 1): void => {
     if (goal === to) return;
@@ -141,7 +148,13 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
   };
   const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
   resize?.observe(root);
-  const changed = typeof MutationObserver === 'function' ? new MutationObserver(measure) : null;
+  // 换了一天，列表会换成新的，要把进度补给它
+  const refresh = (): void => {
+    moving = parts();
+    paint();
+    measure();
+  };
+  const changed = typeof MutationObserver === 'function' ? new MutationObserver(refresh) : null;
   changed?.observe(root, { childList: true, subtree: true });
   document.addEventListener('keydown', key, true);
   root.addEventListener('pointerdown', down);
@@ -149,6 +162,7 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
   root.addEventListener('pointerup', up);
   root.addEventListener('pointercancel', up);
   root.addEventListener('click', click, true);
+  paint();
 
   return {
     open: (week) => {
@@ -179,7 +193,8 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
       root.removeEventListener('pointerup', up);
       root.removeEventListener('pointercancel', up);
       root.removeEventListener('click', click, true);
-      for (const name of ['--hd-open', '--hd-at']) root.style.removeProperty(name);
+      for (const el of parts()) el.style.removeProperty('--hd-open');
+      root.style.removeProperty('--hd-at');
       for (const name of ['data-open', 'data-shown', 'data-moving', 'data-fresh', 'data-scrolls', 'data-pointer']) root.removeAttribute(name);
     },
   };
