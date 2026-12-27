@@ -41,6 +41,17 @@ async function loginApi(
   expect(res.ok()).toBe(true)
 }
 
+/** 测试服务器可能还没有管理员；挡住 setup/status，登录页才不会被带去 /setup。 */
+async function mockSetupNotNeeded(page: Page): Promise<void> {
+  await page.route('**/api/setup/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"needed":false}',
+    }),
+  )
+}
+
 async function openSignedIn(
   page: Page,
   origin: string,
@@ -50,6 +61,7 @@ async function openSignedIn(
 ): Promise<void> {
   await loginApi(page.context().request, origin, user)
   await resetPrefs(page.context().request, origin, effects)
+  await mockSetupNotNeeded(page)
   await page.clock.install({ time: new Date(time) })
   await page.goto('/')
   await expect(
@@ -72,6 +84,7 @@ async function newSignedInContext(
   const page = await context.newPage()
   await loginApi(context.request, origin, user)
   await resetPrefs(context.request, origin, effects)
+  await mockSetupNotNeeded(page)
   await page.clock.install({ time: new Date(time) })
   return { context, page }
 }
