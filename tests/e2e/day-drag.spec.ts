@@ -1374,3 +1374,117 @@ test('14. 拖完马上勾、马上删、马上点开改；同一条连着拖两�
     .toBe('2026-12-20')
   await page.unroute(`**/api/events/${twiceId}`)
 })
+
+test('15. 拖着时按系统返回：展开着也只取消拖动，之后返回次数照旧', async ({
+  page,
+}, testInfo) => {
+  await prepareDragUser(page, testInfo, 14)
+  await createEvent(page, { title: '返回拖动', date: '2026-12-24' })
+  await page.goto('/')
+  await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
+  await clickNav(page, '日历')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  const requests = trackRequests(page)
+
+  await openDay(page, '2026-12-24')
+  await beginDrag(page, '返回拖动')
+  await moveToCell(page, '2026-12-19')
+  await expect(cell(page, '2026-12-19')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+    { timeout: 4000 },
+  )
+  await expect(dayCard(page)).toHaveAttribute('data-date', '2026-12-19')
+
+  // 拖着时按一次系统返回：只取消拖动，回到原来那天和原来那个月，卡片开着。
+  await page.goBack()
+  await expect(page).toHaveURL(/\/calendar$/)
+  await expect(cell(page, '2026-12-24')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  )
+  await waitDaySettled(page)
+  await expect(dayCard(page)).toHaveAttribute('data-date', '2026-12-24')
+  await expect(page.locator('.hd-drag')).toHaveCount(0)
+  await expect(page.locator('.hd-cal')).not.toHaveAttribute(
+    'data-dragging',
+    '',
+  )
+  await page.mouse.up()
+  await page.waitForTimeout(380)
+  await expect(cell(page, '2026-12-24')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  )
+  expect(patches(requests)).toHaveLength(0)
+
+  // 再按一次收起卡片，再按一次离开日历。
+  await page.goBack()
+  await expect(cell(page, '2026-12-24')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  )
+  await page.goBack()
+  await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
+
+  // 展开过几次又翻到别的月再按返回：照样只取消拖动，回到原来的 12 月 24 日。
+  await clickNav(page, '日历')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await openDay(page, '2026-12-24')
+  await beginDrag(page, '返回拖动')
+  await moveToCell(page, '2026-12-19')
+  await expect(cell(page, '2026-12-19')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+    { timeout: 4000 },
+  )
+  await moveToCell(page, '2026-12-22')
+  await expect(cell(page, '2026-12-19')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  )
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-days'),
+  ).not.toHaveAttribute('data-shown', '')
+  await page.waitForTimeout(420)
+  await moveToCell(page, '2026-12-20')
+  await expect(cell(page, '2026-12-20')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+    { timeout: 4000 },
+  )
+  await moveToCell(page, '2026-12-24')
+  await expect(cell(page, '2026-12-20')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  )
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-days'),
+  ).not.toHaveAttribute('data-shown', '')
+  await page.waitForTimeout(420)
+  const cal = await page.locator('.hd-cal').boundingBox()
+  if (!cal) throw new Error('找不到月历')
+  await page.mouse.move(cal.x + cal.width - 6, cal.y + cal.height / 2, {
+    steps: 8,
+  })
+  await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+  await page.goBack()
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+  await expect(cell(page, '2026-12-24')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  )
+  await waitDaySettled(page)
+  await expect(dayCard(page)).toHaveAttribute('data-date', '2026-12-24')
+  await expect(page.locator('.hd-drag')).toHaveCount(0)
+  await page.mouse.up()
+  await page.waitForTimeout(380)
+  expect(patches(requests)).toHaveLength(0)
+  await page.goBack()
+  await expect(cell(page, '2026-12-24')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  )
+  await page.goBack()
+  await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
+})

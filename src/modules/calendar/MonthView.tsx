@@ -249,7 +249,7 @@ export function MonthCalendar({
     isPaging,
   })
 
-  const onDayChange = useCalendarDayHistory(openRef, dayRef)
+  const onDayChange = useCalendarDayHistory(openRef, dayRef, drag !== null)
   const handleDayChange = useCallback(
     (nextOpen: boolean) => {
       setOpen(nextOpen)

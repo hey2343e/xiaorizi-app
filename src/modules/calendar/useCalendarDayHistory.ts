@@ -21,6 +21,7 @@ interface DayOpenRef {
 export function useCalendarDayHistory(
   openRef: BoolRef,
   dayRef: DayOpenRef,
+  suspended = false,
 ): (nextOpen: boolean) => void {
   const layerRef = useRef<BackLayerHandle | null>(null)
   const closeRef = useRef<() => void>(() => undefined)
@@ -34,10 +35,11 @@ export function useCalendarDayHistory(
     layer?.close()
   }, [])
 
-  const handleDayChange = useCallback(
-    (nextOpen: boolean) => {
-      openRef.current = nextOpen
-      if (nextOpen) {
+  // 拖着的时候点开一天只是展开预览，返回层留给拖动本身；
+  // 拖动结束（放下或取消）后如果卡片还开着，再把点开这一层补上。
+  const ensureLayer = useCallback(
+    (nextOpen: boolean, nextSuspended: boolean) => {
+      if (nextOpen && !nextSuspended) {
         if (!layerRef.current) {
           layerRef.current = registerBackLayer(() => {
             closeRef.current()
@@ -47,8 +49,22 @@ export function useCalendarDayHistory(
         removeLayer()
       }
     },
-    [openRef, removeLayer],
+    [removeLayer],
   )
+
+  const suspendedRef = useRef(suspended)
+  suspendedRef.current = suspended
+  const handleDayChange = useCallback(
+    (nextOpen: boolean) => {
+      openRef.current = nextOpen
+      ensureLayer(nextOpen, suspendedRef.current)
+    },
+    [openRef, ensureLayer],
+  )
+
+  useLayoutEffect(() => {
+    ensureLayer(openRef.current, suspended)
+  }, [ensureLayer, openRef, suspended])
 
   useLayoutEffect(() => {
     return () => {
