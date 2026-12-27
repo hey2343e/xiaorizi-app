@@ -132,13 +132,15 @@ describe('微信助理代发适配器', () => {
     }
   })
 
-  it('2xx 且 ok=true 优先算发出去，即使同时带 queued', async () => {
-    const fake = recordingFetch(() => json(200, { ok: true, queued: true }))
-    const result = await sendAssistant(
-      { url: ASSISTANT_URL, key: ASSISTANT_KEY, text: 'x' },
-      { fetch: fake.fetch },
-    )
-    expect(result).toEqual({ status: 'sent' })
+  it('同时带 ok=true 和 queued=true 时也算停了', async () => {
+    for (const status of [200, 202] as const) {
+      const fake = recordingFetch(() => json(status, { ok: true, queued: true }))
+      const result = await sendAssistant(
+        { url: ASSISTANT_URL, key: ASSISTANT_KEY, text: 'x' },
+        { fetch: fake.fetch },
+      )
+      expect(result, String(status)).toEqual({ status: 'paused' })
+    }
   })
 
   it('超时、断线算分不清', async () => {

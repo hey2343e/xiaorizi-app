@@ -99,11 +99,11 @@ export async function sendAssistant(
     }
     return { status: 'failed', reason: 'invalidResponse', code: null }
   }
-  if (raw.status >= 200 && raw.status < 300 && value.ok === true) {
-    return { status: 'sent' }
-  }
   if (value.queued === true || value.ret === -2) {
     return { status: 'paused' }
+  }
+  if (raw.status >= 200 && raw.status < 300 && value.ok === true) {
+    return { status: 'sent' }
   }
   if (raw.status >= 300 && raw.status < 400) {
     return { status: 'failed', reason: 'redirectStatus', code: raw.status }
