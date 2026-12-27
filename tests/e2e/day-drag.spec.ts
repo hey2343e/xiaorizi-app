@@ -1617,3 +1617,53 @@ test('17. 刚切到月视图就拖着翻月：翻之前先补上前后两个月�
     'true',
   )
 })
+
+test('18. 拖着时切到别的视图：先取消拖动，切回月视图没有残留', async ({
+  page,
+}, testInfo) => {
+  await prepareDragUser(page, testInfo, 17)
+  await createEvent(page, { title: '切视图', date: '2026-12-24' })
+  await gotoCalendar(page)
+  const requests = trackRequests(page)
+  await openDay(page, '2026-12-24')
+  await beginDrag(page, '切视图')
+  await moveToCell(page, '2026-12-19')
+  await expect(cell(page, '2026-12-19')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+    { timeout: 4000 },
+  )
+  await expect(page.locator('.hd-drag')).toBeVisible()
+
+  // 拖着时另一根手指点到「列表」（这里直接点单选按钮，和点击走同一条路）。
+  await page.evaluate(() => {
+    const radio = [
+      ...document.querySelectorAll<HTMLElement>('[role="radio"]'),
+    ].find((item) => item.textContent?.trim() === '列表')
+    if (!radio) throw new Error('找不到列表按钮')
+    radio.click()
+  })
+  await expect(page.getByRole('radio', { name: '列表', exact: true })).toHaveAttribute(
+    'data-state',
+    'checked',
+  )
+  await expect(page.locator('.hd-agenda')).toBeVisible()
+  await expect(page.locator('.hd-page')).toHaveCount(0)
+  await page.mouse.up()
+  await page.waitForTimeout(380)
+  expect(patches(requests)).toHaveLength(0)
+
+  // 切回月视图：没有变淡的行、虚线框、小纸片或拖动层残留。
+  await page.getByRole('radio', { name: '月', exact: true }).click()
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await expect(page.locator('.hd-cal')).toBeVisible()
+  await page.waitForTimeout(380)
+  await expect(page.locator('.hd-drag')).toHaveCount(0)
+  await expect(page.locator('.hd-cal')).not.toHaveAttribute(
+    'data-dragging',
+    '',
+  )
+  await expect(page.locator('[data-lifted]')).toHaveCount(0)
+  await expect(page.locator('[data-ghost]')).toHaveCount(0)
+  expect(patches(requests)).toHaveLength(0)
+})

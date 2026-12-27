@@ -753,6 +753,8 @@ export function MonthCalendar({
 
   const changeView = (next: string): void => {
     if (next === view) return
+    // 拖着的时候切到别的视图：先把拖动取消干净再切
+    if (dragRef.current !== null) cancelDragRef.current()
     if (next !== 'month') {
       pagerRef.current?.settle()
       if (openRef.current) {
