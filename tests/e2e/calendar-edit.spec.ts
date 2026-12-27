@@ -48,6 +48,22 @@ async function gotoCalendar(page: Page, month = '12月'): Promise<void> {
   await expect(heading(page, month)).toBeVisible({ timeout: 15000 })
 }
 
+/** 等返回层把多余的备用历史记录退干净（回到基础记录）再按下一次返回。 */
+async function waitHistoryBase(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const state = window.history.state as Record<string, unknown> | null
+        return (
+          state === null ||
+          typeof state !== 'object' ||
+          !('__hdBackGuard' in state)
+        )
+      }),
+    )
+    .toBe(true)
+}
+
 async function saveMain(sheet: Locator): Promise<void> {
   await sheet.getByRole('button', { name: '保存', exact: true }).click()
 }
@@ -1122,6 +1138,7 @@ test('16. 点开一天后去别的页面再回来、刷新：按一次返回就�
   await expect(page).toHaveURL(/\/calendar$/)
   await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
   await expect(cell(page, '2026-12-24')).toHaveAttribute('aria-expanded', 'false')
+  await waitHistoryBase(page)
   await page.goBack()
   await expect(page).toHaveURL('/')
   await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
@@ -1131,6 +1148,7 @@ test('16. 点开一天后去别的页面再回来、刷新：按一次返回就�
   await openDay(page, '2026-12-24')
   await page.reload()
   await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await waitHistoryBase(page)
   await page.goBack()
   await expect(page).toHaveURL('/')
   await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })

@@ -151,6 +151,9 @@ export interface CalendarStoreContext {
     action: ToastAction,
     opId?: number,
   ) => void
+  /** 点了某条撤销：在它真的成功或失败以前，队里的提示先不冒出来。 */
+  beginUndo: (opId: number) => void
+  endUndo: (opId: number) => void
   clearToastForOp: (opId: number) => void
   cleanupDeleteOps: () => void
   applyEvent: (event: EventDto) => void

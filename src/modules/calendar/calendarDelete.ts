@@ -211,12 +211,17 @@ export function createDeleteActions(
     const op = deleteOps.find((entry) => entry.id === toast.opId)
     if (!op) return
     op.undoRequested = true
+    ctx.beginUndo(op.id)
     const startedSession = ctx.getSession()
     void ctx.enqueueEvent(op.eventId, async () => {
-      if (!active(startedSession)) return
-      if (op.status === 'undoing' || !deleteOps.includes(op)) return
-      op.status = 'undoing'
-      await runRestore(op, startedSession)
+      try {
+        if (!active(startedSession)) return
+        if (op.status === 'undoing' || !deleteOps.includes(op)) return
+        op.status = 'undoing'
+        await runRestore(op, startedSession)
+      } finally {
+        ctx.endUndo(op.id)
+      }
     })
   }
 

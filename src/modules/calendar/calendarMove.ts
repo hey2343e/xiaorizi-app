@@ -549,26 +549,31 @@ export function createMoveActions(
     const op = ops.get(toast.opId)
     if (!op || op.isUndo || op.undoRequested) return
     op.undoRequested = true
+    ctx.beginUndo(op.id)
     const startedSession = ctx.getSession()
     void ctx.enqueueEvent(op.eventId, async () => {
-      if (!active(startedSession)) return
-      // 拖动还在存：排在它后面，等存完再撤；没存上就什么都不做。
-      if (op.status !== 'saved') return
-      const undoOp: MoveOp = {
-        id: ctx.nextOpId(),
-        eventId: op.eventId,
-        occurrenceDate: op.occurrenceDate,
-        from: op.to,
-        to: op.from,
-        recurring: op.recurring,
-        status: 'undoing',
-        undoRequested: false,
-        isUndo: true,
-        sourceId: op.id,
+      try {
+        if (!active(startedSession)) return
+        // 拖动还在存：排在它后面，等存完再撤；没存上就什么都不做。
+        if (op.status !== 'saved') return
+        const undoOp: MoveOp = {
+          id: ctx.nextOpId(),
+          eventId: op.eventId,
+          occurrenceDate: op.occurrenceDate,
+          from: op.to,
+          to: op.from,
+          recurring: op.recurring,
+          status: 'undoing',
+          undoRequested: false,
+          isUndo: true,
+          sourceId: op.id,
+        }
+        ops.set(undoOp.id, undoOp)
+        addOverlay(undoOp)
+        await runMoveTask(undoOp, startedSession)
+      } finally {
+        ctx.endUndo(op.id)
       }
-      ops.set(undoOp.id, undoOp)
-      addOverlay(undoOp)
-      await runMoveTask(undoOp, startedSession)
     })
   }
 

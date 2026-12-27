@@ -97,6 +97,8 @@ export function MonthCalendar({
   const [height, setHeight] = useState(0)
   const [rem, setRem] = useState(16)
   const [drag, setDrag] = useState<DragGhost | null>(null)
+  // 从拿起来到手指离开之前一直为真：这期间不管卡片开没开，都不拆拖动监听
+  const [holding, setHolding] = useState(false)
   const [placed, setPlaced] = useState<PlacedMark | null>(null)
   const [dragAnnounce, setDragAnnounce] = useState('')
   const [yearBuilt, setYearBuilt] = useState(false)
@@ -522,8 +524,34 @@ export function MonthCalendar({
   }, [dragging])
 
   const canDrag = onMove !== undefined
-  // 只有月视图点开的那一天能拖：平时不挂手势监听，点开或正在拖时再挂。
-  const dragAttached = view === 'month' && canDrag && (open || drag !== null)
+  // 只有月视图点开的那一天能拖：平时不挂手势监听，点开、正在拖或手指还没离开时再挂。
+  const dragAttached =
+    view === 'month' && canDrag && (open || drag !== null || holding)
+  // 松手后等这次点击走完再放开 holding，免得和取消之间短暂拆掉重挂、
+  // 把「刚取消，松手不算点」弄丢。
+  useLayoutEffect(() => {
+    if (!holding) return
+    let timer = 0
+    const clear = (delay: number): void => {
+      if (timer) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        timer = 0
+        setHolding(false)
+      }, delay)
+    }
+    const onUp = (): void => clear(50)
+    const onClick = (): void => clear(0)
+    const onCancel = (): void => clear(1000)
+    document.addEventListener('pointerup', onUp, true)
+    document.addEventListener('click', onClick, true)
+    document.addEventListener('pointercancel', onCancel, true)
+    return () => {
+      document.removeEventListener('pointerup', onUp, true)
+      document.removeEventListener('click', onClick, true)
+      document.removeEventListener('pointercancel', onCancel, true)
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [holding])
   useLayoutEffect(() => {
     if (!dragAttached) return
     const root = calRef.current
@@ -535,6 +563,7 @@ export function MonthCalendar({
     return attachDayDrag(root, {
       day: () => dayRef.current,
       onLift: (id, from) => {
+        setHolding(true)
         const item = lookupItemRef.current(id, from)
         if (!item || !onlineRef.current || id === '') {
           queueMicrotask(() => cancelDragRef.current())
