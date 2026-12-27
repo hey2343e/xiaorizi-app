@@ -8,6 +8,12 @@ const IV_LENGTH = 12
 const FORMAT_VERSION = 'v1'
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/
 
+export interface PreparedEncryptionKey {
+  readonly cryptoKey: CryptoKey
+}
+
+export type EncryptionKeyLike = Uint8Array | PreparedEncryptionKey
+
 export interface EncryptionContext {
   /** 这份密文归哪个用户用 */
   userId: string
@@ -53,28 +59,62 @@ function isValidKey(key: Uint8Array): boolean {
 }
 
 /**
+ * 先把密钥导入成 CryptoKey，之后可以反复加解密。
+ * 不合法或导入失败返回 null，不抛错。一次运行里只导入一次，避免每次解密都
+ * 重新 importKey；调用方自己保存，不要放进全局变量。
+ */
+export async function importEncryptionKey(
+  key: Uint8Array,
+): Promise<PreparedEncryptionKey | null> {
+  try {
+    if (!isValidKey(key)) return null
+    const cryptoKey = await crypto.subtle.importKey(
+      'raw',
+      key,
+      { name: 'AES-GCM' },
+      false,
+      ['encrypt', 'decrypt'],
+    )
+    return { cryptoKey }
+  } catch {
+    return null
+  }
+}
+
+async function resolveCryptoKey(
+  key: EncryptionKeyLike,
+): Promise<CryptoKey | null> {
+  if (key instanceof Uint8Array) {
+    if (!isValidKey(key)) return null
+    return crypto.subtle.importKey('raw', key, { name: 'AES-GCM' }, false, [
+      'encrypt',
+      'decrypt',
+    ])
+  }
+  if (typeof key === 'object' && key !== null) {
+    const candidate = (key as PreparedEncryptionKey).cryptoKey
+    if (candidate) return candidate
+  }
+  return null
+}
+
+/**
  * 加密一段文字。context 会作为 AES-GCM 的附加数据参与认证，
  * 换用户或换用途都解不开。
  * 正式调用不要传 options.iv（测试才固定 IV）。
  * 密钥/IV 不合法时返回 null，不抛错。
  */
 export async function encryptText(
-  key: Uint8Array,
+  key: EncryptionKeyLike,
   plaintext: string,
   context: EncryptionContext,
   options?: { iv?: Uint8Array },
 ): Promise<string | null> {
   try {
-    if (!isValidKey(key)) return null
     const iv = options?.iv ?? crypto.getRandomValues(new Uint8Array(IV_LENGTH))
     if (!(iv instanceof Uint8Array) || iv.length !== IV_LENGTH) return null
-    const cryptoKey = await crypto.subtle.importKey(
-      'raw',
-      key,
-      { name: 'AES-GCM' },
-      false,
-      ['encrypt'],
-    )
+    const cryptoKey = await resolveCryptoKey(key)
+    if (!cryptoKey) return null
     const ciphertext = await crypto.subtle.encrypt(
       {
         name: 'AES-GCM',
@@ -97,12 +137,12 @@ export async function encryptText(
  * 不抛错、不写日志。
  */
 export async function decryptText(
-  key: Uint8Array,
+  key: EncryptionKeyLike,
   encrypted: string,
   context: EncryptionContext,
 ): Promise<string | null> {
   try {
-    if (!isValidKey(key) || typeof encrypted !== 'string') return null
+    if (typeof encrypted !== 'string') return null
     const parts = encrypted.split('.')
     if (parts.length !== 3) return null
     const [version, ivText, ciphertextText] = parts
@@ -111,13 +151,8 @@ export async function decryptText(
     if (!iv || iv.length !== IV_LENGTH) return null
     const ciphertext = base64UrlToBytes(ciphertextText)
     if (!ciphertext || ciphertext.length < 16) return null
-    const cryptoKey = await crypto.subtle.importKey(
-      'raw',
-      key,
-      { name: 'AES-GCM' },
-      false,
-      ['decrypt'],
-    )
+    const cryptoKey = await resolveCryptoKey(key)
+    if (!cryptoKey) return null
     const plaintext = await crypto.subtle.decrypt(
       {
         name: 'AES-GCM',

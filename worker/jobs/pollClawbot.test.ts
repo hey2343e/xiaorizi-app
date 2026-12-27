@@ -398,7 +398,7 @@ describe('定时收消息：每次收谁', () => {
     )
   })
 
-  it('45 个人时每次不超过 20，多跑几轮每个人都收到过', async () => {
+  it('45 个人时每次不超过 10，多跑几轮每个人都收到过', async () => {
     const ids: string[] = []
     for (let i = 0; ids.length < 45; i += 1) {
       const candidate = `fake-channel-slot0-${i}-00000000`
@@ -422,25 +422,25 @@ describe('定时收消息：每次收谁', () => {
       fetched.push(call.token)
       return noSpoke(call.cursor)
     }
-    for (let round = 0; round < 3; round += 1) {
+    for (let round = 0; round < 5; round += 1) {
       currentRun = []
-      // 3 轮都在第 0 分钟那一格（相隔 5 分钟）。
+      // 5 轮都在第 0 分钟那一格（相隔 5 分钟），每轮收 10 人，正好轮完 45 人。
       await runPollClawbot(
         jobDeps(fetchImpl, {
           now: () => NOW + round * 5 * MS_PER_MINUTE,
         }),
       )
-      expect(currentRun.length, `第 ${round + 1} 轮`).toBe(20)
-      expect(output[output.length - 1]).toMatch(/^cron poll picked=20 /)
+      expect(currentRun.length, `第 ${round + 1} 轮`).toBe(10)
+      expect(output[output.length - 1]).toMatch(/^cron poll picked=10 /)
     }
     const counts = countTokens(fetched)
     for (const channel of seeded) {
       expect(counts.get(channel.token) ?? 0, channel.userId).toBeGreaterThanOrEqual(1)
     }
-    expect(fetched.length).toBe(60)
+    expect(fetched.length).toBe(50)
   })
 
-  it('停了的超过 20 个时也轮得到，并且先占满名额', async () => {
+  it('停了的超过 10 个时也轮得到，并且先占满名额', async () => {
     const paused: SeededChannel[] = []
     for (let i = 0; i < 25; i += 1) {
       paused.push(
@@ -473,8 +473,8 @@ describe('定时收消息：每次收谁', () => {
       await runPollClawbot(
         jobDeps(fetchImpl, { now: () => NOW + minute * MS_PER_MINUTE }),
       )
-      expect(currentRun).toBe(20)
-      expect(output[output.length - 1]).toMatch(/^cron poll picked=20 /)
+      expect(currentRun).toBe(10)
+      expect(output[output.length - 1]).toMatch(/^cron poll picked=10 /)
     }
     const counts = countTokens(fetched)
     for (const channel of paused) {
@@ -483,8 +483,8 @@ describe('定时收消息：每次收谁', () => {
     expect(counts.get(normal.token) ?? 0).toBe(0)
   })
 
-  it('20 个人一次运行：量耗时和查库次数', async () => {
-    for (let i = 0; i < 20; i += 1) {
+  it('10 个人一次运行：量耗时和查库次数；进度没变不写库', async () => {
+    for (let i = 0; i < 10; i += 1) {
       await seedChannel({ userId: `u-measure-${i}`, state: 'paused' })
     }
     const counter: DbOperationCounter = {
@@ -506,16 +506,36 @@ describe('定时收消息：每次收谁', () => {
       }),
     )
     const elapsedMs = Math.round(performance.now() - startedAt)
-    expect(fetchCalls).toBe(20)
-    expect(counter.prepare).toBe(21)
-    expect(counter.bind).toBe(21)
+    expect(fetchCalls).toBe(10)
+    expect(counter.prepare).toBe(1)
+    expect(counter.bind).toBe(1)
     expect(counter.exec).toBe(1)
-    expect(counter.batch).toBe(20)
+    expect(counter.batch).toBe(0)
     expect(elapsedMs).toBeLessThan(5000)
     vi.restoreAllMocks()
     console.log(
-      `MEASURE cron-20 fetch=${fetchCalls} prepare=${counter.prepare} bind=${counter.bind} exec=${counter.exec} batch=${counter.batch} ms=${elapsedMs}`,
+      `MEASURE cron-10 fetch=${fetchCalls} prepare=${counter.prepare} bind=${counter.bind} exec=${counter.exec} batch=${counter.batch} ms=${elapsedMs}`,
     )
+  })
+
+  it('一次运行同一把钥匙只 importKey 一次；收消息不解会话标识', async () => {
+    for (let i = 0; i < 10; i += 1) {
+      await seedChannel({
+        userId: `u-import-key-${i}`,
+        state: 'paused',
+        sessionEncrypted: 'v1.bad.bad',
+        cursor: `cursor-import-${i}`,
+      })
+    }
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey')
+    let fetchCalls = 0
+    const fetchImpl: FetchLike = async (input, init) => {
+      fetchCalls += 1
+      return noSpoke(parseCall(input, init).cursor)
+    }
+    await runPollClawbot(jobDeps(fetchImpl))
+    expect(fetchCalls).toBe(10)
+    expect(importSpy).toHaveBeenCalledTimes(1)
   })
 
   it('选人纯函数：停了的先收，剩下的名额给平常的', async () => {
@@ -689,7 +709,7 @@ describe('定时收消息：收的时候', () => {
 
   it('同时在等的从不超过 5 个', async () => {
     const seeded: SeededChannel[] = []
-    for (let i = 0; i < 12; i += 1) {
+    for (let i = 0; i < 10; i += 1) {
       seeded.push(
         await seedChannel({ userId: `u-conc-${i}`, state: 'paused' }),
       )
@@ -721,9 +741,9 @@ describe('定时收消息：收的时候', () => {
     expect(maxActive).toBe(5)
     release()
     await jobPromise
-    expect(started).toBe(12)
+    expect(started).toBe(10)
     expect(maxActive).toBe(5)
-    expect(seeded).toHaveLength(12)
+    expect(seeded).toHaveLength(10)
   })
 
   it('网页同时在收，进度不会被盖回旧的', async () => {

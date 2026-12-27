@@ -24,7 +24,12 @@ import {
   composePushTextWithHint,
 } from '../../../shared/logic/pushText.ts'
 import { ApiError, ERROR_CODES } from '../../errors.ts'
-import { decryptText, encryptText } from '../../platform/crypto.ts'
+import {
+  decryptText,
+  encryptText,
+  type EncryptionKeyLike,
+  type PreparedEncryptionKey,
+} from '../../platform/crypto.ts'
 import { batchRaw, queryRaw, type Database } from '../../platform/db.ts'
 import { newUuidV7 } from '../../platform/id.ts'
 import { CLAWBOT_PROTOCOL, checkQr, getUpdates, requestQr, sendText, type ClawbotDeps } from './clawbot.ts'
@@ -43,6 +48,8 @@ import {
 
 export interface PushServiceDeps {
   key: Uint8Array | null
+  /** 定时任务等一次运行里预先导入好的钥匙；没传时每次重新 importKey。 */
+  cryptoKey?: PreparedEncryptionKey | null
   fetch: FetchLike
   now: () => number
   random: () => number
@@ -108,7 +115,7 @@ interface PushLogRow {
 
 const SERVERCHAN_LIMITED_RETRY_MS = 3 * 60 * 1000
 
-function requireKey(deps: PushServiceDeps): Uint8Array {
+function requireKey(deps: PushServiceDeps): EncryptionKeyLike {
   if (!deps.key) {
     throw new ApiError(
       503,
@@ -116,7 +123,7 @@ function requireKey(deps: PushServiceDeps): Uint8Array {
       '服务器还没配好微信推送',
     )
   }
-  return deps.key
+  return deps.cryptoKey ?? deps.key
 }
 
 function clawbotDeps(deps: PushServiceDeps): ClawbotDeps {
@@ -160,7 +167,7 @@ function serializeItems(items: PushLogItems): string {
 }
 
 async function encryptSecret(
-  key: Uint8Array,
+  key: EncryptionKeyLike,
   plaintext: string,
   userId: string,
   purpose: string,
@@ -177,7 +184,7 @@ async function encryptSecret(
 }
 
 async function decryptSecret(
-  key: Uint8Array,
+  key: EncryptionKeyLike,
   encrypted: string,
   userId: string,
   purpose: string,
@@ -264,7 +271,7 @@ function parsePending(raw: string): PendingData | null {
 }
 
 async function encryptPending(
-  key: Uint8Array,
+  key: EncryptionKeyLike,
   userId: string,
   pending: PendingData,
 ): Promise<string> {
@@ -272,7 +279,7 @@ async function encryptPending(
 }
 
 async function decryptPending(
-  key: Uint8Array,
+  key: EncryptionKeyLike,
   userId: string,
   pending: string,
   now: number,
@@ -511,9 +518,10 @@ function latestClawbotAttemptMs(
 }
 
 async function decryptClawbot(
-  key: Uint8Array,
+  key: EncryptionKeyLike,
   userId: string,
   row: ChannelRow,
+  options: { needSession?: boolean } = {},
 ): Promise<{
   secret: ClawbotSecret
   session: string | null
@@ -527,6 +535,9 @@ async function decryptClawbot(
   if (raw === null) return null
   const secret = parseClawbotSecret(raw)
   if (!secret) return null
+  if (options.needSession === false) {
+    return { secret, session: null }
+  }
   if (row.session_encrypted === null) {
     return { secret, session: null }
   }
@@ -1041,7 +1052,10 @@ export async function pollClawbotOnce(
   options: { timeoutMs?: number } = {},
 ): Promise<ClawbotPollOutcome> {
   const key = requireKey(deps)
-  const decrypted = await decryptClawbot(key, userId, row)
+  // 收消息用不到会话标识，不解它，省一次解密。
+  const decrypted = await decryptClawbot(key, userId, row, {
+    needSession: false,
+  })
   if (!decrypted) {
     return 'undecryptable'
   }
@@ -1072,6 +1086,7 @@ export async function pollClawbotOnce(
     return result.reason === 'timeout' ? 'none' : 'failed'
   }
   if (!result.spoke) {
+    if (result.cursor === oldCursor) return 'none'
     await batchRaw(db, [
       {
         sql: `UPDATE push_channels

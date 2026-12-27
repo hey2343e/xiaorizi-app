@@ -1,6 +1,7 @@
 // 定时任务：每次运行挑出要收 ClawBot 消息的人，并发收一次并把结果写回。
 // 只写一行汇总日志，不带用户、用户名、id、令牌、消息内容或错误原文。
 import { queryRaw, type Database } from '../platform/db.ts'
+import { importEncryptionKey } from '../platform/crypto.ts'
 import { CLAWBOT_WINDOW } from '../services/push/clawbotWindow.ts'
 import {
   pollClawbotOnce,
@@ -12,7 +13,7 @@ import type { FetchLike } from '../services/push/http.ts'
 
 export const CRON_POLL_TIMEOUT_MS = 4_000
 export const CRON_POLL_CONCURRENCY = 5
-export const CRON_MAX_POLLS_PER_RUN = 20
+export const CRON_MAX_POLLS_PER_RUN = 10
 export const CRON_NORMAL_INTERVAL_MS = 5 * 60_000
 const MS_PER_MINUTE = 60_000
 
@@ -75,7 +76,7 @@ function pickRotated(
  * 从一次 SQL 取出的频道里挑出这一分钟要收的人：
  * - 停了的（state=paused，或最后说话已满 24 小时）每分钟都收，先占名额；
  * - 平常的按 id 固定分到 5 分钟里的某一分钟；
- * - 每次最多 20 人，超过时按时间轮换，保证后面的人也能轮到。
+ * - 每次最多 10 人，超过时按时间轮换，保证后面的人也能轮到。
  */
 export function selectClawbotChannels(
   rows: readonly ChannelRow[],
@@ -138,6 +139,8 @@ export async function runPollClawbot(
     db = deps.getDb()
     rows = await queryRaw<ChannelRow>(db, SELECT_CLAWBOT_CHANNELS_SQL, [])
     const selected = selectClawbotChannels(rows, now)
+    // 一次运行里只导入一次钥匙，后面每条记录都复用，不放进全局变量。
+    const cryptoKey = await importEncryptionKey(deps.key)
     const counts = {
       none: 0,
       spoke: 0,
@@ -147,6 +150,7 @@ export async function runPollClawbot(
     }
     const serviceDeps: PushServiceDeps = {
       key: deps.key,
+      cryptoKey,
       fetch: deps.fetch,
       now: deps.now,
       random: deps.random ?? defaultRandom,
