@@ -1,37 +1,41 @@
-# 任务：打包前修 3 条红的测试
+# 任务：打包前，每条测试各用各的账号
 
 你是执行工程师，一次做完这一个任务。计划已经批准，不用再等确认。全程用中文写注释和报告。
 
 ## 一、环境
 
 - 你在一次性的云端机器上，依赖和浏览器（Chromium、WebKit）已经装好。不要部署，不要推送，不要连线上环境。
-- 这条分支把日历、长按拖动、微信推送、「网页只许加载自己网站的东西」合在一起，准备打包给用户试。在当前分支上直接提交，提交说明写 `[打包] …`，不要写「[派发DSH]」「[派发检查]」。每修好一条就提交一次。
-- 总时间 40 分钟，33 分钟时停手写报告。不要跑全套 e2e，只跑最后列出的。
-- 仓库是公开的：不写任何真实姓名、网址、密钥。工具要直接调用，不要把调用写成文字。
+- 在当前分支上直接提交，提交说明写 `[打包] …`，不要写「[派发DSH]」「[派发检查]」。
+- 总时间 40 分钟，33 分钟时停手写报告。不要跑全套 e2e。仓库是公开的：不写任何真实姓名、网址、密钥。工具要直接调用，不要把调用写成文字。
 
-## 二、只能改
+## 二、毛病
 
-`tests/e2e/csp.spec.ts`、`tests/e2e/self-only.spec.ts`、`tests/e2e/calendar-edit.spec.ts`。`src/`、`worker/`、`shared/`、`docs/`、`.github/` 和别的测试都不能改。不加依赖，不删文件。
+自动检查时红时绿，每次红的都不一样（`agenda.spec.ts` 第 4 条、`calendar-edit.spec.ts` 第 11 条）。原因：`agenda.spec.ts` 和 `calendar-edit.spec.ts` 都用 `prepareEditUser(page, testInfo, 槽位)`，槽位号一样就是同一个账号。两条同时跑时，一条开头的 `resetCalendarData` 把另一条正在用的日程清空了：勾选存不上、改完存不上。
 
-## 三、要修的
+## 三、只能改
 
-1. **`csp.spec.ts` 第 356 行那条**和 **`self-only.spec.ts` 第 1104 行那条**（两个浏览器都红）：点了「列表」以后还在等标题「日历」和「即将推出」。那是列表没做好以前的样子，现在列表是真的了。改成等真的列表：先看 `tests/e2e/agenda.spec.ts` 怎么认、`src/modules/calendar/AgendaView.tsx` 显示什么，要能证明列表真的画出来了、不是还在加载或出错（没有日程时有一句「接下来没有安排」）。后面的月、年、微信推送、教程图、花期模式、有没有连外面、有没有 CSP 报错，一条都不能少。两个文件里还有没有别处照旧样子写的，一起查。
-2. **`calendar-edit.spec.ts` 第 43 条**（约 3185 行，只有 iPhone 红过一次）：存「全部」以后走到 `showDay`，数的时候有一天是展开的，去点它时已经没有了，等满 30 秒。**先查清楚那天为什么自己收起来了**，把原因写进报告：
-   - 是产品本来就该收（比如存完历史记录退回去、这一天没有日程了），只是测试看早了：改成等它稳定下来再判断，不靠固定等几秒。`showDay` 还有别的测试在用，一起受益。
-   - 要是产品有时收、有时不收，或者收的时候不该收：**不要改测试盖住它**，停下，把怎么重现、原因在哪个文件哪一行写进报告。
-- 不能加长等待时间，不能加重跑，不能加 `skip`，不能放宽断言，不能用 `force` 点。
+`tests/e2e/`、`scripts/e2e-server.mjs`（只加测试账号）。`src/`、`worker/`、`shared/`、`docs/`、`.github/` 不能改。不加依赖，不删文件。
 
-## 四、最后跑
+## 四、要做的
+
+1. 把所有 e2e 测试用的账号查一遍，不只这两份：`calendarEditUsers`、`calendarUsers`、`categoryUsers`（`back-key`、`back-key-browser`、`categories`、`today` 都在用）、`festivalUsers`、`prefsUsers`、`regenUsers`、`migrateUsers`、`day-drag` 和微信推送用的，还有直接用 `webkituser` 这类单个账号的。列成一张表：哪份测试、哪几条、用哪个账号。会改数据的，任何两条不同的测试都不能用同一个账号，`--repeat-each=3` 时也不能撞。只读、不改数据的可以共用，写明是哪几条。
+2. 撞的就分开：每份测试文件一段自己的账号，不够就在 `e2e-server.mjs` 里加。`calendar-edit` 里 `prepareEditUser` 和 `prepareExtraEditUser` 也不能互相撞；第 43 条里按重复次数换槽位的写法可以一起理顺。
+3. 加一道关：以后谁再写撞了，马上报错说清楚是哪两条，不要等到碰巧同时跑才红。做法你定，要可靠、不拖慢，别用会互相抢的临时文件；最好能在 `npm run check` 里就查出来。
+4. 测试的断言、时间、`skip` 都不改。
+
+## 五、自己先查
+
+- 先重现：让第 4 条和同一槽位的那条同时跑（`--workers=2`，拖住一边），看到同样的红；改完再跑，绿。
+- 故意让两条用同一个账号，看第 3 点那道关报错，再还原。
+
+## 六、最后跑
 
 ```
 npm run check
-npm run e2e -- tests/e2e/csp.spec.ts tests/e2e/self-only.spec.ts --trace off
-npm run e2e -- tests/e2e/calendar-edit.spec.ts --project=iphone-webkit -g "43\. " --repeat-each=15 --trace off
-npm run e2e -- tests/e2e/calendar-edit.spec.ts --trace off
+npm run e2e -- tests/e2e/agenda.spec.ts tests/e2e/calendar-edit.spec.ts --project=iphone-webkit --trace off
+npm run e2e -- tests/e2e/agenda.spec.ts tests/e2e/calendar-edit.spec.ts tests/e2e/today.spec.ts tests/e2e/categories.spec.ts tests/e2e/back-key.spec.ts tests/e2e/day-drag.spec.ts --project=android-chromium --trace off
 ```
 
-第 43 条平常不容易红。查原因时可以把页面放慢（比如两个浏览器同时跑、拖住请求），写进报告怎么重现的；重现不了就照实写。
+## 七、报告（不超过 600 字）
 
-## 五、报告（不超过 500 字）
-
-每条：原因、改了哪；每条命令过几个、不过几个；没做完的、没把握的、自己定的，没有就写「无」。
+账号表；改了哪；怎么重现的、改完怎样；那道关怎么做的；每条命令过几个、不过几个；没做完的、没把握的、自己定的，没有就写「无」。
