@@ -135,7 +135,11 @@ export function CalendarPage() {
       }
       return
     }
-    if (viewRef.current === 'month' || viewRef.current === 'day') {
+    if (
+      viewRef.current === 'month' ||
+      viewRef.current === 'day' ||
+      viewRef.current === 'week'
+    ) {
       focusSeqRef.current += 1
       setFocusRequest({ date: info.date, key: focusSeqRef.current })
     }

@@ -3,13 +3,16 @@ import {
   buildBlockDetail,
   buildDayViewSubtitle,
   buildDayViewTitle,
+  buildWeekViewSubtitle,
+  buildWeekViewTitle,
   categoryNameFor,
 } from './calendarText'
 import {
   dayRangeForDate,
+  weekRangeForDate,
 } from './calendarView'
 import { restoreDayDate } from './calendarMath'
-import { sessionDayDate } from './calendarSession'
+import { sessionDayDate, sessionWeekDate } from './calendarSession'
 import {
   DAY_MINUTES,
   entriesOf,
@@ -18,7 +21,12 @@ import {
   isLateDeadline,
   lay,
   minutesBetween,
+  mondayOf,
   toMinutes,
+  weekLay,
+  weekOf,
+  weekSelectionFor,
+  weekTopBars,
 } from './timeline'
 import type { TimelineEntry } from './timeline'
 import { parseHourHeight } from './hourHeight'
@@ -308,6 +316,116 @@ describe('截止过期', () => {
   })
 })
 
+describe('周视图页头、日期和分组', () => {
+  it('周一开头，页头标题是星期四所在的月份', () => {
+    expect(mondayOf('2026-12-24')).toBe('2026-12-21')
+    expect(weekOf('2026-12-24')).toEqual([
+      '2026-12-21',
+      '2026-12-22',
+      '2026-12-23',
+      '2026-12-24',
+      '2026-12-25',
+      '2026-12-26',
+      '2026-12-27',
+    ])
+    expect(buildWeekViewTitle('2026-12-24')).toBe('12月')
+    expect(buildWeekViewTitle('2026-12-28')).toBe('12月')
+    expect(buildWeekViewTitle('2027-01-04')).toBe('1月')
+  })
+
+  it('页头小字三种写法：同月、跨月、跨年', () => {
+    expect(buildWeekViewSubtitle('2026-12-24', '2026-12-24')).toBe(
+      '12月21日 – 27日',
+    )
+    expect(buildWeekViewSubtitle('2026-11-30', '2026-12-24')).toBe(
+      '11月30日 – 12月6日',
+    )
+    expect(buildWeekViewSubtitle('2026-12-28', '2026-12-24')).toBe(
+      '2026年12月28日 – 2027年1月3日',
+    )
+    expect(buildWeekViewSubtitle('2027-01-04', '2026-12-24')).toBe(
+      '2027年1月4日 – 10日',
+    )
+  })
+
+  it('换到别的周选中周一，回到本周选中今天', () => {
+    expect(weekSelectionFor('2026-12-28', '2026-12-24')).toBe('2026-12-28')
+    expect(weekSelectionFor('2026-12-31', '2026-12-24')).toBe('2026-12-28')
+    expect(weekSelectionFor('2026-12-25', '2026-12-24')).toBe('2026-12-24')
+    expect(weekSelectionFor('2026-12-21', '2026-12-24')).toBe('2026-12-24')
+  })
+
+  it('刚好两条并排；三条连环成一组建竖线；只挨着的不算一组', () => {
+    const two = weekLay([at('09:00', '10:00'), at('09:30', '10:30')])
+    expect(two).toHaveLength(2)
+    expect(two.every((entry) => entry.lines === false)).toBe(true)
+    expect(two.every((entry) => entry.lanes === 2)).toBe(true)
+    expect(two.map((entry) => entry.lane)).toEqual([0, 1])
+
+    const chain = weekLay([
+      at('09:00', '10:00'),
+      at('09:30', '10:30'),
+      at('10:00', '11:00'),
+    ])
+    expect(chain).toHaveLength(3)
+    expect(chain.every((entry) => entry.lines)).toBe(true)
+    expect(chain.every((entry) => entry.groupSize === 3)).toBe(true)
+    expect(chain.every((entry) => entry.lanes === 3)).toBe(true)
+    expect(chain.map((entry) => entry.lane)).toEqual([0, 1, 2])
+    expect(new Set(chain.map((entry) => entry.groupSeq)).size).toBe(1)
+
+    const touching = weekLay([at('10:00', '11:00'), at('11:00', '12:00')])
+    expect(touching).toHaveLength(2)
+    expect(touching.every((entry) => entry.lines === false)).toBe(true)
+    expect(touching.every((entry) => entry.groupSize === 1)).toBe(true)
+    expect(touching.every((entry) => entry.lanes === 1)).toBe(true)
+    expect(new Set(touching.map((entry) => entry.groupSeq)).size).toBe(2)
+  })
+
+  it('跨半夜的尾一段也参加分组，还是开始那天的那一次', () => {
+    const cross = item({
+      eventId: 'cross',
+      date: '2026-12-31',
+      startTime: '22:00',
+      endTime: '00:30',
+    })
+    const own1 = item({
+      eventId: 'a',
+      date: '2027-01-01',
+      startTime: '00:00',
+      endTime: '00:20',
+    })
+    const own2 = item({
+      eventId: 'b',
+      date: '2027-01-01',
+      startTime: '00:10',
+      endTime: '00:40',
+    })
+    const entries = entriesOf([cross, own1, own2], '2027-01-01')
+    expect(entries.find((entry) => entry.item.eventId === 'cross')).toMatchObject({
+      at: '2026-12-31',
+      from: 0,
+      to: 30,
+      part: 'tail',
+    })
+    const laid = weekLay(entries)
+    const group = laid.filter((entry) => entry.lines)
+    expect(group).toHaveLength(3)
+    expect(group.every((entry) => entry.groupSize === 3)).toBe(true)
+    const tail = group.find((entry) => entry.item.eventId === 'cross')
+    expect(tail?.at).toBe('2026-12-31')
+    expect(tail?.item.date).toBe('2026-12-31')
+  })
+
+  it('一天下面的色条：最多两条，多了只露一条，其余写 +N', () => {
+    expect(weekTopBars(0)).toEqual({ shown: 0, more: 0 })
+    expect(weekTopBars(1)).toEqual({ shown: 1, more: 0 })
+    expect(weekTopBars(2)).toEqual({ shown: 2, more: 0 })
+    expect(weekTopBars(3)).toEqual({ shown: 1, more: 2 })
+    expect(weekTopBars(5)).toEqual({ shown: 1, more: 4 })
+  })
+})
+
 describe('日视图标题和小字', () => {
   it('标题写月日；小字有星期和一样最要紧的：放假、调休、节日、节气', () => {
     expect(buildDayViewTitle('2026-12-24')).toBe('12月24日')
@@ -357,6 +475,52 @@ describe('日视图要取的月份和会话说回哪一天', () => {
     ])
   })
 
+  it('周视图取正在看的那一周、前后各一周所在的月份，按整月取', () => {
+    expect(weekRangeForDate('2026-12-24')).toEqual([
+      { from: '2026-12-01', to: '2027-01-31' },
+    ])
+    expect(weekRangeForDate('2026-12-31')).toEqual([
+      { from: '2026-12-01', to: '2027-01-31' },
+    ])
+    expect(weekRangeForDate('2026-12-01')).toEqual([
+      { from: '2026-11-01', to: '2026-12-31' },
+    ])
+    expect(weekRangeForDate('2027-01-11')).toEqual([
+      { from: '2027-01-01', to: '2027-01-31' },
+    ])
+    expect(weekRangeForDate('2027-01-25')).toEqual([
+      { from: '2027-01-01', to: '2027-02-28' },
+    ])
+  })
+
+  it('夏令时那两天仍按 0:00 到 24:00 画，钟点位置不跳', () => {
+    for (const date of ['2026-03-08', '2026-11-01']) {
+      const normal = item({
+        eventId: `dst-${date}`,
+        date,
+        startTime: '10:00',
+        endTime: '11:00',
+      })
+      const cross = item({
+        eventId: `dst-cross-${date}`,
+        date,
+        startTime: '22:00',
+        endTime: '00:30',
+      })
+      const list = entriesOf([normal, cross], date)
+      expect(DAY_MINUTES).toBe(1440)
+      expect(list.find((entry) => entry.item.eventId === normal.eventId)).toMatchObject({
+        from: 600,
+        to: 660,
+      })
+      expect(list.find((entry) => entry.item.eventId === cross.eventId)).toMatchObject({
+        from: 1320,
+        to: 1440,
+        part: 'head',
+      })
+    }
+  })
+
   it('会话里日视图回到原来那天；过了零点照样回原来那天，坏了或太远回到今天', () => {
     expect(restoreDayDate('2026-12-31', '2027-01-01')).toBe('2026-12-31')
     expect(restoreDayDate('2027-12-31', '2026-12-24')).toBe('2027-12-31')
@@ -385,6 +549,69 @@ describe('日视图要取的月份和会话说回哪一天', () => {
           agendaDate: null,
           lateExpanded: false,
           dayDate: '2026-12-31',
+        },
+        '2027-01-01',
+      ),
+    ).toBe('2027-01-01')
+  })
+
+  it('会话里周视图回到原来那一周，过了零点、过了周日也不出错', () => {
+    expect(
+      sessionWeekDate(
+        {
+          view: 'week',
+          agendaDays: 60,
+          agendaDate: null,
+          lateExpanded: false,
+          weekDate: '2026-12-27',
+        },
+        '2026-12-28',
+      ),
+    ).toBe('2026-12-21')
+    expect(
+      sessionWeekDate(
+        {
+          view: 'week',
+          agendaDays: 60,
+          agendaDate: null,
+          lateExpanded: false,
+          weekDate: '2026-12-24',
+        },
+        '2026-12-25',
+      ),
+    ).toBe('2026-12-25')
+    expect(
+      sessionWeekDate(
+        {
+          view: 'week',
+          agendaDays: 60,
+          agendaDate: null,
+          lateExpanded: false,
+          weekDate: '2026-12-31',
+        },
+        '2027-01-01',
+      ),
+    ).toBe('2027-01-01')
+    expect(
+      sessionWeekDate(
+        {
+          view: 'week',
+          agendaDays: 60,
+          agendaDate: null,
+          lateExpanded: false,
+          weekDate: '2026-02-30',
+        },
+        '2026-12-24',
+      ),
+    ).toBe('2026-12-24')
+    expect(
+      sessionWeekDate(
+        {
+          view: 'month',
+          agendaDays: 60,
+          agendaDate: null,
+          lateExpanded: false,
+          weekDate: '2026-12-31',
         },
         '2027-01-01',
       ),

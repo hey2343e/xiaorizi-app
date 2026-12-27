@@ -1,7 +1,8 @@
 /**
- * 日视图：日期条 + 三页（前一天、今天、后一天）+ 按钟点排的安排。
- * 换天和停在哪照 02 §9.6：点空白加日程、跨半夜、并排、当前时间线、放大缩小。
- * 周视图还没做，先不在这里渲染。
+ * 日视图、周视图共用：三页（前一天/周、现在、后一天/周）+ 按钟点排的安排。
+ * 日视图多一条可单独滑动的日期条；周视图的日期在最上面跟整页一起翻。
+ * 换天、换周和停在哪照 02 §9.6、§9.7：点空白加日程、跨半夜、并排、竖线、
+ * 当前时间线、放大缩小、看不见时的提示都在这里共用。
  */
 import {
   useCallback,
@@ -34,11 +35,20 @@ import {
 } from './calendarMath'
 import type { CalendarItem } from './types'
 import type { CategoryDto } from './calendarApi'
-import { buildDayViewTitle } from './calendarText'
-import { entriesOf, mondayOf } from './timeline'
+import {
+  buildDayViewTitle,
+  buildWeekViewSubtitle,
+} from './calendarText'
+import {
+  entriesOf,
+  mondayOf,
+  weekOf,
+  weekSelectionFor,
+} from './timeline'
 import type { TimelineEntry } from './timeline'
 import { TimePage } from './TimePage'
 import type { TimeSlot } from './TimePage'
+import { WeekPage } from './WeekPage'
 import { WeekStrip } from './WeekStrip'
 import { loadHourHeight, saveHourHeight } from './hourHeight'
 
@@ -48,6 +58,8 @@ export interface TimeHandle {
 }
 
 export interface TimeViewProps {
+  /** 日视图或周视图 */
+  kind?: 'day' | 'week'
   selected: string
   /** 换到某一天（同时让月视图的月份跟着走） */
   onSelect: (date: string) => void
@@ -60,13 +72,17 @@ export interface TimeViewProps {
   dayTurn: DayTurn
   status: 'loading' | 'ready' | 'error'
   loadFailed: boolean
-  /** 某一天要的数据还没取到 */
+  /** 某一天（周视图是一周）要的数据还没取到 */
   pendingFor: (date: string) => boolean
   /** 某一天自己的安排（已经按天收好） */
   dayItemsFor: (date: string) => readonly CalendarItem[]
   onToggle: (item: CalendarItem) => void
   onEdit?: (item: CalendarItem) => void
   onAdd?: (date: string, start?: string) => void
+  /** 周视图点日期、「+2」、竖线去那一天的日视图 */
+  onSeeDay?: (date: string) => void
+  /** 打开时停在哪一分钟（从日视图返回周视图用） */
+  initialMinute?: number | null
   ref?: Ref<TimeHandle>
 }
 
@@ -147,6 +163,7 @@ function useLocalMinute(): number {
 }
 
 export function TimeView({
+  kind = 'day',
   selected,
   onSelect,
   today,
@@ -163,8 +180,12 @@ export function TimeView({
   onToggle,
   onEdit,
   onAdd,
+  onSeeDay,
+  initialMinute = null,
   ref,
 }: TimeViewProps) {
+  const isWeek = kind === 'week'
+  const seeDay = onSeeDay ?? onSelect
   const rootRef = useRef<HTMLDivElement>(null)
   const pagesRef = useRef<HTMLDivElement>(null)
   const stripRef = useRef<HTMLDivElement>(null)
@@ -200,11 +221,22 @@ export function TimeView({
   hourRef.current = hour
   dayTurnRef.current = dayTurn
   const kindRef = useRef<PagerKind>('turn')
-  kindRef.current = dayTurn === 'button' ? monthTurn : dayTurn
+  kindRef.current = isWeek
+    ? monthTurn
+    : dayTurn === 'button'
+      ? monthTurn
+      : dayTurn
   const failed = status === 'error' || loadFailed
-
-  const prevDate = side.prev ?? addDays(selected, -1)
-  const nextDate = side.next ?? addDays(selected, 1)
+  const stepBy = useCallback(
+    (date: string, direction: number): string =>
+      isWeek
+        ? addDays(mondayOf(date), direction * 7)
+        : addDays(date, direction),
+    [isWeek],
+  )
+  const nowKey = isWeek ? mondayOf(selected) : selected
+  const prevDate = side.prev ?? stepBy(selected, -1)
+  const nextDate = side.next ?? stepBy(selected, 1)
 
   const entriesFor = useCallback(
     (date: string): readonly TimelineEntry[] => {
@@ -229,27 +261,33 @@ export function TimeView({
   const goTo = useCallback(
     (date: string): void => {
       if (!validDate(date)) return
+      const current = selectedRef.current
+      const targetKey = isWeek ? mondayOf(date) : date
+      const currentKey = isWeek ? mondayOf(current) : current
+      const landing = isWeek
+        ? weekSelectionFor(date, todayRef.current)
+        : date
       const pager = pagerRef.current
       if (!pager) {
         setSide({})
         setSlot(null)
-        onSelect(date)
+        onSelect(landing)
         return
       }
       pager.settle()
-      const current = selectedRef.current
-      if (date === current) {
+      if (targetKey === currentKey) {
         setSlot(null)
+        if (isWeek && landing !== current) onSelect(landing)
         return
       }
       wantRef.current = date
-      const direction: 1 | -1 = date > current ? 1 : -1
+      const direction: 1 | -1 = targetKey > currentKey ? 1 : -1
       flushSync(() => {
-        setSide({ [direction > 0 ? 'next' : 'prev']: date })
+        setSide({ [direction > 0 ? 'next' : 'prev']: targetKey })
       })
       pager.go(direction)
     },
-    [onSelect],
+    [onSelect, isWeek],
   )
   const goToRef = useRef(goTo)
   goToRef.current = goTo
@@ -260,6 +298,17 @@ export function TimeView({
       goTo,
       today: () => {
         const target = todayRef.current
+        if (isWeek) {
+          const here = weekOf(selectedRef.current).includes(target)
+          if (here) {
+            if (selectedRef.current !== target) onSelect(target)
+            timelineRef.current?.scrollTo(nowMinRef.current, true)
+          } else {
+            pendingScrollNowRef.current = true
+            goTo(target)
+          }
+          return
+        }
         if (selectedRef.current !== target) {
           pendingScrollNowRef.current = true
           goTo(target)
@@ -268,7 +317,7 @@ export function TimeView({
         }
       },
     }),
-    [goTo],
+    [goTo, isWeek, onSelect],
   )
 
   // 主翻页：换天
@@ -279,8 +328,21 @@ export function TimeView({
       pages,
       (direction) => {
         const current = selectedRef.current
-        const target = wantRef.current ?? addDays(current, direction)
+        const wanted = wantRef.current
         wantRef.current = null
+        let target: string
+        if (wanted !== null) {
+          target = isWeek
+            ? weekSelectionFor(wanted, todayRef.current)
+            : wanted
+        } else if (isWeek) {
+          target = weekSelectionFor(
+            addDays(mondayOf(current), direction * 7),
+            todayRef.current,
+          )
+        } else {
+          target = addDays(current, direction)
+        }
         flushSync(() => {
           setSide({})
           setSlot(null)
@@ -294,7 +356,7 @@ export function TimeView({
       pager.destroy()
       if (pagerRef.current === pager) pagerRef.current = null
     }
-  }, [onSelect])
+  }, [onSelect, isWeek])
 
   // 日期条翻周：始终平移
   useLayoutEffect(() => {
@@ -331,7 +393,7 @@ export function TimeView({
         setHour(next)
       },
       before: () => pagerRef.current?.settle(),
-      swipe: () => dayTurnRef.current !== 'button',
+      swipe: () => !isWeek && dayTurnRef.current !== 'button',
       onHidden: (above, below) => setHidden([above, below]),
     })
     timelineRef.current = timeline
@@ -339,7 +401,7 @@ export function TimeView({
       timeline.destroy()
       if (timelineRef.current === timeline) timelineRef.current = null
     }
-  }, [])
+  }, [isWeek])
 
   // 每次渲染后：新出现的页滚到同一个钟点，重新数看不见的
   useLayoutEffect(() => {
@@ -354,6 +416,31 @@ export function TimeView({
     const timeline = timelineRef.current
     if (!timeline) return
     initialScrollDoneRef.current = true
+    if (initialMinute !== null) {
+      timeline.scrollTo(initialMinute, false, 0)
+      return
+    }
+    if (isWeek) {
+      const days = weekOf(selected)
+      if (days.includes(today)) {
+        timeline.scrollTo(nowMin)
+        return
+      }
+      const first = Math.min(
+        ...days.flatMap((date) =>
+          entriesFor(date)
+            .filter((entry) => !entry.top)
+            .map((entry) => entry.from),
+        ),
+        1440,
+      )
+      timeline.scrollTo(
+        first === 1440 ? 480 : Math.max(0, first - 45),
+        false,
+        0,
+      )
+      return
+    }
     if (selected === today) {
       timeline.scrollTo(nowMin)
       return
@@ -373,6 +460,8 @@ export function TimeView({
     today,
     nowMin,
     entriesFor,
+    isWeek,
+    initialMinute,
   ])
 
   // 从「今天」回到今天以后，等现在这一页出来再滚到现在
@@ -445,60 +534,98 @@ export function TimeView({
     [selected],
   )
 
-  const mainPages = [
-    [prevDate, 'prev'],
-    [selected, 'now'],
-    [nextDate, 'next'],
-  ] as const
+  const mainPages: readonly (readonly [string, 'prev' | 'now' | 'next'])[] =
+    isWeek
+      ? [
+          [prevDate, 'prev'],
+          [nowKey, 'now'],
+          [nextDate, 'next'],
+        ]
+      : [
+          [prevDate, 'prev'],
+          [selected, 'now'],
+          [nextDate, 'next'],
+        ]
 
   return (
     <div
       className="hd-cal hd-time"
-      data-kind="day"
+      data-kind={kind}
       ref={rootRef}
     >
-      <div className="hd-pages hd-strip" ref={stripRef}>
-        {stripPages.map(({ at, days, key }) => (
-          <div
-            key={key}
-            className="hd-page"
-            data-at={at}
-            inert={at !== 'now'}
-            aria-hidden={at !== 'now' || undefined}
-          >
-            <WeekStrip
-              days={days}
-              selected={at === 'now' ? selected : addDays(selected, at === 'prev' ? -7 : 7)}
-              today={today}
-              which={which}
-              onPick={(date) => goToRef.current(date)}
-              countOf={countOf}
-            />
-          </div>
-        ))}
-      </div>
+      {isWeek ? null : (
+        <div className="hd-pages hd-strip" ref={stripRef}>
+          {stripPages.map(({ at, days, key }) => (
+            <div
+              key={key}
+              className="hd-page"
+              data-at={at}
+              inert={at !== 'now'}
+              aria-hidden={at !== 'now' || undefined}
+            >
+              <WeekStrip
+                days={days}
+                selected={
+                  at === 'now'
+                    ? selected
+                    : addDays(selected, at === 'prev' ? -7 : 7)
+                }
+                today={today}
+                which={which}
+                onPick={(date) => goToRef.current(date)}
+                countOf={countOf}
+              />
+            </div>
+          ))}
+        </div>
+      )}
       <div className="hd-pages" ref={pagesRef}>
-        {mainPages.map(([date, at]) => (
-          <TimePage
-            key={date}
-            at={at}
-            date={date}
-            entries={entriesFor(date)}
-            today={today}
-            nowMin={date === today ? nowMin : 0}
-            hour={hour}
-            online={online}
-            pending={status !== 'ready' || pendingFor(date)}
-            failed={failed}
-            strike={strike}
-            categories={categories}
-            slot={at === 'now' ? slot : null}
-            onEdit={onEdit}
-            onToggle={onToggle}
-            onAdd={onAdd}
-            onSlot={setSlot}
-          />
-        ))}
+        {isWeek
+          ? mainPages.map(([date, at]) => {
+              const days = weekOf(date)
+              return (
+                <WeekPage
+                  key={date}
+                  at={at}
+                  days={days}
+                  entriesFor={entriesFor}
+                  today={today}
+                  which={which}
+                  nowMin={days.includes(today) ? nowMin : 0}
+                  hour={hour}
+                  online={online}
+                  pending={status !== 'ready' || pendingFor(date)}
+                  failed={failed}
+                  strike={strike}
+                  slot={at === 'now' ? slot : null}
+                  onSeeDay={seeDay}
+                  onEdit={onEdit}
+                  onAdd={onAdd}
+                  onSlot={setSlot}
+                />
+              )
+            })
+          : mainPages.map(([date, at]) => (
+              <TimePage
+                key={date}
+                at={at}
+                date={date}
+                entries={entriesFor(date)}
+                today={today}
+                nowMin={date === today ? nowMin : 0}
+                hour={hour}
+                online={online}
+                pending={status !== 'ready' || pendingFor(date)}
+                failed={failed}
+                strike={strike}
+                categories={categories}
+                slot={at === 'now' ? slot : null}
+                onEdit={onEdit}
+                onToggle={onToggle}
+                onAdd={onAdd}
+                onSlot={setSlot}
+              />
+            ))}
         {hidden[0] || hidden[1] ? (
           <button
             type="button"
@@ -511,10 +638,12 @@ export function TimeView({
           </button>
         ) : null}
         <span className="sr-only" aria-live="polite">
-          {buildDayViewTitle(selected)}
+          {isWeek
+            ? buildWeekViewSubtitle(mondayOf(selected), today)
+            : buildDayViewTitle(selected)}
         </span>
       </div>
-      {dayTurn !== 'button' ? null : (
+      {isWeek || dayTurn !== 'button' ? null : (
         <div className="hd-turner">
           <IconButton
             icon="chevron-right"

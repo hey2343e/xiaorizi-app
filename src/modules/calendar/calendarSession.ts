@@ -4,6 +4,7 @@
  * 刷新就没了；按账号区分，换人不会带过去。
  */
 import { restoreDayDate } from './calendarMath'
+import { weekSelectionFor } from './timeline'
 import type { CalendarView } from './calendarView'
 
 export interface CalendarSessionState {
@@ -13,6 +14,8 @@ export interface CalendarSessionState {
   lateExpanded: boolean
   /** 日视图正在看的那天，回来时回到原来那天 */
   dayDate?: string | null
+  /** 周视图正在看的那一周，回来时回到原来那一周 */
+  weekDate?: string | null
 }
 
 let current: { key: string; state: CalendarSessionState } | null = null
@@ -37,4 +40,15 @@ export function sessionDayDate(
 ): string {
   if (!state || state.view !== 'day') return today
   return restoreDayDate(state.dayDate, today)
+}
+
+
+/** 周视图回来时停在哪一周：原来那一周还在就回去，跨了零点、周日也不出错。 */
+export function sessionWeekDate(
+  state: CalendarSessionState | null,
+  today: string,
+): string {
+  if (!state || state.view !== 'week') return today
+  const restored = restoreDayDate(state.weekDate, today)
+  return weekSelectionFor(restored, today)
 }

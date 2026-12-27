@@ -53,6 +53,49 @@ export interface TimePageProps {
   onSlot: (slot: TimeSlot | null) => void
 }
 
+/**
+ * 点在某一列空白的地方：按半个钟头取整（最晚 23:30），算冒出来的框从哪来。
+ * 日视图和周视图共用；点在安排右边时，日视图把框放进空列（周视图不放旁边）。
+ */
+export function columnSlotFromClick(
+  event: MouseEvent<HTMLDivElement>,
+  date: string,
+  hour: number,
+  canAdd: boolean,
+  allowBeside: boolean,
+): TimeSlot | null {
+  if (event.target !== event.currentTarget || !canAdd) return null
+  const column = event.currentTarget
+  const rect = column.getBoundingClientRect()
+  const y = event.clientY - rect.top
+  const from = Math.max(
+    0,
+    Math.min(1410, Math.floor((y / hour) * 2) * 30),
+  )
+  const x = event.clientX - rect.left
+  const minute = (y / hour) * 60
+  const right = allowBeside
+    ? Math.max(
+        0,
+        ...[...column.querySelectorAll<HTMLElement>('.hd-block')]
+          .filter(
+            (block) =>
+              Number(block.dataset.from) <= minute &&
+              minute < Number(block.dataset.to) &&
+              block.offsetLeft < x,
+          )
+          .map((block) => block.offsetLeft + block.offsetWidth + 3),
+      )
+    : 0
+  const scrollBox = column.parentElement
+  return {
+    date,
+    from,
+    x: right || (scrollBox?.scrollLeft ?? 0),
+    beside: right > 0,
+  }
+}
+
 function Block({
   entry,
   today,
@@ -271,34 +314,14 @@ export const TimePage = memo(function TimePage({
   const none = !pending && !failed && entries.length === 0
 
   const tap = (event: MouseEvent<HTMLDivElement>): void => {
-    if (event.target !== event.currentTarget || !online || !onAdd) return
-    const column = event.currentTarget
-    const rect = column.getBoundingClientRect()
-    const y = event.clientY - rect.top
-    const from = Math.max(
-      0,
-      Math.min(1410, Math.floor((y / hour) * 2) * 30),
-    )
-    const x = event.clientX - rect.left
-    const minute = (y / hour) * 60
-    const right = Math.max(
-      0,
-      ...[...column.querySelectorAll<HTMLElement>('.hd-block')]
-        .filter(
-          (block) =>
-            Number(block.dataset.from) <= minute &&
-            minute < Number(block.dataset.to) &&
-            block.offsetLeft < x,
-        )
-        .map((block) => block.offsetLeft + block.offsetWidth + 3),
-    )
-    const scrollBox = column.parentElement
-    onSlot({
+    const next = columnSlotFromClick(
+      event,
       date,
-      from,
-      x: right || (scrollBox?.scrollLeft ?? 0),
-      beside: right > 0,
-    })
+      hour,
+      online && onAdd !== undefined,
+      true,
+    )
+    if (next) onSlot(next)
   }
 
   return (

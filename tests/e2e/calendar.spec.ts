@@ -708,7 +708,7 @@ test.describe('展示页的日历页', () => {
 })
 
 test.describe('四种视图、按需加载、适配、减少动态效果', () => {
-  test('周、课表写即将推出，日显示日视图，列表显示列表；再点月回来月份和选中的日子还在', async ({
+  test('周显示周视图，课表写即将推出，日显示日视图，列表显示列表；再点月回来月份和选中的日子还在', async ({
     page,
   }) => {
     await installClock(page)
@@ -721,12 +721,16 @@ test.describe('四种视图、按需加载、适配、减少动态效果', () =>
     await expect(heading(page, '1月')).toBeVisible()
     await openDay(page, '2027-01-05')
     const viewGroup = page.getByRole('radiogroup', { name: '看哪种' })
-    for (const label of ['周', '课表']) {
-      await viewGroup.getByRole('radio', { name: label, exact: true }).click()
-      await expect(heading(page, '日历')).toBeVisible()
-      await expect(page.getByText('即将推出', { exact: true })).toBeVisible()
-      await expect(page.locator('.hd-cal')).toHaveCount(0)
-    }
+    await viewGroup.getByRole('radio', { name: '周', exact: true }).click()
+    await expect(heading(page, '1月')).toBeVisible()
+    await expect(
+      page.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toBeVisible()
+    await expect(page.getByText('即将推出', { exact: true })).toHaveCount(0)
+    await viewGroup.getByRole('radio', { name: '课表', exact: true }).click()
+    await expect(heading(page, '日历')).toBeVisible()
+    await expect(page.getByText('即将推出', { exact: true })).toBeVisible()
+    await expect(page.locator('.hd-cal')).toHaveCount(0)
     await viewGroup.getByRole('radio', { name: '日', exact: true }).click()
     await expect(heading(page, '1月5日')).toBeVisible()
     await expect(page.getByText('即将推出', { exact: true })).toHaveCount(0)
@@ -1203,8 +1207,11 @@ test.describe('翻到一半的其他操作', () => {
 
     await dragHorizontal(page, pages, 'left')
     await viewGroup.getByRole('radio', { name: '周', exact: true }).click()
-    await expect(heading(page, '日历')).toBeVisible()
-    await expect(section.getByText('即将推出', { exact: true })).toBeVisible()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(
+      section.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toBeVisible()
+    await expect(section.getByText('即将推出', { exact: true })).toHaveCount(0)
     await viewGroup.getByRole('radio', { name: '月', exact: true }).click()
     await expect(heading(page, '1月')).toBeVisible()
     await expect(section.locator('.hd-dayview')).toHaveAttribute(

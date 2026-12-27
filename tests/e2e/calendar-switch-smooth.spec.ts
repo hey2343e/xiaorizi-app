@@ -420,7 +420,10 @@ test.describe('日历切换墨块期间不卡', () => {
   }) => {
     await warmTo(page, 'month')
     await switchView(page, '周')
-    await expect(heading(page, '日历')).toBeVisible()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(
+      page.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toBeVisible()
     await armMotionProbe(page, '列表')
     await switchView(page, '列表')
     const probe = await expectStableDuringDrop(page)
@@ -434,7 +437,10 @@ test.describe('日历切换墨块期间不卡', () => {
   }) => {
     await warmTo(page, 'month')
     await switchView(page, '周')
-    await expect(heading(page, '日历')).toBeVisible()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(
+      page.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toBeVisible()
     await armMotionProbe(page, '月')
     await switchView(page, '月')
     const probe = await expectStableDuringDrop(page)

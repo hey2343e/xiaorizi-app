@@ -1,7 +1,7 @@
 import type { PagerKind } from '../../design/assets/monthPager'
 import type { StrikeKind } from '../../design/assets/strike'
 import type { DayTurn, ListStyle } from '../../../shared/schemas/effects'
-import { addDays } from '../../../shared/logic/dateTime'
+import { addDays, weekdayIndexMonday } from '../../../shared/logic/dateTime'
 import { dateMonthSerial, monthRangeGroups } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
 import type { RangeLoadState } from './calendarStoreTypes'
@@ -50,6 +50,21 @@ export const DAY_RANGE_DAYS = 7
 export function dayRangeForDate(date: string): CalendarDateRange[] {
   const first = dateMonthSerial(addDays(date, -DAY_RANGE_DAYS))
   const last = dateMonthSerial(addDays(date, DAY_RANGE_DAYS))
+  const months: number[] = []
+  for (let serial = first; serial <= last; serial += 1) months.push(serial)
+  return monthRangeGroups(months)
+}
+
+/** 周视图前后各取多少天所在的月份（一周七天）。 */
+export const WEEK_RANGE_DAYS = 7
+
+/** 周视图要取的范围：正在看的那一周、前后各一周所在的月份，按整月分组。 */
+export function weekRangeForDate(date: string): CalendarDateRange[] {
+  const monday = addDays(date, -weekdayIndexMonday(date))
+  const first = dateMonthSerial(addDays(monday, -WEEK_RANGE_DAYS))
+  const last = dateMonthSerial(
+    addDays(monday, 6 + WEEK_RANGE_DAYS),
+  )
   const months: number[] = []
   for (let serial = first; serial <= last; serial += 1) months.push(serial)
   return monthRangeGroups(months)

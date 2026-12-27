@@ -69,6 +69,15 @@ export interface LaidEntry extends TimelineEntry {
   lanes: number
   /** 这一组从第几分钟开始 */
   group: number
+  /** 这一组一共几条 */
+  groupSize: number
+  /** 第几组（从 0 数，只在同一次排出里唯一） */
+  groupSeq: number
+}
+
+export interface WeekLaidEntry extends LaidEntry {
+  /** 三条及以上挤在一起：画竖线，不画色块 */
+  lines: boolean
 }
 
 /** 跨过半夜的一条：开始那天画头一段，第二天画尾一段。 */
@@ -155,13 +164,18 @@ export function lay(
   let group: LaidEntry[] = []
   let ends: number[] = []
   let last = -1
+  let groupSeq = 0
   const flush = (): void => {
     if (group.length === 0) return
     const from = Math.min(...group.map((entry) => entry.from))
+    const size = group.length
     for (const entry of group) {
       entry.lanes = ends.length
       entry.group = from
+      entry.groupSize = size
+      entry.groupSeq = groupSeq
     }
+    groupSeq += 1
     out.push(...group)
     group = []
     ends = []
@@ -176,10 +190,58 @@ export function lay(
     if (lane < 0) lane = ends.length
     ends[lane] = end
     last = Math.max(last, end)
-    group.push({ ...entry, lane, lanes: 1, group: 0 })
+    group.push({
+      ...entry,
+      lane,
+      lanes: 1,
+      group: 0,
+      groupSize: 1,
+      groupSeq: 0,
+    })
   }
   flush()
   return out
+}
+
+/**
+ * 周视图的排法：只按真正重叠的算一组（只挨着的不算同一组）。
+ * 一组正好两条：两条并排；三条及以上：不画色块，每条画一根竖线，整组一个按钮。
+ */
+export function weekLay(list: readonly TimelineEntry[]): WeekLaidEntry[] {
+  const laid = lay(list, 0)
+  const out: WeekLaidEntry[] = []
+  let index = 0
+  while (index < laid.length) {
+    const seq = laid[index]!.groupSeq
+    let end = index + 1
+    while (end < laid.length && laid[end]!.groupSeq === seq) end += 1
+    const group = laid.slice(index, end)
+    const lines = group.length >= 3
+    group.forEach((entry, position) => {
+      out.push({
+        ...entry,
+        lines,
+        // 竖线组每条各占一列，三条连环也排得开
+        lane: lines ? position : entry.lane,
+        lanes: lines ? group.length : entry.lanes,
+      })
+    })
+    index = end
+  }
+  return out
+}
+
+/** 换到别的周选中周一，回到本周选中今天。 */
+export function weekSelectionFor(date: string, today: string): string {
+  return weekOf(date).includes(today) ? today : mondayOf(date)
+}
+
+/** 周视图日期下面最多露几条色条：一天最多两条，多了只露一条，下面写 +N。 */
+export function weekTopBars(count: number): { shown: number; more: number } {
+  const total = Math.max(0, Math.floor(count))
+  if (total === 0) return { shown: 0, more: 0 }
+  if (total <= 2) return { shown: total, more: 0 }
+  return { shown: 1, more: total - 1 }
 }
 
 /** 截止过没过：以前的日子，或今天过了截止那一分钟（正好到点不算）。 */

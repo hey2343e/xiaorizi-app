@@ -7,6 +7,7 @@
 import {
   addDays,
   parseDateParts,
+  weekdayIndexMonday,
 } from '../../../shared/logic/dateTime'
 import { getHoliday, isMakeupWorkday } from '../../../shared/logic/holidays'
 import { holidayDayLabel, weekdayLabel } from './calendarPlainText'
@@ -178,6 +179,37 @@ export function buildCellAriaLabel({
 }
 
 
+
+/** 周视图标题：这周星期四所在的月份，例如 12月。 */
+export function buildWeekViewTitle(date: string): string {
+  const thursday = addDays(date, -weekdayIndexMonday(date) + 3)
+  const parts = parseDateParts(thursday)
+  return parts ? `${parts.month}月` : date
+}
+
+/**
+ * 周视图标题下面的小字：周一开头那一周的日期范围。
+ * 同月写「12月21日 – 27日」；跨月写「11月30日 – 12月6日」；
+ * 跨年两边都写年份，例如「2026年12月28日 – 2027年1月3日」。
+ */
+export function buildWeekViewSubtitle(date: string, today: string): string {
+  const monday = addDays(date, -weekdayIndexMonday(date))
+  const sunday = addDays(monday, 6)
+  const first = parseDateParts(monday)
+  const last = parseDateParts(sunday)
+  if (!first || !last) return ''
+  const todayParts = parseDateParts(today)
+  const crossYear = first.year !== last.year
+  const showStartYear =
+    crossYear || (todayParts !== null && first.year !== todayParts.year)
+  return [
+    `${showStartYear ? `${first.year}年` : ''}${first.month}月${first.day}日`,
+    '–',
+    `${crossYear ? `${last.year}年` : ''}${
+      first.month !== last.month ? `${last.month}月` : ''
+    }${last.day}日`,
+  ].join(' ')
+}
 
 /** 日视图标题：12月24日 */
 export function buildDayViewTitle(date: string): string {

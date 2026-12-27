@@ -1466,14 +1466,16 @@ test.describe('年视图（日历页）', () => {
     await gotoCalendar(page)
     await expect(page.locator('.hd-year')).toHaveCount(1)
     const viewGroup = page.getByRole('radiogroup', { name: '看哪种' })
-    for (const label of ['周', '课表']) {
-      await viewGroup
-        .getByRole('radio', { name: label, exact: true })
-        .click()
-      await expect(heading(page, '日历')).toBeVisible()
-      await expect(page.locator('.hd-year')).toHaveCount(0)
-      await expect(page.locator('.hd-cal')).toHaveCount(0)
-    }
+    await viewGroup.getByRole('radio', { name: '周', exact: true }).click()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(page.locator('.hd-year')).toHaveCount(0)
+    await expect(
+      page.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toHaveCount(1)
+    await viewGroup.getByRole('radio', { name: '课表', exact: true }).click()
+    await expect(heading(page, '日历')).toBeVisible()
+    await expect(page.locator('.hd-year')).toHaveCount(0)
+    await expect(page.locator('.hd-cal')).toHaveCount(0)
     await viewGroup
       .getByRole('radio', { name: '日', exact: true })
       .click()
@@ -2516,7 +2518,10 @@ test.describe('年视图（日历页）', () => {
     await gotoCalendar(page)
     const viewGroup = page.getByRole('radiogroup', { name: '看哪种' })
     await viewGroup.getByRole('radio', { name: '周', exact: true }).click()
-    await expect(heading(page, '日历')).toBeVisible()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(
+      page.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toBeVisible()
     await viewGroup.getByRole('radio', { name: '月', exact: true }).click()
     await expect(heading(page, '12月')).toBeVisible()
     await waitZoomSettled(page, 'month')
@@ -3510,12 +3515,15 @@ test.describe('年视图（日历页）', () => {
     await expect(pages).not.toHaveAttribute('data-moving', '')
     await waitZoomSettled(page, 'month')
 
-    // 放大途中切到「周」还是原来的「即将推出」
+    // 放大途中切到「周」：切到周视图，不是原来的「即将推出」
     await enterYear(page)
     await page.locator('.hd-mini[data-ym="2026-5"]').click()
     await clickRadioDuringZoom(page, '周')
-    await expect(heading(page, '日历')).toBeVisible()
-    await expect(page.locator('.hd-empty')).toContainText('即将推出')
+    await expect(heading(page, '4月')).toBeVisible()
+    await expect(
+      page.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toBeVisible()
+    await expect(page.locator('.hd-empty')).toHaveCount(0)
     await expect(page.locator('.hd-zoom__month')).not.toHaveAttribute(
       'inert',
       '',

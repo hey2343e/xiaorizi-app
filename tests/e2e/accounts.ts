@@ -16,6 +16,7 @@ export type AccountPool =
   | 'calendarEditUsers'
   | 'dayDragUsers'
   | 'dayViewUsers'
+  | 'weekViewUsers'
   | 'categoryUsers'
   | 'backKeyUsers'
   | 'backKeyBrowserUsers'
@@ -39,6 +40,7 @@ const POOL_STRIDE: Record<AccountPool, number> = {
   calendarEditUsers: 3,
   dayDragUsers: 3,
   dayViewUsers: 3,
+  weekViewUsers: 3,
   categoryUsers: 3,
   backKeyUsers: 3,
   backKeyBrowserUsers: 3,
@@ -310,6 +312,21 @@ export const ACCOUNT_ALLOCATIONS = {
   'dayViewUsers:14': { spec: 'day-view.spec.ts', title: '15. 当地时区不是北京时间：今天、现在按手机当地时间，过当地零点换天' },
   'dayViewUsers:15': { spec: 'day-view.spec.ts', title: '16. 流畅：勾一条只重新渲染那一条所在的那一页，拖画布不重画页' },
   'dayViewUsers:16': { spec: 'day-view.spec.ts', title: '17. 换到日视图按整月取正在看的那天前后各一周，换回月视图换回月范围' },
+  'weekViewUsers:0': { spec: 'week-view.spec.ts', title: '1. 日视图色块第三行：分类 · 备注，换行变空格、太长截断、没备注只写分类' },
+  'weekViewUsers:1': { spec: 'week-view.spec.ts', title: '2. 周视图：页头、周一开头、日期条色条最多两条和 +2，点日期或 +2 去日视图再按返回回到同一周同一钟点' },
+  'weekViewUsers:2': { spec: 'week-view.spec.ts', title: '3. 周视图：正好两条并排、三条及以上画竖线、只挨着的不算，点竖线去日视图再返回' },
+  'weekViewUsers:3': { spec: 'week-view.spec.ts', title: '4. 周视图：点色块打开改日程改标题，不能勾、勾了划掉，跨半夜两天打开都是开始那天' },
+  'weekViewUsers:4': { spec: 'week-view.spec.ts', title: '5. 周视图：左右滑换一周跟翻页效果不跟日视图换天；换到别的周选中周一，回到本周选中今天' },
+  'weekViewUsers:5': { spec: 'week-view.spec.ts', title: '6. 周视图：今天的线和别的日子的线，每分钟更新，别的周没有线' },
+  'weekViewUsers:6': { spec: 'week-view.spec.ts', title: '7. 当地时间：周视图的今天、现在、这一周按手机当地时间，过当地零点换天' },
+  'weekViewUsers:7': { spec: 'week-view.spec.ts', title: '8. 夏令时春季那天：周视图画布仍是 0:00 到 24:00' },
+  'weekViewUsers:8': { spec: 'week-view.spec.ts', title: '9. 夏令时秋季那天：周视图画布仍是 0:00 到 24:00' },
+  'weekViewUsers:9': { spec: 'week-view.spec.ts', title: '10. 周视图：过周日零点自动换到下一周，今天和现在跟着变' },
+  'weekViewUsers:10': { spec: 'week-view.spec.ts', title: '11. 记住的视图：周视图过了零点、过了周日回到原来那一周' },
+  'weekViewUsers:11': { spec: 'week-view.spec.ts', title: '12. 周视图：空的一周、没取到、断网各自写什么' },
+  'weekViewUsers:12': { spec: 'week-view.spec.ts', title: '13. 周视图：取数范围是看的那一周前后各一周所在的月份，换视图换范围已有的不闪，换周跟着换，周日月来回切换' },
+  'weekViewUsers:13': { spec: 'week-view.spec.ts', title: '14. 周视图：320 宽、125% 字号、浅色和夜间没有页面横向滚动' },
+  'weekViewUsers:14': { spec: 'week-view.spec.ts', title: '15. 周视图：放大缩小和翻页时不重新渲染，改一条只重新渲染它所在的那几天' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();

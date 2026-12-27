@@ -33,20 +33,25 @@ import {
   CALENDAR_VIEW_OPTIONS,
   NO_CALENDAR_ITEMS,
   dayRangeForDate,
+  weekRangeForDate,
 } from './calendarView'
 import { nextCircle } from '../../design/assets/todayCircle'
 import {
   loadCalendarSession,
   saveCalendarSession,
   sessionDayDate,
+  sessionWeekDate,
 } from './calendarSession'
 import { weekdayLabel } from './calendarPlainText'
 import {
   buildDayViewSubtitle,
   buildDayViewTitle,
+  buildWeekViewSubtitle,
+  buildWeekViewTitle,
 } from './calendarText'
 import { TimeView } from './TimeView'
 import type { TimeHandle } from './TimeView'
+import { mondayOf, weekSelectionFor } from './timeline'
 import { sameCalendarItems } from './calendarData'
 import type {
   CalendarItem,
@@ -71,6 +76,24 @@ import { useDeadlineClock } from './useDeadlineClock'
 import { useTodayRollover } from './useTodayRollover'
 import { useYearZoom } from './useYearZoom'
 import { YearView } from './YearView'
+
+/** 正在滚动的时间轴停在从 0 点起第几分钟（和 dayTimeline 的顶部留白算法对齐）。 */
+function readScrollMinute(root: HTMLElement | null): number {
+  if (!root) return 0
+  const scroll = root.querySelector<HTMLElement>(
+    '.hd-page[data-at="now"] .hd-scroll',
+  )
+  if (!scroll) return 0
+  const hours = scroll.querySelector<HTMLElement>('.hd-hours')
+  const top = hours?.offsetTop ?? 0
+  const timeRoot = scroll.closest<HTMLElement>('.hd-time') ?? root
+  const hour =
+    Number.parseFloat(
+      getComputedStyle(timeRoot).getPropertyValue('--hd-hour'),
+    ) || 54
+  const minute = ((scroll.scrollTop - top + 14) / hour) * 60
+  return Math.max(0, Math.min(1440, Math.round(minute)))
+}
 
 /** 日历页的内容：标题、今天、+、分段切换、月视图、列表、点开一天。不发请求，数据由外面传。 */
 export function MonthCalendar({
@@ -102,8 +125,12 @@ export function MonthCalendar({
     sessionKey ? loadCalendarSession(sessionKey) : null,
   ).current
   const initialSelected =
-    savedSession?.view === 'day' && !focusRequest?.view
-      ? sessionDayDate(savedSession, today)
+    savedSession && !focusRequest?.view
+      ? savedSession.view === 'day'
+        ? sessionDayDate(savedSession, today)
+        : savedSession.view === 'week'
+          ? sessionWeekDate(savedSession, today)
+          : today
       : today
   const initialYm = clampMonthSerial(dateMonthSerial(initialSelected))
   const [ym, setYm] = useState(initialYm)
@@ -152,6 +179,18 @@ export function MonthCalendar({
   const sessionDayDateRef = useRef<string | null>(
     savedSession?.dayDate ?? null,
   )
+  const sessionWeekDateRef = useRef<string | null>(
+    savedSession?.weekDate ?? null,
+  )
+  const [weekReturn, setWeekReturn] = useState<{
+    date: string
+    minute: number
+  } | null>(null)
+  const weekReturnRef = useRef<{
+    date: string
+    minute: number
+  } | null>(null)
+  const [restoreMinute, setRestoreMinute] = useState<number | null>(null)
   const dayItemsCacheRef = useRef(
     new Map<string, readonly CalendarItem[]>(),
   )
@@ -201,6 +240,8 @@ export function MonthCalendar({
   onViewChangeRef.current = onViewChange
   viewRef.current = view
   if (view === 'day') sessionDayDateRef.current = selected
+  if (view === 'week') sessionWeekDateRef.current = selected
+  weekReturnRef.current = weekReturn
   agendaDaysRef.current = agendaDays
   lateExpandedRef.current = lateExpanded
   yearBuiltRef.current = yearBuilt
@@ -301,6 +342,37 @@ export function MonthCalendar({
         ? false
         : !rangesKnown(
             dayRangeForDate(date),
+            rangeLoad,
+            loadedMonthsRef.current,
+          ),
+    [rangeLoad],
+  )
+
+  const weekFirstScreenKnown = useCallback(
+    (date: string): boolean => {
+      const monday = mondayOf(date)
+      return (
+        monthKnown(
+          dateMonthSerial(monday),
+          rangeLoad,
+          loadedMonthsRef.current,
+        ) &&
+        monthKnown(
+          dateMonthSerial(addDays(monday, 6)),
+          rangeLoad,
+          loadedMonthsRef.current,
+        )
+      )
+    },
+    [rangeLoad],
+  )
+
+  const weekPendingFor = useCallback(
+    (date: string): boolean =>
+      rangeLoad === undefined
+        ? false
+        : !rangesKnown(
+            weekRangeForDate(date),
             rangeLoad,
             loadedMonthsRef.current,
           ),
@@ -749,6 +821,16 @@ export function MonthCalendar({
         return
       }
       applyRanges(ranges)
+    } else if (view === 'week') {
+      const ranges = weekRangeForDate(selected)
+      if (!heavyReady) {
+        // 正在看的这一周没有数据才马上取；有了就等墨块
+        if (!weekFirstScreenKnown(selected)) {
+          applyRanges(ranges)
+        }
+        return
+      }
+      applyRanges(ranges)
     }
   }, [
     view,
@@ -761,6 +843,7 @@ export function MonthCalendar({
     heavyReady,
     rangeLoad,
     dayFirstScreenKnown,
+    weekFirstScreenKnown,
   ])
 
   useEffect(() => {
@@ -816,7 +899,7 @@ export function MonthCalendar({
       agendaRef.current?.goTo(date)
       return
     }
-    if (viewRef.current === 'day') {
+    if (viewRef.current === 'day' || viewRef.current === 'week') {
       queueMicrotask(() => {
         if (!aliveRef.current) return
         timeRef.current?.goTo(date)
@@ -864,7 +947,7 @@ export function MonthCalendar({
       agendaRef.current?.goTo(today)
       return
     }
-    if (view === 'day') {
+    if (view === 'day' || view === 'week') {
       timeRef.current?.today()
       return
     }
@@ -888,6 +971,8 @@ export function MonthCalendar({
 
   const changeView = (next: string): void => {
     if (next === view) return
+    setWeekReturn(null)
+    setRestoreMinute(null)
     setWhich((current) => nextCircle(current))
     setAgendaRestoreDate(undefined)
     // 拖着的时候切到别的视图：先把拖动取消干净再切
@@ -908,7 +993,8 @@ export function MonthCalendar({
     if (
       (nextView === 'month' ||
         nextView === 'list' ||
-        nextView === 'day') &&
+        nextView === 'day' ||
+        nextView === 'week') &&
       rangeLoad !== undefined &&
       !prefersReducedMotion()
     ) {
@@ -921,6 +1007,35 @@ export function MonthCalendar({
   }
   changeViewRef.current = changeView
 
+  // 周视图点日期、「+2」、竖线：去那一天的日视图，记下原来的周和钟点
+  const handleWeekSeeDay = useCallback((date: string): void => {
+    const minute = readScrollMinute(mainRef.current)
+    setSelected(date)
+    setYm(clampMonthSerial(dateMonthSerial(date)))
+    changeViewRef.current('day')
+    setWeekReturn({ date, minute })
+  }, [])
+
+  // 从周视图点的日视图按系统返回：回到原来那一周、同一个钟点
+  const backToWeek = useCallback((): void => {
+    const ret = weekReturnRef.current
+    if (!ret) return
+    setWeekReturn(null)
+    setRestoreMinute(ret.minute)
+    const target = weekSelectionFor(ret.date, todayRef.current)
+    setSelected(target)
+    setYm(clampMonthSerial(dateMonthSerial(target)))
+    const nextView: CalendarView = 'week'
+    if (rangeLoad !== undefined && !prefersReducedMotion()) {
+      deferHeavy()
+    } else {
+      finishHeavyWait()
+    }
+    setView(nextView)
+    onViewChangeRef.current?.(nextView)
+  }, [rangeLoad, deferHeavy, finishHeavyWait])
+  useBackLayer(view === 'day' && weekReturn !== null, backToWeek)
+
   const saveSessionRef = useRef<() => void>(() => undefined)
   saveSessionRef.current = () => {
     if (!sessionKey) return
@@ -930,6 +1045,7 @@ export function MonthCalendar({
       agendaDate: sessionDateRef.current,
       lateExpanded: lateExpandedRef.current,
       dayDate: sessionDayDateRef.current,
+      weekDate: sessionWeekDateRef.current,
     })
   }
   const handleAgendaMonth = useCallback((date: string): void => {
@@ -1050,6 +1166,8 @@ export function MonthCalendar({
             `${agendaYm.month}月`
           ) : view === 'day' ? (
             <span className="hd-daytitle">{buildDayViewTitle(selected)}</span>
+          ) : view === 'week' ? (
+            buildWeekViewTitle(selected)
           ) : (
             '日历'
           )
@@ -1076,6 +1194,10 @@ export function MonthCalendar({
           ) : view === 'day' ? (
             <span className="hd-num hd-daynote">
               {buildDayViewSubtitle(selected, today)}
+            </span>
+          ) : view === 'week' ? (
+            <span className="hd-num hd-daynote">
+              {buildWeekViewSubtitle(selected, today)}
             </span>
           ) : undefined
         }
@@ -1123,9 +1245,11 @@ export function MonthCalendar({
             onFlushHeavy={finishHeavyNow}
             onShortFirstScreen={applyListRangesNow}
           />
-        ) : view === 'day' ? (
+        ) : view === 'day' || view === 'week' ? (
           <TimeView
+            key={view}
             ref={timeRef}
+            kind={view}
             selected={selected}
             onSelect={handleTimeSelect}
             today={today}
@@ -1137,11 +1261,13 @@ export function MonthCalendar({
             dayTurn={dayTurn}
             status={status}
             loadFailed={loadFailed}
-            pendingFor={dayPendingFor}
+            pendingFor={view === 'week' ? weekPendingFor : dayPendingFor}
             dayItemsFor={dayItemsForDate}
             onToggle={onToggle}
             onEdit={onEdit}
             onAdd={onAdd}
+            onSeeDay={handleWeekSeeDay}
+            initialMinute={view === 'week' ? restoreMinute : null}
           />
         ) : view !== 'month' ? (
           <div className="hd-empty flex-1 justify-center">
