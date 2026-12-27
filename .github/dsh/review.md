@@ -8,7 +8,7 @@
 
 ## 看什么
 
-只看 `git diff 9ce06f3 65699df`，不看 `.github/`、`tests/e2e/csp.spec.ts`、`self-only.spec.ts`、`calendar-edit.spec.ts`。任务书是 `git show e71356e:.github/dsh/task.md`，规矩是它的第三节；期望值是 `docs/07-测试标准答案.md` 第 5、5.6 节。
+只看 `git diff e71356e 65699df`，不看 `.github/`、`tests/e2e/csp.spec.ts`、`self-only.spec.ts`、`calendar-edit.spec.ts`。任务书是 `git show e71356e:.github/dsh/task.md`，规矩是它的第三节；期望值是 `docs/07-测试标准答案.md` 第 5、5.6 节。
 
 ## 按这个顺序查
 
