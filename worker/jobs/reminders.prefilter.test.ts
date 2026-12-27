@@ -1,379 +1,562 @@
-// 随机对照：便宜的预筛和「全部展开再算」对着跑，要发的一条不能漏。
-import { describe, expect, it } from 'vitest'
+// 直接跑定时任务，把原先只是预筛对照的各类场景都走一遍真实数据库，
+// 期望写成固定的 key 和文字。
+import { env } from 'cloudflare:test'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_NOTIFY,
   type Notify,
 } from '../../shared/schemas/notify.ts'
+import { DEFAULT_TIME_ZONE } from '../../shared/logic/timezone.ts'
+import { encryptText } from '../platform/crypto.ts'
+import { createDb } from '../platform/db.ts'
+import { getEncryptionKey } from '../platform/secrets.ts'
+import { newUuidV7 } from '../platform/id.ts'
 import {
-  expandCalendar,
-  type CalendarEventSource,
-  type CalendarOverrideSource,
-} from '../../shared/logic/calendarItems.ts'
-import {
-  computeReminders,
-  reminderDateRange,
-} from '../../shared/logic/reminders.ts'
-import type { RecurrenceRule } from '../../shared/logic/recurrence.ts'
-import { shiftLocalDate } from '../../shared/logic/timezone.ts'
-import {
-  clockDiff,
-  deadlineCandidatePossible,
-  evaluateItemPrefilter,
-  holidayCandidateKeys,
-  localClock,
-  isDstAround,
-  summaryCandidateKeys,
-  type PrefilterEventRow,
-} from './reminders.ts'
+  execSql,
+  insertUser,
+  prepareDatabase,
+  queryAll,
+} from '../platform/test-utils.ts'
+import type { FetchLike } from '../services/push/http.ts'
+import { runReminderJob } from './reminders.ts'
 
-function mulberry32(seed: number): () => number {
-  let state = seed >>> 0
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let t = state
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
+const ENCRYPTION_KEY = 'FAKEKEYFORENCRYPTIONTEST0000000000000000000='
+const SENDKEY_BASE = 'SCTFAKEKEYFORTEST0000'
+
+function testEnv(): Env {
+  return {
+    ...(env as unknown as Record<string, unknown>),
+    ENCRYPTION_KEY,
+  } as Env
 }
 
-function int(random: () => number, min: number, max: number): number {
-  return min + Math.floor(random() * (max - min + 1))
+function testKey(): Uint8Array {
+  const key = getEncryptionKey({ ENCRYPTION_KEY })
+  if (!key) throw new Error('测试假密钥应当能解析')
+  return key
 }
 
-function pick<T>(random: () => number, values: readonly T[]): T {
-  return values[int(random, 0, values.length - 1)]
-}
-
-function timeFromMinutes(total: number): string {
-  const mod = ((total % 1440) + 1440) % 1440
-  return `${String(Math.floor(mod / 60)).padStart(2, '0')}:${String(
-    mod % 60,
-  ).padStart(2, '0')}`
-}
-
-const TIMED_REMINDS = [0, 5, 15, 30, 60, 1440] as const
-const ALL_DAY_REMINDS = [-1439, -480, 0, 240, 480, 1440] as const
-const TIME_ZONES = [
-  'Asia/Shanghai',
-  'America/Los_Angeles',
-  'Pacific/Auckland',
-] as const
-
-function makeNotify(random: () => number, nowMin: number): Notify {
-  const summaryTime =
-    random() < 0.6 ? timeFromMinutes(nowMin) : timeFromMinutes(int(random, 0, 1439))
-  const deadlineTime =
-    random() < 0.5 ? timeFromMinutes(nowMin) : timeFromMinutes(int(random, 0, 1439))
+function makeNotify(
+  patch: {
+    summary?: Partial<Notify['summary']>
+    deadline?: Partial<Notify['deadline']>
+    itemReminder?: Partial<Notify['itemReminder']>
+    tz?: string
+  } = {},
+): Notify {
   return {
     ...DEFAULT_NOTIFY,
-    summary: { enabled: random() < 0.85, time: summaryTime },
-    deadline: {
-      enabled: random() < 0.8,
-      daysBefore: pick(random, [1, 2, 3, 7]),
-      time: deadlineTime,
+    summary: { ...DEFAULT_NOTIFY.summary, ...patch.summary },
+    deadline: { ...DEFAULT_NOTIFY.deadline, ...patch.deadline },
+    itemReminder: {
+      ...DEFAULT_NOTIFY.itemReminder,
+      ...patch.itemReminder,
     },
-    itemReminder: { enabled: random() < 0.9 },
-    holiday: { enabled: random() < 0.5 },
-    tz: pick(random, TIME_ZONES),
+    tz: patch.tz ?? DEFAULT_TIME_ZONE,
   }
 }
 
-describe('便宜预筛随机对照：可以多算，不能漏发', () => {
-  it('固定种子 160 组，每一组里要发的提醒都被便宜判断判为可能', () => {
-    let dueTotal = 0
-    let itemDue = 0
-    let deadlineDue = 0
-    let summaryDue = 0
-    let holidayDue = 0
-    for (let seed = 1; seed <= 160; seed += 1) {
-      const random = mulberry32(seed * 7919)
-      const specialNow =
-        seed === 1
-          ? Date.parse('2027-03-14T10:30:00Z')
-          : seed === 2
-            ? Date.parse('2027-11-07T08:30:00Z')
-            : null
-      const now =
-        specialNow ??
-        Date.parse('2026-11-01T00:00:00Z') +
-          int(random, 0, 420 * 1440) * 60_000 +
-          int(random, 0, 59) * 1000
-      const tzGuess = pick(random, TIME_ZONES)
-      const draftClock = localClock(now, tzGuess)
-      const notify = makeNotify(random, draftClock.nowMin)
-      const clock = localClock(now, notify.tz)
-      const dstAround = isDstAround(now, notify.tz)
-      const today = clock.date
-      const deadlineMinutes =
-        Number(notify.deadline.time.slice(0, 2)) * 60 +
-        Number(notify.deadline.time.slice(3, 5))
+interface SeededUser {
+  userId: string
+  sendKey: string
+  sends: string[]
+  fetch: FetchLike
+}
 
-      const events: CalendarEventSource[] = []
-      const overrides: CalendarOverrideSource[] = []
-      const reminderRows: PrefilterEventRow[] = []
-      let nextId = 0
-      const addEvent = (
-        event: Partial<CalendarEventSource> &
-          Pick<CalendarEventSource, 'date'>,
-        eventOverrides: CalendarOverrideSource[] = [],
-      ): void => {
-        nextId += 1
-        const id = event.id ?? `e${nextId}`
-        const allDay = event.allDay ?? false
-        const startTime = allDay
-          ? (event.startTime ?? null)
-          : (event.startTime ?? '10:00')
-        const remindMinutes =
-          event.remindMinutes === undefined
-            ? null
-            : event.remindMinutes
-        const rule: RecurrenceRule = event.rule ?? { type: 'none' }
-        const source: CalendarEventSource = {
-          id,
-          kind: event.kind ?? 'event',
-          title: event.title ?? `日程${nextId}`,
-          note: '',
-          categoryId: null,
-          date: event.date,
-          allDay,
-          startTime,
-          endTime: event.endTime ?? (allDay ? null : '11:00'),
-          remindMinutes,
-          rule,
-          completedAt: event.completedAt ?? null,
-        }
-        events.push(source)
-        const fullOverrides = eventOverrides.map((override) => ({
-          ...override,
-          eventId: id,
-        }))
-        overrides.push(...fullOverrides)
-        const ruleType = rule.type === 'rrule' ? 'rrule' : 'none'
-        const hasRemindPatch = fullOverrides.some(
-          (override) =>
-            override.action === 'modify' &&
-            typeof override.patch === 'object' &&
-            override.patch !== null &&
-            Object.prototype.hasOwnProperty.call(
-              override.patch,
-              'remindMinutes',
-            ) &&
-            (override.patch as Record<string, unknown>).remindMinutes !==
-              undefined &&
-            (override.patch as Record<string, unknown>).remindMinutes !==
-              null,
-        )
-        if (remindMinutes === null && !hasRemindPatch) return
-        reminderRows.push({
-          row_type: 'e',
-          user_id: 'u',
-          id,
-          kind: source.kind,
-          date: source.date,
-          all_day: allDay ? 1 : 0,
-          start_time: startTime,
-          remind_minutes: remindMinutes,
-          rule_type: ruleType,
-          event_id: null,
-          occurrence_date: null,
-          action: null,
-          patch: null,
-        })
-        for (const override of fullOverrides) {
-          reminderRows.push({
-            row_type: 'o',
-            user_id: 'u',
-            id: null,
-            kind: null,
-            date: null,
-            all_day: null,
-            start_time: null,
-            remind_minutes: null,
-            rule_type: null,
-            event_id: id,
-            occurrence_date: override.occurrenceDate,
-            action: override.action,
-            patch:
-              typeof override.patch === 'string'
-                ? override.patch
-                : JSON.stringify(override.patch ?? {}),
-          })
-        }
-      }
-
-      // 故意放几条正好到点的：一次日程、一次单次改时间、一次截止、一次汇总。
-      if (random() < 0.7) {
-        const remind = pick(random, TIMED_REMINDS.filter((v) => v <= 60))
-        const startMinutes = (clock.nowMin + remind) % 1440
-        const shift = startMinutes - remind < 0 ? 1 : 0
-        addEvent({
-          title: '到点日程',
-          date: shiftLocalDate(today, shift),
-          startTime: timeFromMinutes(startMinutes),
-          remindMinutes: remind,
-        })
-      }
-      if (random() < 0.5) {
-        const remind = pick(random, [5, 15, 30])
-        const startMinutes = (clock.nowMin + remind) % 1440
-        const baseDate = shiftLocalDate(today, random() < 0.5 ? 0 : 1)
-        addEvent(
-          {
-            title: '改时间日程',
-            date: baseDate,
-            startTime: timeFromMinutes((startMinutes + 180) % 1440),
-            remindMinutes: remind,
-            rule: {
-              type: 'rrule',
-              rrule: 'FREQ=DAILY',
-            },
-          },
-          [
-            {
-              eventId: '',
-              occurrenceDate: baseDate,
-              action: 'modify',
-              patch: {
-                startTime: timeFromMinutes(startMinutes),
-                endTime: timeFromMinutes((startMinutes + 30) % 1440),
-              },
-            },
-          ],
-        )
-      }
-      if (notify.deadline.enabled && random() < 0.6) {
-        addEvent({
-          kind: 'deadline',
-          title: '到点截止',
-          date: shiftLocalDate(today, notify.deadline.daysBefore),
-          startTime: null,
-          endTime: null,
-          remindMinutes: null,
-        })
-      }
-      const randomCount = int(random, 1, 8)
-      for (let i = 0; i < randomCount; i += 1) {
-        const allDay = random() < 0.25
-        const remindMinutes = allDay
-          ? pick(random, ALL_DAY_REMINDS)
-          : pick(random, TIMED_REMINDS)
-        const date = shiftLocalDate(today, int(random, -3, 4))
-        const recurring = random() < 0.4
-        const weekday = new Date(`${date}T00:00:00Z`).getUTCDay()
-        const dayCode = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][
-          weekday
-        ]
-        const rule: RecurrenceRule = recurring
-          ? {
-              type: 'rrule',
-              rrule:
-                random() < 0.5
-                  ? 'FREQ=DAILY'
-                  : `FREQ=WEEKLY;BYDAY=${dayCode}`,
-            }
-          : { type: 'none' }
-        const startMinutes = int(random, 0, 1439)
-        const overrideList: CalendarOverrideSource[] = []
-        if (recurring && random() < 0.5) {
-          const occurrenceDate = date
-          const action = random() < 0.25 ? 'cancel' : 'modify'
-          const patch: Record<string, unknown> = {}
-          if (action === 'modify') {
-            if (random() < 0.5) {
-              patch.startTime = timeFromMinutes(int(random, 0, 1439))
-              patch.endTime = timeFromMinutes(int(random, 0, 1439))
-            }
-            if (random() < 0.4) {
-              patch.remindMinutes = pick(random, TIMED_REMINDS)
-            }
-            if (random() < 0.3) {
-              patch.date = shiftLocalDate(date, int(random, 1, 5))
-            }
-            if (random() < 0.2) {
-              patch.allDay = true
-            }
-          }
-          overrideList.push({
-            eventId: '',
-            occurrenceDate,
-            action,
-            patch,
-            completedAt:
-              random() < 0.2 ? '2026-12-01T00:00:00Z' : null,
-          })
-        }
-        addEvent(
-          {
-            kind: random() < 0.25 ? 'deadline' : 'event',
-            date,
-            allDay,
-            startTime: allDay ? null : timeFromMinutes(startMinutes),
-            endTime: allDay
-              ? null
-              : timeFromMinutes((startMinutes + 60) % 1440),
-            remindMinutes:
-              random() < 0.8 ? remindMinutes : null,
-            rule,
-          },
-          overrideList,
-        )
-      }
-
-      const range = reminderDateRange(now, notify)
-      const items = expandCalendar(
-        events,
-        overrides,
-        range.from,
-        range.to,
-      )
-      const result = computeReminders({ now, notify, items })
-      const summaryKeys = summaryCandidateKeys(notify, clock, dstAround)
-      const holidayKeys = holidayCandidateKeys(notify, clock)
-      const deadlinePossible = deadlineCandidatePossible(
-        notify,
-        clock,
-        dstAround,
-      )
-      const itemPrefilter = evaluateItemPrefilter(
-        reminderRows,
-        clock,
-        dstAround,
-      )
-      for (const item of result.due) {
-        dueTotal += 1
-        if (item.kind === 'summary') {
-          summaryDue += 1
-          expect(
-            summaryKeys,
-            `seed=${seed} 汇总漏了 ${item.key}`,
-          ).toContain(item.key)
-        } else if (item.kind === 'holiday') {
-          holidayDue += 1
-          expect(
-            holidayKeys,
-            `seed=${seed} 节假日漏了 ${item.key}`,
-          ).toContain(item.key)
-        } else if (item.kind === 'deadline') {
-          deadlineDue += 1
-          expect(
-            deadlinePossible,
-            `seed=${seed} 截止漏了 ${item.key} ` +
-              `now=${clock.date} ${clock.nowMin} deadline=${deadlineMinutes} diff=${clockDiff(clock.nowMin, deadlineMinutes)}`,
-          ).toBe(true)
-        } else if (item.kind === 'event') {
-          itemDue += 1
-          expect(
-            itemPrefilter.possible,
-            `seed=${seed} 单独提醒漏了 ${item.key}`,
-          ).toBe(true)
-        }
-      }
+async function seedUser(
+  userId: string,
+  notify: Notify,
+): Promise<SeededUser> {
+  await insertUser(userId, userId.replace(/[^a-z0-9]/gi, '_'))
+  const sendKey = `${SENDKEY_BASE}${userId.replace(/[^A-Za-z0-9]/g, '')}`.slice(
+    0,
+    30,
+  )
+  const secret = await encryptText(testKey(), sendKey, {
+    userId,
+    purpose: 'push:serverchan',
+  })
+  if (!secret) throw new Error('测试加密失败')
+  await execSql(
+    `INSERT INTO push_channels (
+       id, user_id, provider, secret_encrypted, enabled,
+       last_success_at, last_error, session_encrypted,
+       updates_cursor, last_spoke_at, state, created_at
+     ) VALUES (?, ?, 'serverchan', ?, 1, NULL, NULL, NULL, NULL, NULL, 'ok', ?)`,
+    [newUuidV7(), userId, secret, '2026-01-01T00:00:00.000Z'],
+  )
+  await execSql(
+    `INSERT INTO user_prefs (user_id, notify) VALUES (?, ?)`,
+    [userId, JSON.stringify(notify)],
+  )
+  const sends: string[] = []
+  const fetchImpl: FetchLike = async (input, init) => {
+    const url = String(input)
+    if (!url.includes(`sctapi.ftqq.com/${sendKey}.send`)) {
+      throw new Error(`测试不该请求这个地址：${url}`)
     }
-    expect(dueTotal).toBeGreaterThan(50)
-    expect(itemDue).toBeGreaterThan(10)
-    expect(deadlineDue).toBeGreaterThan(5)
-    expect(summaryDue).toBeGreaterThan(20)
-    expect(holidayDue).toBeGreaterThanOrEqual(0)
+    const form = new URLSearchParams(String(init?.body ?? ''))
+    const title = form.get('title') ?? ''
+    const desp = form.get('desp') ?? ''
+    const prefix = '【小日子】'
+    if (desp === title || title.length === 0) {
+      sends.push(desp)
+    } else {
+      sends.push(
+        `${title}\n${desp.startsWith(prefix) ? desp.slice(prefix.length) : desp}`,
+      )
+    }
+    return new Response(JSON.stringify({ code: 0, message: 'ok' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+  return { userId, sendKey, sends, fetch: fetchImpl }
+}
+
+async function seedEvent(options: {
+  id: string
+  userId: string
+  kind?: 'event' | 'deadline'
+  title: string
+  date: string
+  allDay?: boolean
+  startTime?: string | null
+  endTime?: string | null
+  remindMinutes?: number | null
+  ruleType?: string
+  ruleParams?: string | null
+  completedAt?: string | null
+}): Promise<void> {
+  const allDay = options.allDay ?? false
+  await execSql(
+    `INSERT INTO events (
+       id, user_id, title, note, kind, category_id, date, all_day,
+       start_time, end_time, tz, rule_type, rule_params, remind_minutes,
+       completed_at, save_id, visibility, created_at, updated_at, deleted_at
+     ) VALUES (?, ?, ?, '', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'private', ?, ?, NULL)`,
+    [
+      options.id,
+      options.userId,
+      options.title,
+      options.kind ?? 'event',
+      options.date,
+      allDay ? 1 : 0,
+      options.startTime === undefined
+        ? allDay
+          ? null
+          : '10:00'
+        : options.startTime,
+      options.endTime === undefined
+        ? allDay
+          ? null
+          : '11:00'
+        : options.endTime,
+      DEFAULT_TIME_ZONE,
+      options.ruleType ?? 'none',
+      options.ruleParams ?? null,
+      options.remindMinutes ?? null,
+      options.completedAt ?? null,
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T00:00:00.000Z',
+    ],
+  )
+}
+
+async function seedOverride(options: {
+  eventId: string
+  userId: string
+  occurrenceDate: string
+  action?: 'cancel' | 'modify'
+  patch?: Record<string, unknown>
+  completedAt?: string | null
+}): Promise<void> {
+  await execSql(
+    `INSERT INTO event_overrides (
+       id, event_id, user_id, occurrence_date, action, patch, completed_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      newUuidV7(),
+      options.eventId,
+      options.userId,
+      options.occurrenceDate,
+      options.action ?? 'modify',
+      JSON.stringify(options.patch ?? {}),
+      options.completedAt ?? null,
+    ],
+  )
+}
+
+async function runAt(
+  user: SeededUser,
+  nowIso: string,
+): Promise<{
+  selected: number
+  due: number
+  sent: number
+  failed: number
+  skipped: number
+}> {
+  const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+  try {
+    return await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: user.fetch,
+      now: () => Date.parse(nowIso),
+    })
+  } finally {
+    logSpy.mockRestore()
+  }
+}
+
+async function sentLogs(
+  userId: string,
+): Promise<Array<{ dedupe_key: string; items: string }>> {
+  return queryAll<{ dedupe_key: string; items: string }>(
+    `SELECT dedupe_key, items FROM push_log
+      WHERE user_id = ? AND status = 'sent' ORDER BY rowid`,
+    [userId],
+  )
+}
+
+beforeEach(async () => {
+  await prepareDatabase()
+})
+
+describe('直接跑 runReminderJob 的固定场景（期望写死）', () => {
+  it('上海 09:45：到点日程和单次改时间合并发；删、勾掉、不对日、改提前量、改日期都不在当前发', async () => {
+    const user = await seedUser(
+      'u-pref-shanghai',
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-pref-due',
+      userId: user.userId,
+      title: '到点日程',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '10:30',
+      remindMinutes: 15,
+    })
+    await seedEvent({
+      id: 'ev-pref-time',
+      userId: user.userId,
+      title: '改时间日程',
+      date: '2026-12-10',
+      startTime: '09:00',
+      endTime: '09:30',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-pref-time',
+      userId: user.userId,
+      occurrenceDate: '2026-12-15',
+      patch: { startTime: '10:00', endTime: '10:30' },
+    })
+    await seedEvent({
+      id: 'ev-pref-cancel',
+      userId: user.userId,
+      title: '删了一次',
+      date: '2026-12-10',
+      startTime: '10:00',
+      endTime: '10:30',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-pref-cancel',
+      userId: user.userId,
+      occurrenceDate: '2026-12-15',
+      action: 'cancel',
+      patch: {},
+    })
+    await seedEvent({
+      id: 'ev-pref-done',
+      userId: user.userId,
+      title: '勾掉了一次',
+      date: '2026-12-10',
+      startTime: '10:00',
+      endTime: '10:30',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-pref-done',
+      userId: user.userId,
+      occurrenceDate: '2026-12-15',
+      patch: {},
+      completedAt: '2026-12-15T00:00:00Z',
+    })
+    await seedEvent({
+      id: 'ev-pref-weekly',
+      userId: user.userId,
+      title: '每周一',
+      date: '2026-12-14',
+      startTime: '10:00',
+      endTime: '10:30',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=WEEKLY;BYDAY=MO' }),
+    })
+    await seedEvent({
+      id: 'ev-pref-remind',
+      userId: user.userId,
+      title: '改提前量',
+      date: '2026-12-10',
+      startTime: '11:00',
+      endTime: '11:30',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-pref-remind',
+      userId: user.userId,
+      occurrenceDate: '2026-12-15',
+      patch: { remindMinutes: 60 },
+    })
+    await seedEvent({
+      id: 'ev-pref-moved',
+      userId: user.userId,
+      title: '挪到明天',
+      date: '2026-12-10',
+      startTime: '11:00',
+      endTime: '11:30',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-pref-moved',
+      userId: user.userId,
+      occurrenceDate: '2026-12-15',
+      patch: { date: '2026-12-16', startTime: '10:00', endTime: '10:30' },
+    })
+
+    const first = await runAt(user, '2026-12-15T01:45:00Z')
+    expect(first).toMatchObject({ sent: 1, failed: 0, skipped: 0 })
+    expect(user.sends).toEqual([
+      '【小日子】⏰ 15 分钟后：到点日程\n⏰ 15 分钟后：改时间日程',
+    ])
+    expect(await sentLogs(user.userId)).toEqual([
+      {
+        dedupe_key: 'event:ev-pref-due:2026-12-15',
+        items: JSON.stringify({
+          keys: [
+            'event:ev-pref-due:2026-12-15',
+            'event:ev-pref-time:2026-12-15',
+          ],
+          tried: [{ via: 'serverchan', result: 'sent' }],
+        }),
+      },
+    ])
+
+    const second = await runAt(user, '2026-12-16T01:46:00Z')
+    expect(second).toMatchObject({ sent: 1, failed: 0, skipped: 0 })
+    expect(user.sends[1]).toBe(
+      '【小日子】⏰ 15 分钟后：删了一次\n⏰ 15 分钟后：勾掉了一次\n⏰ 15 分钟后：挪到明天',
+    )
+  })
+
+  it('上海 08:00 和 16:00：全天提醒（当天和前一天）与单次改全天按改后的算', async () => {
+    const user = await seedUser(
+      'u-pref-allday',
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-pref-ad1',
+      userId: user.userId,
+      title: '当天全天',
+      date: '2026-12-15',
+      allDay: true,
+      remindMinutes: -480,
+    })
+    await seedEvent({
+      id: 'ev-pref-ad2',
+      userId: user.userId,
+      title: '前一天全天',
+      date: '2026-12-16',
+      allDay: true,
+      remindMinutes: 480,
+    })
+    await seedEvent({
+      id: 'ev-pref-ad3',
+      userId: user.userId,
+      title: '改成的全天',
+      date: '2026-12-10',
+      startTime: '10:00',
+      endTime: '10:30',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-pref-ad3',
+      userId: user.userId,
+      occurrenceDate: '2026-12-15',
+      patch: { allDay: true, remindMinutes: -480 },
+    })
+    await seedEvent({
+      id: 'ev-pref-ad4',
+      userId: user.userId,
+      title: '改早提醒',
+      date: '2026-12-10',
+      startTime: '10:00',
+      endTime: '10:30',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-pref-ad4',
+      userId: user.userId,
+      occurrenceDate: '2026-12-15',
+      patch: { remindMinutes: 60 },
+    })
+    await runAt(user, '2026-12-15T00:00:00Z')
+    expect(user.sends).toEqual([
+      '【小日子】⏰ 今天：当天全天\n⏰ 今天：改成的全天',
+    ])
+    await runAt(user, '2026-12-15T08:00:00Z')
+    expect(user.sends).toEqual([
+      '【小日子】⏰ 今天：当天全天\n⏰ 今天：改成的全天',
+      '【小日子】⏰ 明天：前一天全天',
+    ])
+  })
+
+  it('上海 20:00：不重复和重复的截止都发', async () => {
+    const user = await seedUser(
+      'u-pref-deadline',
+      makeNotify({
+        summary: { enabled: false },
+        itemReminder: { enabled: false },
+        deadline: { enabled: true, time: '20:00', daysBefore: 1 },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-pref-deadline',
+      userId: user.userId,
+      kind: 'deadline',
+      title: '截止作业',
+      date: '2026-12-16',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+    })
+    await seedEvent({
+      id: 'ev-pref-deadline-repeat',
+      userId: user.userId,
+      kind: 'deadline',
+      title: '每天截止',
+      date: '2026-12-10',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    const result = await runAt(user, '2026-12-15T12:00:00Z')
+    expect(result).toMatchObject({ sent: 1, failed: 0, skipped: 0 })
+    expect(user.sends).toEqual([
+      '【小日子】📌 明天截止：每天截止\n📌 明天截止：截止作业',
+    ])
+    expect((await sentLogs(user.userId))[0]?.dedupe_key).toBe(
+      'deadline:ev-pref-deadline-repeat:2026-12-16',
+    )
+  })
+
+  it('上海 07:30：汇总按今天的日程和截止计数', async () => {
+    const user = await seedUser(
+      'u-pref-summary',
+      makeNotify({
+        summary: { enabled: true, time: '07:30' },
+        deadline: { enabled: true, time: '20:00', daysBefore: 1 },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-pref-s1',
+      userId: user.userId,
+      title: '今天的日程',
+      date: '2026-12-15',
+      startTime: '09:00',
+      endTime: '09:30',
+      remindMinutes: 15,
+    })
+    await seedEvent({
+      id: 'ev-pref-s2',
+      userId: user.userId,
+      kind: 'deadline',
+      title: '今天的截止',
+      date: '2026-12-15',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+    })
+    const result = await runAt(user, '2026-12-14T23:30:00Z')
+    expect(result).toMatchObject({ sent: 1, failed: 0, skipped: 0 })
+    expect(user.sends).toEqual([
+      '【小日子】今天：1 个日程 · 1 个截止',
+    ])
+    expect((await sentLogs(user.userId))[0]?.dedupe_key).toBe(
+      'summary:2026-12-15',
+    )
+  })
+
+  it('洛杉矶夏令时 2027-03-14：07:30 汇总、09:45 日程都按当地时间', async () => {
+    const user = await seedUser(
+      'u-pref-la',
+      makeNotify({
+        tz: 'America/Los_Angeles',
+        summary: { enabled: true, time: '07:30' },
+        deadline: { enabled: false },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-pref-la',
+      userId: user.userId,
+      title: '洛杉矶日程',
+      date: '2027-03-14',
+      startTime: '10:00',
+      endTime: '10:30',
+      remindMinutes: 15,
+    })
+    const summary = await runAt(user, '2027-03-14T14:30:00Z')
+    expect(summary).toMatchObject({ sent: 1, failed: 0, skipped: 0 })
+    expect(user.sends).toEqual(['【小日子】今天：1 个日程'])
+    expect((await sentLogs(user.userId))[0]?.dedupe_key).toBe(
+      'summary:2027-03-14',
+    )
+    const event = await runAt(user, '2027-03-14T16:45:00Z')
+    expect(event).toMatchObject({ sent: 1, failed: 0, skipped: 0 })
+    expect(user.sends[1]).toBe('【小日子】⏰ 15 分钟后：洛杉矶日程')
+  })
+
+  it('奥克兰时区 2026-12-15 07:30 发汇总', async () => {
+    const user = await seedUser(
+      'u-pref-auckland',
+      makeNotify({
+        tz: 'Pacific/Auckland',
+        summary: { enabled: true, time: '07:30' },
+        deadline: { enabled: false },
+        itemReminder: { enabled: false },
+      }),
+    )
+    const result = await runAt(user, '2026-12-14T18:30:00Z')
+    expect(result).toMatchObject({ sent: 1, failed: 0, skipped: 0 })
+    expect(user.sends).toEqual(['【小日子】今天没有安排'])
+    expect((await sentLogs(user.userId))[0]?.dedupe_key).toBe(
+      'summary:2026-12-15',
+    )
   })
 })

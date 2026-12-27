@@ -11,7 +11,11 @@ import {
   type CalendarEventSource,
   type CalendarOverrideSource,
 } from '../../shared/logic/calendarItems.ts'
-import { computeReminders } from '../../shared/logic/reminders.ts'
+import {
+  computeReminders,
+  reminderDateRange,
+} from '../../shared/logic/reminders.ts'
+import { NOTIFY_TEXT_PREFIX } from '../../shared/logic/notifyText.ts'
 import type { RecurrenceRule } from '../../shared/logic/recurrence.ts'
 import { shiftLocalDate } from '../../shared/logic/timezone.ts'
 import { encryptText } from '../platform/crypto.ts'
@@ -275,6 +279,59 @@ function buildUserEvents(
     },
   })
 
+  // 单次改类别：日程这一次改成截止，截止这一次改成日程。
+  const toDeadlineId = nextId()
+  const toDeadline = makeEvent(toDeadlineId, {
+    date: before,
+    startTime: '08:00',
+    endTime: '09:00',
+    remindMinutes: 15,
+    rule: daily,
+  })
+  events.push({
+    source: toDeadline,
+    overrides: [
+      {
+        eventId: toDeadlineId,
+        occurrenceDate: day1,
+        action: 'modify',
+        patch: {
+          kind: 'deadline',
+          date: shiftLocalDate(day1, daysBefore),
+          startTime: '23:59',
+          endTime: null,
+          remindMinutes: null,
+        },
+      },
+    ],
+  })
+  const toEventId = nextId()
+  const toEvent = makeEvent(toEventId, {
+    kind: 'deadline',
+    date: before,
+    startTime: '23:59',
+    endTime: null,
+    remindMinutes: null,
+    rule: daily,
+  })
+  events.push({
+    source: toEvent,
+    overrides: [
+      {
+        eventId: toEventId,
+        occurrenceDate: day1,
+        action: 'modify',
+        patch: {
+          kind: 'event',
+          date: day1,
+          startTime: '10:15',
+          endTime: '11:00',
+          remindMinutes: 15,
+        },
+      },
+    ],
+  })
+
   // 不重复的日程：两天里各有几条。
   for (const date of [day0, day1]) {
     const start = int(random, 0, 23 * 60 + 30)
@@ -332,11 +389,17 @@ async function seedUserWithEvents(
   userId: string,
   notify: Notify,
   seeded: SeededEvent[],
+  keyToUser: Map<string, string>,
 ): Promise<void> {
   await insertUser(userId, userId.replace(/-/g, '_'))
+  const sendKey = `${SENDKEY_BASE}${userId.replace(/[^A-Za-z0-9]/g, '')}`.slice(
+    0,
+    30,
+  )
+  keyToUser.set(sendKey, userId)
   const secret = await encryptText(
     testKey(),
-    `${SENDKEY_BASE}${userId.replace(/[^A-Za-z0-9]/g, '')}`.slice(0, 30),
+    sendKey,
     { userId, purpose: 'push:serverchan' },
   )
   if (!secret) throw new Error('测试加密失败')
@@ -423,6 +486,7 @@ async function runSeed(seed: number): Promise<void> {
   const totalMinutes = 2 * 1440
   const end = start + totalMinutes * MINUTE_MS
 
+  const keyToUser = new Map<string, string>()
   interface UserSpec {
     userId: string
     notify: Notify
@@ -435,7 +499,6 @@ async function runSeed(seed: number): Promise<void> {
     const notify = makeNotify(random)
     const day0 = localClock(start, notify.tz).date
     const day1 = shiftLocalDate(day0, 1)
-    const dayEnd = localClock(end, notify.tz).date
     const seeded = buildUserEvents(
       random,
       `seed${seed}-u${i}`,
@@ -444,9 +507,13 @@ async function runSeed(seed: number): Promise<void> {
       day1,
       notify.deadline.daysBefore,
     )
-    await seedUserWithEvents(userId, notify, seeded)
-    const from = shiftLocalDate(day0, -2)
-    const to = shiftLocalDate(dayEnd, Math.max(2, notify.deadline.daysBefore))
+    await seedUserWithEvents(userId, notify, seeded, keyToUser)
+    // 正式代码每分钟用 reminderDateRange 展开；对照也取同一段时间范围。
+    const startRange = reminderDateRange(start, notify)
+    const endRange = reminderDateRange(end, notify)
+    const from =
+      startRange.from < endRange.from ? startRange.from : endRange.from
+    const to = startRange.to > endRange.to ? startRange.to : endRange.to
     const fullItems = expandCalendar(
       seeded.map((entry) => entry.source),
       seeded.flatMap((entry) => entry.overrides),
@@ -460,7 +527,7 @@ async function runSeed(seed: number): Promise<void> {
   const handled = new Map<string, Set<string>>()
   const expected = new Map<
     string,
-    { key: string; userId: string; dueAt: number }
+    { key: string; userId: string; dueAt: number; text: string }
   >()
   const expectKey = (userId: string, key: string): string =>
     `${userId}\u0000${key}`
@@ -483,6 +550,7 @@ async function runSeed(seed: number): Promise<void> {
             key: item.key,
             userId: user.userId,
             dueAt: item.dueAt,
+            text: item.text,
           })
         }
         sentKeys.add(item.key)
@@ -492,13 +560,60 @@ async function runSeed(seed: number): Promise<void> {
   }
   expect(expected.size).toBeGreaterThan(30)
 
+  // 随机挑一段连续 11 分钟让发送失败，保证至少有一条会超时。
+  const windowCandidates = [...expected.values()].filter((value) => {
+    const dueMinute = Math.floor((value.dueAt - start) / MINUTE_MS)
+    return dueMinute >= 240 && dueMinute <= totalMinutes - 300
+  })
+  expect(windowCandidates.length).toBeGreaterThan(0)
+  const failTarget = windowCandidates[int(random, 0, windowCandidates.length - 1)]
+  const failStartMinute = Math.floor(
+    (failTarget.dueAt - start) / MINUTE_MS,
+  )
+  const failEndMinute = failStartMinute + 11
+
   // 被测：同一段时间一分钟一分钟真的跑任务。
   let sends = 0
-  const fetchImpl: FetchLike = async (input) => {
+  let currentMinute = 0
+  const actualMessages = new Map<
+    string,
+    { title: string; desp: string }
+  >()
+  const fetchImpl: FetchLike = async (input, init) => {
     const url = String(input)
-    if (!url.includes('sctapi.ftqq.com')) {
+    const match = /sctapi\.ftqq\.com\/([^/]+)\.send/.exec(url)
+    if (!match) {
       throw new Error(`随机测试不该请求这个地址：${url}`)
     }
+    if (
+      currentMinute >= failStartMinute &&
+      currentMinute < failEndMinute
+    ) {
+      return new Response(
+        JSON.stringify({ code: 500, message: 'factory error' }),
+        {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        },
+      )
+    }
+    const userId = keyToUser.get(match[1] ?? '')
+    if (!userId) throw new Error('随机测试收到未知的 SendKey')
+    const form = new URLSearchParams(String(init?.body ?? ''))
+    const title = form.get('title') ?? ''
+    const desp = form.get('desp') ?? ''
+    const unescape = (value: string): string =>
+      value
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .replace(/\\([\\`*_{}[\]()#+\-.!|~])/g, '$1')
+    const cleanTitle = unescape(title)
+    const cleanDesp = unescape(desp)
+    actualMessages.set(`${userId}|${currentMinute}`, {
+      title: cleanTitle,
+      desp: cleanDesp,
+    })
     sends += 1
     return new Response(JSON.stringify({ code: 0, message: 'ok' }), {
       status: 200,
@@ -509,6 +624,7 @@ async function runSeed(seed: number): Promise<void> {
   try {
     for (let minute = 0; minute < totalMinutes; minute += 1) {
       const now = start + minute * MINUTE_MS
+      currentMinute = minute
       await runReminderJob({
         key: testKey(),
         getDb: () => createDb(testEnv()),
@@ -547,6 +663,7 @@ async function runSeed(seed: number): Promise<void> {
     }
     expect(keys.length, `seed=${seed} 发出的记录缺少 key`).toBeGreaterThan(0)
     const sentAt = Date.parse(row.created_at)
+    const sentMinute = Math.round((sentAt - start) / MINUTE_MS)
     for (const key of keys) {
       const composite = expectKey(row.user_id, key)
       const target = expected.get(composite)
@@ -568,13 +685,83 @@ async function runSeed(seed: number): Promise<void> {
         `seed=${seed} ${key} 超过 10 分钟才发`,
       ).toBeLessThanOrEqual(10 * MINUTE_MS)
     }
+    const expectedMessage = `${NOTIFY_TEXT_PREFIX}${keys
+      .map(
+        (key) =>
+          expected.get(expectKey(row.user_id, key))?.text ?? '',
+      )
+      .join('\n')}`
+    const rawActual = actualMessages.get(
+      `${row.user_id}|${sentMinute}`,
+    )
+    const actualMessage =
+      rawActual === undefined
+        ? undefined
+        : rawActual.title.endsWith('…')
+          ? rawActual.desp
+          : rawActual.desp === rawActual.title
+            ? keys.length > 1
+              ? `${rawActual.title}\n${
+                  rawActual.desp.startsWith(NOTIFY_TEXT_PREFIX)
+                    ? rawActual.desp.slice(NOTIFY_TEXT_PREFIX.length)
+                    : rawActual.desp
+                }`
+              : rawActual.desp
+            : rawActual.title.length === 0
+              ? rawActual.desp
+              : `${rawActual.title}\n${
+                  rawActual.desp.startsWith(NOTIFY_TEXT_PREFIX)
+                    ? rawActual.desp.slice(NOTIFY_TEXT_PREFIX.length)
+                    : rawActual.desp
+                }`
+    expect(
+      actualMessage,
+      `seed=${seed} ${row.user_id} 推送文字不对`,
+    ).toBe(expectedMessage)
   }
-  const missing = [...expected.entries()]
-    .filter(([composite]) => !seen.has(composite))
+  const forcedTimeout = new Set<string>()
+  for (const [composite, value] of expected) {
+    const minMinute = Math.max(
+      0,
+      Math.ceil((value.dueAt - start) / MINUTE_MS),
+    )
+    const maxMinute = Math.min(
+      totalMinutes - 1,
+      Math.floor((value.dueAt + 10 * MINUTE_MS - start) / MINUTE_MS),
+    )
+    let allFailed = minMinute <= maxMinute
+    for (
+      let minute = minMinute;
+      allFailed && minute <= maxMinute;
+      minute += 1
+    ) {
+      if (
+        minute < failStartMinute ||
+        minute >= failEndMinute
+      ) {
+        allFailed = false
+      }
+    }
+    if (allFailed) forcedTimeout.add(composite)
+  }
+  expect(forcedTimeout.size).toBeGreaterThan(0)
+  const unexpectedMissing = [...expected.entries()]
+    .filter(
+      ([composite]) =>
+        !seen.has(composite) && !forcedTimeout.has(composite),
+    )
     .map(([, value]) => `${value.userId}:${value.key}`)
-  expect(missing, `seed=${seed} 漏发：${missing.slice(0, 5).join(', ')}`).toEqual(
-    [],
+  expect(
+    unexpectedMissing,
+    `seed=${seed} 没超时却漏发：${unexpectedMissing.slice(0, 5).join(', ')}`,
+  ).toEqual([])
+  const sentButTimedOut = [...seen.keys()].filter((composite) =>
+    forcedTimeout.has(composite),
   )
+  expect(
+    sentButTimedOut,
+    `seed=${seed} 超时了还发：${sentButTimedOut.slice(0, 5).join(', ')}`,
+  ).toEqual([])
 }
 
 describe('随机对照：12 人 3 时区，跑 2 天（含洛杉矶夏令时）', () => {

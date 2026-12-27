@@ -405,12 +405,13 @@ function createInspectDb(options: {
   onSkippedBatch?: () => void
   onBatch?: (count: number) => void
 } = {}): Env['DB'] {
+  type PreparedStatement = ReturnType<Env['DB']['prepare']>
   const raw = Reflect.get(env, 'DB') as Env['DB']
   const sqlByStatement = new WeakMap<object, string>()
   const wrapStatement = (
-    statement: D1PreparedStatement,
+    statement: PreparedStatement,
     sql: string,
-  ): D1PreparedStatement => {
+  ): PreparedStatement => {
     const wrapped = new Proxy(statement, {
       get(target, prop) {
         const value = Reflect.get(target, prop, target)
@@ -419,7 +420,7 @@ function createInspectDb(options: {
           return (...args: unknown[]) =>
             wrapStatement(
               (
-                value as (...a: unknown[]) => D1PreparedStatement
+                value as (...a: unknown[]) => PreparedStatement
               ).apply(target, args),
               sql,
             )
@@ -427,7 +428,7 @@ function createInspectDb(options: {
         return (...args: unknown[]) =>
           (value as (...a: unknown[]) => unknown).apply(target, args)
       },
-    }) as D1PreparedStatement
+    }) as PreparedStatement
     sqlByStatement.set(statement as unknown as object, sql)
     sqlByStatement.set(wrapped as unknown as object, sql)
     return wrapped
@@ -439,12 +440,12 @@ function createInspectDb(options: {
       if (prop === 'prepare') {
         return (sql: string) =>
           wrapStatement(
-            (value as (q: string) => D1PreparedStatement).call(target, sql),
+            (value as (q: string) => PreparedStatement).call(target, sql),
             sql,
           )
       }
       if (prop === 'batch') {
-        return (statements: D1PreparedStatement[]) => {
+        return (statements: PreparedStatement[]) => {
           options.onBatch?.(statements.length)
           const sqls = statements.map(
             (statement) =>
@@ -457,7 +458,7 @@ function createInspectDb(options: {
             }
           }
           return (
-            value as (s: D1PreparedStatement[]) => Promise<unknown>
+            value as (s: PreparedStatement[]) => Promise<unknown>
           ).call(target, statements)
         }
       }
@@ -1457,7 +1458,7 @@ describe('拦词、日志与省算力约束', () => {
       loadLunar: async () => {
         lunarLoads += 1
       },
-    })
+    } as Parameters<typeof runReminderJob>[0])
     expect(fake.sends).toEqual([])
     expect(lunarLoads).toBe(0)
     expect(counter.prepare).toBeLessThanOrEqual(3)
@@ -1489,7 +1490,7 @@ describe('拦词、日志与省算力约束', () => {
       loadLunar: async () => {
         silentLoads += 1
       },
-    })
+    } as Parameters<typeof runReminderJob>[0])
     expect(silentFake.sends).toHaveLength(1)
     expect(silentLoads).toBe(0)
 
@@ -1521,7 +1522,7 @@ describe('拦词、日志与省算力约束', () => {
       loadLunar: async () => {
         lunarLoads += 1
       },
-    })
+    } as Parameters<typeof runReminderJob>[0])
     expect(lunarLoads).toBe(0)
     expect(lunarFake.sends).toHaveLength(1)
     expect(lunarFake.texts()).toEqual([
@@ -2024,6 +2025,61 @@ describe('返工 2：检查出来的 4 处', () => {
     await runScheduled(Date.parse('2026-12-15T10:00:00Z'), fake)
     expect(fake.texts()).toEqual([
       '【小日子】📌 2 天后截止：改类别',
+    ])
+  })
+
+  it('合着发失败后两条都超时：整行记 skipped，一条也不补发', async () => {
+    const userId = 'u-both-timeout'
+    await insertUser(userId, 'u_both_timeout')
+    await seedServerchan(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-both-a',
+      userId,
+      title: '先到点',
+      date: '2026-12-15',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    await seedEvent({
+      id: 'ev-both-b',
+      userId,
+      title: '后到点',
+      date: '2026-12-15',
+      startTime: '09:23',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    const fake = new FakePush()
+    fake.registerServerchan(userId)
+    fake.serverchanStatus = 500
+    fake.serverchanBody = { code: 500, message: 'factory error' }
+    await runScheduled(Date.parse('2026-12-15T01:08:00Z'), fake)
+    fake.serverchanStatus = 200
+    fake.serverchanBody = { code: 0, message: 'ok' }
+    await runScheduled(Date.parse('2026-12-15T01:19:00Z'), fake)
+    expect(fake.sends).toEqual([])
+    const rows = await queryAll<{
+      status: string
+      dedupe_key: string
+      items: string
+    }>(
+      `SELECT status, dedupe_key, items FROM push_log WHERE user_id = ?`,
+      [userId],
+    )
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.status).toBe('skipped')
+    expect(rows[0]?.dedupe_key).toBe('event:ev-both-a:2026-12-15')
+    expect(JSON.parse(rows[0]?.items ?? '{}').keys).toEqual([
+      'event:ev-both-a:2026-12-15',
+      'event:ev-both-b:2026-12-15',
     ])
   })
 
@@ -2627,7 +2683,7 @@ describe('返工 2：检查出来的 4 处', () => {
       key: 'event:ev-no-skip-sent:2026-12-15',
       kind: 'event',
     })
-    const done = await makeUser('u-no-skip-done')
+    await makeUser('u-no-skip-done')
     await seedEvent({
       id: 'ev-no-skip-done',
       userId: 'u-no-skip-done',
@@ -2638,7 +2694,7 @@ describe('返工 2：检查出来的 4 处', () => {
       remindMinutes: 15,
       completedAt: '2026-12-15T00:00:00Z',
     })
-    const recurringSent = await makeUser('u-no-skip-r-sent')
+    await makeUser('u-no-skip-r-sent')
     await seedEvent({
       id: 'ev-no-skip-r-sent',
       userId: 'u-no-skip-r-sent',
@@ -2655,7 +2711,7 @@ describe('返工 2：检查出来的 4 处', () => {
       key: 'event:ev-no-skip-r-sent:2026-12-15',
       kind: 'event',
     })
-    const recurringDone = await makeUser('u-no-skip-r-done')
+    await makeUser('u-no-skip-r-done')
     const doneId = await seedEvent({
       id: 'ev-no-skip-r-done',
       userId: 'u-no-skip-r-done',
@@ -2675,7 +2731,7 @@ describe('返工 2：检查出来的 4 处', () => {
       patch: {},
       completedAt: '2026-12-15T00:00:00Z',
     })
-    const recurringCancel = await makeUser('u-no-skip-r-cancel')
+    await makeUser('u-no-skip-r-cancel')
     const cancelId = await seedEvent({
       id: 'ev-no-skip-r-cancel',
       userId: 'u-no-skip-r-cancel',
@@ -2694,7 +2750,7 @@ describe('返工 2：检查出来的 4 处', () => {
       action: 'cancel',
       patch: {},
     })
-    const deleted = await makeUser('u-no-skip-deleted')
+    await makeUser('u-no-skip-deleted')
     await seedEvent({
       id: 'ev-no-skip-deleted',
       userId: 'u-no-skip-deleted',
@@ -2812,4 +2868,41 @@ describe('返工 2：检查出来的 4 处', () => {
     expect(await skippedCount()).toBe(100)
     expect(maxBatchStatements).toBeLessThanOrEqual(50)
   }, 20000)
+
+  it('ClawBot 断开了又没有别的能发的，不算能发，不每分钟试；有 Server酱 照常发', async () => {
+    const brokenUser = 'u-broken-only'
+    await seedClawbot(brokenUser, { state: 'broken' })
+    await setNotify(brokenUser)
+    const fake = new FakePush()
+    const counter: DbOperationCounter = {
+      prepare: 0,
+      bind: 0,
+      exec: 0,
+      batch: 0,
+    }
+    const result = await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv({ DB: createCountingDb(counter) })),
+      fetch: fake.fetch,
+      now: () => Date.parse('2026-12-14T23:30:00Z'),
+    })
+    expect(result.selected).toBe(0)
+    expect(fake.sends).toEqual([])
+    expect(fake.calls).toBe(0)
+    // 只在挑人那一步查一次库，不查日程、不查发送记录。
+    expect(counter.prepare).toBeLessThanOrEqual(2)
+    expect(await logsFor(brokenUser)).toEqual([])
+
+    await prepareDatabase()
+    const fallbackUser = 'u-broken-fallback'
+    await seedClawbot(fallbackUser, { state: 'broken' })
+    await seedServerchan(fallbackUser)
+    await setNotify(fallbackUser)
+    const fallbackFake = new FakePush()
+    fallbackFake.registerServerchan(fallbackUser)
+    await runScheduled(Date.parse('2026-12-14T23:30:00Z'), fallbackFake)
+    expect(fallbackFake.sends).toHaveLength(1)
+    expect(fallbackFake.texts()[0]).toContain('今天没有安排')
+    expect((await logsFor(fallbackUser))[0]?.status).toBe('sent')
+  })
 })

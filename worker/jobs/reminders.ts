@@ -75,8 +75,6 @@ export interface ReminderJobDeps {
   now: () => number
   random?: () => number
   budget?: RequestBudget
-  /** 旧测试注入用；农历重复现在按不重复算，不再加载农历库。 */
-  loadLunar?: () => Promise<unknown>
   /** 测试用：回传同步计算耗时（不含数据库和网络等待）。 */
   onCpu?: (ms: number) => void
 }
@@ -94,22 +92,6 @@ interface UserRow {
   role: string | null
   notify: string | null
   has_channel: number
-}
-
-export interface PrefilterEventRow {
-  row_type: string
-  user_id: string
-  id: string | null
-  kind: string | null
-  date: string | null
-  all_day: number | null
-  start_time: string | null
-  remind_minutes: number | null
-  rule_type: string | null
-  event_id: string | null
-  occurrence_date: string | null
-  action: string | null
-  patch: string | null
 }
 
 interface FullCalendarRow {
@@ -901,7 +883,7 @@ async function recordSkippedAfterSends(
     statements.push(skippedInsert(entry.userId, entry.key))
   }
 
-  let failedTags = new Set<string>()
+  const failedTags = new Set<string>()
   for (
     let start = 0;
     start < statements.length;
@@ -1009,27 +991,6 @@ function pruneCandidateRows(
   return kept
 }
 
-function rowsOfKind(
-  rows: readonly FullCalendarRow[],
-  kind: 'event' | 'deadline',
-): FullCalendarRow[] {
-  const ids = new Set<string>()
-  for (const row of rows) {
-    if (
-      row.row_type === 'e' &&
-      row.id !== null &&
-      (row.kind === 'deadline' ? 'deadline' : 'event') === kind
-    ) {
-      ids.add(row.id)
-    }
-  }
-  return rows.filter((row) =>
-    row.row_type === 'e'
-      ? row.id !== null && ids.has(row.id)
-      : row.event_id !== null && ids.has(row.event_id),
-  )
-}
-
 interface EvaluatedUser {
   dueKeys: string[]
   skippedKeys: string[]
@@ -1105,6 +1066,7 @@ export async function runReminderJob(
                 SELECT 1 FROM push_channels p
                  WHERE p.user_id = u.id AND p.enabled = 1
                    AND p.provider IN ('clawbot', 'serverchan')
+                   AND COALESCE(p.state, 'ok') <> 'broken'
               ) THEN 1
               ELSE 0
             END AS has_channel
