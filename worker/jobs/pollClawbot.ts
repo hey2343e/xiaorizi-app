@@ -12,6 +12,7 @@ import {
 } from '../services/push/service.ts'
 import { parseNotify } from '../../shared/schemas/notify.ts'
 import type { FetchLike } from '../services/push/http.ts'
+import type { RequestBudget } from './requestBudget.ts'
 
 export const CRON_POLL_TIMEOUT_MS = 4_000
 export const CRON_POLL_CONCURRENCY = 5
@@ -38,6 +39,8 @@ export interface PollClawbotJobDeps {
   random?: () => number
   /** 部署时配好了微信助理：管理员账号的旧 ClawBot 行跳过不收。 */
   assistant?: boolean
+  /** 一次运行共用的对外请求额度；不传时保持原来的只受人数上限约束。 */
+  budget?: RequestBudget
 }
 
 function defaultRandom(): number {
@@ -171,6 +174,19 @@ export async function runPollClawbot(
       [deps.assistant === true ? 1 : 0],
     )
     const selected = selectClawbotChannels(rows, now)
+    let limitedSelected = selected
+    if (deps.budget) {
+      // 每收一个人最多 2 个请求（收一次 + 可能自动回一句），再给快满一天留名额。
+      const remaining = deps.budget.remaining
+      const maxPolls = Math.max(
+        0,
+        Math.min(
+          CRON_MAX_POLLS_PER_RUN,
+          Math.floor(Math.max(0, remaining - 10) / 2),
+        ),
+      )
+      limitedSelected = selected.slice(0, maxPolls)
+    }
     // 一次运行里只导入一次钥匙，后面每条记录都复用，不放进全局变量。
     const cryptoKey = await importEncryptionKey(deps.key)
     const counts = {
@@ -184,12 +200,12 @@ export async function runPollClawbot(
     const serviceDeps: PushServiceDeps = {
       key: deps.key,
       cryptoKey,
-      fetch: deps.fetch,
+      fetch: deps.budget ? deps.budget.wrap(deps.fetch) : deps.fetch,
       now: deps.now,
       random: deps.random ?? defaultRandom,
     }
     await runLimited(
-      selected,
+      limitedSelected,
       CRON_POLL_CONCURRENCY,
       async (row): Promise<void> => {
         let outcome: ClawbotPollOutcome
@@ -230,7 +246,7 @@ export async function runPollClawbot(
     await dispatchNearDayNudges(db, rows, spokeUserIds, serviceDeps, now)
     const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt))
     console.log(
-      `cron poll picked=${selected.length} none=${counts.none} spoke=${counts.spoke} rebind=${counts.rebind} failed=${counts.failed} badKey=${counts.badKey} ms=${elapsedMs}`,
+      `cron poll picked=${limitedSelected.length} none=${counts.none} spoke=${counts.spoke} rebind=${counts.rebind} failed=${counts.failed} badKey=${counts.badKey} ms=${elapsedMs}`,
     )
   } catch {
     console.log('cron db error')

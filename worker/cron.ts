@@ -1,4 +1,5 @@
-// 定时 Worker 入口：每分钟收一次 ClawBot 消息；普通网页请求一律 404。
+// 定时 Worker 入口：每分钟先发日程提醒和每日汇总，再收 ClawBot 消息；
+// 普通网页请求一律 404。
 // 不引入网站的 Hono app，不读请求参数，不碰数据库和密钥。
 import { nowMs } from './platform/clock.ts'
 import { createDb } from './platform/db.ts'
@@ -7,6 +8,8 @@ import {
   getEncryptionKey,
 } from './platform/secrets.ts'
 import { runPollClawbot } from './jobs/pollClawbot.ts'
+import { runReminderJob } from './jobs/reminders.ts'
+import { RequestBudget } from './jobs/requestBudget.ts'
 
 export async function scheduled(
   controller: ScheduledController,
@@ -15,15 +18,39 @@ export async function scheduled(
 ): Promise<void> {
   void ctx
   const scheduledTime = controller.scheduledTime
+  const key = getEncryptionKey(env)
+  if (!key) {
+    console.log('cron not configured')
+    return
+  }
+  const assistant = getAssistantConfig(env)
+  const budget = new RequestBudget()
+  const currentTime = (): number =>
+    typeof scheduledTime === 'number' && Number.isFinite(scheduledTime)
+      ? scheduledTime
+      : nowMs()
+  const fetchImpl = (input: RequestInfo | URL, init?: RequestInit) =>
+    globalThis.fetch(input, init)
+  // 提醒这一段出错不影响收消息，一个人出错不影响别人。
+  try {
+    await runReminderJob({
+      key,
+      assistant,
+      getDb: () => createDb(env),
+      fetch: fetchImpl,
+      now: currentTime,
+      budget,
+    })
+  } catch {
+    console.log('cron remind error')
+  }
   await runPollClawbot({
-    key: getEncryptionKey(env),
-    assistant: getAssistantConfig(env) !== null,
+    key,
+    assistant: assistant !== null,
     getDb: () => createDb(env),
-    fetch: (input, init) => globalThis.fetch(input, init),
-    now: () =>
-      typeof scheduledTime === 'number' && Number.isFinite(scheduledTime)
-        ? scheduledTime
-        : nowMs(),
+    fetch: fetchImpl,
+    now: currentTime,
+    budget,
   })
 }
 
