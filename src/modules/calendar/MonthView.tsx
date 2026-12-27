@@ -400,8 +400,10 @@ export function MonthCalendar({
   }, [dragging])
 
   const canDrag = onMove !== undefined
+  // 只有月视图点开的那一天能拖：平时不挂手势监听，点开或正在拖时再挂。
+  const dragAttached = view === 'month' && canDrag && (open || drag !== null)
   useLayoutEffect(() => {
-    if (view !== 'month' || !canDrag) return
+    if (!dragAttached) return
     const root = calRef.current
     if (!root) return
     const monthDay = (date: string): string => {
@@ -466,7 +468,7 @@ export function MonthCalendar({
         return `${monthDay(from)} → ${monthDay(to)} ${weekdayLabel(to)}`
       },
     })
-  }, [view, canDrag, backTo])
+  }, [dragAttached, backTo])
 
   useCalendarLayout(view, ym, pagesRef, setHeight, setRem)
 
