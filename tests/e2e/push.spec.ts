@@ -1352,6 +1352,8 @@ test.describe('微信推送：扫码绑定', () => {
     // 2. 扫到了
     const scannedPending = 'FAKEPENDINGREFRESHSCANNED0002'
     await page.evaluate(() => sessionStorage.clear())
+    // 从空白页重新打开，保证是全新加载，不沿用上次页面内存里的 pending。
+    await page.goto('about:blank')
     setup.fake.requests.length = 0
     setup.fake.handlers.qr = () => ({
       url: FAKE_QR_URL,
@@ -1395,6 +1397,8 @@ test.describe('微信推送：扫码绑定', () => {
     const codePending = 'FAKEPENDINGREFRESHCODE0003'
     const helloAfterCode = 'FAKEPENDINGREFRESHHELLO0003'
     await page.evaluate(() => sessionStorage.clear())
+    // 从空白页重新打开，保证是全新加载，不沿用上次页面内存里的 pending。
+    await page.goto('about:blank')
     setup.fake.requests.length = 0
     setup.fake.handlers.qr = () => ({
       url: FAKE_QR_URL,
@@ -1451,6 +1455,8 @@ test.describe('微信推送：扫码绑定', () => {
     const helloQrPending = 'FAKEPENDINGREFRESHHELLOQR0004'
     const helloPending = 'FAKEPENDINGREFRESHHELLO0004'
     await page.evaluate(() => sessionStorage.clear())
+    // 从空白页重新打开，保证是全新加载，不沿用上次页面内存里的 pending。
+    await page.goto('about:blank')
     setup.fake.requests.length = 0
     setup.fake.handlers.qr = () => ({
       url: FAKE_QR_URL,
@@ -1505,6 +1511,8 @@ test.describe('微信推送：扫码绑定', () => {
     // 5. 连着没连上：刷新后停在出错页，重试继续用原来的 pending
     const failedPending = 'FAKEPENDINGREFRESHFAILED0005'
     await page.evaluate(() => sessionStorage.clear())
+    // 从空白页重新打开，保证是全新加载，不沿用上次页面内存里的 pending。
+    await page.goto('about:blank')
     setup.fake.requests.length = 0
     setup.fake.handlers.qr = () => ({
       url: FAKE_QR_URL,
