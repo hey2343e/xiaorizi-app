@@ -1197,7 +1197,9 @@ describe('快满一天提醒', () => {
     expect(fake.calls.length).toBeLessThanOrEqual(45)
     expect(fake.sends().filter((text) => text.includes('快一天没说话了')).length)
       .toBeLessThanOrEqual(10)
-    expect(fake.sends().filter((text) => text.includes('回一句秘密')).length).toBe(0)
+    expect(fake.sends().filter((text) => text === '【小日子】收到').length).toBe(
+      10,
+    )
   })
 
   it('查发送记录只查最近 24 小时的', async () => {
@@ -1206,17 +1208,15 @@ describe('快满一天提醒', () => {
       lastSpokeAt: new Date(NOW - 21 * MS_PER_HOUR).toISOString(),
     })
     const statements: string[] = []
-    const spyDb = new Proxy(env.DB as unknown as D1Database, {
+    const rawDb = Reflect.get(env, 'DB') as Env['DB']
+    const spyDb = new Proxy(rawDb as unknown as object, {
       get(target, prop) {
-        const value = Reflect.get(target, prop, target)
+        const value = Reflect.get(target, prop)
         if (typeof value !== 'function') return value
         if (prop === 'prepare') {
           return (query: string) => {
             statements.push(query)
-            return (value as (q: string) => D1PreparedStatement).call(
-              target,
-              query,
-            )
+            return (value as (q: string) => unknown).call(target, query)
           }
         }
         return (...args: unknown[]) =>
