@@ -48,7 +48,16 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
   const reduced = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
   /** 现在摆的样子：往哪边翻、哪种效果；look 给出某个位置时每一块该在哪 */
-  let set: { key: string; look: (p: number) => Look[]; clean: () => void } | null = null;
+  let set: {
+    key: string;
+    look: (p: number) => Look[];
+    clean: () => void;
+    /** 翻书的复印件分几次做：ready 把这个位置看得见的先做好，more 再多做一条，all 一次做完 */
+    ready?: (p: number) => void;
+    more?: () => boolean;
+    all?: () => void;
+  } | null = null;
+  let spare = 0; // 等着多做一条的那一帧
 
   const slide = (dir: 1 | -1, now: HTMLElement, other: HTMLElement): NonNullable<typeof set> => ({
     key: `slide${dir}`,
@@ -69,6 +78,8 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
    * 捏着上角或下角翻，那个角先翘起来，纸斜着弯（grip：-1 最上面，1 最下面）。
    * 一张纸顺着弯的方向切成几条，每条各转各的角度，连起来就是弯的；转过去以后露出素的纸背。
    * 每条是这一页的复印件，只留自己看得见的那几格。只用 transform 和 opacity，页面忙的时候也不会顿。
+   * 复印很费力，不一次做完：刚掀起来时靠书脊那边还是平的，先露出原来那一页的左半边顶着，
+   * 只复印已经弯了的几条，剩下的每一帧补一条。
    */
   const turn = (dir: 1 | -1, now: HTMLElement, other: HTMLElement): NonNullable<typeof set> => {
     const top = dir > 0 ? now : other;
@@ -87,7 +98,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
       const lean = Math.max(Math.abs(box.top - frame.top - height / 2), Math.abs(box.bottom - frame.top - height / 2)) * most;
       return [(box.left - frame.left) * least - lean, box.right - frame.left + lean];
     };
-    const grids = Array.from(top.querySelectorAll<HTMLElement>(GRIDS), (grid) => Array.from(grid.children, reach));
+    const grids = Array.from(top.querySelectorAll<HTMLElement>(GRIDS), (grid) => ({ rows: getComputedStyle(grid).gridTemplateRows, cells: Array.from(grid.children, reach) }));
     // 日视图、周视图里滚到了哪，复印件要跟着
     const rolled = Array.from(top.querySelectorAll<HTMLElement>(ROLLS), (el) => [el.scrollTop, el.scrollLeft] as const);
     const leaf = document.createElement('div');
@@ -95,11 +106,18 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     leaf.inert = true;
     leaf.setAttribute('aria-hidden', 'true');
     leaf.style.cssText = `top:${offset}px;height:${height}px`;
-    const strips: { strip: HTMLElement; sheet: HTMLElement; back: HTMLElement; dim: HTMLElement; tones: HTMLElement[]; edge: HTMLElement | null; from: number; each: number }[] = [];
-    let from = -spill;
+    interface Strip { strip: HTMLElement; sheet: HTMLElement; back: HTMLElement; dim: HTMLElement; tones: HTMLElement[]; edge: HTMLElement | null }
+    const cuts: { from: number; each: number; made: Strip | null }[] = [];
+    let cut = -spill;
     for (let i = 0; i < STRIPS; i++) {
       // 右边弯得厉害，切细一点；靠书脊的切宽一点
       const each = ((width + spill * 2) / STRIPS) * (1.5 - i / (STRIPS - 1));
+      cuts.push({ from: cut, each, made: null });
+      cut += each;
+    }
+    const make = (i: number): void => {
+      const { from, each, made } = cuts[i]!;
+      if (made) return;
       const strip = document.createElement('div');
       strip.className = 'hd-leaf__strip';
       strip.style.cssText = `width:${each + 0.7}px;top:${-tall}px;height:${height + tall * 2}px`; // 宽一点点，条和条之间才不会露缝
@@ -110,21 +128,22 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
       const stop = Math.min(width, Math.max(0, (from + each + spill) / least));
       sheet.style.cssText = `left:${start}px;width:${Math.max(0, stop - start)}px;height:${height}px;top:${tall}px;transform-origin:${-start}px 50%`;
       const copy = top.cloneNode(true) as HTMLElement;
-      copy.removeAttribute('data-at');
+      for (const name of ['data-at', 'data-leaf', 'data-shown']) copy.removeAttribute(name);
       copy.className = 'hd-page hd-leaf__page';
       copy.style.cssText = `left:${-start}px;width:${width}px`;
       const [near, far] = [from - 2, from + each + 2];
       copy.querySelectorAll<HTMLElement>(GRIDS).forEach((grid, g) => {
+        // 每排多高先定死，拿掉几格也不会变矮，下面的才不会往上跑
+        grid.style.gridTemplateRows = grids[g]?.rows ?? '';
         let cell = 0;
         Array.from(grid.children).forEach((el, n) => {
-          const [a, b] = grids[g]![n]!;
+          const [a, b] = grids[g]?.cells[n] ?? [near, far];
           if (!(el instanceof SVGElement)) {
             // 拿掉别的格以后，留下的还待在原来那一格
             (el as HTMLElement).style.gridArea = `${Math.floor(cell / 7) + 1} / ${(cell % 7) + 1}`;
             cell++;
           }
-          // 最左边几条留着：周数要和那一排的日期对齐
-          if (near > 40 + spill && (b < near || a > far)) el.remove();
+          if (b < near || a > far) el.remove();
         });
       });
       for (const el of copy.querySelectorAll('[id]')) el.removeAttribute('id');
@@ -143,60 +162,116 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
         sheet.append(edge);
       }
       strip.append(sheet);
-      leaf.append(strip);
-      strips.push({ strip, sheet, back, dim, tones, edge, from, each });
-      from += each;
-    }
-    root.append(leaf);
-    for (const { sheet } of strips) {
+      // 前后要按从左到右排，后面的盖住前面的
+      leaf.insertBefore(strip, cuts.slice(i + 1).find((one) => one.made)?.made?.strip ?? null);
       sheet.querySelectorAll<HTMLElement>(ROLLS).forEach((el, n) => {
-        const [y, x] = rolled[n]!;
+        const [y, x] = rolled[n] ?? [0, 0];
         if (y) el.scrollTop = y;
         if (x) el.scrollLeft = x;
       });
-    }
+      cuts[i]!.made = { strip, sheet, back, dim, tones, edge };
+    };
+    root.append(leaf);
     top.dataset.leaf = '';
     const bend = (along: number, turned: number): number => {
       const t = Math.min(1, Math.max(0, turned * (1 + LAG) - LAG * (1 - along)));
       return Math.PI * t * t * (3 - 2 * t);
     };
     const shade = (angle: number): string => (Math.sin(Math.min(Math.PI, Math.max(0, angle))) ** 1.5).toFixed(3);
+    /** 翻到这里时纸有多弯、斜多少 */
+    const pose = (p: number): { turned: number; slant: number } => {
+      const gone = Math.min(1, Math.max(0, dir > 0 ? p : 1 + p));
+      return {
+        // 纸刚抬起来时宽度几乎不变，过了书脊又看不见了：换算一下，让纸边差不多跟着手指走
+        turned: 0.6 * gone ** 0.45 + 0.06 * gone ** 6,
+        // 越翻越直：到书脊跟着动的时候，已经和书脊平行了
+        slant: SLANT * grip * Math.max(0, 1 - gone / 0.75),
+      };
+    };
+    let covered = false;
+    const left = (): number[] => cuts.flatMap((one, i) => (one.made ? [] : [i]));
+    /** 都复印好了，也没有平的地方了，原来那页就不用露出来了 */
+    const cover = (): void => {
+      if (covered) return;
+      covered = true;
+      top.dataset.leaf = '';
+      top.style.removeProperty('clip-path');
+      tidy(top);
+    };
     return {
       key: `turn${dir}`,
+      ready: (p) => {
+        if (covered) return;
+        const { turned, slant } = pose(p);
+        const flat = cuts.findIndex(({ from, each }) => bend((from + each) / width, turned) > 0);
+        // 弯了的都要；往前翻刚开始时，大半张还在书脊左边、屏幕外面，先不做
+        const lean = Math.abs(Math.sin(slant)) * (height / 2 + tall);
+        const seen = (x: number, z: number): number => width / 2 + ((x - width / 2) * SEEN_FROM) / (SEEN_FROM - z);
+        let x = cuts[0]!.from;
+        let z = 0;
+        cuts.forEach(({ from, each }, i) => {
+          const angle = bend((from + each / 2) / width, turned);
+          const before = seen(x, z);
+          x += each * Math.cos(angle);
+          z += each * Math.sin(angle);
+          if (i >= flat && Math.max(before, seen(x, z)) + lean > -8) make(i);
+        });
+        if (flat <= 0 && left().length === 0) {
+          cover();
+          return;
+        }
+        // 还平着的那一半：一直露着原来那页，顺着弯的方向裁齐，多露一点点压在第一条下面。
+        // 那里的复印件做好了也先垫着，万一手机晚一帧才画出来，不会闪一下下个月
+        const line = cuts[Math.max(0, flat)]!.from + 1;
+        const at = (y: number): string => `${((line - y * Math.sin(slant)) / Math.cos(slant)).toFixed(2)}px`;
+        top.dataset.leaf = 'half';
+        top.style.clipPath = `polygon(0 0, ${at(-height / 2)} 0, ${at(height / 2)} 100%, 0 100%)`;
+      },
+      more: () => {
+        const next = left().at(-1);
+        if (next === undefined) return false;
+        make(next);
+        return true;
+      },
+      all: () => {
+        for (const i of left()) make(i);
+        cover();
+      },
       look: (p) => {
-        const gone = Math.min(1, Math.max(0, dir > 0 ? p : 1 + p));
-        // 纸刚抬起来时宽度几乎不变，过了书脊又看不见了：换算一下，让纸边差不多跟着手指走
-        const turned = 0.6 * gone ** 0.45 + 0.06 * gone ** 6;
-        // 越翻越直：到书脊跟着动的时候，已经和书脊平行了
-        const slant = SLANT * grip * Math.max(0, 1 - gone / 0.75);
+        const { turned, slant } = pose(p);
         const deg = (slant * 180) / Math.PI;
-        let x = strips[0]!.from;
+        let x = cuts[0]!.from;
         let z = 0;
         const out: Look[] = [];
-        strips.forEach(({ strip, sheet, back, dim, tones, edge, from, each }) => {
+        for (const { from, each, made } of cuts) {
           const angle = bend((from + each / 2) / width, turned);
-          // 先在弯的方向上摆好这一条，再整张斜过来
-          out.push([strip, { transform: `rotate(${deg.toFixed(3)}deg) translate3d(${x.toFixed(2)}px, 0, ${z.toFixed(2)}px) rotateY(${(-(angle * 180) / Math.PI).toFixed(2)}deg)` }]);
-          // 里面的纸反着转回来，字才是正的
-          out.push([sheet, { transform: `translateX(${(-from).toFixed(2)}px) rotate(${(-deg).toFixed(3)}deg)` }]);
-          out.push([dim, { transform: `rotate(${deg.toFixed(3)}deg) translateX(${from.toFixed(2)}px)` }]);
-          out.push([back, { opacity: angle > Math.PI * 0.48 ? '1' : '0' }]);
-          // 越立起来越暗。左右两头各管一半，和隔壁接上，看不出一条一条的
-          out.push([tones[0]!, { opacity: shade(bend(from / width, turned)) }]);
-          out.push([tones[1]!, { opacity: shade(bend((from + each) / width, turned)) }]);
-          if (edge) {
-            // 纸快立起来时，边上那条线会细得断开，按看过去有多窄来加宽，看着一直一样粗
-            const deep = SEEN_FROM - z;
-            const seen = Math.abs(Math.cos(angle) + ((x - width / 2) * Math.sin(angle)) / deep);
-            out.push([edge, { transform: `scaleX(${(1 / Math.max(0.03, seen)).toFixed(2)})` }]);
+          if (made) {
+            const { strip, sheet, back, dim, tones, edge } = made;
+            // 先在弯的方向上摆好这一条，再整张斜过来
+            out.push([strip, { transform: `rotate(${deg.toFixed(3)}deg) translate3d(${x.toFixed(2)}px, 0, ${z.toFixed(2)}px) rotateY(${(-(angle * 180) / Math.PI).toFixed(2)}deg)` }]);
+            // 里面的纸反着转回来，字才是正的
+            out.push([sheet, { transform: `translateX(${(-from).toFixed(2)}px) rotate(${(-deg).toFixed(3)}deg)` }]);
+            out.push([dim, { transform: `rotate(${deg.toFixed(3)}deg) translateX(${from.toFixed(2)}px)` }]);
+            out.push([back, { opacity: angle > Math.PI * 0.48 ? '1' : '0' }]);
+            // 越立起来越暗。左右两头各管一半，和隔壁接上，看不出一条一条的
+            out.push([tones[0]!, { opacity: shade(bend(from / width, turned)) }]);
+            out.push([tones[1]!, { opacity: shade(bend((from + each) / width, turned)) }]);
+            if (edge) {
+              // 纸快立起来时，边上那条线会细得断开，按看过去有多窄来加宽，看着一直一样粗
+              const deep = SEEN_FROM - z;
+              const seen = Math.abs(Math.cos(angle) + ((x - width / 2) * Math.sin(angle)) / deep);
+              out.push([edge, { transform: `scaleX(${(1 / Math.max(0.03, seen)).toFixed(2)})` }]);
+            }
           }
           x += each * Math.cos(angle);
           z += each * Math.sin(angle);
-        });
+        }
         return out;
       },
       clean: () => {
         leaf.remove();
+        covered = false;
+        cover();
         delete top.dataset.leaf;
       },
     };
@@ -207,6 +282,8 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
   };
 
   const clean = (): void => {
+    cancelAnimationFrame(spare);
+    spare = 0;
     set?.clean();
     set = null;
     for (const el of root.querySelectorAll<HTMLElement>('.hd-page[data-shown]')) delete el.dataset.shown;
@@ -238,7 +315,15 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
       clean(); // 手指正好拖回原处
       return;
     }
-    for (const [el, style] of lay(p > 0 ? 1 : -1)?.look(p) ?? []) Object.assign(el.style, style);
+    const scene = lay(p > 0 ? 1 : -1);
+    scene?.ready?.(p);
+    for (const [el, style] of scene?.look(p) ?? []) Object.assign(el.style, style);
+    if (scene?.more && !spare) spare = requestAnimationFrame(refill);
+  };
+  /** 趁手指还在拖，每一帧补一条复印件 */
+  const refill = (): void => {
+    spare = 0;
+    if (!flight && set?.more?.()) paint(position);
   };
 
   /**
@@ -259,6 +344,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     while (ms < 900 && Math.abs(where(ms) - to) > near) ms += FRAME;
     const dir = (to || Math.sign(from)) as 1 | -1 | 0;
     const scene = dir === 0 ? null : lay(dir);
+    scene?.all?.();
     const frames: Look[][] = [];
     const steps = Math.ceil(ms / FRAME);
     if (scene) for (let i = 0; i <= steps; i++) frames.push(scene.look(i === steps ? to : where(i * FRAME)));
