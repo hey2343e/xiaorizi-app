@@ -3,6 +3,13 @@ import { expect, test } from '@playwright/test'
 import type { Locator, Page, TestInfo } from '@playwright/test'
 import { accountAt } from './accounts.ts'
 import { installClock, loginWith } from './calendar-data-helpers.ts'
+import {
+  dialog,
+  fillEventTitle,
+  setDateField,
+  topAddButton,
+  waitSheetIn,
+} from './calendar-edit-helpers.ts'
 
 const DEFAULT_TIME = new Date('2026-12-24T09:00:00+08:00')
 
@@ -107,6 +114,20 @@ async function gotoDay(page: Page, expectedHeading: string): Promise<void> {
   await expect(nowScroll(page)).toBeVisible()
 }
 
+async function gotoWeek(page: Page, expectedSubtitle: string): Promise<void> {
+  await viewRadio(page, '周').click()
+  await expect(page.locator('.hd-cal.hd-time')).toBeVisible()
+  await expect(page.locator('.hd-cal.hd-time')).toHaveAttribute(
+    'data-kind',
+    'week',
+  )
+  await expect(
+    page.locator('.hd-topbar__titles .hd-text-sub'),
+  ).toHaveText(expectedSubtitle, { timeout: 15000 })
+  await expect(mainPages(page)).toHaveCount(3, { timeout: 15000 })
+  await expect(nowScroll(page)).toBeVisible()
+}
+
 async function waitSettled(page: Page): Promise<void> {
   await expect
     .poll(() => mainPagesRoot(page).getAttribute('data-moving'), {
@@ -166,7 +187,10 @@ async function pauseFlipAnimations(page: Page): Promise<void> {
       ...args: Parameters<Element['animate']>
     ) {
       const animation = original.apply(this, args)
-      if (this.closest('.hd-leaf')) {
+      if (
+        this.closest('.hd-leaf') ||
+        (this.matches('.hd-page[data-at]') && this.closest('.hd-pages'))
+      ) {
         animation.pause()
         w.__leafAnims?.push(animation)
       }
@@ -185,7 +209,10 @@ async function restoreFlipAnimate(page: Page): Promise<void> {
   })
 }
 
-async function waitPausedFlip(page: Page): Promise<void> {
+async function waitPausedFlip(
+  page: Page,
+  kind: 'turn' | 'slide' = 'turn',
+): Promise<void> {
   await expect
     .poll(
       () =>
@@ -196,8 +223,8 @@ async function waitPausedFlip(page: Page): Promise<void> {
       { timeout: 5000 },
     )
     .toBeGreaterThan(0)
-  await expect(leaf(page)).toHaveCount(1)
-  await expect(mainPagesRoot(page)).toHaveAttribute('data-moving', 'turn')
+  await expect(leaf(page)).toHaveCount(kind === 'turn' ? 1 : 0)
+  await expect(mainPagesRoot(page)).toHaveAttribute('data-moving', kind)
 }
 
 async function finishPausedFlip(page: Page): Promise<void> {
@@ -219,10 +246,11 @@ async function startPausedSwipe(
   page: Page,
   target: Locator,
   direction: 'left' | 'right',
+  kind: 'turn' | 'slide' = 'turn',
 ): Promise<void> {
   await pauseFlipAnimations(page)
   await swipe(page, target, direction)
-  await waitPausedFlip(page)
+  await waitPausedFlip(page, kind)
 }
 
 async function expectNoLeafAfterFlip(page: Page): Promise<void> {
@@ -675,4 +703,207 @@ test('选平移时照旧：月视图和日视图都能滑，不出现复印件',
   await waitSettled(page)
   await expect(heading(page)).toHaveText('12月25日', { timeout: 5000 })
   await expectNoLeafAfterFlip(page)
+})
+
+test('翻页途中过零点：落点按开始翻的那天算，往回翻、周视图过周日零点、平移都不多跳', async ({
+  page,
+}, testInfo) => {
+  const late = new Date('2026-12-31T23:59:00+08:00')
+  await prepareUser(page, testInfo, 'todayUsers', 9, {
+    time: late,
+    effects: { dayTurn: 'turn' },
+  })
+  const reloadAt = async (time: Date): Promise<void> => {
+    await page.clock.setSystemTime(time)
+    await page.reload()
+  }
+
+  // 日视图往后翻，动画还在时过零点：按开始翻的 12 月 31 日算，落在 1 月 1 日
+  await gotoMonth(page)
+  await gotoDay(page, '12月31日')
+  await nowCols(page).evaluate((element) => {
+    element.scrollLeft = element.scrollWidth
+  })
+  await startPausedSwipe(page, nowScroll(page), 'left')
+  await page.clock.fastForward('00:02:00')
+  // 等过零点把选中换成 1 月 1 日以后，再让翻页走完
+  await expect(heading(page)).toHaveText('1月1日', { timeout: 5000 })
+  await finishPausedFlip(page)
+  await expect(heading(page)).toHaveText('1月1日', { timeout: 5000 })
+  await waitSettled(page)
+  await expectNoLeafAfterFlip(page)
+
+  // 日视图往回翻，翻页途中过零点：按开始翻的 12 月 31 日算，落在 12 月 30 日
+  await reloadAt(late)
+  await gotoDay(page, '12月31日')
+  await nowCols(page).evaluate((element) => {
+    element.scrollLeft = 0
+  })
+  await startPausedSwipe(page, nowScroll(page), 'right')
+  await page.clock.fastForward('00:02:00')
+  await expect(heading(page)).toHaveText('1月1日', { timeout: 5000 })
+  await finishPausedFlip(page)
+  await expect(heading(page)).toHaveText('12月30日', { timeout: 5000 })
+  await waitSettled(page)
+  await expectNoLeafAfterFlip(page)
+
+  // 日视图选平移，翻页途中过零点：同样落在 1 月 1 日
+  await patchEffects(page, { dayTurn: 'slide' })
+  await reloadAt(late)
+  await gotoDay(page, '12月31日')
+  await nowCols(page).evaluate((element) => {
+    element.scrollLeft = element.scrollWidth
+  })
+  await startPausedSwipe(page, nowScroll(page), 'left', 'slide')
+  await page.clock.fastForward('00:02:00')
+  await expect(heading(page)).toHaveText('1月1日', { timeout: 5000 })
+  await finishPausedFlip(page)
+  await expect(heading(page)).toHaveText('1月1日', { timeout: 5000 })
+  await waitSettled(page)
+  await expectNoLeafAfterFlip(page)
+
+  // 周视图过周日零点翻到下一周：落点按开始翻的那一周算，不跳到再下一周
+  await reloadAt(new Date('2026-12-27T23:59:00+08:00'))
+  await gotoWeek(page, '12月21日 – 27日')
+  await startPausedSwipe(page, mainPagesRoot(page), 'left')
+  await page.clock.fastForward('00:02:00')
+  const nextWeek = page.locator('.hd-topbar__titles .hd-text-sub')
+  await expect(nextWeek).toHaveText('2026年12月28日 – 2027年1月3日', {
+    timeout: 5000,
+  })
+  await finishPausedFlip(page)
+  await expect(nextWeek).toHaveText('2026年12月28日 – 2027年1月3日', {
+    timeout: 5000,
+  })
+  await waitSettled(page)
+  await expectNoLeafAfterFlip(page)
+})
+
+test('翻页途中点今天或日期条原来那天：停掉翻页回到原来那天，并滚到现在', async ({
+  page,
+}, testInfo) => {
+  await prepareUser(page, testInfo, 'todayUsers', 10, {
+    time: new Date('2026-12-24T20:30:00+08:00'),
+    effects: { dayTurn: 'turn' },
+  })
+  const resetScrollTop = async (): Promise<void> => {
+    await nowScroll(page).evaluate((element) => {
+      element.scrollTop = 0
+      element.dispatchEvent(new Event('scroll', { bubbles: true }))
+    })
+    await expect
+      .poll(() => nowScroll(page).evaluate((element) => element.scrollTop))
+      .toBe(0)
+  }
+  const scrollEnd = async (): Promise<void> => {
+    await nowCols(page).evaluate((element) => {
+      element.scrollLeft = element.scrollWidth
+    })
+  }
+  const todayButton = page.getByRole('button', { name: '今天', exact: true })
+
+  // 日视图：今天滑向明天，途中点今天：停在今天并滚到现在
+  await gotoMonth(page)
+  await gotoDay(page, '12月24日')
+  await resetScrollTop()
+  await scrollEnd()
+  await startPausedSwipe(page, nowScroll(page), 'left')
+  await todayButton.click()
+  await expect(heading(page)).toHaveText('12月24日', { timeout: 5000 })
+  await expectNoLeafAfterFlip(page)
+  await restoreFlipAnimate(page)
+  await expect
+    .poll(() => nowScroll(page).evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(100)
+
+  // 周视图：本周滑向下周，途中点今天：回到本周并滚到现在
+  await viewRadio(page, '周').click()
+  await expect(page.locator('.hd-cal.hd-time')).toHaveAttribute(
+    'data-kind',
+    'week',
+  )
+  await expect(
+    page.locator('.hd-topbar__titles .hd-text-sub'),
+  ).toHaveText('12月21日 – 27日', { timeout: 15000 })
+  await resetScrollTop()
+  await startPausedSwipe(page, mainPagesRoot(page), 'left')
+  await todayButton.click()
+  await expect(
+    page.locator('.hd-topbar__titles .hd-text-sub'),
+  ).toHaveText('12月21日 – 27日', { timeout: 5000 })
+  await expectNoLeafAfterFlip(page)
+  await restoreFlipAnimate(page)
+  await expect
+    .poll(() => nowScroll(page).evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(100)
+
+  // 日视图：翻页途中点日期条上原来那天：留在原来那天
+  await viewRadio(page, '日').click()
+  await expect(page.locator('.hd-cal.hd-time')).toHaveAttribute(
+    'data-kind',
+    'day',
+  )
+  await expect(heading(page)).toHaveText('12月24日', { timeout: 5000 })
+  await resetScrollTop()
+  await scrollEnd()
+  await startPausedSwipe(page, nowScroll(page), 'left')
+  await restoreFlipAnimate(page)
+  await page
+    .locator(
+      '.hd-strip .hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
+    )
+    .click()
+  await expect(heading(page)).toHaveText('12月24日', { timeout: 5000 })
+  await expectNoLeafAfterFlip(page)
+
+  // 日视图：翻页途中点日期条上别的日子：停到点的那个日子
+  await scrollEnd()
+  await startPausedSwipe(page, nowScroll(page), 'left')
+  await restoreFlipAnimate(page)
+  await page
+    .locator(
+      '.hd-strip .hd-page[data-at="now"] .hd-cell[data-date="2026-12-26"]',
+    )
+    .click()
+  await expect(heading(page)).toHaveText('12月26日', { timeout: 5000 })
+  await waitSettled(page)
+  await expectNoLeafAfterFlip(page)
+
+  // 翻页途中点右下角箭头：先停稳上一次，再按箭头方向翻到后一天
+  await patchEffects(page, { dayTurn: 'button' })
+  await page.clock.setSystemTime(new Date('2026-12-24T20:30:00+08:00'))
+  await page.reload()
+  await gotoDay(page, '12月24日')
+  await pauseFlipAnimations(page)
+  await page.getByRole('button', { name: '后一天' }).click()
+  await waitPausedFlip(page)
+  await restoreFlipAnimate(page)
+  await page.getByRole('button', { name: '后一天' }).click()
+  await waitSettled(page)
+  await expect(heading(page)).toHaveText('12月26日', { timeout: 5000 })
+  await expectNoLeafAfterFlip(page)
+
+  // 翻页途中存好一条别的日子的日程：停到存的那一天
+  await patchEffects(page, { dayTurn: 'turn' })
+  await page.reload()
+  await gotoDay(page, '12月24日')
+  await scrollEnd()
+  await startPausedSwipe(page, nowScroll(page), 'left')
+  await restoreFlipAnimate(page)
+  await topAddButton(page).click()
+  const sheet = dialog(page, '添加日程')
+  await waitSheetIn(sheet)
+  await fillEventTitle(sheet, '翻页途中存的那条')
+  await setDateField(page, sheet, '日期', '2026-12-27')
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0, { timeout: 10000 })
+  await expect(heading(page)).toHaveText('12月27日', { timeout: 5000 })
+  await waitSettled(page)
+  await expectNoLeafAfterFlip(page)
+  await expect(
+    page
+      .locator('.hd-page[data-at="now"] .hd-col > .hd-block')
+      .filter({ hasText: '翻页途中存的那条' })
+      .first(),
+  ).toBeVisible()
 })

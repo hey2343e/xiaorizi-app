@@ -210,6 +210,12 @@ export function TimeView({
   const initialScrollDoneRef = useRef(false)
   const wantRef = useRef<string | null>(null)
   const pendingScrollNowRef = useRef(false)
+  // 翻页开始那一刻的日子和今天：翻完按它算落点，途中过零点、换选中也不影响
+  const mainBaseDateRef = useRef(selected)
+  const mainBaseTodayRef = useRef(today)
+  const stripBaseDateRef = useRef(selected)
+  // 点今天、点日期条等明确跳转时，先把正在翻的页停掉且不让它落到旧目标
+  const suppressLandingRef = useRef(false)
   const selectedRef = useRef(selected)
   const todayRef = useRef(today)
   const nowMinRef = useRef(nowMin)
@@ -258,9 +264,36 @@ export function TimeView({
     [dayItemsFor],
   )
 
+  /** 停掉正在翻的页（主页面和日期条），不让旧翻页再落一次 */
+  const stopFlips = useCallback((): void => {
+    const main = pagerRef.current
+    if (main) {
+      if (pagesRef.current?.dataset.moving !== undefined) {
+        suppressLandingRef.current = true
+        main.settle()
+        suppressLandingRef.current = false
+      }
+    }
+    const strip = stripPagerRef.current
+    if (strip) {
+      if (stripRef.current?.dataset.moving !== undefined) {
+        suppressLandingRef.current = true
+        strip.settle()
+        suppressLandingRef.current = false
+      }
+    }
+    wantRef.current = null
+    flushSync(() => {
+      setSide({})
+      setSlot(null)
+    })
+  }, [])
+
   const goTo = useCallback(
     (date: string): void => {
       if (!validDate(date)) return
+      // 翻页途中跳去某一天：先停掉原来的翻页，再从停下的那天翻到目标
+      stopFlips()
       const current = selectedRef.current
       const targetKey = isWeek ? mondayOf(date) : date
       const currentKey = isWeek ? mondayOf(current) : current
@@ -269,17 +302,15 @@ export function TimeView({
         : date
       const pager = pagerRef.current
       if (!pager) {
-        setSide({})
-        setSlot(null)
         onSelect(landing)
         return
       }
-      pager.settle()
       if (targetKey === currentKey) {
-        setSlot(null)
         if (isWeek && landing !== current) onSelect(landing)
         return
       }
+      mainBaseDateRef.current = current
+      mainBaseTodayRef.current = todayRef.current
       wantRef.current = date
       const direction: 1 | -1 = targetKey > currentKey ? 1 : -1
       flushSync(() => {
@@ -287,7 +318,7 @@ export function TimeView({
       })
       pager.go(direction)
     },
-    [onSelect, isWeek],
+    [onSelect, isWeek, stopFlips],
   )
   const goToRef = useRef(goTo)
   goToRef.current = goTo
@@ -298,10 +329,13 @@ export function TimeView({
       goTo,
       today: () => {
         const target = todayRef.current
+        // 翻页途中点今天：先停掉正在翻的页，不能让它翻完落到明天/下周
+        stopFlips()
+        const current = selectedRef.current
         if (isWeek) {
-          const here = weekOf(selectedRef.current).includes(target)
+          const here = weekOf(current).includes(target)
           if (here) {
-            if (selectedRef.current !== target) onSelect(target)
+            if (current !== target) onSelect(target)
             timelineRef.current?.scrollTo(nowMinRef.current, true)
           } else {
             pendingScrollNowRef.current = true
@@ -309,7 +343,7 @@ export function TimeView({
           }
           return
         }
-        if (selectedRef.current !== target) {
+        if (current !== target) {
           pendingScrollNowRef.current = true
           goTo(target)
         } else {
@@ -317,7 +351,7 @@ export function TimeView({
         }
       },
     }),
-    [goTo, isWeek, onSelect],
+    [goTo, isWeek, onSelect, stopFlips],
   )
 
   // 主翻页：换天
@@ -327,18 +361,19 @@ export function TimeView({
     const pager = attachMonthPager(
       pages,
       (direction) => {
-        const current = selectedRef.current
+        if (suppressLandingRef.current) return
+        // 落点用开始翻的那一刻的日子算，不用途中可能被过零点换过的选中
+        const current = mainBaseDateRef.current
+        const dayAtStart = mainBaseTodayRef.current
         const wanted = wantRef.current
         wantRef.current = null
         let target: string
         if (wanted !== null) {
-          target = isWeek
-            ? weekSelectionFor(wanted, todayRef.current)
-            : wanted
+          target = isWeek ? weekSelectionFor(wanted, dayAtStart) : wanted
         } else if (isWeek) {
           target = weekSelectionFor(
             addDays(mondayOf(current), direction * 7),
-            todayRef.current,
+            dayAtStart,
           )
         } else {
           target = addDays(current, direction)
@@ -348,11 +383,22 @@ export function TimeView({
           setSlot(null)
           if (validDate(target)) onSelect(target)
         })
+        // 紧接着连翻时，下一段从刚落下的那天算起
+        if (validDate(target)) mainBaseDateRef.current = target
+        mainBaseTodayRef.current = todayRef.current
       },
       () => kindRef.current,
     )
+    // 在 pager 自己的 pointerdown 之后记下起点：如果按下的同时刚才那页立刻翻开，记的是翻开后的日子
+    const rememberStart = (): void => {
+      if (pages.dataset.moving !== undefined) return
+      mainBaseDateRef.current = selectedRef.current
+      mainBaseTodayRef.current = todayRef.current
+    }
+    pages.addEventListener('pointerdown', rememberStart)
     pagerRef.current = pager
     return () => {
+      pages.removeEventListener('pointerdown', rememberStart)
       pager.destroy()
       if (pagerRef.current === pager) pagerRef.current = null
     }
@@ -365,22 +411,40 @@ export function TimeView({
     const pager = attachMonthPager(
       strip,
       (direction) => {
-        const target = addDays(selectedRef.current, direction * 7)
+        if (suppressLandingRef.current) return
+        const target = addDays(stripBaseDateRef.current, direction * 7)
         flushSync(() => {
           if (!validDate(target)) return
           setSide({})
           setSlot(null)
           onSelect(target)
         })
+        if (validDate(target)) stripBaseDateRef.current = target
       },
       () => 'slide',
     )
+    const rememberStart = (): void => {
+      if (strip.dataset.moving !== undefined) return
+      stripBaseDateRef.current = selectedRef.current
+    }
+    strip.addEventListener('pointerdown', rememberStart)
     stripPagerRef.current = pager
     return () => {
+      strip.removeEventListener('pointerdown', rememberStart)
       pager.destroy()
       if (stripPagerRef.current === pager) stripPagerRef.current = null
     }
   }, [onSelect])
+
+  // 右下角箭头：先把上一次翻完，再按箭头方向翻一次
+  const turnBy = useCallback((direction: 1 | -1): void => {
+    const pager = pagerRef.current
+    if (!pager) return
+    pager.settle()
+    mainBaseDateRef.current = selectedRef.current
+    mainBaseTodayRef.current = todayRef.current
+    pager.go(direction)
+  }, [])
 
   // 时间刻度：缩放、拖画布、滚到哪、看不见的有几个
   useLayoutEffect(() => {
@@ -472,13 +536,19 @@ export function TimeView({
     timelineRef.current?.scrollTo(nowMinRef.current, false)
   }, [selected, today])
 
-  // 过了零点：原来选中的就是昨天，跟着换到今天
+  // 过了零点：原来选中的就是昨天，跟着换到今天；正在翻页时不另外跳
   const previousTodayRef = useRef(today)
   useEffect(() => {
     const previous = previousTodayRef.current
     previousTodayRef.current = today
     if (previous === today) return
     if (selectedRef.current !== previous) return
+    if (
+      pagesRef.current?.dataset.moving !== undefined ||
+      stripRef.current?.dataset.moving !== undefined
+    ) {
+      return
+    }
     wantRef.current = null
     setSide({})
     setSlot(null)
@@ -649,13 +719,13 @@ export function TimeView({
             icon="chevron-right"
             variant="sketch"
             aria-label="前一天"
-            onClick={() => pagerRef.current?.go(-1)}
+            onClick={() => turnBy(-1)}
           />
           <IconButton
             icon="chevron-right"
             variant="sketch"
             aria-label="后一天"
-            onClick={() => pagerRef.current?.go(1)}
+            onClick={() => turnBy(1)}
           />
         </div>
       )}
