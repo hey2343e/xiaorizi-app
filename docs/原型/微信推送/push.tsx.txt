@@ -14,6 +14,7 @@ import { OfflineBar } from '../../xiaorizi/src/components/ui/OfflineBar'
 import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
 import { RadioOptions } from '../../xiaorizi/src/components/ui/RadioOptions'
 import { Skeleton } from '../../xiaorizi/src/components/ui/Skeleton'
+import { Switch } from '../../xiaorizi/src/components/ui/Switch'
 import { QR } from './qr'
 import t1 from './t1.webp?inline'
 import t2 from './t2.webp?inline'
@@ -27,7 +28,7 @@ import shot2 from './msg2.webp?inline'
 import './push.css'
 
 const q = new URLSearchParams(location.search)
-const INIT = { page: 'push', who: 'me', now: 'main', claw: 'ok', sc: 'ok', scan: 'wait', state: 'ok', reply: 'ok', paper: 'light', marker: 'yellow' }
+const INIT = { page: 'push', who: 'friend', now: 'claw', claw: 'ok', sc: 'ok', scan: 'wait', state: 'ok', reply: 'ok', paper: 'light', marker: 'yellow' }
 type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
 for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
 
@@ -61,7 +62,7 @@ function Bind({ o, set, off }: { o: Opt; set: SetO; off: boolean }) {
 }
 
 /* 微信那边的限制：他说一句，之后大约只能收 10 条；隔太久没说话也会断，准确多久没测到，别写 24 小时 */
-const Ten = ({ spare, alone }: { spare?: boolean; alone?: boolean }) => <AlertBar tone="info">{alone ? '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下，建议两种都绑上' : spare ? '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就先改用 Server酱 发，再回一句就换回来。记得每天随手回一下' : '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下'}</AlertBar>
+const Ten = ({ spare, alone, word }: { spare?: boolean; alone?: boolean; word?: string }) => <AlertBar tone="info">{`你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，${spare ? '就先改用 Server酱 发，再回一句就换回来' : '就可能收不到提醒，再回一句才能接着发'}。记得每天随手回一下${word ? `，不想聊就发「${word}」` : ''}${alone ? `${word ? '。' : '，'}建议两种都绑上` : ''}`}</AlertBar>
 /* 价钱照 Server酱 官网写的，它会变，所以带上「以官网为准」 */
 const Cost = () => <section className="flex min-w-0 flex-col gap-2"><List title="费用">
     <ListRow setting title="免费" subtitle="每天 5 条，一直能用" end={<span className="hd-text-strong hd-num">0 元</span>} />
@@ -132,11 +133,45 @@ function Key({ o, off, done }: { o: Opt; off: boolean; done: (said: string) => v
 /* 去微信里说一句：刚绑好、提醒停了都用它 */
 const Speak = ({ hello, spare, me, off }: { hello?: boolean; spare?: boolean; me?: boolean; off: boolean }) => <><List><ListRow setting icon={<N n={1} />} title={me ? '打开微信里跟微信助理的聊天' : '打开微信里的「微信ClawBot」'} /><ListRow setting icon={<N n={2} />} title={hello ? '跟它说一句「你好」' : '随便说一句'} subtitle={me ? '说完点「发一条测试」，看好了没有' : hello ? '它收到了，才能给你发提醒' : spare ? '就会换回来，不用重新绑' : '就能继续收到提醒，不用重新绑'} /></List>
   {off || me ? null : <Waiting>说完以后，这里会自己变</Waiting>}</>
+/* 省条数：每人各存一份。刷新用的话、收到以后回不回；快满一天提醒一次 */
+type Care = { word: string; reply: string | null; on: boolean; text: string }
+const CARE: Care = { word: '/', reply: null, on: true, text: '' }
+const NUDGE = '快一天没说话了，回我一个「{刷新用的话}」，就能接着收提醒'
+const REPLY = '收到，接着给你发提醒', BAD = /月经|经期|生理期|姨妈|排卵|易孕/, bad = (t: string) => BAD.test(t) ? '微信通知别人也看得到，换个说法吧，比如「特殊日子」' : undefined
+const See = ({ children }: { children: string }) => <div className="hd-card"><p className="hd-text-sub">微信里会看到</p><p className="hd-text-body wrap-anywhere">【小日子】{children}</p></div>
+const Foot = ({ close, ok }: { close: () => void; ok: () => void }) => <><Button variant="secondary" block onClick={close}>取消</Button><Button variant="primary" block onClick={ok}>确定</Button></>
+function WordSheet({ v, close, save }: { v: Care; close: () => void; save: (v: Care) => void }) {
+  const [word, setWord] = useState(v.word), [say, setSay] = useState(v.reply !== null), [reply, setReply] = useState(v.reply ?? REPLY), [tried, setTried] = useState(false)
+  const e1 = bad(word) ?? (tried && !word.trim() ? '写一句，不能空着' : undefined), e2 = say ? bad(reply) ?? (tried && !reply.trim() ? '写一句，不能空着' : undefined) : undefined
+  const ok = () => { setTried(true); if (e1 || e2 || !word.trim() || (say && !reply.trim())) return; save({ ...v, word: word.trim(), reply: say ? reply.trim() : null }) }
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title="刷新用的话" footer={<Foot close={close} ok={ok} />}>
+    <div className="flex min-w-0 flex-col gap-4">
+      <p className="hd-text-body">跟 ClawBot 说什么都能重新算条数。不想聊，就发这句。</p>
+      <Input label="发这句" maxLength={20} value={word} error={e1} note="要一字不差。可以换成顺手的，比如「在」" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(e) => setWord(e.target.value)} />
+      <div className="flex min-w-0 flex-col gap-2"><p className="hd-text-strong">它收到以后</p><RadioOptions label="它收到以后" value={say ? 'say' : 'no'} onValueChange={(x) => setSay(x === 'say')} options={[{ value: 'no', label: '不回' }, { value: 'say', label: '回一句' }]} />
+        <p className="hd-text-sub">{say ? '回的这句也算 1 条' : '不占条数'}</p></div>
+      {say ? <><Input label="回什么" maxLength={40} value={reply} error={e2} autoComplete="off" onChange={(e) => setReply(e.target.value)} /><See>{reply.trim() || REPLY}</See></> : null}
+    </div></BottomSheet>
+}
+function NudgeSheet({ v, close, save }: { v: Care; close: () => void; save: (v: Care) => void }) {
+  const [on, setOn] = useState(v.on), [text, setText] = useState(v.text || NUDGE), box = useRef<HTMLTextAreaElement>(null), KEY = '{刷新用的话}', err = bad(text)
+  const add = () => { const e = box.current!, t = text.slice(0, e.selectionStart) + KEY + text.slice(e.selectionEnd); if (t.length <= 40) setText(t); e.focus() }
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title="快满一天提醒我" footer={<Foot close={close} ok={() => { if (!on || !err) save({ ...v, on, text: text.trim() === NUDGE ? '' : text.trim() }) }} />}>
+    <div className="flex min-w-0 flex-col gap-4">
+      <ListRow title="提醒我" control={<Switch aria-label="提醒我" checked={on} onCheckedChange={setOn} />} />
+      {on ? <><p className="hd-text-sub">约 20 小时没跟 ClawBot 说话，就提醒一次，也算 1 条。你不回，它就不再催。晚上 11 点到早上 8 点不发，会提前到 11 点以前，按你手机的时间算。</p>
+        <div className="hd-field"><label className="hd-field__label" htmlFor="nudge">提醒的话</label>
+          <textarea id="nudge" ref={box} className="hd-input" maxLength={40} value={text} placeholder={NUDGE} aria-invalid={err ? true : undefined} aria-describedby="nudge-note" onChange={(e) => setText(e.target.value.replace(/\n/g, ''))} />
+          {err ? <div id="nudge-note" className="hd-field__error"><Icon name="alert" />{err}</div> : <div id="nudge-note" className="hd-field__note">大括号里的会自动换成你定的那句</div>}</div>
+        <div className="flex min-w-0 flex-wrap items-center gap-2"><button type="button" className="hd-chip" onClick={add}>＋ 刷新用的话</button>{text !== NUDGE ? <Button variant="text" onClick={() => setText(NUDGE)}>用回原来的</Button> : null}</div>
+        <See>{(text.trim() || NUDGE).replaceAll(KEY, v.word)}</See></> : null}
+    </div></BottomSheet>
+}
 const Tag = ({ children }: { children: string }) => <span className="hd-text-sub">{children}</span>
 
 function Push({ o, set }: { o: Opt; set: SetO }) {
   const off = o.state === 'off', { now, claw, sc } = o, me = o.who === 'me', bot = me ? '微信助理' : 'ClawBot', none = claw === 'none' && sc === 'none', both = claw !== 'none' && sc !== 'none', spare = sc === 'ok'
-  const [said, setSaid] = useState(q.get('said') ?? ''), [sheet, setSheet] = useState(q.get('sheet') ?? ''), path = useRef<string[]>([]), [where, setWhere] = useState(q.has('where'))
+  const [said, setSaid] = useState(q.get('said') ?? ''), [sheet, setSheet] = useState(q.get('sheet') ?? ''), path = useRef<string[]>([]), [where, setWhere] = useState(q.has('where')), [care, setCare] = useState(CARE), word = me ? undefined : care.word
   const go = (v: string) => { path.current.push(now); setSaid(''); set('scan')('wait'); set('now')(v) }
   const home = () => { path.current = []; setSaid(''); set('now')('main') }
   const back = () => { setSaid(''); if (now === 'main') return set('page')('remind'); set('now')(path.current.pop() ?? 'main') }
@@ -169,24 +204,27 @@ function Push({ o, set }: { o: Opt; set: SetO }) {
   const mine = <>{told ?? (claw === 'ok' ? sc === 'lost' ? <AlertBar tone="warning">提醒照常发，但备用的 Server酱 用不了了</AlertBar> : null
       : spare ? <AlertBar tone="info">{claw === 'quiet' ? '微信助理发不出去，先改用 Server酱 发。它收到你的消息，恢复以后会换回来' : '微信助理出错了，先改用 Server酱 发。它恢复以后会换回来'}</AlertBar>
       : claw === 'quiet' ? <AlertBar tone="warning">提醒停了，去跟微信助理说一句就好</AlertBar> : <AlertBar>{sc === 'lost' ? '两种都用不了了，提醒发不出去' : '微信助理出错了，提醒发不出去'}</AlertBar>)}
-    {claw === 'quiet' ? <Speak me off={off} /> : null}{rows}{claw === 'ok' && sc === 'lost' ? refill : tester('real')}{claw === 'lost' ? <p className="hd-text-sub">去微信助理的设置页，看「最近一次出错」写了什么。</p> : <Ten alone={sc === 'none'} spare={spare} />}</>
+    {claw === 'quiet' ? <Speak me off={off} /> : null}{rows}{claw === 'ok' && sc === 'lost' ? refill : tester('real')}{claw === 'lost' ? <p className="hd-text-sub">去微信助理的设置页，看「最近一次出错」写了什么。</p> : <Ten word={word} alone={sc === 'none'} spare={spare} />}</>
   const main = me ? mine : none ? <><p className="hd-text-body">先绑一种，提醒会发到你的微信</p>{rows}<p className="hd-text-sub">两种都绑更稳：ClawBot 发不出去时，自动改用 Server酱。</p>
       <List><ListRow setting icon="image" title="在微信里长什么样" end={<Tag>预览</Tag>} arrow onClick={() => setWhere(true)} /></List><Where show={where} close={() => setWhere(false)} /></>
-    : claw === 'quiet' ? <>{spare ? <AlertBar tone="info">ClawBot 发不出去，先改用 Server酱 发。它收到你的消息，恢复以后会换回来</AlertBar> : <AlertBar tone="warning">提醒停了，去微信里说一句就好</AlertBar>}<Speak spare={spare} off={off} />{rows}<Ten alone={sc === 'none'} spare={spare} /></>
+    : claw === 'quiet' ? <>{spare ? <AlertBar tone="info">ClawBot 发不出去，先改用 Server酱 发。它收到你的消息，恢复以后会换回来</AlertBar> : <AlertBar tone="warning">提醒停了，去微信里说一句就好</AlertBar>}<Speak spare={spare} off={off} />{rows}<Ten word={word} alone={sc === 'none'} spare={spare} /></>
     : claw === 'lost' ? <>{spare ? <AlertBar tone="info">ClawBot 断开了，先改用 Server酱 发。重新绑好以后会换回来</AlertBar> : <AlertBar>{sc === 'lost' ? '两种都用不了了，提醒发不出去' : '微信断开了，提醒发不出去'}</AlertBar>}{rows}{rebind}<p className="hd-text-sub text-center">设好的提醒都还在</p></>
     : sc === 'lost' ? <>{claw === 'ok' ? <AlertBar tone="warning">提醒照常发，但备用的 Server酱 用不了了</AlertBar> : <AlertBar>SendKey 用不了了，提醒发不出去</AlertBar>}{rows}{refill}<p className="hd-text-sub text-center">设好的提醒都还在</p></>
-    : <>{told}{rows}{tester('real')}{claw === 'ok' ? <Ten alone={sc === 'none'} spare={spare} /> : null}</>
+    : <>{told}{rows}{tester('real')}{claw === 'ok' ? <Ten word={word} alone={sc === 'none'} spare={spare} /> : null}</>
 
   /* 点一行进去：只管那一种 */
   const drop = <Button variant="danger" block disabled={off} onClick={() => setSheet('drop')}>解除绑定</Button>
   const one = now === 'claw' && me ? <>
       {told ?? (claw === 'quiet' ? <AlertBar tone="warning">它停了，去微信里说一句就好</AlertBar> : claw === 'lost' ? <AlertBar>它自己出错了，去它的设置页看「最近一次出错」</AlertBar> : null)}{claw === 'quiet' ? <Speak me off={off} /> : null}
       <List><ListRow setting icon="send" title="你的提醒由微信助理代发" subtitle="不用扫码。是部署时填好的，在这里改不了" /></List>
-      {tester('claw')}{claw === 'lost' ? null : <Ten alone={sc === 'none'} spare={spare} />}</>
+      {tester('claw')}{claw === 'lost' ? null : <><Ten word={word} alone={sc === 'none'} spare={spare} /><p className="hd-text-sub">刷新用的话、快满一天的提醒，在微信助理的设置页里改。</p></>}</>
     : now === 'claw' ? <>
       {told}{claw === 'quiet' ? <><AlertBar tone="warning">它停了，去微信里说一句就好</AlertBar><Speak spare={spare} off={off} /></> : claw === 'lost' ? <><AlertBar>微信断开了，要重新绑一次</AlertBar>{rebind}</> : null}
       <List><ListRow setting icon="send" title="已经绑好微信ClawBot" subtitle={<span className="hd-num">12月24日绑的</span>} />{claw === 'lost' ? null : <ListRow setting icon="refresh" title="换一个微信" subtitle="新的绑好了，才会换掉原来的" {...tap('bind')} />}</List>
-      {claw === 'ok' ? tester('claw') : null}{claw === 'lost' ? null : <Ten alone={sc === 'none'} spare={spare} />}{drop}</>
+      {claw === 'ok' ? tester('claw') : null}{claw === 'lost' ? null : <><Ten word={word} alone={sc === 'none'} spare={spare} />
+        <List title="省条数"><ListRow setting icon="refresh" title="刷新用的话" subtitle={`发「${care.word}」就重新算条数，${care.reply === null ? '它不回' : '它回一句'}`} arrow={!off} onClick={off ? undefined : () => setSheet('word')} />
+          <ListRow setting icon="clock" title="快满一天提醒我" subtitle="约 20 小时没说话，提醒你回一句" end={<Tag>{care.on ? '开' : '关'}</Tag>} arrow={!off} onClick={off ? undefined : () => setSheet('nudge')} /></List></>}{drop}
+      {sheet === 'word' ? <WordSheet v={care} close={() => setSheet('')} save={(v) => { setCare(v); setSheet('') }} /> : sheet === 'nudge' ? <NudgeSheet v={care} close={() => setSheet('')} save={(v) => { setCare(v); setSheet('') }} /> : null}</>
     : <>{told}{sc === 'lost' ? <><AlertBar>SendKey 用不了了，要重新填一次</AlertBar>{refill}</> : null}
       <List><ListRow setting icon="key" title="已经绑好 Server酱" subtitle={<span className="hd-num">SendKey 最后 4 位是 {LAST}</span>} />{sc === 'lost' ? null : <ListRow setting icon="refresh" title="换一个 SendKey" subtitle="新的绑好了，才会换掉原来的" {...tap('key')} />}</List>
       {sc === 'ok' ? tester('sc') : null}<Miss /><Cost />{drop}</>
@@ -197,7 +235,7 @@ function Push({ o, set }: { o: Opt; set: SetO }) {
     {o.state === 'load' ? <Skeleton delay={0} rows={3} /> : o.state === 'error' ? <ErrorState message="加载失败，请稍后重试" onRetry={() => set('state')('ok')} />
     : now === 'bind' ? <Bind o={o} set={set} off={off} />
     : now === 'key' ? <Key o={o} off={off} done={(x) => { path.current = []; set('sc')('ok'); set('now')('sc'); setSaid(x) }} />
-    : now === 'say' ? <><AlertBar tone="success">连上了，还差一句话</AlertBar><Speak hello off={off} /><Ten alone={sc === 'none'} spare={spare} /></>
+    : now === 'say' ? <><AlertBar tone="success">连上了，还差一句话</AlertBar><Speak hello off={off} /><Ten word={word} alone={sc === 'none'} spare={spare} /></>
     : now === 'main' ? main : one}
     {sheet === 'drop' ? <BottomSheet open onOpenChange={(x) => !x && setSheet('')} title={`解除${name === 'Server酱' ? ' ' : ''}${name}？`} footer={<><Button variant="danger" block onClick={() => { setSheet(''); set(now === 'claw' ? 'claw' : 'sc')('none'); home() }}>解除</Button><Button variant="primary" block onClick={() => setSheet('')}>先留着</Button></>}>
       <p className="hd-text-body">{why}</p></BottomSheet> : null}
