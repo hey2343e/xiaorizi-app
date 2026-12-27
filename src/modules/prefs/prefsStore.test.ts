@@ -391,6 +391,64 @@ describe('搬一次（浏览器旧值搬到服务器）', () => {
   })
 })
 
+describe('不是用户点的保存也悄悄来', () => {
+  it('旧主题搬到服务器用悄悄保存的请求；用户自己改颜色照旧走普通请求', async () => {
+    const h = createHarness()
+    h.seedTheme(PINK_DARK)
+    const silentCalls: PrefsPatch[] = []
+    const normalCalls: PrefsPatch[] = []
+    const store = createPrefsStore({
+      ...h.storeDepsForTest,
+      patchPrefs: (patch) => {
+        normalCalls.push(patch)
+        return Promise.resolve(h.backend.response)
+      },
+      patchPrefsSilent: (patch) => {
+        silentCalls.push(patch)
+        return Promise.resolve(h.backend.response)
+      },
+    })
+    store.setAuth('alice', NULL_PREFS)
+    await flushAsync()
+    expect(silentCalls).toEqual([{ theme: PINK_DARK }])
+    expect(normalCalls).toEqual([])
+
+    store.setTheme(GREEN_LIGHT)
+    await flushAsync()
+    expect(normalCalls).toEqual([{ theme: GREEN_LIGHT }])
+  })
+
+  it('跨年自动记下的年份用悄悄保存的请求；别的节日设置照旧', async () => {
+    const h = createHarness()
+    const silentCalls: PrefsPatch[] = []
+    const normalCalls: PrefsPatch[] = []
+    const store = createPrefsStore({
+      ...h.storeDepsForTest,
+      patchPrefs: (patch) => {
+        normalCalls.push(patch)
+        return Promise.resolve(h.backend.response)
+      },
+      patchPrefsSilent: (patch) => {
+        silentCalls.push(patch)
+        return Promise.resolve(h.backend.response)
+      },
+    })
+    store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    await flushAsync()
+    store.updateEffects({ festivalNewYear: 2027 })
+    await flushAsync()
+    expect(silentCalls).toEqual([{ effects: { festivalNewYear: 2027 } }])
+    expect(normalCalls).toEqual([])
+
+    store.updateEffects({ festivalSway: true })
+    await flushAsync()
+    expect(normalCalls).toEqual([{ effects: { festivalSway: true } }])
+  })
+})
+
 describe('换人登录', () => {
   it('甲改设置还没存完就退出，乙登录看到默认值且不替乙发请求', async () => {
     const h = createHarness()

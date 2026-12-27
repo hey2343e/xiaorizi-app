@@ -482,6 +482,104 @@ test.describe('恢复码页（仅 Chromium）', () => {
       ).toBeVisible()
     }
   })
+
+  test('恢复码页：旧主题搬到服务器遇到 401 也留着，不弹登录过期', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        'xiaorizi.theme',
+        JSON.stringify({ v: 1, marker: 'pink', base: 'dark' }),
+      )
+      localStorage.removeItem('xiaorizi.prefsSynced')
+      const original = Intl.DateTimeFormat.prototype.resolvedOptions
+      Intl.DateTimeFormat.prototype.resolvedOptions = function (
+        this: Intl.DateTimeFormat,
+      ) {
+        return {
+          ...original.call(this),
+          timeZone: 'Asia/Shanghai',
+        }
+      }
+    })
+    await page.route('**/api/auth/me', (route) =>
+      route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
+      }),
+    )
+    await page.route('**/api/setup/status', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '{"needed":true}',
+      }),
+    )
+    await page.route('**/api/setup', (route) =>
+      route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          user: { username: 'alice', nickname: '', role: 'admin' },
+          recoveryCodes: [
+            'AAAA-BBBB',
+            'CCCC-DDDD',
+            'EEEE-FFFF',
+            'GGGG-HHHH',
+            'JJJJ-KKKK',
+            'MMMM-NNNN',
+            'PPPP-QQQQ',
+            'RRRR-SSSS',
+          ],
+          prefs: { theme: null, effects: null },
+        }),
+      }),
+    )
+    const prefsBody = JSON.stringify({
+      theme: null,
+      effects: null,
+      notify: { tz: 'Asia/Shanghai' },
+      calendar: { customTimes: [], customDates: [] },
+    })
+    await page.route('**/api/prefs', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: prefsBody,
+        })
+        return
+      }
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
+      })
+    })
+    await page.goto('/setup')
+    await page.getByLabel('初始化口令').fill('whatever')
+    await page.getByLabel('用户名').fill('alice')
+    await page.getByLabel('密码', { exact: true }).fill('password123')
+    await page.getByLabel('再输一遍密码').fill('password123')
+    const patchDone = page.waitForRequest(
+      (request) =>
+        request.url().includes('/api/prefs') && request.method() === 'PATCH',
+    )
+    await page.getByRole('button', { name: '创建账号' }).click()
+    const patchRequest = await patchDone
+    expect(patchRequest.postDataJSON()).toEqual({
+      theme: { v: 1, marker: 'pink', base: 'dark' },
+    })
+    const heading = page.getByRole('heading', { name: '存好这 8 个恢复码' })
+    await expect(heading).toBeVisible()
+    await page.waitForTimeout(150)
+    await expect(heading).toBeVisible()
+    await expect(page).toHaveURL(/\/setup$/)
+    await expect(
+      page.getByText('登录已过期，请重新登录'),
+    ).toHaveCount(0)
+  })
 })
 
 test.describe('第一次设置页交互（仅 Chromium）', () => {

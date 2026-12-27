@@ -644,6 +644,8 @@ export function createPrefsStore(
     if (migrating) {
       enqueue('__migration', migratePatch, {
         silentFailure: true,
+        // 刚登录时自动搬旧值，不是用户点的保存：401 不该把恢复码页换走。
+        silentRequest: true,
         migration: true,
       })
     } else {
@@ -696,8 +698,9 @@ export function createPrefsStore(
       enqueue(`effects.${field}`, {
         effects: { [field]: patch[field] },
       }, {
-        // 跨年那一下是悄悄存的：没存上不弹提示条，这次打开期间也不重放。
+        // 跨年那一下是自动悄悄存的：401 不换走页面，没存上不弹提示条，这次打开期间也不重放。
         silentFailure: field === 'festivalNewYear',
+        silentRequest: field === 'festivalNewYear',
       })
     }
   }
