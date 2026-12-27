@@ -545,11 +545,15 @@ test('4. 停在边上翻两个月再放下', async ({ page }, testInfo) => {
   ).toBeVisible({ timeout: 5000 })
   // 移开边缘，别再往下翻第三个月。
   await page.mouse.move(5, 5, { steps: 2 })
+  await page.waitForTimeout(300)
   await expect
     .poll(() =>
       page.locator('.hd-cal .hd-pages').getAttribute('data-moving'),
     )
     .toBeNull()
+  await expect(
+    page.getByRole('heading', { name: '2月', level: 1, exact: true }),
+  ).toBeVisible({ timeout: 2000 })
   await moveToCell(page, '2027-02-10')
   await page.mouse.up()
   await expect.poll(() => patches(requests).length).toBe(1)
