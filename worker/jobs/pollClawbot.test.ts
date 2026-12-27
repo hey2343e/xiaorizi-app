@@ -235,6 +235,56 @@ async function clawbotRow(userId: string): Promise<Record<string, unknown>> {
   return rows[0]
 }
 
+type StatementLike = ReturnType<Env['DB']['prepare']>
+
+function createFailBatchDb(failUserId: string): Env['DB'] {
+  const boundParams = new WeakMap<object, unknown[]>()
+  const wrap = (stmt: StatementLike): StatementLike =>
+    new Proxy(stmt, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target)
+        if (typeof value !== 'function') return value
+        if (prop === 'bind') {
+          return (...args: unknown[]) => {
+            const next = (
+              value as (...a: unknown[]) => StatementLike
+            ).apply(target, args)
+            const wrapped = wrap(next)
+            boundParams.set(wrapped, args)
+            return wrapped
+          }
+        }
+        return (...args: unknown[]) =>
+          (value as (...a: unknown[]) => unknown).apply(target, args)
+      },
+    }) as StatementLike
+  return new Proxy(rawTestDb(), {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      if (prop === 'prepare') {
+        return (sqlText: string) =>
+          wrap((value as (sql: string) => StatementLike).call(target, sqlText))
+      }
+      if (prop === 'batch') {
+        return async (statements: StatementLike[]) => {
+          const shouldFail = statements.some((stmt) => {
+            const params = boundParams.get(stmt)
+            return Array.isArray(params) && params.includes(failUserId)
+          })
+          if (shouldFail) throw new Error('FAKEDBWRITEERRORFORTEST')
+          return (value as (s: StatementLike[]) => Promise<unknown>).call(
+            target,
+            statements,
+          )
+        }
+      }
+      return (...args: unknown[]) =>
+        (value as (...a: unknown[]) => unknown).apply(target, args)
+    },
+  }) as Env['DB']
+}
+
 function anyRow(userId: string): Promise<Record<string, unknown>> {
   return clawbotRow(userId)
 }
@@ -845,6 +895,43 @@ describe('定时收消息：收的时候', () => {
     release()
     await jobPromise
     expect(await clawbotRow('u-rebind-mid-14')).toEqual(before)
+  })
+
+  it('一个人写库抛错，别人照样写回，日志不露错误原文', async () => {
+    const throwUser = 'u-write-throw'
+    const okUser = 'u-write-ok'
+    const throwSeed = await seedChannel({
+      userId: throwUser,
+      state: 'paused',
+      cursor: 'throw-old',
+    })
+    const okSeed = await seedChannel({
+      userId: okUser,
+      state: 'paused',
+      cursor: 'ok-old',
+    })
+    const fetchImpl: FetchLike = async (input, init) => {
+      const call = parseCall(input, init)
+      if (call.token === throwSeed.token) return noSpoke('throw-new')
+      if (call.token === okSeed.token) {
+        return spokeResponse(okSeed.wxUserId, 'NEWSESSOK0000', 'ok-new')
+      }
+      throw new Error('unexpected token')
+    }
+    const flakyDb = createFailBatchDb(throwUser)
+    await runPollClawbot(
+      jobDeps(fetchImpl, {
+        getDb: () => createDb(testEnv({ DB: flakyDb })),
+      }),
+    )
+    expect((await clawbotRow(throwUser)).updates_cursor).toBe('throw-old')
+    expect((await clawbotRow(okUser)).updates_cursor).toBe('ok-new')
+    expect((await clawbotRow(okUser)).state).toBe('ok')
+    expect(output).toHaveLength(1)
+    expect(output[0]).toMatch(/^cron poll picked=2 /)
+    expect(output[0]).toContain('spoke=1')
+    expect(output[0]).toContain('failed=1')
+    expect(output.join('\n')).not.toContain('FAKEDBWRITEERRORFORTEST')
   })
 
   it('断开的不会因为收到消息变好，解不开的库一个字不改', async () => {
