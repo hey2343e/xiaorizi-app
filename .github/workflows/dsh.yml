@@ -70,6 +70,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           # 检查只交报告：它为了试改坏的代码、写的临时脚本都不留
+          # 它有时没写完就停，边查边写在 检查报告.md 里的先接到报告后面
+          if [ "$ROLE" = "review" ] && [ -s 检查报告.md ]; then { echo; echo "## 边查边记的"; echo; cat 检查报告.md; } >> "$RUNNER_TEMP/report.md"; fi
           if [ "$ROLE" = "review" ]; then git checkout -q -f --detach "$GITHUB_SHA"; git clean -fdq; fi
           if [ -n "$(git status --porcelain)" ]; then
             git add -A
