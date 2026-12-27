@@ -906,4 +906,60 @@ describe('悄悄存时区', () => {
     await offlineStore.syncTimezone('UTC')
     expect(h.backend.calls).toEqual([])
   })
+
+  it('取设置有时限：超时后清掉正在存，下次还能存时区', async () => {
+    vi.useFakeTimers()
+    const h = createHarness()
+    let hold = true
+    let gets = 0
+    const store = createPrefsStore({
+      ...h.storeDepsForTest,
+      getPrefs: () => {
+        gets += 1
+        return hold
+          ? new Promise<PrefsResponse>(() => {})
+          : Promise.resolve(h.backend.response)
+      },
+      timeoutMs: 1000,
+    })
+    store.setAuth('alice', NULL_PREFS)
+    void store.syncTimezone('UTC')
+    await flushAsync()
+    expect(gets).toBe(1)
+    expect(h.backend.calls).toEqual([])
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushAsync()
+    hold = false
+    await store.syncTimezone('UTC')
+    await flushAsync()
+    expect(gets).toBe(2)
+    expect(h.backend.calls).toEqual([{ notify: { tz: 'UTC' } }])
+  })
+
+  it('换人登录和退出时清掉正在存，前一个人的取设置不卡住新用户', async () => {
+    const h = createHarness()
+    let hold = true
+    let gets = 0
+    const store = createPrefsStore({
+      ...h.storeDepsForTest,
+      getPrefs: () => {
+        gets += 1
+        return hold
+          ? new Promise<PrefsResponse>(() => {})
+          : Promise.resolve(h.backend.response)
+      },
+    })
+    store.setAuth('alice', NULL_PREFS)
+    void store.syncTimezone('UTC')
+    await flushAsync()
+    expect(gets).toBe(1)
+
+    hold = false
+    store.signOut()
+    store.setAuth('bob', NULL_PREFS)
+    await store.syncTimezone('UTC')
+    await flushAsync()
+    expect(gets).toBe(2)
+    expect(h.backend.calls).toEqual([{ notify: { tz: 'UTC' } }])
+  })
 })
