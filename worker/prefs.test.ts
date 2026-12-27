@@ -787,6 +787,7 @@ describe('节日装扮的 8 格设置', () => {
     expect((await json<typeof DEFAULT_CLIENT_PREFS>(res)).effects).toEqual({
       strike: 'marker',
       monthTurn: 'slide',
+      dayTurn: 'button',
       listStyle: 'card',
       noteFlat: true,
       festival: false,
@@ -798,6 +799,69 @@ describe('节日装扮的 8 格设置', () => {
       festivalSolo: false,
       festivalNewYear: 0,
     })
+  })
+
+  it('日视图换天：旧数据没有这一格、值不认识都读成按钮；存过的值换设备一致，别的格不受影响', async () => {
+    await execSql(
+      `INSERT INTO user_prefs (user_id, effects) VALUES ('u1', ?)`,
+      [
+        JSON.stringify({
+          strike: 'marker',
+          monthTurn: 'slide',
+          noteFlat: true,
+          festival: false,
+        }),
+      ],
+    )
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const old = await request('GET', '/api/prefs', undefined, ck)
+    const oldEffects = (await json<typeof DEFAULT_CLIENT_PREFS>(old)).effects
+    expect(oldEffects.dayTurn).toBe('button')
+    expect(oldEffects.strike).toBe('marker')
+    expect(oldEffects.monthTurn).toBe('slide')
+    expect(oldEffects.noteFlat).toBe(true)
+
+    await execSql(`UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`, [
+      JSON.stringify({ strike: 'marker', dayTurn: 'swipe' }),
+    ])
+    const unknown = await request('GET', '/api/prefs', undefined, ck)
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(unknown)).effects.dayTurn,
+    ).toBe('button')
+    const patchUnknown = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { noteFlat: true } },
+      ck,
+    )
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(patchUnknown)).effects.dayTurn,
+    ).toBe('button')
+
+    for (const value of ['turn', 'slide', 'button'] as const) {
+      const saved = await request(
+        'PATCH',
+        '/api/prefs',
+        { effects: { dayTurn: value } },
+        ck,
+      )
+      expect(saved.status).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(saved)).effects.dayTurn,
+      ).toBe(value)
+      const again = await request('GET', '/api/prefs', undefined, ck)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(again)).effects.dayTurn,
+      ).toBe(value)
+    }
+    const bad = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { dayTurn: 'swipe' } },
+      ck,
+    )
+    expect(bad.status).toBe(400)
   })
 
   it('旧数据没有列表样子、或者列表样子不认识：读成卡片，别的格原样保留；存好看的样子换设备一致', async () => {

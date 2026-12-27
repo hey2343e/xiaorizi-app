@@ -21,7 +21,7 @@ import { api } from '../../lib/api'
 import { usePrefs } from '../prefs/prefs-context'
 import { MonthSample } from './MonthSample'
 import { ListSample } from './ListSample'
-import type { ListStyle } from '../../../shared/schemas/effects'
+import type { DayTurn, ListStyle } from '../../../shared/schemas/effects'
 
 const BASE_OPTIONS: readonly RadioOption[] = [
   { value: 'light', label: '浅色纸' },
@@ -42,6 +42,12 @@ const STRIKE_OPTIONS: readonly RadioOption[] = [
 ]
 
 const TURN_OPTIONS: readonly RadioOption[] = [
+  { value: 'turn', label: '翻页' },
+  { value: 'slide', label: '平移' },
+]
+
+const DAY_TURN_OPTIONS: readonly RadioOption[] = [
+  { value: 'button', label: '按钮' },
   { value: 'turn', label: '翻页' },
   { value: 'slide', label: '平移' },
 ]
@@ -69,6 +75,12 @@ function parseStrike(value: string): StrikeKind | null {
 
 function parseTurn(value: string): PagerKind | null {
   return value === 'turn' || value === 'slide' ? value : null
+}
+
+function parseDayTurn(value: string): DayTurn | null {
+  return value === 'button' || value === 'turn' || value === 'slide'
+    ? value
+    : null
 }
 
 function parseListStyle(value: string): ListStyle | null {
@@ -174,7 +186,7 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
 
   const turnRadio = (
     <RadioOptions
-      label="换月效果"
+      label="翻页效果"
       value={effects.monthTurn}
       options={TURN_OPTIONS}
       disabled={!online}
@@ -184,6 +196,11 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
       }}
     />
   )
+
+  const dayTurnHint =
+    effects.dayTurn === 'button'
+      ? '点右下角的箭头，左右滑只动画布'
+      : '左右滑，画布到头了再滑一次就换天'
 
   const listStyleRadio = (
     <RadioOptions
@@ -241,11 +258,25 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
               </div>
             </div>
             <div className="hd-row hd-row--pick">
-              <span className="hd-text-strong">换月效果</span>
+              <span className="hd-text-strong">翻页效果</span>
               <div className="hd-row__pick">
                 {turnRadio}
-                {previewButton('turn', '换月效果')}
+                {previewButton('turn', '翻页效果')}
               </div>
+            </div>
+            <div className="hd-row hd-row--pick">
+              <span className="hd-text-strong">日视图换天</span>
+              <RadioOptions
+                label="日视图换天"
+                value={effects.dayTurn}
+                options={DAY_TURN_OPTIONS}
+                disabled={!online}
+                onValueChange={(value) => {
+                  const dayTurn = parseDayTurn(value)
+                  if (dayTurn) updateEffects({ dayTurn })
+                }}
+              />
+              <p className="hd-text-sub">{dayTurnHint}</p>
             </div>
             <div className="hd-row hd-row--pick">
               <span className="hd-text-strong">列表样子</span>
@@ -308,7 +339,7 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
         }}
         title={
           preview === 'turn'
-            ? '换月效果'
+            ? '翻页效果'
             : preview === 'list'
               ? '列表样子'
               : '打卡横线'

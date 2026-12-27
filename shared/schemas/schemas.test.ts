@@ -10,6 +10,7 @@ import {
   calendarSchema,
   customDatesSchema,
   customTimesSchema,
+  effectsPatchSchema,
   effectsSchema,
   navSchema,
   notifySchema,
@@ -96,6 +97,7 @@ describe('默认值', () => {
     expect(DEFAULT_EFFECTS).toEqual({
       strike: 'pen',
       monthTurn: 'turn',
+      dayTurn: 'button',
       listStyle: 'card',
       noteFlat: false,
       festival: true,
@@ -218,6 +220,7 @@ describe('读取容错', () => {
     ).toEqual({
       strike: 'marker',
       monthTurn: 'turn',
+      dayTurn: 'button',
       listStyle: 'card',
       noteFlat: false,
       festival: true,
@@ -232,6 +235,7 @@ describe('读取容错', () => {
     expect(parseEffects({ strike: 'bad', monthTurn: 'slide' })).toEqual({
       strike: 'pen',
       monthTurn: 'slide',
+      dayTurn: 'button',
       listStyle: 'card',
       noteFlat: false,
       festival: true,
@@ -260,6 +264,7 @@ describe('读取容错', () => {
     ).toEqual({
       strike: 'marker',
       monthTurn: 'slide',
+      dayTurn: 'button',
       listStyle: 'card',
       noteFlat: true,
       festival: false,
@@ -288,6 +293,7 @@ describe('读取容错', () => {
     ).toEqual({
       strike: 'pen',
       monthTurn: 'turn',
+      dayTurn: 'button',
       listStyle: 'card',
       noteFlat: false,
       festival: true,
@@ -337,6 +343,27 @@ describe('读取容错', () => {
     expect(unknown.festivalNewYear).toBe(2027)
     expect(parseEffects({ listStyle: 'side' }).listStyle).toBe('side')
     expect(effectsSchema.parse({ ...DEFAULT_EFFECTS, listStyle: 'side' }).listStyle).toBe('side')
+  })
+
+  it('effects 的日视图换天：默认按钮，旧数据没有这一格读成按钮，值不认识也退回按钮；认识的值保留', () => {
+    const old = parseEffects({ strike: 'marker', monthTurn: 'slide' })
+    expect(old.dayTurn).toBe('button')
+    expect(old.strike).toBe('marker')
+    expect(old.monthTurn).toBe('slide')
+    const unknown = parseEffects({ dayTurn: 'swipe' })
+    expect(unknown.dayTurn).toBe('button')
+    expect(parseEffects({ dayTurn: 'turn' }).dayTurn).toBe('turn')
+    expect(parseEffects({ dayTurn: 'slide' }).dayTurn).toBe('slide')
+    expect(parseEffects({ dayTurn: 'button' }).dayTurn).toBe('button')
+    expect(
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, dayTurn: 'slide' }).dayTurn,
+    ).toBe('slide')
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, dayTurn: 'swipe' }),
+    ).toThrow()
+    expect(
+      effectsPatchSchema.parse({ dayTurn: 'turn' }),
+    ).toEqual({ dayTurn: 'turn' })
   })
 
   it('notify 的 text 不合格/空/等于默认文字时当作没写过，合格的保留', () => {

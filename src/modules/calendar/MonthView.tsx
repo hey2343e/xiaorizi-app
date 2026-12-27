@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { parseDateParts } from '../../../shared/logic/dateTime'
+import { addDays, parseDateParts } from '../../../shared/logic/dateTime'
 import { AlertBar } from '../../components/ui/AlertBar'
 import { Button } from '../../components/ui/Button'
 import { Icon } from '../../components/ui/Icon'
@@ -29,10 +29,25 @@ import {
   yearMonthOf,
 } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
-import { CALENDAR_VIEW_OPTIONS, NO_CALENDAR_ITEMS } from './calendarView'
+import {
+  CALENDAR_VIEW_OPTIONS,
+  NO_CALENDAR_ITEMS,
+  dayRangeForDate,
+} from './calendarView'
 import { nextCircle } from '../../design/assets/todayCircle'
-import { loadCalendarSession, saveCalendarSession } from './calendarSession'
+import {
+  loadCalendarSession,
+  saveCalendarSession,
+  sessionDayDate,
+} from './calendarSession'
 import { weekdayLabel } from './calendarPlainText'
+import {
+  buildDayViewSubtitle,
+  buildDayViewTitle,
+} from './calendarText'
+import { TimeView } from './TimeView'
+import type { TimeHandle } from './TimeView'
+import { sameCalendarItems } from './calendarData'
 import type {
   CalendarItem,
   DragGhost,
@@ -77,6 +92,7 @@ export function MonthCalendar({
   online,
   today,
   monthTurn,
+  dayTurn = 'button',
   strike,
   listStyle = 'card',
   sessionKey,
@@ -84,14 +100,17 @@ export function MonthCalendar({
   const savedSession = useRef(
     sessionKey ? loadCalendarSession(sessionKey) : null,
   ).current
-  const [ym, setYm] = useState(() => clampMonthSerial(dateMonthSerial(today)))
-  const [topYear, setTopYear] = useState(
-    () => yearMonthOf(clampMonthSerial(dateMonthSerial(today))).year,
-  )
+  const initialSelected =
+    savedSession?.view === 'day' && !focusRequest?.view
+      ? sessionDayDate(savedSession, today)
+      : today
+  const initialYm = clampMonthSerial(dateMonthSerial(initialSelected))
+  const [ym, setYm] = useState(initialYm)
+  const [topYear, setTopYear] = useState(() => yearMonthOf(initialYm).year)
   const [side, setSide] = useState<Partial<Record<'prev' | 'next', number>>>(
     {},
   )
-  const [selected, setSelected] = useState(today)
+  const [selected, setSelected] = useState(initialSelected)
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<CalendarView>(
     () => focusRequest?.view ?? savedSession?.view ?? 'month',
@@ -128,6 +147,13 @@ export function MonthCalendar({
   const calRef = useRef<HTMLDivElement>(null)
   const pagerRef = useRef<MonthPager | null>(null)
   const dayRef = useRef<DayOpen | null>(null)
+  const timeRef = useRef<TimeHandle | null>(null)
+  const sessionDayDateRef = useRef<string | null>(
+    savedSession?.dayDate ?? null,
+  )
+  const dayItemsCacheRef = useRef(
+    new Map<string, readonly CalendarItem[]>(),
+  )
   const aliveRef = useRef(true)
   const yearBuiltRef = useRef(false)
   const yearAwakeRef = useRef(false)
@@ -173,6 +199,7 @@ export function MonthCalendar({
   onRangesChangeRef.current = onRangesChange
   onViewChangeRef.current = onViewChange
   viewRef.current = view
+  if (view === 'day') sessionDayDateRef.current = selected
   agendaDaysRef.current = agendaDays
   lateExpandedRef.current = lateExpanded
   yearBuiltRef.current = yearBuilt
@@ -253,6 +280,29 @@ export function MonthCalendar({
   const rangesHaveData = useCallback(
     (ranges: readonly CalendarDateRange[]): boolean =>
       rangesKnown(ranges, rangeLoad, loadedMonthsRef.current),
+    [rangeLoad],
+  )
+
+  const dayFirstScreenKnown = useCallback(
+    (date: string): boolean =>
+      monthKnown(dateMonthSerial(date), rangeLoad, loadedMonthsRef.current) &&
+      monthKnown(
+        dateMonthSerial(addDays(date, -1)),
+        rangeLoad,
+        loadedMonthsRef.current,
+      ),
+    [rangeLoad],
+  )
+
+  const dayPendingFor = useCallback(
+    (date: string): boolean =>
+      rangeLoad === undefined
+        ? false
+        : !rangesKnown(
+            dayRangeForDate(date),
+            rangeLoad,
+            loadedMonthsRef.current,
+          ),
     [rangeLoad],
   )
 
@@ -688,6 +738,16 @@ export function MonthCalendar({
         return
       }
       applyRanges(ranges)
+    } else if (view === 'day') {
+      const ranges = dayRangeForDate(selected)
+      if (!heavyReady) {
+        // 正在看的那天和前一天没有数据才马上取；有了就等墨块
+        if (!dayFirstScreenKnown(selected)) {
+          applyRanges(ranges)
+        }
+        return
+      }
+      applyRanges(ranges)
     }
   }, [
     view,
@@ -695,9 +755,11 @@ export function MonthCalendar({
     side,
     today,
     agendaDays,
+    selected,
     applyRanges,
     heavyReady,
     rangeLoad,
+    dayFirstScreenKnown,
   ])
 
   useEffect(() => {
@@ -753,6 +815,13 @@ export function MonthCalendar({
       agendaRef.current?.goTo(date)
       return
     }
+    if (viewRef.current === 'day') {
+      queueMicrotask(() => {
+        if (!aliveRef.current) return
+        timeRef.current?.goTo(date)
+      })
+      return
+    }
     queueMicrotask(() => {
       if (!aliveRef.current) return
       if (inYearRef.current) {
@@ -794,8 +863,17 @@ export function MonthCalendar({
       agendaRef.current?.goTo(today)
       return
     }
+    if (view === 'day') {
+      timeRef.current?.today()
+      return
+    }
     if (!zoom.toToday()) goTo(today)
   }
+
+  const handleTimeSelect = useCallback((date: string): void => {
+    setSelected(date)
+    setYm(clampMonthSerial(dateMonthSerial(date)))
+  }, [])
 
   const pick = useCallback((date: string, week: number): void => {
     if (openRef.current) {
@@ -827,7 +905,9 @@ export function MonthCalendar({
     }
     const nextView = next as CalendarView
     if (
-      (nextView === 'month' || nextView === 'list') &&
+      (nextView === 'month' ||
+        nextView === 'list' ||
+        nextView === 'day') &&
       rangeLoad !== undefined &&
       !prefersReducedMotion()
     ) {
@@ -848,6 +928,7 @@ export function MonthCalendar({
       agendaDays: agendaDaysRef.current,
       agendaDate: sessionDateRef.current,
       lateExpanded: lateExpandedRef.current,
+      dayDate: sessionDayDateRef.current,
     })
   }
   const handleAgendaMonth = useCallback((date: string): void => {
@@ -857,7 +938,7 @@ export function MonthCalendar({
   }, [])
   useEffect(() => {
     saveSessionRef.current()
-  }, [sessionKey, view, agendaDays, lateExpanded])
+  }, [sessionKey, view, agendaDays, lateExpanded, selected])
 
   const shown = status === 'error' ? NO_CALENDAR_ITEMS : items
   const { year, month } = yearMonthOf(ym)
@@ -898,6 +979,17 @@ export function MonthCalendar({
     if (status === 'error') return NO_CALENDAR_ITEMS
     if (monthItems) return monthItems(serial)
     return fallbackLists?.get(serial) ?? NO_CALENDAR_ITEMS
+  }
+  const dayItemsForDate = (date: string): readonly CalendarItem[] => {
+    if (status === 'error') return NO_CALENDAR_ITEMS
+    const monthList = monthItems
+      ? listFor(dateMonthSerial(date))
+      : shown.filter((item) => dateMonthSerial(item.date) === dateMonthSerial(date))
+    const filtered = monthList.filter((item) => item.date === date)
+    const cached = dayItemsCacheRef.current.get(date)
+    if (cached && sameCalendarItems(cached, filtered)) return cached
+    dayItemsCacheRef.current.set(date, filtered)
+    return filtered
   }
   const nowItems = listFor(ym)
   const dayItems = useMemo(
@@ -955,6 +1047,8 @@ export function MonthCalendar({
             </>
           ) : view === 'list' ? (
             `${agendaYm.month}月`
+          ) : view === 'day' ? (
+            <span className="hd-daytitle">{buildDayViewTitle(selected)}</span>
           ) : (
             '日历'
           )
@@ -978,6 +1072,10 @@ export function MonthCalendar({
             </button>
           ) : view === 'list' ? (
             <span className="hd-num">{agendaYm.year}年</span>
+          ) : view === 'day' ? (
+            <span className="hd-num hd-daynote">
+              {buildDayViewSubtitle(selected, today)}
+            </span>
           ) : undefined
         }
         actions={actions}
@@ -1023,6 +1121,25 @@ export function MonthCalendar({
             deferChunks={!heavyReady}
             onFlushHeavy={finishHeavyNow}
             onShortFirstScreen={applyListRangesNow}
+          />
+        ) : view === 'day' ? (
+          <TimeView
+            ref={timeRef}
+            selected={selected}
+            onSelect={handleTimeSelect}
+            today={today}
+            which={which}
+            online={online}
+            strike={strike}
+            monthTurn={monthTurn}
+            dayTurn={dayTurn}
+            status={status}
+            loadFailed={loadFailed}
+            pendingFor={dayPendingFor}
+            dayItemsFor={dayItemsForDate}
+            onToggle={onToggle}
+            onEdit={onEdit}
+            onAdd={onAdd}
           />
         ) : view !== 'month' ? (
           <div className="hd-empty flex-1 justify-center">

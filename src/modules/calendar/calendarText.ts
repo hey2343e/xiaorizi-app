@@ -177,6 +177,40 @@ export function buildCellAriaLabel({
 }
 
 
+
+/** 日视图标题：12月24日 */
+export function buildDayViewTitle(date: string): string {
+  const parts = parseDateParts(date)
+  return parts ? `${parts.month}月${parts.day}日` : date
+}
+
+/**
+ * 日视图标题下面的小字：周几，后面只加一样最要紧的，
+ * 按放假、调休上班、节日或节气的顺序取；不是今年时前面加年份。
+ */
+export function buildDayViewSubtitle(date: string, today: string): string {
+  const parts = parseDateParts(date)
+  const todayParts = parseDateParts(today)
+  const holiday = getHoliday(date)
+  const note = safeCellNote(date)
+  const extra = holiday
+    ? `${holiday.name}放假${holiday.total === 1 ? '' : ` 第 ${holiday.day} 天`}`
+    : isMakeupWorkday(date)
+      ? '调休上班'
+      : note.kind !== 'lunar'
+        ? note.text
+        : ''
+  return [
+    parts && todayParts && parts.year !== todayParts.year
+      ? `${parts.year}年`
+      : '',
+    weekdayLabel(date),
+    extra,
+  ]
+    .filter((part) => part !== '')
+    .join(' · ')
+}
+
 /** 列表视图日期旁边的小字：放假、调休上班、节日、节气。 */
 export function agendaDayNote(date: string): string {
   return buildAgendaDayNote(date)

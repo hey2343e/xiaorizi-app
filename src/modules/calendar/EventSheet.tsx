@@ -56,6 +56,8 @@ function hasMoreContent(
 export interface EventSheetProps {
   mode: 'add' | 'edit'
   date: string
+  /** 点空白加日程时定好的开始时间 */
+  startTime?: string
   item: CalendarItem | null
   today: string
   online: boolean
@@ -67,6 +69,7 @@ export interface EventSheetProps {
 export function EventSheet({
   mode,
   date,
+  startTime,
   item,
   today,
   online,
@@ -131,6 +134,7 @@ export function EventSheet({
         now: openedNowRef.current,
         timeZone,
         categoryId: resolveActiveCategoryId(null, categories),
+        startTime,
       }),
       eventFirstDate: date,
       recurring: false,

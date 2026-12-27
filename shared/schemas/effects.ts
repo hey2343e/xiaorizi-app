@@ -7,6 +7,10 @@ export type FestivalPile = (typeof FESTIVAL_PILES)[number]
 export const LIST_STYLES = ['card', 'side'] as const
 export type ListStyle = (typeof LIST_STYLES)[number]
 
+/** 日视图换天：按钮（默认）、翻页、平移。 */
+export const DAY_TURNS = ['button', 'turn', 'slide'] as const
+export type DayTurn = (typeof DAY_TURNS)[number]
+
 /** 和 shared/logic/festival.ts 的 FESTIVAL_FOREVER_VALUES 一致；这里单独放，避免 schema 把农历库带进主包。 */
 export const FESTIVAL_FOREVER_VALUES = [
   'none',
@@ -28,6 +32,7 @@ export const effectsSchema = z
   .object({
     strike: z.enum(['marker', 'pen']),
     monthTurn: z.enum(['turn', 'slide']),
+    dayTurn: z.enum(DAY_TURNS),
     listStyle: z.enum(LIST_STYLES),
     noteFlat: z.boolean(),
     festival: z.boolean(),
@@ -46,6 +51,7 @@ export const effectsPatchSchema = z
   .object({
     strike: z.enum(['marker', 'pen']).optional(),
     monthTurn: z.enum(['turn', 'slide']).optional(),
+    dayTurn: z.enum(DAY_TURNS).optional(),
     listStyle: z.enum(LIST_STYLES).optional(),
     noteFlat: z.boolean().optional(),
     festival: z.boolean().optional(),
@@ -65,10 +71,11 @@ export const effectsPatchSchema = z
 export type Effects = z.infer<typeof effectsSchema>
 export type EffectsPatch = z.infer<typeof effectsPatchSchema>
 
-/** 默认值：细笔 + 翻页 + 列表卡片 + 不粘住便利贴的角；节日装扮全开、堆积正常、不过哪个节、不启动保护计划、还没放过跨年。 */
+/** 默认值：细笔 + 翻页 + 日视图用按钮换天 + 列表卡片 + 不粘住便利贴的角；节日装扮全开、堆积正常、不过哪个节、不启动保护计划、还没放过跨年。 */
 export const DEFAULT_EFFECTS: Effects = {
   strike: 'pen',
   monthTurn: 'turn',
+  dayTurn: 'button',
   listStyle: 'card',
   noteFlat: false,
   festival: true,
@@ -91,6 +98,12 @@ function parseMonthTurn(value: unknown): Effects['monthTurn'] {
   return value === 'turn' || value === 'slide'
     ? value
     : DEFAULT_EFFECTS.monthTurn
+}
+
+function parseDayTurn(value: unknown): DayTurn {
+  return value === 'button' || value === 'turn' || value === 'slide'
+    ? value
+    : DEFAULT_EFFECTS.dayTurn
 }
 
 function parseListStyle(value: unknown): ListStyle {
@@ -132,6 +145,7 @@ export function parseEffects(raw: unknown): Effects {
   return {
     strike: parseStrike(record.strike),
     monthTurn: parseMonthTurn(record.monthTurn),
+    dayTurn: parseDayTurn(record.dayTurn),
     listStyle: parseListStyle(record.listStyle),
     noteFlat: parseBool(record.noteFlat, DEFAULT_EFFECTS.noteFlat),
     festival: parseBool(record.festival, DEFAULT_EFFECTS.festival),

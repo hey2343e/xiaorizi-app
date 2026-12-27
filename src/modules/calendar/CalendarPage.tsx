@@ -135,7 +135,7 @@ export function CalendarPage() {
       }
       return
     }
-    if (viewRef.current === 'month') {
+    if (viewRef.current === 'month' || viewRef.current === 'day') {
       focusSeqRef.current += 1
       setFocusRequest({ date: info.date, key: focusSeqRef.current })
     }
@@ -176,6 +176,7 @@ export function CalendarPage() {
         online={online}
         today={today}
         monthTurn={effects.monthTurn}
+        dayTurn={effects.dayTurn}
         strike={effects.strike}
         listStyle={effects.listStyle}
         sessionKey={

@@ -124,6 +124,21 @@ export function fitBarCount(
   return 0
 }
 
+
+/**
+ * 从会话里恢复日视图原来那天：日期要对、要在月历能翻到的范围里；
+ * 过了零点也照样回到原来那天，坏了或太远才回到今天。
+ */
+export function restoreDayDate(
+  saved: string | null | undefined,
+  today: string,
+): string {
+  if (typeof saved !== 'string') return today
+  if (parseDateParts(saved) === null) return today
+  if (!isMonthSerialInRange(dateMonthSerial(saved))) return today
+  return saved
+}
+
 export interface CalendarDateRange {
   from: string
   to: string
