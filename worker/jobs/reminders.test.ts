@@ -1235,14 +1235,22 @@ describe('并发、失败重试与同分钟多人', () => {
       await setNotify(userId)
     }
     const allSends: string[] = []
+    const perMinute: number[] = []
     const base = Date.parse('2026-12-14T23:30:00Z')
     for (let minute = 0; minute < 10; minute += 1) {
       const fake = new FakePush()
       await runScheduled(base + minute * 60_000, fake)
+      let countThisMinute = 0
       for (const send of fake.sends) {
-        if (send.kind === 'clawbot') allSends.push(send.userId)
+        if (send.kind === 'clawbot') {
+          allSends.push(send.userId)
+          countThisMinute += 1
+        }
       }
+      perMinute.push(countThisMinute)
     }
+    expect(perMinute[0]).toBe(5)
+    expect(Math.max(...perMinute)).toBeLessThanOrEqual(5)
     expect(allSends).toHaveLength(12)
     expect(new Set(allSends).size).toBe(12)
     expect([...allSends].sort()).toEqual([...userIds].sort())
