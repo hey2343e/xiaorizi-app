@@ -19,6 +19,7 @@ import {
 import {
   buildPushPayload,
   composePushText,
+  composePushTextWithHint,
 } from '../../../shared/logic/pushText.ts'
 import { ApiError, ERROR_CODES } from '../../errors.ts'
 import { decryptText, encryptText } from '../../platform/crypto.ts'
@@ -1248,10 +1249,10 @@ async function attemptClawbotSend(
         ? '（这是最后一条了，回我一个字就能接着收）'
         : `（还能再发 ${info.remaining - 1} 条，回我一个字就能接着收）`
   }
-  const text = composePushText(
-    [input.title, ...input.lines, ...(hint ? [hint] : [])],
-    { escapeMarkdown: false },
-  )
+  const bodyLines = [input.title, ...input.lines]
+  const text = hint
+    ? composePushTextWithHint(bodyLines, hint, { escapeMarkdown: false })
+    : composePushText(bodyLines, { escapeMarkdown: false })
   if (!text.ok) {
     return { token: 'banned', attemptedVia: null }
   }

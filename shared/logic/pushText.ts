@@ -144,6 +144,68 @@ export function composePushText(
   return { ok: true, text: fixed }
 }
 
+/**
+ * 和 composePushText 一样把几条合成一条，但先在最后留出一行完整的提示
+ * （例如快满时的提醒），再排正文：
+ * - 提示一定在最后一行，一定完整，不参与「还有 N 条」的计数；
+ * - 正文在留出提示后的空间里放得下就一个字不少；
+ * - 正文真放不下时，保留前面完整的条数，写「还有 N 条，打开小日子看」，再接提示；
+ * - 一条完整正文都放不下时，留第一条开头，再写还有 N 条和提示。
+ * 任一条或提示含拦词时返回 { ok: false, error: '不能发' }。
+ */
+export function composePushTextWithHint(
+  lines: readonly string[],
+  hint: string,
+  options: { escapeMarkdown?: boolean } = {},
+): PushTextResult {
+  const rawLines = lines.filter((line) => typeof line === 'string')
+  const rawHint = typeof hint === 'string' ? hint : ''
+  if (hasBannedOutgoingText([...rawLines, rawHint])) {
+    return { ok: false, error: PUSH_BANNED_ERROR }
+  }
+  const escape = options.escapeMarkdown === true
+  const normalized = rawLines
+    .map(normalizeLine)
+    .filter((line) => line.length > 0)
+    .map((line) => (escape ? escapePushMarkdown(line) : line))
+  const normalizedHint = normalizeLine(rawHint)
+  const hintLine = escape
+    ? escapePushMarkdown(normalizedHint)
+    : normalizedHint
+  const suffix = hintLine.length > 0 ? `\n${hintLine}` : ''
+  const body = normalized.join('\n')
+  const full = `${NOTIFY_TEXT_PREFIX}${body}${suffix}`
+  if (full.length <= PUSH_TEXT_MAX_LENGTH) {
+    return { ok: true, text: full }
+  }
+  const total = normalized.length
+  for (let keep = total - 1; keep >= 1; keep -= 1) {
+    const keptText = `${NOTIFY_TEXT_PREFIX}${normalized.slice(0, keep).join('\n')}`
+    const candidate = `${keptText}\n${moreHint(total - keep)}${suffix}`
+    if (candidate.length <= PUSH_TEXT_MAX_LENGTH) {
+      return { ok: true, text: candidate }
+    }
+  }
+  if (total === 0) {
+    return { ok: true, text: full }
+  }
+  // 没有一条能完整放下时，留第一条开头，再写还有 N 条和提示。
+  const more = moreHint(total)
+  const tail = `\n${more}${suffix}`
+  const budget =
+    PUSH_TEXT_MAX_LENGTH - NOTIFY_TEXT_PREFIX.length - tail.length
+  if (budget > 0) {
+    const first = takeGraphemesWithinLength(normalized[0], budget)
+    if (first.length > 0) {
+      return {
+        ok: true,
+        text: `${NOTIFY_TEXT_PREFIX}${first}${tail}`,
+      }
+    }
+  }
+  return { ok: true, text: `${NOTIFY_TEXT_PREFIX}${tail}` }
+}
+
 export type PushPayloadResult =
   | { ok: true; title: string; desp: string }
   | { ok: false; error: typeof PUSH_BANNED_ERROR }

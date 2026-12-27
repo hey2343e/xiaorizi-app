@@ -5,6 +5,7 @@ import {
   PUSH_TITLE_MAX_LENGTH,
   buildPushPayload,
   composePushText,
+  composePushTextWithHint,
   escapePushMarkdown,
   fitPushTitle,
 } from './pushText.ts'
@@ -198,6 +199,64 @@ describe('多条合并和 1500 字上限', () => {
       ok: true,
       text: `${PREFIX}&lt;img src=1&gt;\n\\[点我\\]\\(网址\\)`,
     })
+  })
+
+  it('带提示：放得下时正文一个字不少，提示完整放在最后一行', () => {
+    const hint = '（还能再发 1 条，回我一个字就能接着收）'
+    expect(composePushTextWithHint(['第一行', '第二行'], hint)).toEqual({
+      ok: true,
+      text: `${PREFIX}第一行\n第二行\n${hint}`,
+    })
+  })
+
+  it('带提示：加上换行刚好 1500 字时原样放下，提示在最后', () => {
+    const hint = '（这是最后一条了，回我一个字就能接着收）'
+    const bodyLength = PUSH_TEXT_MAX_LENGTH - PREFIX.length - 1 - hint.length
+    const body = 'a'.repeat(bodyLength)
+    const result = composePushTextWithHint([body], hint)
+    expect(result).toEqual({
+      ok: true,
+      text: `${PREFIX}${body}\n${hint}`,
+    })
+    if (result.ok) {
+      expect(result.text.length).toBe(PUSH_TEXT_MAX_LENGTH)
+      expect(result.text.endsWith(`\n${hint}`)).toBe(true)
+    }
+  })
+
+  it('带提示：放不下时先保完整提示，正文保留前面完整条数，还有 N 条不算提示', () => {
+    const hint = '（还能再发 1 条，回我一个字就能接着收）'
+    const maxBodyWithHint =
+      PUSH_TEXT_MAX_LENGTH - PREFIX.length - 1 - hint.length
+    const firstLine = '甲'.repeat(100)
+    const secondLine = '乙'.repeat(
+      maxBodyWithHint - firstLine.length - 1 + 1,
+    )
+    // 正文本身单独放得下，但连同提示和换行放不下。
+    expect(`${PREFIX}${firstLine}\n${secondLine}`.length).toBeLessThanOrEqual(
+      PUSH_TEXT_MAX_LENGTH,
+    )
+    const result = composePushTextWithHint([firstLine, secondLine], hint)
+    expect(result).toEqual({
+      ok: true,
+      text: `${PREFIX}${firstLine}\n还有 1 条，打开小日子看\n${hint}`,
+    })
+    if (result.ok) {
+      expect(result.text.length).toBeLessThanOrEqual(PUSH_TEXT_MAX_LENGTH)
+      expect(result.text.endsWith(`\n${hint}`)).toBe(true)
+    }
+  })
+
+  it('带提示：一条都放不下时截第一条开头，提示仍然完整在最后', () => {
+    const hint = '（这是最后一条了，回我一个字就能接着收）'
+    const body = 'a'.repeat(PUSH_TEXT_MAX_LENGTH)
+    const result = composePushTextWithHint([body], hint)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.text.length).toBeLessThanOrEqual(PUSH_TEXT_MAX_LENGTH)
+    expect(result.text.endsWith(`\n${hint}`)).toBe(true)
+    expect(result.text).toContain('\n还有 1 条，打开小日子看\n')
+    expect(result.text.startsWith(PREFIX)).toBe(true)
   })
 })
 

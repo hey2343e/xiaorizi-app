@@ -1692,6 +1692,38 @@ describe('deliver 发送、去重、自动改用 Server酱、写回状态', () =
     expect(fake.clawbotSends()).toHaveLength(1)
   })
 
+  it('快满时带提示：放不下时正文留前面完整条数，提示完整放最后且不算进还有 N 条', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    fake.sendClawbot = () => ({ ret: 0, message_id: 'ok-msg' })
+    for (let i = 0; i < 8; i += 1) {
+      const res = await deliverOne({
+        title: `消息${i}`,
+        lines: [],
+        dedupeKey: `summary:near-${i}`,
+      })
+      expect(res.status).toBe('sent')
+    }
+    const nearHint = '（还能再发 1 条，回我一个字就能接着收）'
+    const title = '标题'
+    const maxBodyWithHint =
+      1500 - PREFIX.length - 1 - nearHint.length
+    // 正文自己放得下（去掉提示后不超过 1500），但加上提示和换行就超了。
+    const longLine = '字'.repeat(maxBodyWithHint - title.length - 1 + 1)
+    const res = await deliverOne({
+      title,
+      lines: [longLine],
+      dedupeKey: 'summary:near-long',
+    })
+    expect(res.status).toBe('sent')
+    const sends = fake.clawbotSends()
+    const last = sends[sends.length - 1]
+    expect(last).toBe(
+      `${PREFIX}${title}\n还有 1 条，打开小日子看\n${nearHint}`,
+    )
+    expect(last.endsWith(`\n${nearHint}`)).toBe(true)
+  })
+
   it('Server酱 quota/limited/failed 临时的，不改 state；badKey 变 broken；成功清 last_error', async () => {
     const token = await login('u1')
     await bindServerchan(token)
