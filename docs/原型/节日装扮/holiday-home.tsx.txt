@@ -109,7 +109,7 @@ function Egg({ value, options, pick, solo, protect }: Forever) {
     <Button variant="text" onClick={() => setChoosing(false)}>算了</Button></div>
   const life = name ? <div className="flex flex-col items-center gap-1" role="status">
     <p className="hd-text-strong">我要过{name}一辈子！</p>
-    <div className="flex gap-2"><Button variant="text" onClick={() => setChoosing(true)}>换一个</Button><Button variant="text" onClick={() => pick('')}>不过了，恢复正常</Button></div></div>
+    <div className="flex flex-wrap justify-center gap-x-2"><Button variant="text" onClick={() => setChoosing(true)}><Icon name="chevron-right" />换一个</Button><Button variant="text" onClick={() => pick('')}><Icon name="chevron-right" />不过了，恢复正常</Button></div></div>
     : <Button variant="secondary" onClick={() => setChoosing(true)}>我要过 xx 节日一辈子！</Button>
   return <>{life}{solo ? <div className="flex flex-col items-center gap-1 text-center" role="status">
     <span className="egg-dog" aria-hidden="true" dangerouslySetInnerHTML={{ __html: dog }} />
