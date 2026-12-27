@@ -106,6 +106,8 @@ export const ACCOUNT_ALLOCATIONS = {
   'todayUsers:6': { spec: 'page-flip.spec.ts', title: '翻的时候按返回键、切换视图、过零点，不留下复印件' },
   'todayUsers:7': { spec: 'page-flip.spec.ts', title: '减少动态效果：翻页直接换，不留复印件、不播动画' },
   'todayUsers:8': { spec: 'page-flip.spec.ts', title: '选平移时照旧：月视图和日视图都能滑，不出现复印件' },
+  'todayUsers:9': { spec: 'page-flip.spec.ts', title: '翻页途中过零点：落点按开始翻的那天算，往回翻、周视图过周日零点、平移都不多跳' },
+  'todayUsers:10': { spec: 'page-flip.spec.ts', title: '翻页途中点今天或日期条原来那天：停掉翻页回到原来那天，并滚到现在' },
   'calendarEditUsers:0': { spec: 'calendar-edit.spec.ts', title: '1. 从右上角 + 三步添加日程：月历马上看到、颜色对、刷新还在' },
   'calendarEditUsers:1': { spec: 'calendar-edit.spec.ts', title: '2. 三个入口：＋ 添加日程、点开一条改、点开一条加' },
   'calendarEditUsers:2': { spec: 'calendar-edit.spec.ts', title: '3. 截止、全天、跨半夜各加一个，点开那天显示对' },
