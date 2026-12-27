@@ -1,5 +1,6 @@
 // 定时任务：每分钟按每个人的设置算一次该发哪些提醒，合并后走现有推送通道发出。
-// 先用便宜的办法挑人，再只对最多 5 个人展开日程；查询尽量合并、批量做。
+// 先用便宜的预筛挑出真的到点的人：只展开碰上的日程/截止；
+// 汇总一次最多全算 2 人，单独提醒或截止一次最多 10 人；查询尽量合并、批量做。
 import {
   DEFAULT_NOTIFY,
   parseNotify,
@@ -51,7 +52,10 @@ import {
 import type { FetchLike } from '../services/push/http.ts'
 import { RequestBudget } from './requestBudget.ts'
 
-export const MAX_FULL_COMPUTE_USERS = 5
+export const MAX_SUMMARY_USERS = 2
+export const MAX_OTHER_USERS = 10
+/** 一个人的提醒最多会用到 4 个对外请求，额度不够就整分钟先不碰他。 */
+export const MAX_REQUESTS_PER_USER = 4
 const LOG_LOOKBACK_MS = 48 * 60 * 60 * 1000
 const MINUTE_MS = 60 * 1000
 const GRACE_MINUTES = 10
@@ -67,7 +71,7 @@ export interface ReminderJobDeps {
   now: () => number
   random?: () => number
   budget?: RequestBudget
-  /** 测试可注入：只有出现农历重复时才调用。 */
+  /** 旧测试注入用；农历重复现在按不重复算，不再加载农历库。 */
   loadLunar?: () => Promise<unknown>
   /** 测试用：回传同步计算耗时（不含数据库和网络等待）。 */
   onCpu?: (ms: number) => void
@@ -146,6 +150,8 @@ interface LocalClock {
 interface UserLogState {
   /** 算发过（sent/pending/skipped/分不清/暂时不能重试）的 key */
   settled: Set<string>
+  /** 确定没送到、还能重试的 failed 对应的 key */
+  retryable: Set<string>
 }
 
 interface CandidateUser {
@@ -155,13 +161,11 @@ interface CandidateUser {
   tz: string
   clock: LocalClock
   dstAround: boolean
-  summaryKeys: string[]
-  holidayKeys: string[]
-  deadlinePossible: boolean
-  itemPossible: boolean
-  itemLag: number
   settledKeys: Set<string>
   priorityLag: number
+  needsSummary: boolean
+  retry: boolean
+  dueKeys: string[]
 }
 
 function parseStoredNotify(raw: unknown): Notify {
@@ -463,6 +467,7 @@ function buildLogState(
   now: number,
 ): UserLogState {
   const settled = new Set<string>()
+  const retryable = new Set<string>()
   for (const row of rowsByUser.get(userId) ?? []) {
     const items = parsePushLogItems(row.items)
     const rowKeys = new Set<string>()
@@ -471,21 +476,32 @@ function buildLogState(
     }
     for (const key of items.keys) rowKeys.add(key)
     if (row.status === 'failed' && pushLogFailedCanRetry(row, now)) {
+      for (const key of rowKeys) retryable.add(key)
       continue
     }
     for (const key of rowKeys) settled.add(key)
   }
-  return { settled }
+  for (const key of settled) retryable.delete(key)
+  return { settled, retryable }
 }
 
-async function loadPrefilterRows(
+interface CandidateTarget {
+  userId: string
+  clock: LocalClock
+  dstAround: boolean
+  item: boolean
+  deadline: boolean
+}
+
+/**
+ * 一次查出所有可能要算的人的候选日程和它们的单次改动。
+ * 只取钟点碰得上（或换夏令时）的日程、要截止的那一类；
+ * 重复日程的日期、单次改动、是否发过都由后面的展开和 key 判断。
+ */
+async function loadCandidateRows(
   db: Database,
-  users: ReadonlyArray<{
-    userId: string
-    clock: LocalClock
-    dstAround: boolean
-  }>,
-): Promise<PrefilterEventRow[]> {
+  users: readonly CandidateTarget[],
+): Promise<FullCalendarRow[]> {
   if (users.length === 0) return []
   const targetJson = JSON.stringify(
     users.map((user) => ({
@@ -495,31 +511,17 @@ async function loadPrefilterRows(
       today: user.clock.date,
       yesterday: shiftLocalDate(user.clock.date, -1),
       tomorrow: shiftLocalDate(user.clock.date, 1),
+      item: user.item ? 1 : 0,
+      deadline: user.deadline ? 1 : 0,
     })),
   )
   const startMin = (alias: string): string =>
     `(CAST(substr(${alias}.start_time, 1, 2) AS INTEGER) * 60 + CAST(substr(${alias}.start_time, 4, 2) AS INTEGER))`
-  const baseDueClock = `(CASE
-    WHEN e.all_day = 1 THEN
-      CASE WHEN e.remind_minutes BETWEEN -1439 AND 1440
-        THEN (((0 - e.remind_minutes) % 1440) + 1440) % 1440
-        ELSE NULL END
-    WHEN e.remind_minutes >= 0
-      AND e.start_time IS NOT NULL
-      AND length(e.start_time) = 5
-      THEN ((((${startMin('e')} - e.remind_minutes) % 1440) + 1440) % 1440)
-    ELSE NULL END)`
-  const hasReminderOverride = (alias: string): string => `EXISTS (
-    SELECT 1 FROM event_overrides om
-     WHERE om.event_id = ${alias}.id AND om.user_id = ${alias}.user_id
-       AND om.action = 'modify'
-       AND json_valid(om.patch)
-       AND (
-         json_extract(om.patch, '$.remindMinutes') IS NOT NULL
-         OR ${alias}.remind_minutes IS NOT NULL
-       )
-  )`
-  return queryRaw<PrefilterEventRow>(
+  const startMinExpr = (column: string): string =>
+    `(CAST(substr(${column}, 1, 2) AS INTEGER) * 60 + CAST(substr(${column}, 4, 2) AS INTEGER))`
+  const modDiff = (nowColumn: string, dueColumn: string): string =>
+    `(((((${nowColumn}) - (${dueColumn})) % 1440) + 1440) % 1440)`
+  return queryRaw<FullCalendarRow>(
     db,
     `WITH target AS (
        SELECT json_extract(value, '$.uid') AS uid,
@@ -527,7 +529,9 @@ async function loadPrefilterRows(
               CAST(json_extract(value, '$.dst') AS INTEGER) AS dst,
               json_extract(value, '$.today') AS today,
               json_extract(value, '$.yesterday') AS yesterday,
-              json_extract(value, '$.tomorrow') AS tomorrow
+              json_extract(value, '$.tomorrow') AS tomorrow,
+              CAST(json_extract(value, '$.item') AS INTEGER) AS item_flag,
+              CAST(json_extract(value, '$.deadline') AS INTEGER) AS deadline_flag
          FROM json_each(?)
      ),
      base AS (
@@ -535,76 +539,150 @@ async function loadPrefilterRows(
               e.start_time, e.remind_minutes, e.rule_type,
               t.now_min AS now_min, t.dst AS dst,
               t.today AS today, t.yesterday AS yesterday,
-              t.tomorrow AS tomorrow,
-              ${baseDueClock} AS due_clock
+              t.tomorrow AS tomorrow, t.item_flag, t.deadline_flag,
+              (CASE
+                WHEN e.all_day = 1 THEN
+                  CASE WHEN e.remind_minutes BETWEEN -1439 AND 1440
+                    THEN (((0 - e.remind_minutes) % 1440) + 1440) % 1440
+                    ELSE NULL END
+                WHEN e.remind_minutes >= 0
+                  AND e.start_time IS NOT NULL
+                  AND length(e.start_time) = 5
+                  THEN ((((${startMin('e')} - e.remind_minutes) % 1440) + 1440) % 1440)
+                ELSE NULL END) AS due_clock
          FROM events e
          JOIN target t ON t.uid = e.user_id
         WHERE e.deleted_at IS NULL
      ),
+     mods_raw AS (
+       SELECT om.user_id, om.event_id,
+              CASE WHEN json_valid(om.patch) THEN
+                CASE json_type(om.patch, '$.remindMinutes')
+                  WHEN 'integer' THEN CAST(json_extract(om.patch, '$.remindMinutes') AS INTEGER)
+                  WHEN 'real' THEN CAST(json_extract(om.patch, '$.remindMinutes') AS INTEGER)
+                  WHEN 'null' THEN NULL
+                  ELSE e.remind_minutes
+                END
+              ELSE e.remind_minutes END AS p_remind,
+              CASE WHEN json_valid(om.patch) THEN
+                CASE json_type(om.patch, '$.allDay')
+                  WHEN 'true' THEN 1
+                  WHEN 'false' THEN 0
+                  ELSE e.all_day
+                END
+              ELSE e.all_day END AS p_all_day,
+              CASE WHEN json_valid(om.patch) THEN
+                CASE json_type(om.patch, '$.startTime')
+                  WHEN 'text' THEN json_extract(om.patch, '$.startTime')
+                  WHEN 'null' THEN NULL
+                  ELSE e.start_time
+                END
+              ELSE e.start_time END AS p_start_time
+         FROM event_overrides om
+         JOIN events e ON e.id = om.event_id AND e.user_id = om.user_id
+        WHERE om.action = 'modify' AND e.deleted_at IS NULL
+     ),
+     mods AS (
+       SELECT user_id, event_id, p_remind, p_all_day,
+              (CASE
+                WHEN p_all_day = 1 THEN
+                  CASE WHEN p_remind BETWEEN -1439 AND 1440
+                    THEN (((0 - p_remind) % 1440) + 1440) % 1440
+                    ELSE NULL END
+                WHEN p_remind >= 0
+                  AND p_start_time IS NOT NULL
+                  AND length(p_start_time) = 5
+                  THEN ((((${startMinExpr('p_start_time')} - p_remind) % 1440) + 1440) % 1440)
+                ELSE NULL END) AS p_due_clock
+         FROM mods_raw
+     ),
      included AS (
-       SELECT b.*
+       SELECT b.user_id, b.id
          FROM base b
         WHERE
-          (b.dst = 1 AND (b.remind_minutes IS NOT NULL OR ${hasReminderOverride('b')}))
-          OR (
-            b.due_clock IS NOT NULL AND (
-              ((((b.now_min - b.due_clock) % 1440) + 1440) % 1440) <= ${GRACE_MINUTES}
+          (
+            b.item_flag = 1 AND b.kind = 'event' AND (
+              (b.dst = 1 AND b.remind_minutes IS NOT NULL)
               OR (
-                b.rule_type = 'none' AND b.date IS NOT NULL AND (
-                  CASE
-                    WHEN b.all_day = 1 THEN
-                      CASE WHEN b.remind_minutes > 0 THEN 1 ELSE 0 END
-                    ELSE
-                      CASE WHEN (${startMin('b')} - b.remind_minutes) < 0
-                        THEN 1 ELSE 0 END
-                  END = 1
-                  AND (
-                    (
-                      (b.now_min - b.due_clock) > ${GRACE_MINUTES}
-                      AND (b.now_min - b.due_clock) < 1440
-                      AND b.date = b.tomorrow
-                    )
-                    OR (
-                      b.due_clock > b.now_min
-                      AND (1440 + b.now_min - b.due_clock) > ${GRACE_MINUTES}
-                      AND (1440 + b.now_min - b.due_clock) < 1440
-                      AND b.date = b.today
-                    )
-                  )
+                b.due_clock IS NOT NULL AND (
+                  ${modDiff('b.now_min', 'b.due_clock')} <= ${GRACE_MINUTES}
                   OR (
-                    (
-                      b.all_day = 1 AND b.remind_minutes <= 0
-                      OR b.all_day = 0 AND (${startMin('b')} - b.remind_minutes) >= 0
-                    )
-                    AND (
-                      (
-                        (b.now_min - b.due_clock) > ${GRACE_MINUTES}
-                        AND (b.now_min - b.due_clock) < 1440
-                        AND b.date = b.today
+                    b.rule_type = 'none' AND b.date IS NOT NULL AND (
+                      CASE
+                        WHEN b.all_day = 1 THEN
+                          CASE WHEN b.remind_minutes > 0 THEN 1 ELSE 0 END
+                        ELSE
+                          CASE WHEN (${startMin('b')} - b.remind_minutes) < 0
+                            THEN 1 ELSE 0 END
+                      END = 1
+                      AND (
+                        (
+                          (b.now_min - b.due_clock) > ${GRACE_MINUTES}
+                          AND (b.now_min - b.due_clock) < 1440
+                          AND b.date = b.tomorrow
+                        )
+                        OR (
+                          b.due_clock > b.now_min
+                          AND (1440 + b.now_min - b.due_clock) > ${GRACE_MINUTES}
+                          AND (1440 + b.now_min - b.due_clock) < 1440
+                          AND b.date = b.today
+                        )
                       )
                       OR (
-                        b.due_clock > b.now_min
-                        AND (1440 + b.now_min - b.due_clock) > ${GRACE_MINUTES}
-                        AND (1440 + b.now_min - b.due_clock) < 1440
-                        AND b.date = b.yesterday
+                        (
+                          b.all_day = 1 AND b.remind_minutes <= 0
+                          OR b.all_day = 0 AND (${startMin('b')} - b.remind_minutes) >= 0
+                        )
+                        AND (
+                          (
+                            (b.now_min - b.due_clock) > ${GRACE_MINUTES}
+                            AND (b.now_min - b.due_clock) < 1440
+                            AND b.date = b.today
+                          )
+                          OR (
+                            b.due_clock > b.now_min
+                            AND (1440 + b.now_min - b.due_clock) > ${GRACE_MINUTES}
+                            AND (1440 + b.now_min - b.due_clock) < 1440
+                            AND b.date = b.yesterday
+                          )
+                        )
                       )
                     )
                   )
                 )
               )
+              OR EXISTS (
+                SELECT 1 FROM mods m
+                 WHERE m.event_id = b.id AND m.user_id = b.user_id
+                   AND (
+                     (
+                       m.p_due_clock IS NOT NULL
+                       AND ${modDiff('b.now_min', 'm.p_due_clock')} <= ${GRACE_MINUTES}
+                     )
+                     OR (b.dst = 1 AND m.p_remind IS NOT NULL)
+                     OR (
+                       b.rule_type = 'none'
+                       AND m.p_remind IS NOT NULL
+                       AND b.date IS NOT NULL
+                       AND b.date BETWEEN b.yesterday AND b.tomorrow
+                     )
+                   )
+              )
             )
           )
-          OR ${hasReminderOverride('b')}
+          OR (b.deadline_flag = 1 AND b.kind = 'deadline')
      )
-     SELECT 'e' AS row_type, inc.user_id, inc.id, inc.kind, inc.date,
-            inc.all_day, inc.start_time, inc.remind_minutes, inc.rule_type,
-            NULL AS event_id, NULL AS occurrence_date,
-            NULL AS action, NULL AS patch
+     SELECT 'e' AS row_type, inc.user_id, e.id, e.title, e.note, e.kind,
+            e.category_id, e.date, e.all_day, e.start_time, e.end_time,
+            e.remind_minutes, e.completed_at, e.rule_type, e.rule_params,
+            NULL AS event_id, NULL AS occurrence_date, NULL AS action,
+            NULL AS patch, NULL AS override_completed_at
        FROM included inc
+       JOIN events e ON e.id = inc.id AND e.user_id = inc.user_id
      UNION ALL
-     SELECT 'o' AS row_type, inc.user_id, NULL, NULL, NULL,
-            NULL, NULL, NULL, NULL,
-            o.event_id, o.occurrence_date, o.action, o.patch
+     SELECT 'o' AS row_type, o.user_id, NULL, NULL, NULL, NULL,
+            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+            o.event_id, o.occurrence_date, o.action, o.patch, o.completed_at
        FROM included inc
        JOIN event_overrides o
          ON o.event_id = inc.id AND o.user_id = inc.user_id`,
@@ -661,7 +739,7 @@ async function loadFullCalendarRows(
        FROM event_overrides o
        JOIN events e ON e.id = o.event_id AND e.user_id = o.user_id
        JOIN target t ON t.uid = o.user_id
-      WHERE e.deleted_at IS NULL AND e.rule_type <> 'none'`,
+      WHERE e.deleted_at IS NULL`,
     [JSON.stringify(userIds)],
   )
 }
@@ -683,18 +761,12 @@ function buildCalendar(
 ): {
   events: CalendarEventSource[]
   overrides: CalendarOverrideSource[]
-  hasLunar: boolean
 } {
   const events: CalendarEventSource[] = []
   const overrides: CalendarOverrideSource[] = []
-  let hasLunar = false
   for (const row of rows) {
     if (row.row_type === 'e') {
       if (row.id === null || row.date === null) continue
-      const ruleType = row.rule_type ?? 'none'
-      if (ruleType === 'lunar_monthly' || ruleType === 'lunar_yearly') {
-        hasLunar = true
-      }
       events.push({
         id: row.id,
         kind: row.kind === 'deadline' ? 'deadline' : ('event' as EventKind),
@@ -723,7 +795,7 @@ function buildCalendar(
       })
     }
   }
-  return { events, overrides, hasLunar }
+  return { events, overrides }
 }
 
 function kindForKey(key: string): PushLogKind {
@@ -743,7 +815,16 @@ async function recordSkippedRows(
   nowIso: string,
 ): Promise<void> {
   if (keys.length === 0) return
-  const statements = keys.map((key) => ({
+  const statements = skippedStatements(userId, keys, nowIso)
+  await batchRaw(db, statements)
+}
+
+function skippedStatements(
+  userId: string,
+  keys: readonly string[],
+  nowIso: string,
+): Array<{ sql: string; params: unknown[] }> {
+  return keys.map((key) => ({
     sql: `INSERT INTO push_log (
             id, user_id, kind, dedupe_key, status, items, error, created_at
           ) VALUES (?, ?, ?, ?, 'skipped', ?, NULL, ?)
@@ -760,7 +841,117 @@ async function recordSkippedRows(
       nowIso,
     ],
   }))
+}
+
+async function recordSkippedRowsMany(
+  db: Database,
+  entries: ReadonlyArray<{ userId: string; keys: readonly string[] }>,
+  nowIso: string,
+): Promise<void> {
+  const statements: Array<{ sql: string; params: unknown[] }> = []
+  for (const entry of entries) {
+    statements.push(...skippedStatements(entry.userId, entry.keys, nowIso))
+  }
+  if (statements.length === 0) return
   await batchRaw(db, statements)
+}
+
+function narrowNotify(
+  notify: Notify,
+  keep: {
+    summary?: boolean
+    deadline?: boolean
+    itemReminder?: boolean
+    holiday?: boolean
+  },
+): Notify {
+  return {
+    ...notify,
+    summary: {
+      ...notify.summary,
+      enabled: keep.summary === true && notify.summary.enabled,
+    },
+    deadline: {
+      ...notify.deadline,
+      enabled: keep.deadline === true && notify.deadline.enabled,
+    },
+    itemReminder: {
+      ...notify.itemReminder,
+      enabled: keep.itemReminder === true && notify.itemReminder.enabled,
+    },
+    holiday: {
+      ...notify.holiday,
+      enabled: keep.holiday === true && notify.holiday.enabled,
+    },
+    habit: { ...notify.habit, enabled: false },
+    backup: { ...notify.backup, enabled: false },
+  }
+}
+
+function safeItemsFor(expanded: ReturnType<typeof expandCalendar>) {
+  return expanded.map((item) =>
+    findBannedWord(item.title) !== null
+      ? { ...item, title: BANNED_TITLE_REPLACEMENT }
+      : item,
+  )
+}
+
+/** 已经发过或勾掉的不重复日程，不必再交给展开计算。 */
+function pruneCandidateRows(
+  rows: readonly FullCalendarRow[],
+  settled: ReadonlySet<string>,
+): FullCalendarRow[] {
+  const keptIds = new Set<string>()
+  const kept: FullCalendarRow[] = []
+  for (const row of rows) {
+    if (row.row_type !== 'e' || row.id === null || row.date === null) continue
+    const ruleType = row.rule_type ?? 'none'
+    if (ruleType !== 'rrule') {
+      if (row.completed_at !== null) continue
+      const prefix = row.kind === 'deadline' ? 'deadline:' : 'event:'
+      if (settled.has(`${prefix}${row.id}:${row.date}`)) continue
+    }
+    keptIds.add(row.id)
+    kept.push(row)
+  }
+  for (const row of rows) {
+    if (
+      row.row_type === 'o' &&
+      row.event_id !== null &&
+      keptIds.has(row.event_id)
+    ) {
+      kept.push(row)
+    }
+  }
+  return kept
+}
+
+function rowsOfKind(
+  rows: readonly FullCalendarRow[],
+  kind: 'event' | 'deadline',
+): FullCalendarRow[] {
+  const ids = new Set<string>()
+  for (const row of rows) {
+    if (
+      row.row_type === 'e' &&
+      row.id !== null &&
+      (row.kind === 'deadline' ? 'deadline' : 'event') === kind
+    ) {
+      ids.add(row.id)
+    }
+  }
+  return rows.filter((row) =>
+    row.row_type === 'e'
+      ? row.id !== null && ids.has(row.id)
+      : row.event_id !== null && ids.has(row.event_id),
+  )
+}
+
+interface EvaluatedUser {
+  dueKeys: string[]
+  skippedKeys: string[]
+  needsSummary: boolean
+  maxLagMs: number
 }
 
 function rotateEqualPriority(
@@ -774,6 +965,7 @@ function rotateEqualPriority(
     let end = index + 1
     while (
       end < candidates.length &&
+      candidates[end].retry === candidates[index].retry &&
       candidates[end].priorityLag === candidates[index].priorityLag
     ) {
       end += 1
@@ -853,8 +1045,6 @@ export async function runReminderJob(
     holidayKeys: string[]
     deadlinePossible: boolean
     itemReminderEnabled: boolean
-    itemPossible: boolean
-    itemLag: number
   }> = []
 
   for (const row of userRows) {
@@ -898,8 +1088,6 @@ export async function runReminderJob(
       holidayKeys,
       deadlinePossible,
       itemReminderEnabled,
-      itemPossible: false,
-      itemLag: 0,
     })
   }
   if (preUsers.length === 0) {
@@ -908,42 +1096,33 @@ export async function runReminderJob(
     return stats
   }
 
-  // 单独提醒：只查设了提醒的日程和它们的单次改动，先用钟点做便宜筛选。
-  const itemUsers = preUsers
-    .filter((user) => user.itemReminderEnabled)
-  if (itemUsers.length > 0) {
+  // 单独提醒：只查钟点碰得上的那几条日程和它们的单次改动；
+  // 截止：只查截止那一类；每日汇总才在选中后读全部日程。
+  const candidateTargets = preUsers
+    .filter((user) => user.itemReminderEnabled || user.deadlinePossible)
+    .map((user) => ({
+      userId: user.userId,
+      clock: user.clock,
+      dstAround: user.dstAround,
+      item: user.itemReminderEnabled,
+      deadline: user.deadlinePossible,
+    }))
+  let candidateRows: FullCalendarRow[] = []
+  if (candidateTargets.length > 0) {
     cpuPause()
-    const rows = await loadPrefilterRows(
-      db,
-      itemUsers.map((user) => ({
-        userId: user.userId,
-        clock: user.clock,
-        dstAround: user.dstAround,
-      })),
-    )
+    candidateRows = await loadCandidateRows(db, candidateTargets)
     cpuResume()
-    const rowsByUser = new Map<string, PrefilterEventRow[]>()
-    for (const row of rows) {
-      const list = rowsByUser.get(row.user_id) ?? []
-      list.push(row)
-      rowsByUser.set(row.user_id, list)
-    }
-    for (const user of preUsers) {
-      if (!user.itemReminderEnabled) continue
-      const result = evaluateItemPrefilter(
-        rowsByUser.get(user.userId) ?? [],
-        user.clock,
-        user.dstAround,
-      )
-      user.itemPossible = result.possible
-      user.itemLag = result.lag
-    }
   }
-  cpuPause()
-  cpuResume()
+  const candidateRowsByUser = new Map<string, FullCalendarRow[]>()
+  for (const row of candidateRows) {
+    const list = candidateRowsByUser.get(row.user_id) ?? []
+    list.push(row)
+    candidateRowsByUser.set(row.user_id, list)
+  }
 
   // 查最近 48 小时发过没有：看 dedupe_key 和 items.keys 两处。
   const logUserIds = preUsers.map((user) => user.userId)
+  cpuPause()
   const logsByUser = await loadRecentLogs(db, logUserIds, now)
   cpuResume()
   const logStates = new Map<string, UserLogState>()
@@ -954,50 +1133,148 @@ export async function runReminderJob(
     )
   }
 
+  // 便宜判断每个人这一分钟到底有没有要发的 key：
+  // 汇总/节假日只算固定钟点；单独提醒只展开碰上的那几条；截止只展开截止那一类。
+  const evaluated = new Map<string, EvaluatedUser>()
+  const skippedEntries: Array<{ userId: string; keys: string[] }> = []
+  for (const user of preUsers) {
+    const logState =
+      logStates.get(user.userId) ??
+      { settled: new Set<string>(), retryable: new Set<string>() }
+    const settled = logState.settled
+    const dueKeys: string[] = []
+    const skippedKeys: string[] = []
+    let needsSummary = false
+    let maxLagMs = -1
+    const addResult = (
+      result: ReturnType<typeof computeReminders>,
+      fixedKinds: boolean,
+    ): void => {
+      for (const item of result.due) {
+        dueKeys.push(item.key)
+        const lag = now - item.dueAt
+        if (lag > maxLagMs) maxLagMs = lag
+        if (
+          fixedKinds &&
+          (item.kind === 'summary' || item.kind === 'holiday')
+        ) {
+          needsSummary = true
+        }
+      }
+      for (const key of result.skipped) skippedKeys.push(key)
+    }
+
+    const roughFixedKeys = [...user.summaryKeys, ...user.holidayKeys]
+    if (roughFixedKeys.some((key) => !settled.has(key))) {
+      const result = computeReminders({
+        now,
+        notify: narrowNotify(user.notify, {
+          summary: true,
+          holiday: true,
+        }),
+        items: [],
+        sentKeys: settled,
+      })
+      addResult(result, true)
+    }
+
+    const rawRows = candidateRowsByUser.get(user.userId) ?? []
+    const rows =
+      rawRows.length > 0 ? pruneCandidateRows(rawRows, settled) : []
+    if (rows.length > 0 && user.itemReminderEnabled) {
+      const itemRows = rowsOfKind(rows, 'event')
+      if (itemRows.length > 0) {
+        const itemNotify = narrowNotify(user.notify, {
+          itemReminder: true,
+        })
+        const cal = buildCalendar(itemRows)
+        const expanded = expandCalendar(
+          cal.events,
+          cal.overrides,
+          shiftLocalDate(user.clock.date, -1),
+          shiftLocalDate(user.clock.date, 1),
+        )
+        const result = computeReminders({
+          now,
+          notify: itemNotify,
+          items: safeItemsFor(expanded),
+          sentKeys: settled,
+        })
+        addResult(result, false)
+      }
+    }
+    if (
+      rows.length > 0 &&
+      user.deadlinePossible &&
+      user.notify.deadline.enabled
+    ) {
+      const deadlineRows = rowsOfKind(rows, 'deadline')
+      if (deadlineRows.length > 0) {
+        const deadlineNotify = narrowNotify(user.notify, {
+          deadline: true,
+        })
+        const range = reminderDateRange(now, deadlineNotify)
+        const cal = buildCalendar(deadlineRows)
+        const expanded = expandCalendar(
+          cal.events,
+          cal.overrides,
+          range.from,
+          range.to,
+        )
+        const result = computeReminders({
+          now,
+          notify: deadlineNotify,
+          items: safeItemsFor(expanded),
+          sentKeys: settled,
+        })
+        addResult(result, false)
+      }
+    }
+
+    const dueUnique = [...new Set(dueKeys)]
+    const skippedUnique = [...new Set(skippedKeys)].filter(
+      (key) => !settled.has(key) && !dueUnique.includes(key),
+    )
+    if (skippedUnique.length > 0) {
+      skippedEntries.push({ userId: user.userId, keys: skippedUnique })
+    }
+    evaluated.set(user.userId, {
+      dueKeys: dueUnique,
+      skippedKeys: skippedUnique,
+      needsSummary,
+      maxLagMs,
+    })
+  }
+
+  const nowIso = new Date(now).toISOString()
+  // 超过补发时间的只记一次 skipped；请求额度不够这个人用就整分钟先不碰他。
+  if (budget.remaining >= MAX_REQUESTS_PER_USER) {
+    if (skippedEntries.length > 0) {
+      cpuPause()
+      await recordSkippedRowsMany(db, skippedEntries, nowIso)
+      cpuResume()
+      for (const entry of skippedEntries) {
+        const logState = logStates.get(entry.userId)
+        if (logState) {
+          for (const key of entry.keys) logState.settled.add(key)
+        }
+        stats.skipped += entry.keys.length
+      }
+    }
+  }
+
   const candidates: CandidateUser[] = []
   for (const user of preUsers) {
-    const settled = logStates.get(user.userId)?.settled ?? new Set<string>()
-    const summaryCandidate = user.summaryKeys.some(
-      (key) => !settled.has(key),
+    const state = evaluated.get(user.userId)
+    if (!state) continue
+    const logState =
+      logStates.get(user.userId) ??
+      { settled: new Set<string>(), retryable: new Set<string>() }
+    const dueKeys = state.dueKeys.filter(
+      (key) => !logState.settled.has(key),
     )
-    const holidayCandidate = user.holidayKeys.some(
-      (key) => !settled.has(key),
-    )
-    if (
-      !summaryCandidate &&
-      !holidayCandidate &&
-      !user.deadlinePossible &&
-      !user.itemPossible
-    ) {
-      continue
-    }
-    let priorityLag = 0
-    const summaryMinutes =
-      parseMinutes(user.notify.summary.time) ?? DEFAULT_SUMMARY_MINUTES
-    if (summaryCandidate) {
-      priorityLag = Math.max(
-        priorityLag,
-        clockDiff(user.clock.nowMin, summaryMinutes),
-      )
-    }
-    if (holidayCandidate) {
-      priorityLag = Math.max(
-        priorityLag,
-        clockDiff(user.clock.nowMin, summaryMinutes),
-      )
-    }
-    if (user.deadlinePossible) {
-      const deadlineMinutes =
-        parseMinutes(user.notify.deadline.time) ?? DEFAULT_DEADLINE_MINUTES
-      const diff = clockDiff(user.clock.nowMin, deadlineMinutes)
-      priorityLag = Math.max(
-        priorityLag,
-        diff <= GRACE_MINUTES ? diff : GRACE_MINUTES,
-      )
-    }
-    if (user.itemPossible) {
-      priorityLag = Math.max(priorityLag, user.itemLag)
-    }
+    if (dueKeys.length === 0) continue
+    const retry = dueKeys.every((key) => logState.retryable.has(key))
     candidates.push({
       userId: user.userId,
       role: user.role,
@@ -1005,13 +1282,11 @@ export async function runReminderJob(
       tz: user.tz,
       clock: user.clock,
       dstAround: user.dstAround,
-      summaryKeys: user.summaryKeys,
-      holidayKeys: user.holidayKeys,
-      deadlinePossible: user.deadlinePossible,
-      itemPossible: user.itemPossible,
-      itemLag: user.itemLag,
-      settledKeys: settled,
-      priorityLag,
+      settledKeys: logState.settled,
+      priorityLag: state.maxLagMs < 0 ? 0 : state.maxLagMs,
+      needsSummary: state.needsSummary,
+      retry,
+      dueKeys,
     })
   }
   if (candidates.length === 0) {
@@ -1021,49 +1296,57 @@ export async function runReminderJob(
   }
 
   candidates.sort((a, b) => {
+    if (a.retry !== b.retry) return a.retry ? 1 : -1
     if (a.priorityLag !== b.priorityLag) {
       return b.priorityLag - a.priorityLag
     }
     return a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0
   })
   const ordered = rotateEqualPriority(candidates, now)
-  const selected = ordered.slice(0, MAX_FULL_COMPUTE_USERS)
-  stats.selected = selected.length
-  cpuPause()
-
-  // 一次把所有选中的人的日程和单次改动查出来，不一个人一条。
-  const calendarRows = await loadFullCalendarRows(
-    db,
-    selected.map((user) => user.userId),
+  const maxByBudget = Math.floor(
+    budget.remaining / MAX_REQUESTS_PER_USER,
   )
-  cpuResume()
-  const rowsByUser = new Map<string, FullCalendarRow[]>()
-  for (const row of calendarRows) {
-    const list = rowsByUser.get(row.user_id) ?? []
-    list.push(row)
-    rowsByUser.set(row.user_id, list)
-  }
-  const fullByUser = new Map<
-    string,
-    ReturnType<typeof buildCalendar>
-  >()
-  let lunarNeeded = false
-  for (const user of selected) {
-    const data = buildCalendar(rowsByUser.get(user.userId) ?? [])
-    fullByUser.set(user.userId, data)
-    if (data.hasLunar) lunarNeeded = true
-  }
-  // 只有出现农历重复时才加载农历库。
-  if (lunarNeeded) {
-    if (deps.loadLunar) {
-      await deps.loadLunar()
+  const selected: CandidateUser[] = []
+  let summaryCount = 0
+  let otherCount = 0
+  for (const candidate of ordered) {
+    if (selected.length >= maxByBudget) break
+    if (candidate.needsSummary) {
+      if (summaryCount >= MAX_SUMMARY_USERS) continue
+      summaryCount += 1
     } else {
-      await import('../../shared/logic/lunar.ts')
+      if (otherCount >= MAX_OTHER_USERS) continue
+      otherCount += 1
+    }
+    selected.push(candidate)
+  }
+  stats.selected = selected.length
+  if (selected.length === 0) {
+    cpuPause()
+    deps.onCpu?.(cpuMs)
+    return stats
+  }
+
+  // 要全算汇总的人才查全部日程；单独提醒/截止只用刚才查到的几条。
+  const summarySelected = selected.filter(
+    (user) => user.needsSummary,
+  )
+  const fullRowsByUser = new Map<string, FullCalendarRow[]>()
+  if (summarySelected.length > 0) {
+    cpuPause()
+    const calendarRows = await loadFullCalendarRows(
+      db,
+      summarySelected.map((user) => user.userId),
+    )
+    cpuResume()
+    for (const row of calendarRows) {
+      const list = fullRowsByUser.get(row.user_id) ?? []
+      list.push(row)
+      fullRowsByUser.set(row.user_id, list)
     }
   }
 
   let cryptoKey: PreparedEncryptionKey | null = null
-  const nowIso = new Date(now).toISOString()
   const baseServiceDeps: PushServiceDeps = {
     key: deps.key,
     cryptoKey,
@@ -1075,27 +1358,42 @@ export async function runReminderJob(
 
   for (const user of selected) {
     try {
-      const data = fullByUser.get(user.userId)
-      if (!data) continue
-      const range = reminderDateRange(now, user.notify)
+      const rows = user.needsSummary
+        ? (fullRowsByUser.get(user.userId) ?? [])
+        : pruneCandidateRows(
+            candidateRowsByUser.get(user.userId) ?? [],
+            user.settledKeys,
+          )
+      let range: { from: string; to: string }
+      if (user.needsSummary) {
+        range = reminderDateRange(now, user.notify)
+      } else {
+        let toShift = 0
+        if (user.notify.deadline.enabled) {
+          toShift = Math.max(
+            toShift,
+            user.notify.deadline.daysBefore,
+          )
+        }
+        if (user.notify.itemReminder.enabled) {
+          toShift = Math.max(toShift, 1)
+        }
+        range = {
+          from: shiftLocalDate(user.clock.date, -1),
+          to: shiftLocalDate(user.clock.date, toShift),
+        }
+      }
+      const cal = buildCalendar(rows)
       const expanded = expandCalendar(
-        data.events,
-        data.overrides,
+        cal.events,
+        cal.overrides,
         range.from,
         range.to,
-      )
-      const safeItems = expanded.map((item) =>
-        findBannedWord(item.title) !== null
-          ? {
-              ...item,
-              title: BANNED_TITLE_REPLACEMENT,
-            }
-          : item,
       )
       const result = computeReminders({
         now,
         notify: user.notify,
-        items: safeItems,
+        items: safeItemsFor(expanded),
         sentKeys: user.settledKeys,
       })
       if (result.skipped.length > 0) {
@@ -1108,6 +1406,7 @@ export async function runReminderJob(
         )
         cpuResume()
         stats.skipped += result.skipped.length
+        for (const key of result.skipped) user.settledKeys.add(key)
       }
       if (result.due.length === 0) continue
       stats.due += result.due.length

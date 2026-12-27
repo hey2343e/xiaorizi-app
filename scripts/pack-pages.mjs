@@ -142,7 +142,11 @@ async function buildCronBundle() {
     fail(`定时 Worker 打包产物里出现了 source map：${mapFiles.join(', ')}`)
   }
   const code = readFileSync(built, 'utf8')
-  // 1a-10 起定时任务会展开重复日程（需要 rrule）；有农历重复时按需加载农历库。
+  // 1a-10 起定时任务会展开重复日程（需要 rrule）；
+  // 农历重复现在按不重复算，定时包里不应包含 lunar-javascript。
+  if (code.includes('lunar-javascript')) {
+    fail('定时.js 里不应包含 lunar-javascript')
+  }
   writeFileSync(cronBundle, code)
 
   // 真的载入一次，确认能贴进网页代码框使用。

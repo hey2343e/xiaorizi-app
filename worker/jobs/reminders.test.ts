@@ -1249,8 +1249,8 @@ describe('并发、失败重试与同分钟多人', () => {
       }
       perMinute.push(countThisMinute)
     }
-    expect(perMinute[0]).toBe(5)
-    expect(Math.max(...perMinute)).toBeLessThanOrEqual(5)
+    expect(perMinute[0]).toBe(2)
+    expect(Math.max(...perMinute)).toBeLessThanOrEqual(2)
     expect(allSends).toHaveLength(12)
     expect(new Set(allSends).size).toBe(12)
     expect([...allSends].sort()).toEqual([...userIds].sort())
@@ -1394,7 +1394,7 @@ describe('拦词、日志与省算力约束', () => {
     expect(counter.prepare).toBeLessThanOrEqual(3)
   })
 
-  it('只有出现农历重复时才加载农历库', async () => {
+  it('有农历重复也不加载农历库、按不重复算', async () => {
     const silentUser = 'u-lunar-no'
     await insertUser(silentUser, 'u_lunar_no')
     await seedServerchan(silentUser)
@@ -1453,7 +1453,11 @@ describe('拦词、日志与省算力约束', () => {
         lunarLoads += 1
       },
     })
-    expect(lunarLoads).toBe(1)
+    expect(lunarLoads).toBe(0)
+    expect(lunarFake.sends).toHaveLength(1)
+    expect(lunarFake.texts()).toEqual([
+      '【小日子】⏰ 15 分钟后：农历生日',
+    ])
   })
 
   it('一个人出错不影响别人', async () => {
@@ -1549,5 +1553,294 @@ describe('拦词、日志与省算力约束', () => {
     expect(calls).toBe(2)
     expect(third.status).toBe(503)
     expect(budget.remaining).toBe(0)
+  })
+})
+
+describe('返工 1：人多不漏发、先后与上限', () => {
+  it('9 个早已发过的人不挤掉第 10 个人 14:45 的提醒', async () => {
+    const oldUsers = Array.from(
+      { length: 9 },
+      (_, index) => `u-old-${String(index).padStart(2, '0')}`,
+    )
+    const tenthUser = 'u-new-10'
+    const allUsers = [...oldUsers, tenthUser]
+    for (let index = 0; index < allUsers.length; index += 1) {
+      const userId = allUsers[index]
+      await insertUser(userId, userId.replace(/-/g, '_'))
+      await seedServerchan(userId)
+      await setNotify(
+        userId,
+        makeNotify({ tz: 'Asia/Shanghai' }),
+      )
+      await seedSentLog({
+        userId,
+        key: 'summary:2026-12-15',
+        kind: 'summary',
+      })
+      if (userId !== tenthUser) {
+        const eventId = `ev-old-${String(index).padStart(2, '0')}`
+        await seedEvent({
+          id: eventId,
+          userId,
+          title: `早就发过${index}`,
+          date: '2026-12-15',
+          startTime: '09:00',
+          endTime: '10:00',
+          remindMinutes: 15,
+        })
+        await seedSentLog({
+          userId,
+          key: `event:${eventId}:2026-12-15`,
+          kind: 'event',
+          createdAt: '2026-12-15T00:45:00.000Z',
+        })
+      }
+    }
+    await seedEvent({
+      id: 'ev-tenth',
+      userId: tenthUser,
+      title: '第10个人',
+      date: '2026-12-15',
+      startTime: '15:00',
+      endTime: '16:00',
+      remindMinutes: 15,
+    })
+    const fake = new FakePush()
+    for (const userId of allUsers) fake.registerServerchan(userId)
+    const selected: number[] = []
+    const base = Date.parse('2026-12-15T06:40:00Z')
+    for (let minute = 0; minute < 12; minute += 1) {
+      const now = base + minute * 60_000
+      const stats = await runReminderJob({
+        key: testKey(),
+        getDb: () => createDb(testEnv()),
+        fetch: fake.fetch,
+        now: () => now,
+      })
+      selected.push(stats.selected)
+    }
+    expect(selected.slice(0, 5)).toEqual([0, 0, 0, 0, 0])
+    expect(selected[5]).toBe(1)
+    expect(fake.sends).toHaveLength(1)
+    const send = fake.sends[0]
+    expect(send.kind).toBe('serverchan')
+    if (send.kind === 'serverchan') {
+      expect(send.userId).toBe(tenthUser)
+      expect(send.desp).toContain('第10个人')
+    }
+  })
+
+  it('3 个人一直发失败，第 4 个人同一段时间到点的能收到', async () => {
+    const failedUsers = ['u-fail-0', 'u-fail-1', 'u-fail-2']
+    const goodUser = 'u-good-3'
+    const allUsers = [...failedUsers, goodUser]
+    const fake = new FakePush()
+    for (const userId of failedUsers) fake.failClawbotUsers.add(userId)
+    for (const userId of allUsers) {
+      await seedClawbot(userId)
+      await setNotify(
+        userId,
+        makeNotify({
+          summary: { enabled: false },
+          deadline: { enabled: false },
+        }),
+      )
+      await seedEvent({
+        userId,
+        title: '同一段时间',
+        date: '2026-12-15',
+        startTime: '10:00',
+        endTime: '11:00',
+        remindMinutes: 15,
+      })
+    }
+    const base = Date.parse('2026-12-15T01:45:00Z')
+    for (let minute = 0; minute < 10; minute += 1) {
+      await runScheduled(base + minute * 60_000, fake)
+    }
+    expect(fake.sends).toHaveLength(1)
+    const send = fake.sends[0]
+    expect(send.kind).toBe('clawbot')
+    if (send.kind === 'clawbot') {
+      expect(send.userId).toBe(goodUser)
+    }
+  })
+
+  it('第一次到点的排在上次没发成、再试的前面', async () => {
+    const failedUsers = ['u-retry-0', 'u-retry-1', 'u-retry-2']
+    const freshUser = 'u-fresh-3'
+    const fake = new FakePush()
+    for (const userId of failedUsers) fake.failClawbotUsers.add(userId)
+    for (const userId of failedUsers) {
+      await seedClawbot(userId)
+      await setNotify(
+        userId,
+        makeNotify({ summary: { time: '07:30' } }),
+      )
+    }
+    await seedClawbot(freshUser)
+    await setNotify(
+      freshUser,
+      makeNotify({ summary: { time: '07:31' } }),
+    )
+    await runScheduled(Date.parse('2026-12-14T23:30:00Z'), fake)
+    expect(fake.sends).toEqual([])
+    const freshFake = new FakePush()
+    for (const userId of failedUsers) freshFake.failClawbotUsers.add(userId)
+    await runScheduled(Date.parse('2026-12-14T23:31:00Z'), freshFake)
+    const freshSends = freshFake.sends.filter(
+      (send) => send.kind === 'clawbot' && send.userId === freshUser,
+    )
+    expect(freshSends).toHaveLength(1)
+  })
+
+  it('每周一次的日程，不是那天的同一钟点，不会挤掉别人', async () => {
+    const wrongUsers = Array.from(
+      { length: 12 },
+      (_, index) => `u-weekly-wrong-${String(index).padStart(2, '0')}`,
+    )
+    const dueUser = 'u-weekly-due'
+    const allUsers = [...wrongUsers, dueUser]
+    for (const userId of allUsers) {
+      await insertUser(userId, userId.replace(/-/g, '_'))
+      await seedServerchan(userId)
+      await setNotify(
+        userId,
+        makeNotify({
+          summary: { enabled: false },
+          deadline: { enabled: false },
+        }),
+      )
+    }
+    for (const userId of wrongUsers) {
+      await seedEvent({
+        userId,
+        title: '每周一',
+        date: '2026-12-14',
+        startTime: '10:00',
+        endTime: '11:00',
+        remindMinutes: 15,
+        ruleType: 'rrule',
+        ruleParams: JSON.stringify({ rrule: 'FREQ=WEEKLY;BYDAY=MO' }),
+      })
+    }
+    await seedEvent({
+      userId: dueUser,
+      title: '今天到点',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+    })
+    const fake = new FakePush()
+    for (const userId of allUsers) fake.registerServerchan(userId)
+    const stats = await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: fake.fetch,
+      now: () => Date.parse('2026-12-15T01:45:00Z'),
+    })
+    expect(stats.selected).toBe(1)
+    expect(fake.sends).toHaveLength(1)
+    expect(fake.sends[0].kind).toBe('serverchan')
+    if (fake.sends[0].kind === 'serverchan') {
+      expect(fake.sends[0].userId).toBe(dueUser)
+    }
+  })
+
+  it('请求只剩 3 个时不占位、不记失败，下一分钟发出去', async () => {
+    const userId = 'u-budget-3'
+    await insertUser(userId, 'u_budget_3')
+    await seedServerchan(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    await seedEvent({
+      userId,
+      title: '额度不够',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+    })
+    const fake = new FakePush()
+    fake.registerServerchan(userId)
+    const first = await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: fake.fetch,
+      now: () => Date.parse('2026-12-15T01:45:00Z'),
+      budget: new RequestBudget(3),
+    })
+    expect(first.selected).toBe(0)
+    expect(first.failed).toBe(0)
+    expect(fake.sends).toEqual([])
+    expect(await logsFor(userId)).toEqual([])
+    const second = await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: fake.fetch,
+      now: () => Date.parse('2026-12-15T01:46:00Z'),
+    })
+    expect(second.selected).toBe(1)
+    expect(second.sent).toBe(1)
+    expect(fake.sends).toHaveLength(1)
+  })
+
+  it('晚了超过 10 分钟的只记一次 skipped，不占名额', async () => {
+    const userId = 'u-late-item'
+    await insertUser(userId, 'u_late_item')
+    await seedServerchan(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    const eventId = 'ev-late-item'
+    await seedEvent({
+      id: eventId,
+      userId,
+      title: '早就过了',
+      date: '2026-12-15',
+      startTime: '09:00',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    const fake = new FakePush()
+    fake.registerServerchan(userId)
+    const first = await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: fake.fetch,
+      now: () => Date.parse('2026-12-15T06:40:00Z'),
+    })
+    expect(first.selected).toBe(0)
+    expect(first.skipped).toBe(1)
+    expect(fake.sends).toEqual([])
+    const logs = await queryAll<{ status: string; dedupe_key: string }>(
+      `SELECT status, dedupe_key FROM push_log WHERE user_id = ?`,
+      [userId],
+    )
+    expect(logs).toEqual([
+      {
+        status: 'skipped',
+        dedupe_key: `event:${eventId}:2026-12-15`,
+      },
+    ])
+    const second = await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: fake.fetch,
+      now: () => Date.parse('2026-12-15T06:41:00Z'),
+    })
+    expect(second.selected).toBe(0)
+    expect(second.skipped).toBe(0)
+    expect(fake.sends).toEqual([])
   })
 })
