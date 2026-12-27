@@ -2154,6 +2154,100 @@ describe('发一条测试 POST /api/push/test', () => {
       ).status,
     ).toBe(200)
   })
+
+  it('同一瞬间点很多次发测试，只有一次发出去，其余 429 和点得太快一样', async () => {
+    const token = await login('u1')
+    await bindServerchan(token)
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    const callsBefore = fake.serverchanCalls().length
+    const total = 5
+    let arrived = 0
+    let releaseRecent!: () => void
+    const recentRelease = new Promise<void>((resolve) => {
+      releaseRecent = resolve
+    })
+    let allArrivedResolve!: () => void
+    const allArrived = new Promise<void>((resolve) => {
+      allArrivedResolve = resolve
+    })
+    const wrap = (stmt: D1PreparedStatement): D1PreparedStatement =>
+      new Proxy(stmt, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target)
+          if (typeof value !== 'function') return value
+          if (prop === 'bind') {
+            return (...args: unknown[]) =>
+              wrap(
+                (
+                  value as (
+                    ...a: unknown[]
+                  ) => D1PreparedStatement
+                ).apply(target, args),
+              )
+          }
+          if (prop === 'all') {
+            return async (...args: unknown[]) => {
+              const result = await (
+                value as (...a: unknown[]) => Promise<unknown>
+              ).apply(target, args)
+              arrived += 1
+              if (arrived === total) allArrivedResolve()
+              await recentRelease
+              return result
+            }
+          }
+          return (...args: unknown[]) =>
+            (value as (...a: unknown[]) => unknown).apply(target, args)
+        },
+      }) as D1PreparedStatement
+    const gatedDb = new Proxy(env.DB, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target)
+        if (typeof value !== 'function') return value
+        if (prop === 'prepare') {
+          return (sqlText: string) => {
+            const stmt = (
+              value as (sql: string) => D1PreparedStatement
+            ).call(target, sqlText)
+            if (
+              sqlText.includes('SELECT created_at FROM push_log') &&
+              sqlText.includes("kind = 'test'")
+            ) {
+              return wrap(stmt)
+            }
+            return stmt
+          }
+        }
+        return (...args: unknown[]) =>
+          (value as (...a: unknown[]) => unknown).apply(target, args)
+      },
+    }) as Env['DB']
+    const pending = Array.from({ length: total }, () =>
+      request(
+        'POST',
+        '/api/push/test',
+        token,
+        { via: 'serverchan' },
+        { DB: gatedDb },
+      ),
+    )
+    await allArrived
+    releaseRecent()
+    const responses = await Promise.all(pending)
+    const statuses = responses.map((res) => res.status).sort()
+    expect(statuses).toEqual([200, 429, 429, 429, 429])
+    for (const res of responses.filter((r) => r.status === 429)) {
+      expect(await json(res)).toMatchObject({
+        error: {
+          code: 'RATE_LIMITED',
+          message: '点得太快了，过一会儿再试',
+        },
+      })
+    }
+    expect(fake.serverchanCalls().length - callsBefore).toBe(1)
+    const logs = (await pushLogRows('u1')).filter((r) => r.kind === 'test')
+    expect(logs).toHaveLength(1)
+  })
 })
 
 describe('整条路走一遍 + 全称防泄漏', () => {

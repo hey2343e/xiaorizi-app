@@ -100,6 +100,7 @@ interface PushLogRow {
   id: string
   status: string
   items: string
+  kind: string
 }
 
 function requireKey(deps: PushServiceDeps): Uint8Array {
@@ -1132,12 +1133,14 @@ async function claimPushLog(
   if (inserted.length === 1) return { claimed: true, id }
   const existing = await queryRaw<PushLogRow>(
     db,
-    `SELECT id, status, items FROM push_log
+    `SELECT id, status, items, kind FROM push_log
       WHERE user_id = ? AND dedupe_key = ?`,
     [userId, dedupeKey],
   )
   const row = existing[0]
   if (!row) return { claimed: false }
+  // 测试的格号只认第一次占位，失败了同一格里也不再重来。
+  if (row.kind === 'test') return { claimed: false }
   if (row.status !== 'failed') return { claimed: false }
   const oldItems = parseItems(row.items)
   if (oldItems.tried.some((entry) => entry.result === 'unconfirmed')) {
@@ -1580,11 +1583,19 @@ export async function sendTest(
       title: PUSH_TEST_TEXT,
       lines: [],
       kind: 'test',
-      dedupeKey: `test:${newUuidV7()}`,
+      // 5 秒一格，同一格里只有一个请求能占到；并发点很多次也只发一条。
+      dedupeKey: `test:${Math.floor(now / 5_000)}`,
       via,
     },
     deps,
   )
+  if (outcome.status === 'duplicate') {
+    throw new ApiError(
+      429,
+      'RATE_LIMITED',
+      '点得太快了，过一会儿再试',
+    )
+  }
   const result: 'sent' | 'failed' | 'quota' =
     outcome.status === 'sent'
       ? 'sent'
