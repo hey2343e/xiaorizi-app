@@ -10,6 +10,11 @@
 
 只看 `git diff f95cbb7 5a3322f`，不看 `.github/`。任务书是 `git show f499a46:.github/dsh/task.md`。
 
+## 上一次查到一半断了，已经知道的（不用重查）
+
+- `pack:pages` 能跑通，产物里 `_headers` 的哈希和另外算的一致。
+- 有一个疑点要实测：浏览器会先把 `<script>` 里的 CRLF 换成 LF 再算哈希，`csp.mjs` 是按原样算的；还有 `\bsrc=` 会不会把 `data-src=` 也当成 `src`。现在的产物两样都没有。
+
 ## 按这个顺序查
 
 1. **真打包、真打开，会不会弄坏网站（最要紧）**：跑 `npm run pack:pages`，用 `dist-pages/site` 里的文件和**它自己写出来的 `_headers`**（不要重新算）起一个小服务器，Chromium 和 WebKit 都打开：每个页面、日历三种视图来回切、加日程、改日程、分类、节日装扮的每一种节日（时间固定）、花朵模式、深浅色、微信推送的二维码、教程的每一张图、点图放大。看有没有东西没显示、样式乱了、按钮没反应、控制台报错、`securitypolicyviolation`。
