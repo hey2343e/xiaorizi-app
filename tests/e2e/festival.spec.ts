@@ -175,6 +175,272 @@ const CHRISTMAS = '2026-12-25T10:00:00+08:00'
 /** 故意用和北京时间不同的时区，确认日期都按北京时间算。 */
 const FEST_TZ = 'America/Los_Angeles'
 
+type PileKindName = 'bits' | 'snow'
+
+const PILE_DATES: readonly { kind: PileKindName; time: string }[] = [
+  // 12月31日：一种一种的小东西（彩纸）。
+  { kind: 'bits', time: '2026-12-31T10:00:00+08:00' },
+  // 12月25日：连成片的雪，没有个数，看画出来的线的高度。
+  { kind: 'snow', time: CHRISTMAS },
+]
+
+interface PileMeasure {
+  cards: number
+  piles: number
+  landed: number
+  loose: number
+  height: number
+}
+
+interface PileFrame extends PileMeasure {
+  path: string
+  heading: string
+  oldPileLeft: number
+  oldLooseLeft: number
+  running: number
+}
+
+interface PileRecorderState {
+  __pileFrames?: PileFrame[]
+  __pileStopped?: boolean
+  __pileKind?: PileKindName
+  __pileMark?: number
+  __oldPileEls?: Element[]
+  __oldLooseEls?: Element[]
+  __oldPath?: string
+  __pileQueued?: boolean
+  __pileObserver?: MutationObserver
+}
+
+function pileValue(frame: PileMeasure, kind: PileKindName): number {
+  return kind === 'bits' ? frame.landed : frame.height
+}
+
+/** 逐帧记录：用页面里的 requestAnimationFrame，等这一帧的 rAF 回调跑完再记。 */
+async function startPileRecorder(
+  page: Page,
+  kind: PileKindName,
+): Promise<void> {
+  await page.evaluate((kind) => {
+    const state = window as unknown as PileRecorderState
+    state.__pileKind = kind
+    state.__pileFrames = []
+    state.__pileStopped = false
+    state.__pileMark = 0
+    state.__pileQueued = false
+    const record = (): void => {
+      const piles = document.querySelectorAll<HTMLElement>('.hd-fest-pile')
+      let landed = 0
+      for (const pile of piles) {
+        landed += pile.querySelectorAll(':scope > i').length
+      }
+      let height = 0
+      if (kind === 'snow') {
+        for (const pile of piles) {
+          const line = pile.querySelector<SVGGraphicsElement>('svg path')
+          if (!line) continue
+          try {
+            height = Math.max(height, line.getBBox().height)
+          } catch {
+            // 空线没有盒子，高度就是 0。
+          }
+        }
+      }
+      // 只在换到新路径以后检查老页面留下的东西，换页前不查。
+      const oldPath = state.__oldPath
+      const checkOld = oldPath !== undefined && location.pathname !== oldPath
+      const oldPile = checkOld ? (state.__oldPileEls ?? []) : []
+      const oldLoose = checkOld ? (state.__oldLooseEls ?? []) : []
+      let running = 0
+      for (const animation of document.getAnimations()) {
+        if (animation.playState !== 'running') continue
+        const effect = animation.effect as KeyframeEffect | null
+        const target = effect?.target
+        if (target instanceof Element && target.closest('.hd-fest')) running += 1
+      }
+      state.__pileFrames?.push({
+        path: location.pathname,
+        heading:
+          document.querySelector('h1')?.textContent?.trim() ?? '',
+        cards: document.querySelectorAll(
+          '.hd-paper > main :is(.hd-card, .hd-alert, .hd-note):not(.hd-dayview)',
+        ).length,
+        piles: piles.length,
+        landed,
+        loose: document.querySelectorAll('.hd-fest-loose').length,
+        height,
+        oldPileLeft: oldPile.filter((el) => el.isConnected).length,
+        oldLooseLeft: oldLoose.filter((el) => el.isConnected).length,
+        running,
+      })
+    }
+    // 堆积自己有一个 MutationObserver，换页那一下它的 rAF 先跑；我们的排在它后面，
+    // 这样记到的是这一帧真正画出来的样子（清空后的新页面）。
+    const observer = new MutationObserver(() => {
+      if (state.__pileStopped || state.__pileQueued) return
+      state.__pileQueued = true
+      // 放进微任务里再约下一帧：确保排在堆积自己的 rAF 之后。
+      window.queueMicrotask(() => {
+        window.requestAnimationFrame(() => {
+          state.__pileQueued = false
+          if (!state.__pileStopped) record()
+        })
+      })
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    state.__pileObserver = observer
+    const tick = (): void => {
+      if (state.__pileStopped) return
+      window.requestAnimationFrame(() => {
+        if (state.__pileStopped) return
+        // 这一帧有 DOM 变化时，等排在堆积 sync 后面的那次 rAF 记；没变化就现在记。
+        if (!state.__pileQueued) record()
+        tick()
+      })
+    }
+    tick()
+  }, kind)
+}
+
+async function stopPileRecorder(
+  page: Page,
+): Promise<{ frames: PileFrame[]; mark: number }> {
+  return page.evaluate(() => {
+    const state = window as unknown as PileRecorderState
+    state.__pileStopped = true
+    state.__pileObserver?.disconnect()
+    return {
+      frames: state.__pileFrames ?? [],
+      mark: state.__pileMark ?? 0,
+    }
+  })
+}
+
+async function markPileFrames(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const state = window as unknown as PileRecorderState
+    state.__pileMark = state.__pileFrames?.length ?? 0
+  })
+}
+
+/** 换页前把老页面上的堆积记下来，换页后确认它们不在页面上了。 */
+async function markOldPileEls(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const state = window as unknown as PileRecorderState
+    state.__oldPileEls = [...document.querySelectorAll('.hd-fest-pile')]
+    state.__oldLooseEls = [...document.querySelectorAll('.hd-fest-loose')]
+    state.__oldPath = location.pathname
+  })
+}
+
+async function measurePile(
+  page: Page,
+  kind: PileKindName,
+): Promise<PileMeasure> {
+  return page.evaluate((kind) => {
+    const piles = document.querySelectorAll<HTMLElement>('.hd-fest-pile')
+    let landed = 0
+    for (const pile of piles) {
+      landed += pile.querySelectorAll(':scope > i').length
+    }
+    let height = 0
+    if (kind === 'snow') {
+      for (const pile of piles) {
+        const line = pile.querySelector<SVGGraphicsElement>('svg path')
+        if (!line) continue
+        try {
+          height = Math.max(height, line.getBBox().height)
+        } catch {
+          // 空线没有盒子，高度就是 0。
+        }
+      }
+    }
+    return {
+      cards: document.querySelectorAll(
+        '.hd-paper > main :is(.hd-card, .hd-alert, .hd-note):not(.hd-dayview)',
+      ).length,
+      piles: piles.length,
+      landed,
+      loose: document.querySelectorAll('.hd-fest-loose').length,
+      height,
+    }
+  }, kind)
+}
+
+/** 用页面的 rAF 等到堆积出现（小东西看落下的个数，雪看画出来的线的高度）。 */
+async function waitPileSome(
+  page: Page,
+  kind: PileKindName,
+  minBits: number,
+  minHeight: number,
+): Promise<void> {
+  await page.waitForFunction(
+    ({ kind, minBits, minHeight }) => {
+      const piles = document.querySelectorAll<HTMLElement>('.hd-fest-pile')
+      if (kind === 'bits') {
+        let landed = 0
+        for (const pile of piles) {
+          landed += pile.querySelectorAll(':scope > i').length
+        }
+        return landed >= minBits
+      }
+      for (const pile of piles) {
+        const line = pile.querySelector<SVGGraphicsElement>('svg path')
+        if (!line) continue
+        try {
+          if (line.getBBox().height >= minHeight) return true
+        } catch {
+          // 空线还没堆起来。
+        }
+      }
+      return false
+    },
+    { kind, minBits, minHeight },
+    { polling: 'raf', timeout: 15000 },
+  )
+}
+
+async function waitAnimationFrames(page: Page, frames: number): Promise<void> {
+  await page.evaluate(
+    (frames) =>
+      new Promise<void>((resolve) => {
+        let seen = 0
+        const step = (): void => {
+          seen += 1
+          if (seen >= frames) resolve()
+          else window.requestAnimationFrame(step)
+        }
+        window.requestAnimationFrame(step)
+      }),
+    frames,
+  )
+}
+
+function headingMatches(frame: PileFrame, allowEmpty: boolean): boolean {
+  if (frame.path === '/') {
+    return frame.heading === '今天' || (allowEmpty && frame.heading === '')
+  }
+  if (frame.path === '/me') {
+    return frame.heading === '我的' || (allowEmpty && frame.heading === '')
+  }
+  if (frame.path === '/calendar') {
+    return /^\d+月/.test(frame.heading) || (allowEmpty && frame.heading === '')
+  }
+  return true
+}
+
+function switchSegments(frames: readonly PileFrame[]): PileFrame[][] {
+  // 路径先变、DOM 还是旧页面那一瞬间不算画出来的帧；搭配不上的标题过滤掉。
+  const rendered = frames.filter((frame) => headingMatches(frame, true))
+  const starts: number[] = []
+  for (let index = 1; index < rendered.length; index += 1) {
+    if (rendered[index]!.path !== rendered[index - 1]!.path) starts.push(index)
+  }
+  return starts.map((start, index) =>
+    rendered.slice(start, starts[index + 1] ?? rendered.length),
+  )
+}
+
 test.describe('节日装扮', () => {
   test.use({ timezoneId: FEST_TZ })
 
@@ -1574,5 +1840,267 @@ test.describe('节日装扮', () => {
     await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
     await waitFestival(page)
     await expectNoHorizontalOverflow(page)
+  })
+
+  test('堆积：换页清空、从头一个一个落，今天、日历、我的快速来回 6 次也不突然冒出一堆', async ({
+    browser,
+    browserName,
+  }, testInfo) => {
+    const [user] = usersFor(browserName, 19, testInfo.repeatEachIndex)
+    const origin = baseUrl(testInfo)
+    for (const { kind, time } of PILE_DATES) {
+      const { context, page } = await newSignedInContext(
+        browser,
+        origin,
+        user,
+        time,
+      )
+      await page.goto('/')
+      await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
+      await waitFestival(page)
+      await waitPileSome(page, kind, 1, 0.3)
+      await startPileRecorder(page, kind)
+      const go = async (
+        label: string,
+        expected: string | RegExp,
+      ): Promise<void> => {
+        await markOldPileEls(page)
+        await nav(page).getByRole('link', { name: label, exact: true }).click()
+        await expect(heading(page, expected)).toBeVisible({ timeout: 15000 })
+      }
+
+      // 今天堆了一些以后，去日历、再回今天。
+      await go('日历', /月$/)
+      await go('今天', '今天')
+      // 今天、日历、我的之间快速来回 6 次。
+      const rapid = [
+        ['日历', /月$/],
+        ['我的', '我的'],
+        ['今天', '今天'],
+        ['日历', /月$/],
+        ['我的', '我的'],
+        ['今天', '今天'],
+      ] as const
+      for (const [label, expected] of rapid) await go(label, expected)
+      // 最后回到今天页，确认又会慢慢落起来。
+      await page.waitForFunction(
+        (kind) => {
+          const state = window as unknown as PileRecorderState
+          const frames = state.__pileFrames ?? []
+          const last = frames[frames.length - 1]
+          if (!last) return false
+          return kind === 'bits' ? last.landed >= 1 : last.height > 0.001
+        },
+        kind,
+        { polling: 'raf', timeout: 15000 },
+      )
+      const { frames } = await stopPileRecorder(page)
+      await context.close()
+
+      const segments = switchSegments(frames)
+      expect(segments.length, `${kind} 换页次数`).toBeGreaterThanOrEqual(8)
+      for (const segment of segments) {
+        // 堆积自己清空的那一帧可能和旧页面的残留元素同帧，从旧元素都不在的那帧算起。
+        const cleanIndex = segment.findIndex(
+          (frame) => frame.oldPileLeft === 0 && frame.oldLooseLeft === 0,
+        )
+        expect(
+          cleanIndex,
+          `${kind} 旧页面的堆积一直没有从页面上去掉`,
+        ).toBeGreaterThanOrEqual(0)
+        const first = segment[cleanIndex]!
+        if (kind === 'bits') {
+          expect(pileValue(first, kind), `${kind} 换页头一帧不是从 0 开始`).toBe(0)
+        } else {
+          expect(pileValue(first, kind), `${kind} 换页头一帧不是平的`).toBeLessThan(
+            0.001,
+          )
+        }
+        for (let index = cleanIndex; index < segment.length; index += 1) {
+          const frame = segment[index]!
+          expect(frame.oldPileLeft, `${kind} 老堆积留在页面上`).toBe(0)
+          expect(frame.oldLooseLeft, `${kind} 落到一半的东西留在页面上`).toBe(0)
+          if (index === cleanIndex) continue
+          const before = pileValue(segment[index - 1]!, kind)
+          const now = pileValue(frame, kind)
+          if (kind === 'bits') {
+            expect(now - before, `${kind} 一帧多出太多`).toBeGreaterThanOrEqual(0)
+            expect(now - before, `${kind} 一帧多出太多`).toBeLessThanOrEqual(3)
+          } else {
+            expect(now + 1e-6, `${kind} 线矮回去了`).toBeGreaterThanOrEqual(before)
+          }
+        }
+      }
+      const lastSegment = segments[segments.length - 1]!
+      expect(
+        pileValue(lastSegment[lastSegment.length - 1]!, kind),
+        `${kind} 回到今天页没有再落起来`,
+      ).toBeGreaterThan(0)
+    }
+  })
+
+  test('堆积：切到后台再回来不清空，数目不变少，接着落', async ({
+    browser,
+    browserName,
+  }, testInfo) => {
+    const [user] = usersFor(browserName, 20, testInfo.repeatEachIndex)
+    const origin = baseUrl(testInfo)
+    for (const { kind, time } of PILE_DATES) {
+      const { context, page } = await newSignedInContext(
+        browser,
+        origin,
+        user,
+        time,
+      )
+      await page.goto('/')
+      await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
+      await waitFestival(page)
+      await waitPileSome(page, kind, 1, 0.3)
+      await startPileRecorder(page, kind)
+      await page.waitForFunction(
+        () =>
+          ((window as unknown as PileRecorderState).__pileFrames?.length ?? 0) >
+          0,
+        undefined,
+        { polling: 'raf' },
+      )
+      const before = await measurePile(page, kind)
+      const beforeValue = pileValue(before, kind)
+      expect(beforeValue, `${kind} 切后台前还没有堆积`).toBeGreaterThan(0)
+      await markPileFrames(page)
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', {
+          configurable: true,
+          get: () => true,
+        })
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => 'hidden',
+        })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      // 按页面里的帧数等一会儿，跨过定时落下的机会。
+      await waitAnimationFrames(page, 24)
+      const during = await measurePile(page, kind)
+      expect(
+        pileValue(during, kind),
+        `${kind} 切到后台后变少了`,
+      ).toBeGreaterThanOrEqual(beforeValue)
+      await page.evaluate(() => {
+        Reflect.deleteProperty(document, 'hidden')
+        Reflect.deleteProperty(document, 'visibilityState')
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await markPileFrames(page)
+      await page.waitForFunction(
+        ({ kind, beforeValue }) => {
+          const state = window as unknown as PileRecorderState
+          const frames = (state.__pileFrames ?? []).slice(
+            state.__pileMark ?? 0,
+          )
+          return frames.some((frame) => {
+            const value =
+              kind === 'bits'
+                ? frame.landed
+                : frame.height
+            return value > beforeValue + 1e-6
+          })
+        },
+        { kind, beforeValue },
+        { polling: 'raf', timeout: 15000 },
+      )
+      const { frames, mark } = await stopPileRecorder(page)
+      await context.close()
+      const afterHide = frames.slice(mark)
+      expect(afterHide.length, `${kind} 切后台后没有记录到帧`).toBeGreaterThan(0)
+      for (const frame of afterHide) {
+        expect(
+          pileValue(frame, kind),
+          `${kind} 切后台回来变少了`,
+        ).toBeGreaterThanOrEqual(beforeValue - 1e-6)
+      }
+      const last = afterHide[afterHide.length - 1]!
+      expect(pileValue(last, kind), `${kind} 回来没有接着落`).toBeGreaterThan(
+        beforeValue,
+      )
+    }
+  })
+
+  test('堆积：减少动态效果时切过去和卡片一起出现，没有东西在动', async ({
+    browser,
+    browserName,
+  }, testInfo) => {
+    const [user] = usersFor(browserName, 21, testInfo.repeatEachIndex)
+    const origin = baseUrl(testInfo)
+    for (const { kind, time } of PILE_DATES) {
+      const { context, page } = await newSignedInContext(
+        browser,
+        origin,
+        user,
+        time,
+      )
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.goto('/me')
+      await expect(heading(page, '我的')).toBeVisible({ timeout: 15000 })
+      await waitFestival(page)
+      await waitPileSome(page, kind, 1, 0.3)
+      await startPileRecorder(page, kind)
+      const go = async (
+        label: string,
+        expected: string | RegExp,
+      ): Promise<void> => {
+        await markOldPileEls(page)
+        await nav(page).getByRole('link', { name: label, exact: true }).click()
+        await expect(heading(page, expected)).toBeVisible({ timeout: 15000 })
+      }
+      await go('日历', /月$/)
+      await waitAnimationFrames(page, 12)
+      await go('我的', '我的')
+      await waitAnimationFrames(page, 12)
+      const { frames } = await stopPileRecorder(page)
+      await context.close()
+
+      const segments = switchSegments(frames)
+      expect(segments.length, `${kind} 换页次数`).toBeGreaterThanOrEqual(2)
+      let sawCards = false
+      for (const segment of segments) {
+        const cleanIndex = segment.findIndex(
+          (frame) => frame.oldPileLeft === 0 && frame.oldLooseLeft === 0,
+        )
+        expect(
+          cleanIndex,
+          `${kind} 旧页面的堆积一直没有从页面上去掉`,
+        ).toBeGreaterThanOrEqual(0)
+        const contentIndex = segment.findIndex(
+          (frame, index) => index >= cleanIndex && headingMatches(frame, false),
+        )
+        expect(contentIndex, `${kind} 切过去没有画出新页面`).toBeGreaterThanOrEqual(
+          0,
+        )
+        const content = segment[contentIndex]!
+        const base = pileValue(content, kind)
+        expect(content.piles, `${kind} 切过去没有堆积层`).toBeGreaterThan(0)
+        expect(base, `${kind} 切过去堆积没有一起出现`).toBeGreaterThan(0)
+        if (content.cards > 0) {
+          sawCards = true
+          expect(base, `${kind} 有卡片却没有堆积`).toBeGreaterThan(0)
+        }
+        for (const frame of segment.slice(cleanIndex)) {
+          expect(frame.oldPileLeft).toBe(0)
+          expect(frame.oldLooseLeft).toBe(0)
+        }
+        for (const frame of segment.slice(contentIndex)) {
+          expect(frame.running, `${kind} 还有东西在动`).toBe(0)
+          expect(frame.loose, `${kind} 还有东西在落`).toBe(0)
+          expect(frame.oldPileLeft).toBe(0)
+          expect(frame.oldLooseLeft).toBe(0)
+          expect(
+            Math.abs(pileValue(frame, kind) - base),
+            `${kind} 堆积在动`,
+          ).toBeLessThan(1e-6)
+        }
+      }
+      expect(sawCards, `${kind} 没有看到卡片和堆积一起出现`).toBe(true)
+    }
   })
 })
