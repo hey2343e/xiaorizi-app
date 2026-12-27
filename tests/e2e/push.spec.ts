@@ -2779,6 +2779,26 @@ test.describe('微信推送：加载、失败、断网、复制链接', () => {
     await page.context().setOffline(false)
   })
 
+  test('提醒页断网时微信推送那一行收起箭头、点不开', async ({ page }) => {
+    await setupPush(page, notBoundState())
+    await page.goto('/settings/reminders')
+    await expect(heading(page, '提醒')).toBeVisible({ timeout: 15000 })
+    const pushRow = rowByTitle(page, '微信推送')
+    await expect(pushRow.locator('.hd-row__end svg')).toHaveCount(1)
+    await expect(pushRow).toHaveAttribute('href', '/settings/push')
+    await page.context().setOffline(true)
+    await expect(page.locator('.hd-offline')).toBeVisible()
+    await expect(pushRow.locator('.hd-row__end svg')).toHaveCount(0)
+    await expect(pushRow).not.toHaveAttribute('href', /.*/)
+    await pushRow.click()
+    await expect(page).toHaveURL('/settings/reminders')
+    await expect(heading(page, '提醒')).toBeVisible()
+    await page.context().setOffline(false)
+    await expect(pushRow.locator('.hd-row__end svg')).toHaveCount(1)
+    await pushRow.click()
+    await expect(page).toHaveURL('/settings/push')
+  })
+
   test('复制链接：成功 2.5 秒变回；失败露出可选中链接，不写复制好了', async ({
     page,
   }) => {

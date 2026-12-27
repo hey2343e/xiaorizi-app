@@ -223,6 +223,7 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
 
         {def.items.map((pageId) => {
           const page = PAGES[pageId]
+          const offlineBlocked = pageId === 'push' && !online
           return (
             <ListRow
               key={pageId}
@@ -238,9 +239,9 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
                   <span className="hd-text-sub">即将推出</span>
                 ) : undefined
               }
-              arrow
-              href={page.path}
-              state={from}
+              arrow={!offlineBlocked}
+              href={offlineBlocked ? undefined : page.path}
+              state={offlineBlocked ? undefined : from}
             />
           )
         })}
