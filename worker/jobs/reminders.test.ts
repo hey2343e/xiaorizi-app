@@ -15,7 +15,7 @@ import {
 } from '../../shared/logic/timezone.ts'
 import type { FetchLike } from '../services/push/http.ts'
 import cron from '../cron.ts'
-import { createDb } from '../platform/db.ts'
+import { batchRaw, createDb } from '../platform/db.ts'
 import {
   createCountingDb,
   type DbOperationCounter,
@@ -1887,7 +1887,7 @@ describe('返工 1：人多不漏发、先后与上限', () => {
       key: testKey(),
       getDb: () => createDb(testEnv()),
       fetch: fake.fetch,
-      now: () => Date.parse('2026-12-15T06:40:00Z'),
+      now: () => Date.parse('2026-12-15T01:00:00Z'),
     })
     expect(first.selected).toBe(0)
     expect(first.skipped).toBe(1)
@@ -1906,7 +1906,7 @@ describe('返工 1：人多不漏发、先后与上限', () => {
       key: testKey(),
       getDb: () => createDb(testEnv()),
       fetch: fake.fetch,
-      now: () => Date.parse('2026-12-15T06:41:00Z'),
+      now: () => Date.parse('2026-12-15T01:01:00Z'),
     })
     expect(second.selected).toBe(0)
     expect(second.skipped).toBe(0)
@@ -2354,4 +2354,462 @@ describe('返工 2：检查出来的 4 处', () => {
     expect(await countSkipped()).toBe(70)
     expect(maxBatchStatements).toBeLessThanOrEqual(50)
   })
+
+  it('晚了 10 到 60 分钟记 skipped，超过 60 分钟不发也不记；汇总、单独提醒、截止、重复都一样', async () => {
+    const makeUser = async (
+      userId: string,
+      notify: Notify,
+    ): Promise<FakePush> => {
+      await insertUser(userId, userId.replace(/-/g, '_'))
+      await seedServerchan(userId)
+      await setNotify(userId, notify)
+      const fake = new FakePush()
+      fake.registerServerchan(userId)
+      return fake
+    }
+    const itemOnly = makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+    })
+    const deadlineOnly = makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: true, time: '20:00', daysBefore: 1 },
+    })
+
+    // 汇总：晚 11 分钟记 skipped，晚 61 分钟不记。
+    const summaryLate = await makeUser('u-late-summary-ok', makeNotify({}))
+    await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: summaryLate.fetch,
+      now: () => Date.parse('2026-12-14T23:41:00Z'),
+    })
+    expect(await logsFor('u-late-summary-ok')).toMatchObject([
+      { status: 'skipped', dedupe_key: 'summary:2026-12-15' },
+    ])
+    const summaryTooLate = await makeUser(
+      'u-late-summary-no',
+      makeNotify({}),
+    )
+    await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: summaryTooLate.fetch,
+      now: () => Date.parse('2026-12-15T00:31:00Z'),
+    })
+    expect(await logsFor('u-late-summary-no')).toEqual([])
+    expect(summaryTooLate.sends).toEqual([])
+
+    // 单独提醒（不重复）：晚 15 分钟记 skipped，晚 61 分钟不记。
+    const itemLate = await makeUser('u-late-item-ok', itemOnly)
+    await seedEvent({
+      id: 'ev-late-item-ok',
+      userId: 'u-late-item-ok',
+      title: '了了了',
+      date: '2026-12-15',
+      startTime: '09:00',
+      remindMinutes: 15,
+    })
+    await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: itemLate.fetch,
+      now: () => Date.parse('2026-12-15T01:00:00Z'),
+    })
+    expect(await logsFor('u-late-item-ok')).toMatchObject([
+      {
+        status: 'skipped',
+        dedupe_key: 'event:ev-late-item-ok:2026-12-15',
+      },
+    ])
+    const itemTooLate = await makeUser('u-late-item-no', itemOnly)
+    await seedEvent({
+      id: 'ev-late-item-no',
+      userId: 'u-late-item-no',
+      title: '太晚了',
+      date: '2026-12-15',
+      startTime: '09:00',
+      remindMinutes: 15,
+    })
+    await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: itemTooLate.fetch,
+      now: () => Date.parse('2026-12-15T01:46:00Z'),
+    })
+    expect(await logsFor('u-late-item-no')).toEqual([])
+    expect(itemTooLate.sends).toEqual([])
+
+    // 截止：晚 11 分钟记 skipped，晚 61 分钟不记。
+    const deadlineLate = await makeUser(
+      'u-late-deadline-ok',
+      deadlineOnly,
+    )
+    await seedEvent({
+      id: 'ev-late-deadline-ok',
+      userId: 'u-late-deadline-ok',
+      kind: 'deadline',
+      title: '截止了',
+      date: '2026-12-16',
+      startTime: null,
+      endTime: null,
+      remindMinutes: null,
+    })
+    await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: deadlineLate.fetch,
+      now: () => Date.parse('2026-12-15T12:11:00Z'),
+    })
+    expect(await logsFor('u-late-deadline-ok')).toMatchObject([
+      {
+        status: 'skipped',
+        dedupe_key: 'deadline:ev-late-deadline-ok:2026-12-16',
+      },
+    ])
+    const deadlineTooLate = await makeUser(
+      'u-late-deadline-no',
+      deadlineOnly,
+    )
+    await seedEvent({
+      id: 'ev-late-deadline-no',
+      userId: 'u-late-deadline-no',
+      kind: 'deadline',
+      title: '截止太晚',
+      date: '2026-12-16',
+      startTime: null,
+      endTime: null,
+      remindMinutes: null,
+    })
+    await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: deadlineTooLate.fetch,
+      now: () => Date.parse('2026-12-15T13:01:00Z'),
+    })
+    expect(await logsFor('u-late-deadline-no')).toEqual([])
+    expect(deadlineTooLate.sends).toEqual([])
+
+    // 重复的日程：晚 30 分钟记 skipped，晚 61 分钟不记。
+    const recurringLate = await makeUser(
+      'u-late-recurring-ok',
+      itemOnly,
+    )
+    await seedEvent({
+      id: 'ev-late-recurring-ok',
+      userId: 'u-late-recurring-ok',
+      title: '每天',
+      date: '2026-12-10',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: recurringLate.fetch,
+      now: () => Date.parse('2026-12-15T01:30:00Z'),
+    })
+    expect(await logsFor('u-late-recurring-ok')).toMatchObject([
+      {
+        status: 'skipped',
+        dedupe_key: 'event:ev-late-recurring-ok:2026-12-15',
+      },
+    ])
+    const recurringTooLate = await makeUser(
+      'u-late-recurring-no',
+      itemOnly,
+    )
+    await seedEvent({
+      id: 'ev-late-recurring-no',
+      userId: 'u-late-recurring-no',
+      title: '每天太晚',
+      date: '2026-12-10',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: recurringTooLate.fetch,
+      now: () => Date.parse('2026-12-15T02:01:00Z'),
+    })
+    expect(await logsFor('u-late-recurring-no')).toEqual([])
+    expect(recurringTooLate.sends).toEqual([])
+
+    // 重复的截止：晚 30 分钟记 skipped，晚 61 分钟不记。
+    const recurringDeadlineLate = await makeUser(
+      'u-late-recurring-deadline-ok',
+      deadlineOnly,
+    )
+    await seedEvent({
+      id: 'ev-late-recurring-deadline-ok',
+      userId: 'u-late-recurring-deadline-ok',
+      kind: 'deadline',
+      title: '每天截止',
+      date: '2026-12-10',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: recurringDeadlineLate.fetch,
+      now: () => Date.parse('2026-12-15T12:30:00Z'),
+    })
+    expect(await logsFor('u-late-recurring-deadline-ok')).toMatchObject([
+      {
+        status: 'skipped',
+        dedupe_key: 'deadline:ev-late-recurring-deadline-ok:2026-12-16',
+      },
+    ])
+    const recurringDeadlineTooLate = await makeUser(
+      'u-late-recurring-deadline-no',
+      deadlineOnly,
+    )
+    await seedEvent({
+      id: 'ev-late-recurring-deadline-no',
+      userId: 'u-late-recurring-deadline-no',
+      kind: 'deadline',
+      title: '每天截止太晚',
+      date: '2026-12-10',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: recurringDeadlineTooLate.fetch,
+      now: () => Date.parse('2026-12-15T13:01:00Z'),
+    })
+    expect(await logsFor('u-late-recurring-deadline-no')).toEqual([])
+    expect(recurringDeadlineTooLate.sends).toEqual([])
+  })
+
+  it('已经发过、勾掉、删掉的那一次不记 skipped', async () => {
+    const itemOnly = makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+    })
+    const makeUser = async (
+      userId: string,
+    ): Promise<{ fake: FakePush; db: ReturnType<typeof createDb> }> => {
+      await insertUser(userId, userId.replace(/-/g, '_'))
+      await seedServerchan(userId)
+      await setNotify(userId, itemOnly)
+      const fake = new FakePush()
+      fake.registerServerchan(userId)
+      return { fake, db: createDb(testEnv()) }
+    }
+    const sent = await makeUser('u-no-skip-sent')
+    await seedEvent({
+      id: 'ev-no-skip-sent',
+      userId: 'u-no-skip-sent',
+      title: '已发过',
+      date: '2026-12-15',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    await seedSentLog({
+      userId: 'u-no-skip-sent',
+      key: 'event:ev-no-skip-sent:2026-12-15',
+      kind: 'event',
+    })
+    const done = await makeUser('u-no-skip-done')
+    await seedEvent({
+      id: 'ev-no-skip-done',
+      userId: 'u-no-skip-done',
+      title: '已勾掉',
+      date: '2026-12-15',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+      completedAt: '2026-12-15T00:00:00Z',
+    })
+    const recurringSent = await makeUser('u-no-skip-r-sent')
+    await seedEvent({
+      id: 'ev-no-skip-r-sent',
+      userId: 'u-no-skip-r-sent',
+      title: '重复已发过',
+      date: '2026-12-10',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedSentLog({
+      userId: 'u-no-skip-r-sent',
+      key: 'event:ev-no-skip-r-sent:2026-12-15',
+      kind: 'event',
+    })
+    const recurringDone = await makeUser('u-no-skip-r-done')
+    const doneId = await seedEvent({
+      id: 'ev-no-skip-r-done',
+      userId: 'u-no-skip-r-done',
+      title: '重复勾掉',
+      date: '2026-12-10',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: doneId,
+      userId: 'u-no-skip-r-done',
+      occurrenceDate: '2026-12-15',
+      action: 'modify',
+      patch: {},
+      completedAt: '2026-12-15T00:00:00Z',
+    })
+    const recurringCancel = await makeUser('u-no-skip-r-cancel')
+    const cancelId = await seedEvent({
+      id: 'ev-no-skip-r-cancel',
+      userId: 'u-no-skip-r-cancel',
+      title: '重复删一次',
+      date: '2026-12-10',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: cancelId,
+      userId: 'u-no-skip-r-cancel',
+      occurrenceDate: '2026-12-15',
+      action: 'cancel',
+      patch: {},
+    })
+    const deleted = await makeUser('u-no-skip-deleted')
+    await seedEvent({
+      id: 'ev-no-skip-deleted',
+      userId: 'u-no-skip-deleted',
+      title: '删除的日程',
+      date: '2026-12-15',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+      deletedAt: '2026-12-15T00:00:00Z',
+    })
+    await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv()),
+      fetch: sent.fake.fetch,
+      now: () => Date.parse('2026-12-15T01:30:00Z'),
+    })
+    for (const userId of [
+      'u-no-skip-sent',
+      'u-no-skip-done',
+      'u-no-skip-r-sent',
+      'u-no-skip-r-done',
+      'u-no-skip-r-cancel',
+      'u-no-skip-deleted',
+    ]) {
+      const skipped = await queryAll<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM push_log
+          WHERE user_id = ? AND status = 'skipped'`,
+        [userId],
+      )
+      expect(skipped[0]?.count, userId).toBe(0)
+    }
+    expect(sent.fake.sends).toEqual([])
+  })
+
+  it('1500 条晚了的，正常到点的人照样按时收到，这一轮 batch 最多 50 条语句', async () => {
+    const lateUser = 'u-late-1500'
+    const normalUser = 'u-late-1500-normal'
+    const itemOnly = makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+    })
+    for (const userId of [lateUser, normalUser]) {
+      await insertUser(userId, userId.replace(/-/g, '_'))
+      await seedServerchan(userId)
+      await setNotify(userId, itemOnly)
+    }
+    const db = createDb(testEnv())
+    const statements: Array<{ sql: string; params: unknown[] }> = []
+    for (let i = 0; i < 1500; i += 1) {
+      statements.push({
+        sql: `INSERT INTO events (
+                id, user_id, title, note, kind, category_id, date, all_day,
+                start_time, end_time, tz, rule_type, rule_params,
+                remind_minutes, completed_at, save_id, visibility,
+                created_at, updated_at, deleted_at
+              ) VALUES (?, ?, ?, '', 'event', NULL, '2026-12-15', 0,
+                        '09:00', '09:30', 'Asia/Shanghai', 'none', NULL,
+                        15, NULL, '', 'private', ?, ?, NULL)`,
+        params: [
+          `ev-1500-${String(i).padStart(4, '0')}`,
+          lateUser,
+          `晚了${i}`,
+          '2026-12-01T00:00:00.000Z',
+          '2026-12-01T00:00:00.000Z',
+        ],
+      })
+    }
+    for (let start = 0; start < statements.length; start += 50) {
+      await batchRaw(db, statements.slice(start, start + 50))
+    }
+    await seedEvent({
+      id: 'ev-1500-normal',
+      userId: normalUser,
+      title: '正常到点',
+      date: '2026-12-15',
+      startTime: '09:15',
+      endTime: '10:00',
+      remindMinutes: 15,
+    })
+    const fake = new FakePush()
+    fake.registerServerchan(lateUser)
+    fake.registerServerchan(normalUser)
+    let maxBatchStatements = 0
+    const inspectDb = createInspectDb({
+      onBatch: (count) => {
+        if (count > maxBatchStatements) maxBatchStatements = count
+      },
+    })
+    const first = await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv({ DB: inspectDb })),
+      fetch: fake.fetch,
+      now: () => Date.parse('2026-12-15T01:00:00Z'),
+    })
+    expect(first.sent).toBe(1)
+    expect(first.skipped).toBe(50)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 15 分钟后：正常到点'])
+    const skippedCount = async (): Promise<number> => {
+      const rows = await queryAll<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM push_log
+          WHERE user_id = ? AND status = 'skipped'`,
+        [lateUser],
+      )
+      return rows[0]?.count ?? 0
+    }
+    expect(await skippedCount()).toBe(50)
+    expect(maxBatchStatements).toBeLessThanOrEqual(50)
+    const second = await runReminderJob({
+      key: testKey(),
+      getDb: () => createDb(testEnv({ DB: inspectDb })),
+      fetch: fake.fetch,
+      now: () => Date.parse('2026-12-15T01:01:00Z'),
+    })
+    expect(second.skipped).toBe(50)
+    expect(await skippedCount()).toBe(100)
+    expect(maxBatchStatements).toBeLessThanOrEqual(50)
+  }, 20000)
 })

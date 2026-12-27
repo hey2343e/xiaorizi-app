@@ -15,6 +15,7 @@ import {
 import type { PushLogKind } from '../../shared/schemas/push.ts'
 import {
   expandCalendar,
+  type CalendarItem,
   type CalendarEventSource,
   type CalendarOverrideSource,
 } from '../../shared/logic/calendarItems.ts'
@@ -26,6 +27,7 @@ import type { RecurrenceRule } from '../../shared/logic/recurrence.ts'
 import {
   DEFAULT_TIME_ZONE,
   shiftLocalDate,
+  zonedDateTimeToInstant,
   zonedLocalDateTime,
 } from '../../shared/logic/timezone.ts'
 import {
@@ -59,6 +61,8 @@ export const MAX_REQUESTS_PER_USER = 4
 const LOG_LOOKBACK_MS = 48 * 60 * 60 * 1000
 const MINUTE_MS = 60 * 1000
 const GRACE_MINUTES = 10
+const LATE_SKIP_MINUTES = 60
+const LATE_SKIP_MS = LATE_SKIP_MINUTES * MINUTE_MS
 const DEFAULT_SUMMARY_MINUTES = 7 * 60 + 30
 const DEFAULT_DEADLINE_MINUTES = 20 * 60
 const BANNED_TITLE_REPLACEMENT = '打开小日子看'
@@ -241,6 +245,7 @@ export function summaryCandidateKeys(
   }
   const minutes =
     parseMinutes(notify.summary.time) ?? DEFAULT_SUMMARY_MINUTES
+  if (clockDiff(clock.nowMin, minutes) > LATE_SKIP_MINUTES) return []
   return [
     clock.nowMin >= minutes
       ? `summary:${today}`
@@ -265,200 +270,121 @@ export function holidayCandidateKeys(
   return keys
 }
 
-function dueClockFor(
-  remindRaw: unknown,
-  allDay: boolean,
-  startRaw: unknown,
-): number | null {
-  if (
-    typeof remindRaw !== 'number' ||
-    !Number.isInteger(remindRaw)
-  ) {
-    return null
-  }
-  const remind = remindRaw
-  if (allDay) {
-    if (
-      remind < ALL_DAY_REMINDER_MIN ||
-      remind > ALL_DAY_REMINDER_MAX
-    ) {
-      return null
-    }
-    return modDay(-remind)
-  }
-  if (remind < 0) return null
-  const start = parseMinutes(startRaw)
-  if (start === null) return null
-  return modDay(start - remind)
+function timeFromMinutes(total: number): string {
+  const mod = ((total % 1440) + 1440) % 1440
+  return `${String(Math.floor(mod / 60)).padStart(2, '0')}:${String(
+    mod % 60,
+  ).padStart(2, '0')}`
 }
 
-function patchRecord(raw: unknown): Record<string, unknown> {
-  const value = typeof raw === 'string' ? parseJsonValue(raw) : raw
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return {}
-  }
-  return value as Record<string, unknown>
-}
-
-function hasPatchValue(patch: Record<string, unknown>, key: string): boolean {
-  return (
-    Object.prototype.hasOwnProperty.call(patch, key) &&
-    patch[key] !== undefined
-  )
-}
-
-function patchedValue(
-  patch: Record<string, unknown>,
+function dueAtForSkippedKey(
   key: string,
-  fallback: unknown,
-): unknown {
-  return hasPatchValue(patch, key) ? patch[key] : fallback
-}
-
-function nonRecurringDueDate(
-  eventDate: string,
-  allDay: boolean,
-  startRaw: unknown,
-  remindRaw: unknown,
-): string | null {
-  if (typeof remindRaw !== 'number' || !Number.isInteger(remindRaw)) {
-    return null
+  notify: Notify,
+  itemsByKey: ReadonlyMap<string, CalendarItem>,
+  timeZone: string,
+): number | null {
+  if (key.startsWith('summary:')) {
+    const date = key.slice('summary:'.length)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
+    const minutes =
+      parseMinutes(notify.summary.time) ?? DEFAULT_SUMMARY_MINUTES
+    return zonedDateTimeToInstant(date, timeFromMinutes(minutes), timeZone)
   }
-  const remind = remindRaw
-  if (allDay) {
+  if (key.startsWith('holiday-data:')) {
+    const year = key.slice('holiday-data:'.length)
+    if (!/^\d{4}$/.test(year)) return null
+    const minutes =
+      parseMinutes(notify.summary.time) ?? DEFAULT_SUMMARY_MINUTES
+    return zonedDateTimeToInstant(
+      `${year}-12-01`,
+      timeFromMinutes(minutes),
+      timeZone,
+    )
+  }
+  const item = itemsByKey.get(key)
+  if (!item) return null
+  if (key.startsWith('deadline:')) {
+    const rawDays = notify.deadline.daysBefore
+    const daysBefore =
+      typeof rawDays === 'number' &&
+      Number.isInteger(rawDays) &&
+      rawDays >= 1 &&
+      rawDays <= 30
+        ? rawDays
+        : 1
+    const minutes =
+      parseMinutes(notify.deadline.time) ?? DEFAULT_DEADLINE_MINUTES
+    return zonedDateTimeToInstant(
+      shiftLocalDate(item.date, -daysBefore),
+      timeFromMinutes(minutes),
+      timeZone,
+    )
+  }
+  const remind = item.remindMinutes
+  if (typeof remind !== 'number' || !Number.isInteger(remind)) return null
+  if (item.allDay === true) {
     if (
       remind < ALL_DAY_REMINDER_MIN ||
       remind > ALL_DAY_REMINDER_MAX
     ) {
       return null
     }
-    return remind > 0 ? shiftLocalDate(eventDate, -1) : eventDate
-  }
-  if (remind < 0) return null
-  if (remind === 1440) return shiftLocalDate(eventDate, -1)
-  const start = parseMinutes(startRaw)
-  if (start === null) return null
-  const shiftDays = Math.floor((start - remind) / 1440)
-  return shiftLocalDate(eventDate, shiftDays)
-}
-
-export function deadlineCandidatePossible(
-  notify: Notify,
-  clock: LocalClock,
-  dstAround: boolean,
-): boolean {
-  if (!notify.deadline.enabled) return false
-  const minutes =
-    parseMinutes(notify.deadline.time) ?? DEFAULT_DEADLINE_MINUTES
-  return (
-    dstAround ||
-    clockDiff(clock.nowMin, minutes) <= GRACE_MINUTES
-  )
-}
-
-export interface ItemPrefilterResult {
-  possible: boolean
-  lag: number
-}
-
-export function evaluateItemPrefilter(
-  rows: readonly PrefilterEventRow[],
-  clock: LocalClock,
-  dstAround: boolean,
-): ItemPrefilterResult {
-  const events = rows.filter((row) => row.row_type === 'e')
-  const overridesByEvent = new Map<string, PrefilterEventRow[]>()
-  for (const row of rows) {
-    if (row.row_type !== 'o' || row.event_id === null) continue
-    const list = overridesByEvent.get(row.event_id) ?? []
-    list.push(row)
-    overridesByEvent.set(row.event_id, list)
-  }
-
-  let possible = false
-  let lag = -1
-  const consider = (dueClock: number | null): void => {
-    if (dueClock === null) return
-    const diff = clockDiff(clock.nowMin, dueClock)
-    if (diff <= GRACE_MINUTES) {
-      possible = true
-      if (diff > lag) lag = diff
+    if (remind > 0) {
+      return zonedDateTimeToInstant(
+        shiftLocalDate(item.date, -1),
+        timeFromMinutes(1440 - remind),
+        timeZone,
+      )
     }
-  }
-  const considerOverdue = (
-    dueClock: number | null,
-    dueDate: string | null,
-  ): void => {
-    if (dueClock === null || dueDate === null) return
-    if (dueDate === clock.date) {
-      const sameDayLag = clock.nowMin - dueClock
-      if (sameDayLag > GRACE_MINUTES && sameDayLag < 1440) {
-        possible = true
-        if (sameDayLag > lag) lag = sameDayLag
-      }
-      return
-    }
-    const yesterday = shiftLocalDate(clock.date, -1)
-    if (dueDate === yesterday) {
-      const lateLag = 1440 + clock.nowMin - dueClock
-      if (lateLag > GRACE_MINUTES && lateLag < 1440) {
-        possible = true
-        if (lateLag > lag) lag = lateLag
-      }
-    }
-  }
-
-  for (const event of events) {
-    const allDay = event.all_day === 1
-    const ruleType = event.rule_type ?? 'none'
-    const baseClock = dueClockFor(
-      event.remind_minutes,
-      allDay,
-      event.start_time,
+    return zonedDateTimeToInstant(
+      item.date,
+      timeFromMinutes(-remind),
+      timeZone,
     )
-    if (baseClock !== null) {
-      consider(baseClock)
-      if (dstAround) {
-        possible = true
-        if (lag < GRACE_MINUTES) lag = GRACE_MINUTES
-      }
-      if (ruleType === 'none' && event.date !== null) {
-        const dueDate = nonRecurringDueDate(
-          event.date,
-          allDay,
-          event.start_time,
-          event.remind_minutes,
-        )
-        considerOverdue(baseClock, dueDate)
-      }
-    }
+  }
+  if (remind < 0 || item.startTime === null) return null
+  if (remind === 1440) {
+    return zonedDateTimeToInstant(
+      shiftLocalDate(item.date, -1),
+      item.startTime,
+      timeZone,
+    )
+  }
+  const startAt = zonedDateTimeToInstant(
+    item.date,
+    item.startTime,
+    timeZone,
+  )
+  return startAt - remind * MINUTE_MS
+}
 
-    if (ruleType === 'none' || event.id === null) continue
-    const overrides = overridesByEvent.get(event.id) ?? []
-    for (const override of overrides) {
-      if (override.action !== 'modify') continue
-      const patch = patchRecord(override.patch)
-      const remind = patchedValue(
-        patch,
-        'remindMinutes',
-        event.remind_minutes,
-      )
-      const patchedAllDay = patchedValue(patch, 'allDay', allDay)
-      const patchedStart = patchedValue(
-        patch,
-        'startTime',
-        event.start_time,
-      )
-      const mergedAllDay = patchedAllDay === true
-      const mergedClock = dueClockFor(remind, mergedAllDay, patchedStart)
-      consider(mergedClock)
-      if (dstAround && mergedClock !== null) {
-        possible = true
-        if (lag < GRACE_MINUTES) lag = GRACE_MINUTES
-      }
+/** 只记晚了 10 到 60 分钟的 skipped；超过 60 分钟不发也不记。 */
+function keepLateSkippedKeys(
+  keys: readonly string[],
+  notify: Notify,
+  items: readonly CalendarItem[],
+  timeZone: string,
+  now: number,
+): string[] {
+  if (keys.length === 0) return []
+  const itemsByKey = new Map<string, CalendarItem>()
+  for (const item of items) {
+    const prefix = item.kind === 'deadline' ? 'deadline:' : 'event:'
+    itemsByKey.set(
+      `${prefix}${item.eventId}:${item.originalDate}`,
+      item,
+    )
+  }
+  const kept: string[] = []
+  for (const key of keys) {
+    const dueAt = dueAtForSkippedKey(key, notify, itemsByKey, timeZone)
+    if (dueAt === null) continue
+    const lag = now - dueAt
+    if (lag > GRACE_MINUTES * MINUTE_MS && lag <= LATE_SKIP_MS) {
+      kept.push(key)
     }
   }
-  return { possible, lag: lag < 0 ? 0 : lag }
+  return kept
 }
 
 function buildLogState(
@@ -536,7 +462,7 @@ async function loadCandidateRows(
      ),
      base AS (
        SELECT e.user_id, e.id, e.kind, e.date, e.all_day,
-              e.start_time, e.remind_minutes, e.rule_type,
+              e.start_time, e.remind_minutes, e.rule_type, e.completed_at,
               t.now_min AS now_min, t.dst AS dst,
               t.today AS today, t.yesterday AS yesterday,
               t.tomorrow AS tomorrow, t.item_flag, t.deadline_flag,
@@ -608,89 +534,84 @@ async function loadCandidateRows(
          FROM base b
          WHERE
            (
-             b.item_flag = 1 AND (
+             b.item_flag = 1
+             AND (
                b.kind = 'event'
                OR EXISTS (
                  SELECT 1 FROM mods m
                   WHERE m.event_id = b.id AND m.user_id = b.user_id
                     AND m.p_kind = 'event'
                )
-             ) AND (
-               (b.dst = 1 AND b.remind_minutes IS NOT NULL)
+             )
+             AND (
+               (
+                 b.kind = 'event'
+                 AND b.dst = 1
+                 AND b.remind_minutes IS NOT NULL
+               )
                OR (
-                b.due_clock IS NOT NULL AND (
-                  ${modDiff('b.now_min', 'b.due_clock')} <= ${GRACE_MINUTES}
-                  OR (
-                    b.rule_type = 'none' AND b.date IS NOT NULL AND (
-                      CASE
-                        WHEN b.all_day = 1 THEN
-                          CASE WHEN b.remind_minutes > 0 THEN 1 ELSE 0 END
-                        ELSE
-                          CASE WHEN (${startMin('b')} - b.remind_minutes) < 0
-                            THEN 1 ELSE 0 END
-                      END = 1
-                      AND (
-                        (
-                          (b.now_min - b.due_clock) > ${GRACE_MINUTES}
-                          AND (b.now_min - b.due_clock) < 1440
-                          AND b.date = b.tomorrow
-                        )
-                        OR (
-                          b.due_clock > b.now_min
-                          AND (1440 + b.now_min - b.due_clock) > ${GRACE_MINUTES}
-                          AND (1440 + b.now_min - b.due_clock) < 1440
-                          AND b.date = b.today
-                        )
-                      )
+                 b.kind = 'event'
+                 AND b.due_clock IS NOT NULL
+                 AND ${modDiff('b.now_min', 'b.due_clock')} <= ${LATE_SKIP_MINUTES}
+               )
+               OR EXISTS (
+                 SELECT 1 FROM mods m
+                  WHERE m.event_id = b.id AND m.user_id = b.user_id
+                    AND m.p_kind = 'event'
+                    AND (
+                      (b.dst = 1 AND m.p_remind IS NOT NULL)
                       OR (
-                        (
-                          b.all_day = 1 AND b.remind_minutes <= 0
-                          OR b.all_day = 0 AND (${startMin('b')} - b.remind_minutes) >= 0
-                        )
-                        AND (
-                          (
-                            (b.now_min - b.due_clock) > ${GRACE_MINUTES}
-                            AND (b.now_min - b.due_clock) < 1440
-                            AND b.date = b.today
-                          )
-                          OR (
-                            b.due_clock > b.now_min
-                            AND (1440 + b.now_min - b.due_clock) > ${GRACE_MINUTES}
-                            AND (1440 + b.now_min - b.due_clock) < 1440
-                            AND b.date = b.yesterday
-                          )
-                        )
+                        m.p_due_clock IS NOT NULL
+                        AND ${modDiff('b.now_min', 'm.p_due_clock')} <= ${LATE_SKIP_MINUTES}
                       )
                     )
-                  )
-                )
-              )
-              OR EXISTS (
-                SELECT 1 FROM mods m
-                 WHERE m.event_id = b.id AND m.user_id = b.user_id
-                   AND (
-                     (
-                       m.p_due_clock IS NOT NULL
-                       AND ${modDiff('b.now_min', 'm.p_due_clock')} <= ${GRACE_MINUTES}
-                     )
-                     OR (b.dst = 1 AND m.p_remind IS NOT NULL)
-                     OR (
-                       b.rule_type = 'none'
-                       AND m.p_remind IS NOT NULL
-                       AND b.date IS NOT NULL
-                       AND b.date BETWEEN b.yesterday AND b.tomorrow
-                     )
+               )
+             )
+             AND NOT (
+               COALESCE(b.rule_type, 'none') <> 'rrule'
+               AND (
+                 b.completed_at IS NOT NULL
+                 OR (
+                   b.date IS NOT NULL
+                   AND EXISTS (
+                     SELECT 1 FROM push_log pl
+                      WHERE pl.user_id = b.user_id
+                        AND pl.status IN ('sent', 'pending', 'skipped')
+                        AND pl.dedupe_key =
+                          (CASE WHEN b.kind = 'deadline'
+                            THEN 'deadline:' ELSE 'event:' END)
+                          || b.id || ':' || b.date
                    )
-              )
+                 )
+               )
              )
            )
            OR (
-             b.deadline_flag = 1 AND (
+             b.deadline_flag = 1
+             AND (
                b.kind = 'deadline'
                OR EXISTS (
                  SELECT 1 FROM mods m
                   WHERE m.event_id = b.id AND m.user_id = b.user_id
                     AND m.p_kind = 'deadline'
+               )
+             )
+             AND NOT (
+               COALESCE(b.rule_type, 'none') <> 'rrule'
+               AND (
+                 b.completed_at IS NOT NULL
+                 OR (
+                   b.date IS NOT NULL
+                   AND EXISTS (
+                     SELECT 1 FROM push_log pl
+                      WHERE pl.user_id = b.user_id
+                        AND pl.status IN ('sent', 'pending', 'skipped')
+                        AND pl.dedupe_key =
+                          (CASE WHEN b.kind = 'deadline'
+                            THEN 'deadline:' ELSE 'event:' END)
+                          || b.id || ':' || b.date
+                   )
+                 )
                )
              )
            )
@@ -1230,7 +1151,7 @@ export async function runReminderJob(
     const deadlinePossible =
       notify.deadline.enabled &&
       (dstAround ||
-        clockDiff(clock.nowMin, deadlineMinutes) <= GRACE_MINUTES)
+        clockDiff(clock.nowMin, deadlineMinutes) <= LATE_SKIP_MINUTES)
     const itemReminderEnabled = notify.itemReminder.enabled
     if (
       summaryKeys.length === 0 &&
@@ -1323,6 +1244,8 @@ export async function runReminderJob(
     const addResult = (
       result: ReturnType<typeof computeReminders>,
       fixedKinds: boolean,
+      resultNotify: Notify,
+      resultItems: readonly CalendarItem[],
     ): void => {
       for (const item of result.due) {
         dueKeys.push(item.key)
@@ -1335,21 +1258,30 @@ export async function runReminderJob(
           needsSummary = true
         }
       }
-      for (const key of result.skipped) skippedKeys.push(key)
+      for (const key of keepLateSkippedKeys(
+        result.skipped,
+        resultNotify,
+        resultItems,
+        user.tz,
+        now,
+      )) {
+        skippedKeys.push(key)
+      }
     }
 
     const roughFixedKeys = [...user.summaryKeys, ...user.holidayKeys]
     if (roughFixedKeys.some((key) => !settled.has(key))) {
+      const fixedNotify = narrowNotify(user.notify, {
+        summary: true,
+        holiday: true,
+      })
       const result = computeReminders({
         now,
-        notify: narrowNotify(user.notify, {
-          summary: true,
-          holiday: true,
-        }),
+        notify: fixedNotify,
         items: [],
         sentKeys: settled,
       })
-      addResult(result, true)
+      addResult(result, true, fixedNotify, [])
     }
 
     const rawRows = candidateRowsByUser.get(user.userId) ?? []
@@ -1378,25 +1310,29 @@ export async function runReminderJob(
         const itemNotify = narrowNotify(user.notify, {
           itemReminder: true,
         })
+        const itemItems = expanded.filter((item) => item.kind === 'event')
         const result = computeReminders({
           now,
           notify: itemNotify,
-          items: expanded.filter((item) => item.kind === 'event'),
+          items: itemItems,
           sentKeys: settled,
         })
-        addResult(result, false)
+        addResult(result, false, itemNotify, itemItems)
       }
       if (wantsDeadline) {
         const deadlineNotify = narrowNotify(user.notify, {
           deadline: true,
         })
+        const deadlineItems = expanded.filter(
+          (item) => item.kind === 'deadline',
+        )
         const result = computeReminders({
           now,
           notify: deadlineNotify,
-          items: expanded.filter((item) => item.kind === 'deadline'),
+          items: deadlineItems,
           sentKeys: settled,
         })
-        addResult(result, false)
+        addResult(result, false, deadlineNotify, deadlineItems)
       }
     }
 
@@ -1544,14 +1480,22 @@ export async function runReminderJob(
         range.from,
         range.to,
       )
+      const safeItems = safeItemsFor(expanded)
       const result = computeReminders({
         now,
         notify: user.notify,
-        items: safeItemsFor(expanded),
+        items: safeItems,
         sentKeys: user.settledKeys,
       })
-      if (result.skipped.length > 0) {
-        for (const key of result.skipped) {
+      const lateSkipped = keepLateSkippedKeys(
+        result.skipped,
+        user.notify,
+        safeItems,
+        user.tz,
+        now,
+      )
+      if (lateSkipped.length > 0) {
+        for (const key of lateSkipped) {
           pendingSkipped.push({ userId: user.userId, key })
           user.settledKeys.add(key)
         }
