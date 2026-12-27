@@ -3,7 +3,8 @@
  * 由设计窗口维护，请不要修改数值。圣诞是连成片的雪，别的节日是一个一个的小东西，见 kits.ts 的 pile。
  *
  * 省电的做法：不逐帧算。往下落、拨飞都交给浏览器（只动 transform 和 opacity），落到、拨到的那一下才改一次，
- * 只重画那一小条。切到后台就停。
+ * 只重画那一小条。切到后台就停，回来接着落。
+ * 切走就清空，切回来、多出一张卡片，都从光秃秃开始一个一个落，不会突然冒出一堆。
  * 不挡操作：堆着的东西点不到，只是听着手指经过哪里，点按、滑动、翻页都照常
  * （日历页例外：从导航上沿那一窄条横着划，只拨东西、不翻月，见 holiday.css）。
  */
@@ -16,20 +17,9 @@ import type { Effect } from './effect'
 export type PileKind = { snow: Art; card: number; nav: number } | { bits: readonly Art[]; size: number }
 
 const STEP = 4 // 雪每隔几 px 记一个高度
-const START = 0.25 // 一打开就有的，不从光秃秃开始
-const FULL_MS = 90_000 // 大约多久堆满
+const STILL = 0.25 // 减少动态效果时不落，直接画好这么多；平时从 0 开始
 const REACH = 17 // 手指一下能碰到多宽（px，半径）
 const BITS_TALL = { card: 21, nav: 27 } // 小东西最多堆多高（px）
-
-/** 过了多久就该有多少，换页面以后接着算，不会重新开始。改了快慢，也从现在的多少接着算 */
-let born = 0, from = START, pace = 1
-const level = (): number => Math.min(1, from + ((1 - START) * pace * (performance.now() - born)) / FULL_MS)
-function setPace(speed: number): void {
-  if (born && speed === pace) return
-  from = born ? level() : START
-  born = performance.now()
-  pace = speed
-}
 
 /** 上沿紧挨着的小标题占了哪几段（从左边算的 px），东西别压在字上 */
 function words(host: HTMLElement): [number, number][] {
@@ -123,7 +113,7 @@ function draw(l: Snow): void {
 }
 
 /** 大大小小的雪堆挨着，有的地方空着；下沿再垂几处圆圆的边 */
-function shape(l: Snow, tall: number, full: number): void {
+function shape(l: Snow, tall: number, full: number, begin: number): void {
   const n = l.now.length, w = l.width
   const dome = (x: number, at: number, r: number): number => Math.sqrt(Math.max(0, 1 - ((x - at) / r) ** 2))
   const heaps: { x: number; r: number; h: number }[] = [], drips: { x: number; r: number; h: number }[] = []
@@ -133,21 +123,20 @@ function shape(l: Snow, tall: number, full: number): void {
     x += r * rand(1.1, 1.6) + (Math.random() < full ? 0 : rand(16, 44))
   }
   for (let x = rand(6, 20); x < w; x += rand(15, 40)) drips.push({ x, r: rand(6, 11), h: rand(2.5, 6) })
-  const k = level()
   for (let i = 0; i < n; i++) {
     const x = Math.min(i * STEP, w)
     // 右上角收得很陡，雪挂不住
     l.max[i] = x > w - 12 && l.base[i] ? 0 : tall * heaps.reduce((m, p) => Math.max(m, p.h * dome(x, p.x, p.r)), 0)
     l.hang[i] = drips.reduce((m, p) => Math.max(m, p.h * dome(x, p.x, p.r)), 1)
-    l.now[i] = Math.max(0, (l.max[i] ?? 0) - (1 - k) * tall * 0.55)
+    l.now[i] = begin ? Math.max(0, (l.max[i] ?? 0) - (1 - begin) * tall * 0.55) : 0
   }
 }
 
-function snowLedge(host: HTMLElement, el: HTMLElement, width: number, tall: number, full: number, grain: Art): Ledge {
+function snowLedge(host: HTMLElement, el: HTMLElement, width: number, tall: number, full: number, begin: number, grain: Art): Ledge {
   const n = Math.ceil(width / STEP) + 1
   el.innerHTML = `<svg width="${width}" height="1" fill="none" stroke-linecap="round" stroke-linejoin="round"><path fill="var(--fest-drift)"/><path stroke="var(--fest-shade)" stroke-width="2.4"/><path stroke="currentColor" stroke-width="1.6"/></svg>`
   const l: Snow = { el, width, now: new Float32Array(n), max: new Float32Array(n), hang: new Float32Array(n), base: edge(host, width, n) }
-  shape(l, tall, full)
+  shape(l, tall, full, begin)
   // 小标题下面的雪薄一点
   for (const [a, b] of words(host)) for (let i = Math.max(0, Math.floor(a / STEP)); i <= b / STEP; i++) { l.max[i] = Math.min(l.max[i] ?? 0, 7); l.now[i] = Math.min(l.now[i] ?? 0, 7) }
   draw(l)
@@ -195,7 +184,7 @@ function snowLedge(host: HTMLElement, el: HTMLElement, width: number, tall: numb
 }
 
 /** 一个一个的小东西：挨着排成几小堆，上面再叠一两层 */
-function bitsLedge(host: HTMLElement, el: HTMLElement, width: number, tall: number, full: number, kind: { bits: readonly Art[]; size: number }): Ledge {
+function bitsLedge(host: HTMLElement, el: HTMLElement, width: number, tall: number, full: number, begin: number, kind: { bits: readonly Art[]; size: number }): Ledge {
   const base = edge(host, width, Math.ceil(width / STEP) + 1), low = (x: number): number => base[Math.round(x / STEP)] ?? 0
   type Slot = Bit & { row: number; under: Slot[]; node: HTMLElement | null; coming: boolean }
   const slots: Slot[] = [], text = words(host)
@@ -240,8 +229,7 @@ function bitsLedge(host: HTMLElement, el: HTMLElement, width: number, tall: numb
   }
   const ready = (s: Slot): boolean => !s.node && !s.coming && s.under.every((u) => u.node)
   // 先有下面的，再有上面的
-  const start = level() * slots.length
-  for (const s of [...slots].sort((a, b) => a.row - b.row || Math.random() - 0.5).slice(0, Math.round(start))) if (ready(s)) show(s)
+  for (const s of [...slots].sort((a, b) => a.row - b.row || Math.random() - 0.5).slice(0, Math.round(begin * slots.length))) if (ready(s)) show(s)
   return {
     host, el, width, tall,
     lack: () => slots.filter(ready).length * 40,
@@ -271,13 +259,13 @@ function place(el: HTMLElement, b: Bit): void {
   el.innerHTML = b.art.svg
 }
 
-function build(host: HTMLElement, where: 'card' | 'nav', kind: PileKind): Ledge | null {
+function build(host: HTMLElement, where: 'card' | 'nav', kind: PileKind, begin: number): Ledge | null {
   const width = host.offsetWidth
   if (width < 60) return null
   const el = document.createElement('i'), full = where === 'nav' ? 0.85 : 0.5
   el.className = 'hd-fest hd-fest-pile'
   el.setAttribute('aria-hidden', 'true')
-  const l = 'snow' in kind ? snowLedge(host, el, width, kind[where], full, kind.snow) : bitsLedge(host, el, width, BITS_TALL[where], full, kind)
+  const l = 'snow' in kind ? snowLedge(host, el, width, kind[where], full, begin, kind.snow) : bitsLedge(host, el, width, BITS_TALL[where], full, begin, kind)
   host.append(el)
   return l
 }
@@ -296,10 +284,20 @@ function* find(page: HTMLElement | null): Generator<readonly [HTMLElement, 'card
 
 /** sky 是飘东西的那一层，往下落的画在里面。still = 减少动态效果：直接画好，不落、也不能拨。返回清理的函数 */
 function attachPile(sky: HTMLElement, page: HTMLElement | null, kind: PileKind, speed: number, still: boolean): () => void {
-  setPace(speed)
   const ledges = new Map<HTMLElement, Ledge>()
+  /** 正在往下落的 */
+  const falling = new Set<HTMLElement>()
+  const clear = (): void => {
+    for (const l of ledges.values()) l.el.remove()
+    ledges.clear()
+    for (const el of falling) el.remove()
+    falling.clear()
+  }
+  let shown = location.pathname
   /** 页面内容变了（多一张卡片、变宽了）就跟着增减 */
   const sync = (): void => {
+    // 底部导航切页面时外框不重新挂，这里自己认：换了一页就全部清空
+    if (shown !== location.pathname) { shown = location.pathname; clear() }
     const seen = new Set<HTMLElement>()
     for (const [host, where] of find(page)) {
       seen.add(host)
@@ -307,7 +305,7 @@ function attachPile(sky: HTMLElement, page: HTMLElement | null, kind: PileKind, 
       if (old && old.width === host.offsetWidth && old.el.isConnected) continue
       old?.el.remove()
       ledges.delete(host)
-      const made = build(host, where, kind)
+      const made = build(host, where, kind, still ? STILL : 0)
       if (made) ledges.set(host, made)
     }
     for (const [host, l] of ledges) if (!seen.has(host)) { l.el.remove(); ledges.delete(host) }
@@ -327,9 +325,10 @@ function attachPile(sky: HTMLElement, page: HTMLElement | null, kind: PileKind, 
     el.className = 'hd-fest hd-fest-loose'
     place(el, b)
     sky.append(el)
+    falling.add(el)
     const at = (dx: number, p: number): string => put(x + dx, from + (y - from) * p, b.turn + spin * (1 - p))
     const move = el.animate([{ transform: at(drift, 0), opacity: 0 }, { transform: at(drift * 0.1, 0.33), opacity: 1 }, { transform: at(drift * 0.45, 0.66), opacity: 1 }, { transform: at(0, 1), opacity: 1 }], { duration: (y - from) * (b.turn ? 11 : 21), easing: 'linear' })
-    move.onfinish = () => { el.remove(); b.land() }
+    move.onfinish = () => { if (!falling.delete(el)) return; el.remove(); b.land() }
   }
 
   /* ---------- 拨 ---------- */
@@ -380,6 +379,12 @@ function attachPile(sky: HTMLElement, page: HTMLElement | null, kind: PileKind, 
   sync()
   const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : null
   if (page) resize?.observe(page)
+  // 卡片一出来，赶在画到屏幕上之前就接上，不等下一轮
+  let soon = 0
+  const watch = new MutationObserver((list) => {
+    if (list.some(({ target }) => !(target instanceof Element && target.closest('.hd-fest')))) soon ||= requestAnimationFrame(() => { soon = 0; sync() })
+  })
+  if (page) watch.observe(page, { childList: true, subtree: true })
   let timer = 0, turn = 0
   const loop = (): void => {
     if (!document.hidden) {
@@ -397,12 +402,13 @@ function attachPile(sky: HTMLElement, page: HTMLElement | null, kind: PileKind, 
   return () => {
     clearTimeout(timer)
     cancelAnimationFrame(frame)
+    cancelAnimationFrame(soon)
+    watch.disconnect()
     document.removeEventListener('touchstart', finger)
     document.removeEventListener('touchmove', finger)
     document.removeEventListener('pointermove', mouse)
     resize?.disconnect()
     front?.remove()
-    for (const l of ledges.values()) l.el.remove()
-    ledges.clear()
+    clear()
   }
 }
