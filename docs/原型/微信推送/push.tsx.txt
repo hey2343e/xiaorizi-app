@@ -27,7 +27,7 @@ import shot2 from './msg2.webp?inline'
 import './push.css'
 
 const q = new URLSearchParams(location.search)
-const INIT = { page: 'push', now: 'main', claw: 'ok', sc: 'ok', scan: 'wait', state: 'ok', reply: 'ok', paper: 'light', marker: 'yellow' }
+const INIT = { page: 'push', who: 'me', now: 'main', claw: 'ok', sc: 'ok', scan: 'wait', state: 'ok', reply: 'ok', paper: 'light', marker: 'yellow' }
 type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
 for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
 
@@ -61,7 +61,7 @@ function Bind({ o, set, off }: { o: Opt; set: SetO; off: boolean }) {
 }
 
 /* 微信那边的限制：他说一句，之后大约只能收 10 条；隔太久没说话也会断，准确多久没测到，别写 24 小时 */
-const Ten = ({ spare }: { spare?: boolean }) => <AlertBar tone="info">{spare ? '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就先改用 Server酱 发，再回一句就换回来。记得每天随手回一下' : '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下'}</AlertBar>
+const Ten = ({ spare, alone }: { spare?: boolean; alone?: boolean }) => <AlertBar tone="info">{alone ? '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下，建议两种都绑上' : spare ? '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就先改用 Server酱 发，再回一句就换回来。记得每天随手回一下' : '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下'}</AlertBar>
 /* 价钱照 Server酱 官网写的，它会变，所以带上「以官网为准」 */
 const Cost = () => <section className="flex min-w-0 flex-col gap-2"><List title="费用">
     <ListRow setting title="免费" subtitle="每天 5 条，一直能用" end={<span className="hd-text-strong hd-num">0 元</span>} />
@@ -70,7 +70,7 @@ const Cost = () => <section className="flex min-w-0 flex-col gap-2"><List title=
 
 /* Server酱：填之前先看一眼，空的、不像的，不用发出去就能告诉他 */
 const LAST = 'x7Kd'
-const WHY: Record<string, string> = { full: '没发出去，今天的条数用完了，明天再试', down: '没发出去，过一会儿再试' }
+const WHY: Record<string, string> = { full: '没发出去，今天的条数用完了，明天再试', mute: '没发出去，先去跟微信助理说一句，再试一次', down: '没发出去，过一会儿再试' }
 function look(key: string): string {
   const k = key.trim()
   if (!k) return '还没填 SendKey'
@@ -119,7 +119,7 @@ function Key({ o, off, done }: { o: Opt; off: boolean; done: (said: string) => v
     if (o.reply === 'wrong') { setErr('这个 SendKey 不对，回去重新复制一遍'); box.current?.focus(); return }
     done(o.reply)
   }
-  return <>{o.claw !== 'none' ? <p className="hd-text-body">绑上它当备用。平时还是用 ClawBot，发不出去时自动改用它</p> : null}<Cost /><section className="flex min-w-0 flex-col gap-3"><List title="怎么拿 SendKey">
+  return <>{o.claw !== 'none' ? <p className="hd-text-body">绑上它当备用。平时还是用{o.who === 'me' ? '微信助理' : ' ClawBot'}，发不出去时自动改用它</p> : null}<Cost /><section className="flex min-w-0 flex-col gap-3"><List title="怎么拿 SendKey">
       {STEPS.map((x, i) => <ListRow key={x.t} setting icon={<N n={i + 1} />} title={x.t} subtitle={x.sub} end={x.img ? <span className="hd-text-sub">看图</span> : undefined} arrow={!!x.img} onClick={x.img ? () => setAt(i) : undefined} />)}</List>
     <p className="hd-text-sub">用电脑的，打开 sct.ftqq.com 扫码，后面一样。</p><Guide at={at} go={setAt} /></section>
     <section className="flex min-w-0 flex-col gap-3"><h3 className="hd-text-headline">回到这里，粘贴</h3>
@@ -130,12 +130,12 @@ function Key({ o, off, done }: { o: Opt; off: boolean; done: (said: string) => v
 }
 
 /* 去微信里说一句：刚绑好、提醒停了都用它 */
-const Speak = ({ hello, spare, off }: { hello?: boolean; spare?: boolean; off: boolean }) => <><List><ListRow setting icon={<N n={1} />} title="打开微信里的「微信ClawBot」" /><ListRow setting icon={<N n={2} />} title={hello ? '跟它说一句「你好」' : '随便说一句'} subtitle={hello ? '它收到了，才能给你发提醒' : spare ? '就会换回来，不用重新绑' : '就能继续收到提醒，不用重新绑'} /></List>
-  {off ? null : <Waiting>说完以后，这里会自己变</Waiting>}</>
+const Speak = ({ hello, spare, me, off }: { hello?: boolean; spare?: boolean; me?: boolean; off: boolean }) => <><List><ListRow setting icon={<N n={1} />} title={me ? '打开微信里跟微信助理的聊天' : '打开微信里的「微信ClawBot」'} /><ListRow setting icon={<N n={2} />} title={hello ? '跟它说一句「你好」' : '随便说一句'} subtitle={me ? '说完点「发一条测试」，看好了没有' : hello ? '它收到了，才能给你发提醒' : spare ? '就会换回来，不用重新绑' : '就能继续收到提醒，不用重新绑'} /></List>
+  {off || me ? null : <Waiting>说完以后，这里会自己变</Waiting>}</>
 const Tag = ({ children }: { children: string }) => <span className="hd-text-sub">{children}</span>
 
 function Push({ o, set }: { o: Opt; set: SetO }) {
-  const off = o.state === 'off', { now, claw, sc } = o, none = claw === 'none' && sc === 'none', both = claw !== 'none' && sc !== 'none', spare = sc === 'ok'
+  const off = o.state === 'off', { now, claw, sc } = o, me = o.who === 'me', bot = me ? '微信助理' : 'ClawBot', none = claw === 'none' && sc === 'none', both = claw !== 'none' && sc !== 'none', spare = sc === 'ok'
   const [said, setSaid] = useState(q.get('said') ?? ''), [sheet, setSheet] = useState(q.get('sheet') ?? ''), path = useRef<string[]>([]), [where, setWhere] = useState(q.has('where'))
   const go = (v: string) => { path.current.push(now); setSaid(''); set('scan')('wait'); set('now')(v) }
   const home = () => { path.current = []; setSaid(''); set('now')('main') }
@@ -143,11 +143,13 @@ function Push({ o, set }: { o: Opt; set: SetO }) {
   /* 从哪一种发：在各自的页面里只试那一种；在外面照真的来，先 ClawBot，不行就 Server酱 */
   const test = (via: 'claw' | 'sc' | 'real') => async () => {
     setSaid(''); await wait(1000)
+    /* 微信助理没有查状态的办法，发一次才知道它好了没有 */
+    if (me && via !== 'sc') { if (o.reply === 'ok') { set('claw')('ok'); return setSaid(via === 'real' && both ? 'claw' : 'ok') } return setSaid(via === 'real' && spare ? 'spare' : claw === 'lost' ? 'down' : 'mute') }
     if (o.reply === 'ok') return setSaid(via === 'real' && both ? 'claw' : 'ok')
     if (via === 'real' && claw === 'ok' && spare) return setSaid('spare')
     setSaid(o.reply === 'full' && (via === 'sc' || claw === 'none') ? 'full' : 'down')
   }
-  const SAID: Record<string, string> = { ok: '发出去了，去微信看看', claw: '用 ClawBot 发出去了，去微信看看', spare: 'ClawBot 没发出去，改用 Server酱 发了，去微信看看' }
+  const SAID: Record<string, string> = { ok: '发出去了，去微信看看', claw: `用${me ? '' : ' '}${bot}${me ? '' : ' '}发出去了，去微信看看`, spare: `${bot}${me ? '' : ' '}没发出去，改用 Server酱 发了，去微信看看` }
   const told = SAID[said] ? <AlertBar tone="success">{SAID[said]}</AlertBar> : said ? <AlertBar>{WHY[said] ?? WHY.down}</AlertBar> : null
   const tester = (via: 'claw' | 'sc' | 'real') => <><Button variant="primary" block disabled={off} loadingLabel="正在发" onClick={test(via)}>发一条测试</Button><p className="hd-text-sub text-center">测试也算一条</p></>
   const tap = (v: string) => off ? {} : { arrow: true, onClick: () => go(v) }
@@ -156,52 +158,60 @@ function Push({ o, set }: { o: Opt; set: SetO }) {
   const rows = none ? <List>
     <ListRow setting icon="send" title="微信ClawBot" subtitle="扫码就行。收满约 10 条，或大约一天没跟它说话，就可能收不到，要随手回它一下，才能接着收" {...tap('bind')} />
     <ListRow setting icon="key" title="Server酱" subtitle="免费每天 5 条，想多发要付费" {...tap('key')} /></List> : <List>
-    {claw === 'none' ? <ListRow setting icon="send" title="微信ClawBot" subtitle="扫码就行。绑上以后平时用它发，发不出去再用 Server酱" end={<Tag>没绑</Tag>} {...tap('bind')} />
+    {me ? <ListRow setting icon="send" title="微信助理" subtitle={claw === 'quiet' ? '跟它说一句就好' : claw === 'lost' ? '去它的设置页看看' : both ? '平时用它发' : '由它代发，不用扫码'} end={<Tag>{claw === 'quiet' ? '停了' : claw === 'lost' ? '出错了' : '在用'}</Tag>} {...tap('claw')} /> : claw === 'none' ? <ListRow setting icon="send" title="微信ClawBot" subtitle="扫码就行。绑上以后平时用它发，发不出去再用 Server酱" end={<Tag>没绑</Tag>} {...tap('bind')} />
       : <ListRow setting icon="send" title="微信ClawBot" subtitle={claw === 'quiet' ? '跟它说一句就好' : claw === 'lost' ? '要重新绑一次' : both ? '平时用它发' : <span className="hd-num">12月24日绑的</span>} end={<Tag>{claw === 'quiet' ? '停了' : claw === 'lost' ? '断开了' : '在用'}</Tag>} {...tap('claw')} />}
-    {sc === 'none' ? <ListRow setting icon="key" title="Server酱" subtitle="绑上它当备用，ClawBot 发不出去时自动改用它。免费每天 5 条" end={<Tag>没绑</Tag>} {...tap('key')} />
-      : <ListRow setting icon="key" title="Server酱" subtitle={sc === 'lost' ? '要重新填一次 SendKey' : both ? 'ClawBot 发不出去时，自动改用它' : <span className="hd-num">SendKey 最后 4 位是 {LAST}</span>} end={<Tag>{sc === 'lost' ? '用不了了' : claw === 'none' || claw !== 'ok' ? '在用' : '备用'}</Tag>} {...tap('sc')} />}</List>
+    {sc === 'none' ? <ListRow setting icon="key" title="Server酱" subtitle={`绑上它当备用，${me ? '微信助理' : 'ClawBot '}发不出去时自动改用它。免费每天 5 条`} end={<Tag>没绑</Tag>} {...tap('key')} />
+      : <ListRow setting icon="key" title="Server酱" subtitle={sc === 'lost' ? '要重新填一次 SendKey' : both ? `${me ? '微信助理' : 'ClawBot '}发不出去时，自动改用它` : <span className="hd-num">SendKey 最后 4 位是 {LAST}</span>} end={<Tag>{sc === 'lost' ? '用不了了' : claw === 'none' || claw !== 'ok' ? '在用' : '备用'}</Tag>} {...tap('sc')} />}</List>
   const rebind = <Button variant="primary" block disabled={off} onClick={() => go('bind')}>重新绑定</Button>
   const refill = <Button variant="primary" block disabled={off} onClick={() => go('key')}>重新填 SendKey</Button>
 
   /* 外面那一页：先说要不要他做什么，再是两行，再是测试 */
-  const main = none ? <><p className="hd-text-body">先绑一种，提醒会发到你的微信</p>{rows}<p className="hd-text-sub">两种都绑更稳：ClawBot 发不出去时，自动改用 Server酱。</p>
+  const mine = <>{told ?? (claw === 'ok' ? sc === 'lost' ? <AlertBar tone="warning">提醒照常发，但备用的 Server酱 用不了了</AlertBar> : null
+      : spare ? <AlertBar tone="info">{claw === 'quiet' ? '微信助理发不出去，先改用 Server酱 发。它收到你的消息，恢复以后会换回来' : '微信助理出错了，先改用 Server酱 发。它恢复以后会换回来'}</AlertBar>
+      : claw === 'quiet' ? <AlertBar tone="warning">提醒停了，去跟微信助理说一句就好</AlertBar> : <AlertBar>{sc === 'lost' ? '两种都用不了了，提醒发不出去' : '微信助理出错了，提醒发不出去'}</AlertBar>)}
+    {claw === 'quiet' ? <Speak me off={off} /> : null}{rows}{claw === 'ok' && sc === 'lost' ? refill : tester('real')}{claw === 'lost' ? <p className="hd-text-sub">去微信助理的设置页，看「最近一次出错」写了什么。</p> : <Ten alone={sc === 'none'} spare={spare} />}</>
+  const main = me ? mine : none ? <><p className="hd-text-body">先绑一种，提醒会发到你的微信</p>{rows}<p className="hd-text-sub">两种都绑更稳：ClawBot 发不出去时，自动改用 Server酱。</p>
       <List><ListRow setting icon="image" title="在微信里长什么样" end={<Tag>预览</Tag>} arrow onClick={() => setWhere(true)} /></List><Where show={where} close={() => setWhere(false)} /></>
-    : claw === 'quiet' ? <>{spare ? <AlertBar tone="info">ClawBot 停了，提醒先用 Server酱 发，免费的每天只有 5 条。去跟 ClawBot 说一句，就会换回来</AlertBar> : <AlertBar tone="warning">提醒停了，去微信里说一句就好</AlertBar>}<Speak spare={spare} off={off} />{rows}<Ten spare={spare} /></>
-    : claw === 'lost' ? <>{spare ? <AlertBar tone="info">ClawBot 断开了，提醒先用 Server酱 发，免费的每天只有 5 条。重新绑好，就会换回来</AlertBar> : <AlertBar>{sc === 'lost' ? '两种都用不了了，提醒发不出去' : '微信断开了，提醒发不出去'}</AlertBar>}{rows}{rebind}<p className="hd-text-sub text-center">设好的提醒都还在</p></>
+    : claw === 'quiet' ? <>{spare ? <AlertBar tone="info">ClawBot 发不出去，先改用 Server酱 发。它收到你的消息，恢复以后会换回来</AlertBar> : <AlertBar tone="warning">提醒停了，去微信里说一句就好</AlertBar>}<Speak spare={spare} off={off} />{rows}<Ten alone={sc === 'none'} spare={spare} /></>
+    : claw === 'lost' ? <>{spare ? <AlertBar tone="info">ClawBot 断开了，先改用 Server酱 发。重新绑好以后会换回来</AlertBar> : <AlertBar>{sc === 'lost' ? '两种都用不了了，提醒发不出去' : '微信断开了，提醒发不出去'}</AlertBar>}{rows}{rebind}<p className="hd-text-sub text-center">设好的提醒都还在</p></>
     : sc === 'lost' ? <>{claw === 'ok' ? <AlertBar tone="warning">提醒照常发，但备用的 Server酱 用不了了</AlertBar> : <AlertBar>SendKey 用不了了，提醒发不出去</AlertBar>}{rows}{refill}<p className="hd-text-sub text-center">设好的提醒都还在</p></>
-    : <>{told}{rows}{tester('real')}{claw === 'ok' ? <Ten spare={spare} /> : null}</>
+    : <>{told}{rows}{tester('real')}{claw === 'ok' ? <Ten alone={sc === 'none'} spare={spare} /> : null}</>
 
   /* 点一行进去：只管那一种 */
   const drop = <Button variant="danger" block disabled={off} onClick={() => setSheet('drop')}>解除绑定</Button>
-  const one = now === 'claw' ? <>
+  const one = now === 'claw' && me ? <>
+      {told ?? (claw === 'quiet' ? <AlertBar tone="warning">它停了，去微信里说一句就好</AlertBar> : claw === 'lost' ? <AlertBar>它自己出错了，去它的设置页看「最近一次出错」</AlertBar> : null)}{claw === 'quiet' ? <Speak me off={off} /> : null}
+      <List><ListRow setting icon="send" title="你的提醒由微信助理代发" subtitle="不用扫码。是部署时填好的，在这里改不了" /></List>
+      {tester('claw')}{claw === 'lost' ? null : <Ten alone={sc === 'none'} spare={spare} />}</>
+    : now === 'claw' ? <>
       {told}{claw === 'quiet' ? <><AlertBar tone="warning">它停了，去微信里说一句就好</AlertBar><Speak spare={spare} off={off} /></> : claw === 'lost' ? <><AlertBar>微信断开了，要重新绑一次</AlertBar>{rebind}</> : null}
       <List><ListRow setting icon="send" title="已经绑好微信ClawBot" subtitle={<span className="hd-num">12月24日绑的</span>} />{claw === 'lost' ? null : <ListRow setting icon="refresh" title="换一个微信" subtitle="新的绑好了，才会换掉原来的" {...tap('bind')} />}</List>
-      {claw === 'ok' ? tester('claw') : null}{claw === 'lost' ? null : <Ten spare={spare} />}{drop}</>
+      {claw === 'ok' ? tester('claw') : null}{claw === 'lost' ? null : <Ten alone={sc === 'none'} spare={spare} />}{drop}</>
     : <>{told}{sc === 'lost' ? <><AlertBar>SendKey 用不了了，要重新填一次</AlertBar>{refill}</> : null}
       <List><ListRow setting icon="key" title="已经绑好 Server酱" subtitle={<span className="hd-num">SendKey 最后 4 位是 {LAST}</span>} />{sc === 'lost' ? null : <ListRow setting icon="refresh" title="换一个 SendKey" subtitle="新的绑好了，才会换掉原来的" {...tap('key')} />}</List>
       {sc === 'ok' ? tester('sc') : null}<Miss /><Cost />{drop}</>
 
   const name = now === 'claw' ? '微信ClawBot' : 'Server酱', left = now === 'claw' ? spare : claw === 'ok' || claw === 'quiet'
-  const why = !left ? '提醒就发不到微信了。设好的提醒都还在，重新绑上就能接着发。' : now === 'claw' ? '以后提醒只用 Server酱 发，免费的每天只有 5 条。设好的提醒都还在。' : '以后就没有备用了，ClawBot 发不出去时，会收不到提醒。设好的提醒都还在。'
-  return <main className="main"><PageHeader title={{ bind: '绑定微信', key: 'Server酱', claw: '微信ClawBot', sc: 'Server酱' }[now] ?? '微信推送'} actions={[<Back key="b" to={back} />]} />
+  const why = !left ? '提醒就发不到微信了。设好的提醒都还在，重新绑上就能接着发。' : now === 'claw' ? '以后提醒只用 Server酱 发，免费的每天只有 5 条。设好的提醒都还在。' : `以后就没有备用了，${bot}${me ? '' : ' '}发不出去时，会收不到提醒。设好的提醒都还在。`
+  return <main className="main"><PageHeader title={{ bind: '绑定微信', key: 'Server酱', claw: me ? '微信助理' : '微信ClawBot', sc: 'Server酱' }[now] ?? '微信推送'} actions={[<Back key="b" to={back} />]} />
     {o.state === 'load' ? <Skeleton delay={0} rows={3} /> : o.state === 'error' ? <ErrorState message="加载失败，请稍后重试" onRetry={() => set('state')('ok')} />
     : now === 'bind' ? <Bind o={o} set={set} off={off} />
     : now === 'key' ? <Key o={o} off={off} done={(x) => { path.current = []; set('sc')('ok'); set('now')('sc'); setSaid(x) }} />
-    : now === 'say' ? <><AlertBar tone="success">连上了，还差一句话</AlertBar><Speak hello off={off} /><Ten spare={spare} /></>
+    : now === 'say' ? <><AlertBar tone="success">连上了，还差一句话</AlertBar><Speak hello off={off} /><Ten alone={sc === 'none'} spare={spare} /></>
     : now === 'main' ? main : one}
     {sheet === 'drop' ? <BottomSheet open onOpenChange={(x) => !x && setSheet('')} title={`解除${name === 'Server酱' ? ' ' : ''}${name}？`} footer={<><Button variant="danger" block onClick={() => { setSheet(''); set(now === 'claw' ? 'claw' : 'sc')('none'); home() }}>解除</Button><Button variant="primary" block onClick={() => setSheet('')}>先留着</Button></>}>
       <p className="hd-text-body">{why}</p></BottomSheet> : null}
   </main>
 }
 /* 「提醒」页那一行右边写什么 */
-const tag = ({ claw, sc }: Opt) => claw === 'none' && sc === 'none' ? '还没绑定' : claw === 'ok' ? (sc === 'lost' ? '备用的要重新填' : '已绑定') : sc === 'ok' ? (claw === 'none' ? '已绑定' : '先用 Server酱') : claw === 'quiet' ? '要说句话' : claw === 'lost' ? '断开了' : '要重新填'
+const tag = ({ who, claw, sc }: Opt) => who === 'me' && claw === 'lost' && sc !== 'ok' ? '发不出去' : claw === 'none' && sc === 'none' ? '还没绑定' : claw === 'ok' ? (sc === 'lost' ? '备用的要重新填' : '已绑定') : sc === 'ok' ? (claw === 'none' ? '已绑定' : '先用 Server酱') : claw === 'quiet' ? '要说句话' : claw === 'lost' ? '断开了' : '要重新填'
 const Remind = ({ o, set }: { o: Opt; set: SetO }) => <main className="main"><PageHeader title="提醒" actions={[<Back key="b" to={() => {}} />]} />
   <List><ListRow setting icon="send" title="微信推送" end={<Tag>{tag(o)}</Tag>} arrow onClick={() => set('page')('push')} /><ListRow setting icon="bell" title="消息提醒" arrow onClick={() => {}} /></List></main>
 
 /* ===== 预览外壳 ===== */
 function App() {
   const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold')), scroll = useRef<HTMLDivElement>(null), phone = useRef<HTMLDivElement>(null)
-  const set: SetO = (k) => (v) => setO((x) => { const y = { ...x, [k]: v }; /* 没绑的点不进去；说完那句话就回到外面 */ if ((y.now === 'claw' && y.claw === 'none') || (y.now === 'sc' && y.sc === 'none')) { if (k === 'now') y[v as 'claw' | 'sc'] = 'ok'; else y.now = 'main' } if (k === 'claw' && (y.now === 'say' || y.now === 'bind')) y.now = 'main'; return y })
+  const set: SetO = (k) => (v) => setO((x) => { const y = { ...x, [k]: v }; if (k === 'who') { y.now = 'main'; if (y.claw === 'none') y.claw = 'ok' } /* 没绑的点不进去；说完那句话就回到外面 */ if ((y.now === 'claw' && y.claw === 'none') || (y.now === 'sc' && y.sc === 'none')) { if (k === 'now') y[v as 'claw' | 'sc'] = 'ok'; else y.now = 'main' } if (k === 'claw' && (y.now === 'say' || y.now === 'bind')) y.now = 'main'; return y })
   useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper; d.marker = o.marker }, [o.paper, o.marker])
   useLayoutEffect(() => { scroll.current?.scrollTo(0, 0) }, [o.page, o.now, o.claw, o.sc])
   useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
@@ -210,11 +220,13 @@ function App() {
   return <>
     <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
       <div className="top"><strong>小日子 · 0-12 微信推送</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
-      <G k="claw" label="微信ClawBot" items={[['none', '没绑'], ['ok', '绑好了'], ['quiet', '停了，要说句话'], ['lost', '断开了']]} />
+      <G k="who" label="谁在看" items={[['me', '你自己（微信助理代发）'], ['friend', '朋友']]} />
+      {o.who === 'me' ? <G k="claw" label="微信助理" items={[['ok', '好的'], ['quiet', '停了，要说句话'], ['lost', '出错了']]} />
+        : <G k="claw" label="微信ClawBot" items={[['none', '没绑'], ['ok', '绑好了'], ['quiet', '停了，要说句话'], ['lost', '断开了']]} />}
       <G k="sc" label="Server酱" items={[['none', '没绑'], ['ok', '绑好了'], ['lost', 'SendKey 用不了了']]} />
-      <G k="now" label="看哪一页" items={[['main', '微信推送'], ['claw', '点进 ClawBot'], ['sc', '点进 Server酱'], ['bind', '扫码'], ['say', '差一句话'], ['key', '填 SendKey']]} />
+      <G k="now" label="看哪一页" items={o.who === 'me' ? [['main', '微信推送'], ['claw', '点进微信助理'], ['sc', '点进 Server酱'], ['key', '填 SendKey']] : [['main', '微信推送'], ['claw', '点进 ClawBot'], ['sc', '点进 Server酱'], ['bind', '扫码'], ['say', '差一句话'], ['key', '填 SendKey']]} />
       {o.now === 'bind' ? <G k="scan" label="扫码时" items={[['wait', '等着扫'], ['got', '扫到了'], ['num', '要填数字'], ['old', '过期了'], ['none', '没拿到']]} /> : null}
-      {o.now === 'bind' || o.now === 'say' ? null : <G k="reply" label="点发送后" items={[['ok', '发出去了'], ['down', o.now === 'main' && o.claw === 'ok' && o.sc === 'ok' ? 'ClawBot 没发出去' : '没发出去'], ...(o.now === 'key' || o.now === 'sc' || o.claw === 'none' ? [['full', '条数用完']] as [string, string][] : []), ...(o.now === 'key' ? [['wrong', 'SendKey 不对']] as [string, string][] : [])]} />}
+      {o.now === 'bind' || o.now === 'say' ? null : <G k="reply" label="点发送后" items={[['ok', '发出去了'], ['down', o.now === 'main' && o.sc === 'ok' && o.who === 'me' ? '微信助理没发出去' : o.now === 'main' && o.claw === 'ok' && o.sc === 'ok' ? 'ClawBot 没发出去' : '没发出去'], ...(o.now === 'key' || o.now === 'sc' || (o.claw === 'none' && o.who !== 'me') ? [['full', '条数用完']] as [string, string][] : []), ...(o.now === 'key' ? [['wrong', 'SendKey 不对']] as [string, string][] : [])]} />}
       <G k="state" label="情况" items={[['ok', '平时'], ['load', '加载中'], ['error', '出错'], ['off', '断网']]} />
       <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
       <G k="marker" label="马克笔" items={[['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']]} />
