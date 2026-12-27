@@ -8,6 +8,10 @@
 
 /* 日视图里看得见的宽度。登记成长度，才能在外面算好、里面直接用 */
 @property --hd-view { syntax: "<length>"; inherits: true; initial-value: 0px; }
+/* 点开一天、翻月的进度，每一帧都变。不往下传，里面的日期和安排才不用跟着重算；太旧的浏览器不认识这几条，样子一样，只是没那么顺 */
+@property --hd-open { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --hd-under { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --hd-lift { syntax: "<number>"; inherits: false; initial-value: 0; }
 
 @layer components {
   /* ========== 浅色和夜间不同的「形状」 ==========
@@ -497,9 +501,7 @@
     bottom: 6px;
     display: flex;
     align-items: center;
-    padding-left: 4px;
-    border-left: 2px solid var(--ink);
-    border-radius: 6px 0 0 10px / 50% 0 0 40%;
+    padding-left: 6px; /* 旁边不画线，画了像多出来半个框 */
   }
 
   .hd-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--hd-dot); }
@@ -701,7 +703,7 @@
   .hd-pages { position: relative; margin: -14px calc(var(--hd-side) * -1); padding: 14px 0; overflow: hidden; touch-action: pan-y; pointer-events: none; }
   .hd-page { position: relative; padding: 0 var(--hd-side); background: var(--hd-page, var(--paper)); transform-origin: 0 50%; pointer-events: auto; }
   .hd-page:not([data-at="now"]) { position: absolute; inset: 14px 0 auto; visibility: hidden; }
-  .hd-page > * { opacity: calc(1 - var(--hd-under, 0)); } /* 还压在下面的那页淡一点 */
+  .hd-page > * { opacity: calc(1 - var(--hd-under, 0)); } /* 还压在下面的那页淡一点，monthPager.ts 直接写在这几块上 */
   .hd-page__title { display: flex; align-items: center; justify-content: center; height: 44px; margin-bottom: 4px; }
   .hd-book > .hd-icon-btn { position: absolute; top: 0; left: 0; z-index: 3; }
   .hd-book:has(> [data-moving="slide"]) > .hd-icon-btn { background: var(--hd-page, var(--paper)); }
@@ -712,7 +714,7 @@
   .hd-pages[data-moving] { pointer-events: auto; }
   .hd-pages[data-moving] .hd-day { pointer-events: none; }
   /* 掀起来的纸边 */
-  .hd-page::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 14px; border: solid var(--ink); border-width: 0 2px 0 0; border-radius: 0 9px 14px 0 / 0 40% 60% 0; opacity: var(--hd-lift, 0); pointer-events: none; }
+  .hd-page::after { --hd-lift: inherit; content: ""; position: absolute; inset: 0 0 0 auto; width: 14px; border: solid var(--ink); border-width: 0 2px 0 0; border-radius: 0 9px 14px 0 / 0 40% 60% 0; opacity: var(--hd-lift, 0); pointer-events: none; }
 
   /* 选时间：两个滚轮，每格 44，露出 5 格，中间一条马克笔 */
   .hd-wheels { position: relative; display: grid; grid-template-columns: 1fr 20px 1fr; align-items: center; max-width: 260px; height: 220px; margin-inline: auto; }
@@ -1058,7 +1060,8 @@
   .hd-cal .hd-pages[data-moving] .hd-page { background: radial-gradient(var(--paper-dot) 1px, transparent 1.2px) var(--hd-dot-x, 0) var(--hd-dot-y, 0) / 18px 18px var(--paper); }
   .hd-weekhead { flex: none; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); padding: 0 14px 6px 40px; text-align: center; color: var(--ink-2); }
   .hd-days { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-  /* --hd-row 每行多高，--hd-at 选中的是第几行，--hd-open 展开了多少（0 到 1） */
+  /* --hd-row 每行多高，--hd-at 选中的是第几行，--hd-open 展开了多少（0 到 1）。
+     --hd-open 不往下传（见文件开头的 @property），由 dayOpen.ts 分别写在每一周、卡片、标题和列表上 */
   .hd-weekrow {
     position: absolute;
     top: 0;

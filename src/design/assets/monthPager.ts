@@ -35,13 +35,24 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
 
   const page = (at: string): HTMLElement | null => root.querySelector<HTMLElement>(`.hd-page[data-at="${at}"]`);
 
-  /** 停稳：三页恢复原样 */
-  const rest = (): void => {
-    position = 0;
+  let shown = ''; // 现在摆的是哪种样子：往哪边翻、哪种效果
+
+  /** 三页恢复原样 */
+  const clean = (): void => {
+    shown = '';
     for (const el of root.querySelectorAll<HTMLElement>('.hd-page')) {
       // 先读一次再删：样式刚改完就删，Chrome 会留下一个空的 style
       if (el.getAttribute('style') !== null) el.removeAttribute('style');
+      for (const child of el.children as HTMLCollectionOf<HTMLElement>) {
+        if (child.style.getPropertyValue('--hd-under') === '') continue;
+        child.style.removeProperty('--hd-under'); // 里面的样式别的地方也在写，只拿掉自己这一条
+        if (child.getAttribute('style') === '') child.removeAttribute('style');
+      }
     }
+  };
+  const rest = (): void => {
+    position = 0;
+    clean();
     delete root.dataset.moving;
   };
 
@@ -49,12 +60,16 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     position = p;
     const [prev, now, next] = [page('prev'), page('now'), page('next')];
     if (!prev || !now || !next) return;
-    for (const el of [prev, now, next]) el.removeAttribute('style');
-    root.dataset.moving = kind();
+    const how = kind();
+    if (root.dataset.moving !== how) root.dataset.moving = how;
+    // 换了方向才重新摆，平常每一帧只改真正在变的几样，日期和日程多时才不卡
+    const look = p === 0 ? '' : `${how}${Math.sign(p)}`;
+    if (look !== shown) clean();
+    shown = look;
     if (p === 0) return; // 刚开始，或手指正好拖回原处
     const other = p > 0 ? next : prev;
     other.style.visibility = 'visible';
-    if (kind() === 'slide') {
+    if (how === 'slide') {
       now.style.transform = `translateX(${-p * 100}%)`;
       other.style.transform = `translateX(${(Math.sign(p) - p) * 100}%)`;
       return;
@@ -67,7 +82,8 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     top.style.transform = `perspective(1900px) rotateY(${-gone * 96}deg) skewY(${-gone * 3}deg)`;
     top.style.opacity = String(Math.min(1, (1 - gone) * 7));
     top.style.setProperty('--hd-lift', String(Math.min(1, gone * 8)));
-    under.style.setProperty('--hd-under', String((1 - gone) * 0.75));
+    // 直接写在里面的标题和日期上，写在这一页上就要把每个日期都重算一遍
+    for (const child of under.children as HTMLCollectionOf<HTMLElement>) child.style.setProperty('--hd-under', String((1 - gone) * 0.75));
   };
 
   const run = (to: -1 | 0 | 1, ms: number): void => {
