@@ -202,8 +202,10 @@ export function NudgeSheet({
 
   const ok = (): void => {
     if (on && err) return
+    const original = ten ? v.ten.text : v.nudge.text
     const trimmed = text.trim()
-    const saved = trimmed === def ? '' : trimmed
+    // 关着的时候不带输入框里没通过的字，用打开弹窗时原来的那句。
+    const saved = on ? (trimmed === def ? '' : trimmed) : (original ?? '')
     if (ten) {
       save({
         ...v,

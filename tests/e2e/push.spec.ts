@@ -4005,6 +4005,48 @@ test.describe('微信推送：省条数', () => {
     expect(setup.prefs.state.notify.clawbot.nudge).toEqual({ enabled: false })
   })
 
+  test('关掉提醒我时存打开弹窗时原来的那句，不带没通过的字', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, boundClawOk)
+    setup.prefs.applyPatch({
+      notify: {
+        clawbot: {
+          word: '/',
+          reply: null,
+          ten: { enabled: true, at: 9, text: '原来几条的话' },
+          nudge: { enabled: true, text: '原来快满的话' },
+        },
+      },
+    })
+    await openClawbotDetail(page)
+    const tenRow = rowByTitle(page, '几条没回提醒我')
+    const nudgeRow = rowByTitle(page, '快满一天提醒我')
+
+    await nudgeRow.click()
+    let dialog = page.getByRole('dialog', { name: '快满一天提醒我' })
+    await dialog.getByLabel('提醒的话', { exact: true }).fill('月经')
+    await dialog.getByRole('switch', { name: '提醒我' }).click()
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(setup.prefs.state.notify.clawbot.nudge).toEqual({
+      enabled: false,
+      text: '原来快满的话',
+    })
+
+    await tenRow.click()
+    dialog = page.getByRole('dialog', { name: '几条没回提醒我' })
+    await dialog.getByLabel('提醒的话', { exact: true }).fill('排卵')
+    await dialog.getByRole('switch', { name: '提醒我' }).click()
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(setup.prefs.state.notify.clawbot.ten).toEqual({
+      enabled: false,
+      at: 9,
+      text: '原来几条的话',
+    })
+  })
+
   test('省条数：320/390 宽、浅色夜间 125% 不溢出；断网点不开；没存上回升并提示', async ({
     page,
   }) => {
