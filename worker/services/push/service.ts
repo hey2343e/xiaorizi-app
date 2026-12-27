@@ -302,6 +302,7 @@ async function loadChannelRows(
 
 async function markChannelBroken(
   db: Database,
+  channelId: string,
   userId: string,
   provider: Provider,
   error: string,
@@ -310,14 +311,15 @@ async function markChannelBroken(
     {
       sql: `UPDATE push_channels
                SET state = 'broken', last_error = ?
-             WHERE user_id = ? AND provider = ?`,
-      params: [error, userId, provider],
+             WHERE id = ? AND user_id = ? AND provider = ?`,
+      params: [error, channelId, userId, provider],
     },
   ])
 }
 
 async function markChannelState(
   db: Database,
+  channelId: string,
   userId: string,
   provider: Provider,
   state: string,
@@ -327,36 +329,53 @@ async function markChannelState(
     {
       sql: `UPDATE push_channels
                SET state = ?, last_error = ?
-             WHERE user_id = ? AND provider = ?`,
-      params: [state, error, userId, provider],
+             WHERE id = ? AND user_id = ? AND provider = ?`,
+      params: [state, error, channelId, userId, provider],
     },
   ])
 }
 
 async function updateClawbotChannel(
   db: Database,
+  channelId: string,
   userId: string,
   result: string,
   nowIso: string,
+  lastSpokeAt: string | null,
 ): Promise<void> {
   if (result === 'sent') {
     await batchRaw(db, [
       {
         sql: `UPDATE push_channels
                  SET last_success_at = ?, last_error = NULL
-               WHERE user_id = ? AND provider = 'clawbot'`,
-        params: [nowIso, userId],
+               WHERE id = ? AND user_id = ? AND provider = 'clawbot'`,
+        params: [nowIso, channelId, userId],
       },
     ])
     return
   }
   if (result === 'paused') {
-    await markChannelState(db, userId, 'clawbot', 'paused', PUSH_ERROR_WORDS.paused)
+    // 发到一半他刚好说了话时，last_spoke_at 已经变了，不能再写回「停了」。
+    await batchRaw(db, [
+      {
+        sql: `UPDATE push_channels
+                 SET state = 'paused', last_error = ?
+               WHERE id = ? AND user_id = ? AND provider = 'clawbot'
+                 AND COALESCE(last_spoke_at, '') = ?`,
+        params: [
+          PUSH_ERROR_WORDS.paused,
+          channelId,
+          userId,
+          lastSpokeAt ?? '',
+        ],
+      },
+    ])
     return
   }
   if (result === 'needRebind') {
     await markChannelState(
       db,
+      channelId,
       userId,
       'clawbot',
       'broken',
@@ -368,8 +387,8 @@ async function updateClawbotChannel(
     await batchRaw(db, [
       {
         sql: `UPDATE push_channels SET last_error = ?
-               WHERE user_id = ? AND provider = 'clawbot'`,
-        params: [PUSH_ERROR_WORDS.unconfirmed, userId],
+               WHERE id = ? AND user_id = ? AND provider = 'clawbot'`,
+        params: [PUSH_ERROR_WORDS.unconfirmed, channelId, userId],
       },
     ])
     return
@@ -377,14 +396,15 @@ async function updateClawbotChannel(
   await batchRaw(db, [
     {
       sql: `UPDATE push_channels SET last_error = ?
-             WHERE user_id = ? AND provider = 'clawbot'`,
-      params: [PUSH_ERROR_WORDS.failed, userId],
+             WHERE id = ? AND user_id = ? AND provider = 'clawbot'`,
+      params: [PUSH_ERROR_WORDS.failed, channelId, userId],
     },
   ])
 }
 
 async function updateServerchanChannel(
   db: Database,
+  channelId: string,
   userId: string,
   result: string,
   nowIso: string,
@@ -394,8 +414,8 @@ async function updateServerchanChannel(
       {
         sql: `UPDATE push_channels
                  SET last_success_at = ?, last_error = NULL
-               WHERE user_id = ? AND provider = 'serverchan'`,
-        params: [nowIso, userId],
+               WHERE id = ? AND user_id = ? AND provider = 'serverchan'`,
+        params: [nowIso, channelId, userId],
       },
     ])
     return
@@ -403,6 +423,7 @@ async function updateServerchanChannel(
   if (result === 'badKey') {
     await markChannelState(
       db,
+      channelId,
       userId,
       'serverchan',
       'broken',
@@ -421,8 +442,8 @@ async function updateServerchanChannel(
   await batchRaw(db, [
     {
       sql: `UPDATE push_channels SET last_error = ?
-             WHERE user_id = ? AND provider = 'serverchan'`,
-      params: [word, userId],
+             WHERE id = ? AND user_id = ? AND provider = 'serverchan'`,
+      params: [word, channelId, userId],
     },
   ])
 }
@@ -512,6 +533,7 @@ async function decryptClawbot(
 }
 
 interface ClawbotChannelInfo {
+  id: string
   state: 'ok' | 'paused' | 'broken'
   remaining: number
   secret: ClawbotSecret
@@ -533,8 +555,15 @@ async function describeClawbotChannel(
   const key = requireKey(deps)
   const decrypted = await decryptClawbot(key, userId, row)
   if (!decrypted) {
-    await markChannelBroken(db, userId, 'clawbot', PUSH_ERROR_WORDS.decrypt)
+    await markChannelBroken(
+      db,
+      row.id,
+      userId,
+      'clawbot',
+      PUSH_ERROR_WORDS.decrypt,
+    )
     return {
+      id: row.id,
       state: 'broken',
       remaining: 0,
       secret: { token: '', userId: '', botId: '', base: '' },
@@ -555,6 +584,7 @@ async function describeClawbotChannel(
     row.state === 'paused' || row.state === 'broken' ? row.state : 'ok'
   if (rowState === 'broken') {
     return {
+      id: row.id,
       state: 'broken',
       remaining,
       secret: decrypted.secret,
@@ -583,6 +613,7 @@ async function describeClawbotChannel(
     state = 'paused'
   }
   return {
+    id: row.id,
     state,
     remaining,
     secret: decrypted.secret,
@@ -605,6 +636,7 @@ async function describeServerchanChannel(
   row: ChannelRow | undefined,
   deps: PushServiceDeps,
 ): Promise<{
+  id: string
   state: 'ok' | 'broken'
   last4: string | null
   boundAt: string
@@ -618,14 +650,22 @@ async function describeServerchanChannel(
     PURPOSE_SERVERCHAN,
   )
   if (secret === null || checkSendKey(secret) !== null) {
-    await markChannelBroken(db, userId, 'serverchan', PUSH_ERROR_WORDS.decrypt)
+    await markChannelBroken(
+      db,
+      row.id,
+      userId,
+      'serverchan',
+      PUSH_ERROR_WORDS.decrypt,
+    )
     return {
+      id: row.id,
       state: 'broken',
       last4: secret === null ? null : maskSendKey(secret).slice(-4),
       boundAt: row.created_at,
     }
   }
   return {
+    id: row.id,
     state: row.state === 'broken' ? 'broken' : 'ok',
     last4: secret.slice(-4),
     boundAt: row.created_at,
@@ -1003,7 +1043,13 @@ export async function pollClawbot(
   if (!row) return getPushStatus(db, userId, deps)
   const decrypted = await decryptClawbot(key, userId, row)
   if (!decrypted) {
-    await markChannelBroken(db, userId, 'clawbot', PUSH_ERROR_WORDS.decrypt)
+    await markChannelBroken(
+      db,
+      row.id,
+      userId,
+      'clawbot',
+      PUSH_ERROR_WORDS.decrypt,
+    )
     return getPushStatus(db, userId, deps)
   }
   const oldCursor = row.updates_cursor ?? ''
@@ -1020,6 +1066,7 @@ export async function pollClawbot(
   if (result.status === 'needRebind') {
     await markChannelState(
       db,
+      row.id,
       userId,
       'clawbot',
       'broken',
@@ -1229,7 +1276,13 @@ async function attemptClawbotSend(
   nowIso: string,
 ): Promise<AttemptOutcome> {
   if (!info.session) {
-    await markChannelBroken(db, userId, 'clawbot', PUSH_ERROR_WORDS.broken)
+    await markChannelBroken(
+      db,
+      info.id,
+      userId,
+      'clawbot',
+      PUSH_ERROR_WORDS.broken,
+    )
     return { token: 'broken', attemptedVia: null }
   }
   let hint: string | null = null
@@ -1259,7 +1312,14 @@ async function attemptClawbotSend(
     clawbotDeps(deps),
   )
   const token = clawbotResultToken(result.status)
-  await updateClawbotChannel(db, userId, token, nowIso)
+  await updateClawbotChannel(
+    db,
+    info.id,
+    userId,
+    token,
+    nowIso,
+    info.lastSpokeAt,
+  )
   return { token, attemptedVia: 'clawbot' }
 }
 
@@ -1268,6 +1328,7 @@ async function attemptServerchanSend(
   userId: string,
   input: DeliverInput,
   sendKey: string,
+  channelId: string,
   deps: PushServiceDeps,
   nowIso: string,
 ): Promise<AttemptOutcome> {
@@ -1285,7 +1346,7 @@ async function attemptServerchanSend(
     { fetch: deps.fetch, now: deps.now },
   )
   const token = serverchanResultToken(result.status)
-  await updateServerchanChannel(db, userId, token, nowIso)
+  await updateServerchanChannel(db, channelId, userId, token, nowIso)
   return { token, attemptedVia: 'serverchan' }
 }
 
@@ -1369,6 +1430,7 @@ export async function deliver(
     if (serverKey === '' || checkSendKey(serverKey) !== null) {
       await markChannelBroken(
         db,
+        serverRow.id,
         input.userId,
         'serverchan',
         PUSH_ERROR_WORDS.decrypt,
@@ -1393,6 +1455,7 @@ export async function deliver(
       input.userId,
       input,
       serverKey,
+      serverInfo?.id ?? serverRow?.id ?? '',
       deps,
       nowIso,
     )

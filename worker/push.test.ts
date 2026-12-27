@@ -852,6 +852,17 @@ function db() {
   return createDb(testEnv())
 }
 
+function deferred<T = void>(): {
+  promise: Promise<T>
+  resolve: (value: T | PromiseLike<T>) => void
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
 async function deliverOne(
   overrides: {
     userId?: string
@@ -877,6 +888,291 @@ async function deliverOne(
 }
 
 describe('GET 状态、收一次消息 pollClawbot', () => {
+  it('旧发送请求在换绑后回来，不写坏新的 ClawBot 绑定：成功、-14、-2、没确认、失败', async () => {
+    const token = await login('u1')
+    const cases: Array<{
+      name: string
+      response: Record<string, unknown>
+      expectedStatus: 'sent' | 'failed'
+      expectedError: string
+    }> = [
+      {
+        name: '成功',
+        response: { ret: 0, message_id: 'old-message' },
+        expectedStatus: 'sent',
+        expectedError: 'null',
+      },
+      {
+        name: '-14',
+        response: { ret: -14 },
+        expectedStatus: 'failed',
+        expectedError: 'needRebind',
+      },
+      {
+        name: '-2',
+        response: { ret: -2 },
+        expectedStatus: 'failed',
+        expectedError: 'paused',
+      },
+      {
+        name: '没确认',
+        response: {},
+        expectedStatus: 'failed',
+        expectedError: 'unconfirmed',
+      },
+      {
+        name: '失败',
+        response: { ret: -1 },
+        expectedStatus: 'failed',
+        expectedError: 'failed',
+      },
+    ]
+    for (const item of cases) {
+      await bindClawbot(token)
+      const oldRow = (await channelRows('u1')).find(
+        (r) => r.provider === 'clawbot',
+      )
+      const started = deferred()
+      const gate = deferred()
+      const hangingFetch = async (
+        input: string,
+        init?: RequestInit,
+      ): Promise<Response> => {
+        if (String(input).includes('/ilink/bot/sendmessage')) {
+          started.resolve()
+          await gate.promise
+          return new Response(JSON.stringify(item.response), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return fake.fetch(input, init)
+      }
+      const pending = deliver(
+        db(),
+        {
+          userId: 'u1',
+          title: '旧请求',
+          lines: ['旧正文'],
+          kind: 'summary',
+          dedupeKey: `old-${item.name}`,
+          via: 'clawbot',
+        },
+        serviceDeps({ fetch: hangingFetch }),
+      )
+      await started.promise
+      await bindClawbot(token)
+      const newRow = (await channelRows('u1')).find(
+        (r) => r.provider === 'clawbot',
+      )
+      expect(newRow?.id, item.name).not.toBe(oldRow?.id)
+      gate.resolve()
+      await pending
+      const after = (await channelRows('u1')).find(
+        (r) => r.provider === 'clawbot',
+      )
+      expect(after, item.name).toEqual(newRow)
+      const log = (await pushLogRows('u1')).find(
+        (r) => r.dedupe_key === `old-${item.name}`,
+      )
+      expect(log?.status, item.name).toBe(item.expectedStatus)
+      expect(String(log?.error), item.name).toBe(item.expectedError)
+    }
+  })
+
+  it('旧发送返回停了，但发到一半他刚说了话，不写回停了', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    const started = deferred()
+    const gate = deferred()
+    const hangingFetch = async (
+      input: string,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      if (String(input).includes('/ilink/bot/sendmessage')) {
+        started.resolve()
+        await gate.promise
+        return new Response(JSON.stringify({ ret: -2 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return fake.fetch(input, init)
+    }
+    const pending = deliver(
+      db(),
+      {
+        userId: 'u1',
+        title: '旧请求',
+        lines: ['旧正文'],
+        kind: 'summary',
+        dedupeKey: 'old-paused-while-spoke',
+        via: 'clawbot',
+      },
+      serviceDeps({ fetch: hangingFetch }),
+    )
+    await started.promise
+    setClock(() => NOW + 10_000)
+    fake.updates = () => ({
+      ret: 0,
+      get_updates_buf: 'cursor-spoke',
+      msgs: [
+        {
+          from_user_id: FAKE_CLAWBOT_USER,
+          create_time_ms: NOW + 9000,
+          context_token: 'FAKECONTEXTSPOKE0000',
+        },
+      ],
+    })
+    await request('POST', '/api/push/clawbot/poll', token)
+    const afterPoll = (await channelRows('u1')).find(
+      (r) => r.provider === 'clawbot',
+    )
+    expect(afterPoll?.state).toBe('ok')
+    gate.resolve()
+    await pending
+    const after = (await channelRows('u1')).find(
+      (r) => r.provider === 'clawbot',
+    )
+    expect(after?.state).toBe('ok')
+    expect(after?.last_error).toBeNull()
+    expect(after?.last_spoke_at).toBe(afterPoll?.last_spoke_at)
+    expect(after?.updates_cursor).toBe('cursor-spoke')
+  })
+
+  it('旧 SendKey 的失败请求回来，不写坏新的 Server酱 绑定', async () => {
+    const token = await login('u1')
+    await bindServerchan(token, FAKE_SENDKEY)
+    const oldRow = (await channelRows('u1')).find(
+      (r) => r.provider === 'serverchan',
+    )
+    const started = deferred()
+    const gate = deferred()
+    const hangingFetch = async (
+      input: string,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      if (String(input).includes('sctapi.ftqq.com')) {
+        started.resolve()
+        await gate.promise
+        return new Response(
+          JSON.stringify({ code: 40001, message: '[AUTH]FAKEBADKEY' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return fake.fetch(input, init)
+    }
+    const pending = deliver(
+      db(),
+      {
+        userId: 'u1',
+        title: '旧请求',
+        lines: ['旧正文'],
+        kind: 'summary',
+        dedupeKey: 'old-serverchan-badkey',
+        via: 'serverchan',
+      },
+      serviceDeps({ fetch: hangingFetch }),
+    )
+    await started.promise
+    setClock(() => NOW + 1000)
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    const rebind = await bindServerchan(token, FAKE_SENDKEY_2)
+    expect(rebind.status).toBe(200)
+    const newRow = (await channelRows('u1')).find(
+      (r) => r.provider === 'serverchan',
+    )
+    expect(newRow?.id).not.toBe(oldRow?.id)
+    gate.resolve()
+    await pending
+    const after = (await channelRows('u1')).find(
+      (r) => r.provider === 'serverchan',
+    )
+    expect(after).toEqual(newRow)
+  })
+
+  it('旧收消息请求回来是 -14，不写坏新的 ClawBot 绑定', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    const oldRow = (await channelRows('u1')).find(
+      (r) => r.provider === 'clawbot',
+    )
+    const started = deferred()
+    const gate = deferred()
+    const hangingFetch = async (
+      input: string,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      if (String(input).includes('/ilink/bot/getupdates')) {
+        started.resolve()
+        await gate.promise
+        return new Response(JSON.stringify({ ret: -14 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return fake.fetch(input, init)
+    }
+    const pending = pollClawbot(
+      db(),
+      'u1',
+      serviceDeps({ fetch: hangingFetch }),
+      { timeoutMs: 60_000 },
+    )
+    await started.promise
+    await bindClawbot(token)
+    const newRow = (await channelRows('u1')).find(
+      (r) => r.provider === 'clawbot',
+    )
+    expect(newRow?.id).not.toBe(oldRow?.id)
+    gate.resolve()
+    await pending
+    const after = (await channelRows('u1')).find(
+      (r) => r.provider === 'clawbot',
+    )
+    expect(after).toEqual(newRow)
+  })
+
+  it('解除绑定以后才回来的旧请求，不写回任何东西', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    const started = deferred()
+    const gate = deferred()
+    const hangingFetch = async (
+      input: string,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      if (String(input).includes('/ilink/bot/sendmessage')) {
+        started.resolve()
+        await gate.promise
+        return new Response(JSON.stringify({ ret: -14 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return fake.fetch(input, init)
+    }
+    const pending = deliver(
+      db(),
+      {
+        userId: 'u1',
+        title: '旧请求',
+        lines: ['旧正文'],
+        kind: 'summary',
+        dedupeKey: 'old-after-delete',
+        via: 'clawbot',
+      },
+      serviceDeps({ fetch: hangingFetch }),
+    )
+    await started.promise
+    expect(
+      (await request('DELETE', '/api/push/clawbot', token)).status,
+    ).toBe(200)
+    gate.resolve()
+    await pending
+    expect(await channelRows('u1')).toEqual([])
+  })
+
   it('条数用完算 paused；说话后 poll 改回 ok、条数重新数、会话标识更新、进度前进', async () => {
     const token = await login('u1')
     await bindClawbot(token)
