@@ -1,35 +1,10 @@
 /// <reference lib="dom" />
-import { readFileSync } from 'node:fs'
 import { v7 as uuidv7 } from 'uuid'
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { installClock, loginWith, resetCalendarData } from './calendar-data-helpers.ts'
+import { accountAt, type E2eUser } from './accounts.ts'
 
-export interface CalendarEditUser {
-  username: string
-  nickname: string
-  password: string
-}
-
-interface TestInfoFile {
-  calendarEditUsers: CalendarEditUser[]
-}
-
-export function readEditInfo(browserName: string): TestInfoFile {
-  const dir = browserName === 'chromium' ? 'chromium' : 'webkit'
-  return JSON.parse(
-    readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
-  ) as TestInfoFile
-}
-
-export function editUserAt(
-  info: TestInfoFile,
-  slot: number,
-  repeatIndex: number,
-): CalendarEditUser {
-  const user = info.calendarEditUsers[slot * 3 + repeatIndex]
-  if (!user) throw new Error('没有预置的日程编辑测试用户')
-  return user
-}
+export type CalendarEditUser = E2eUser
 
 export async function prepareEditUser(
   page: Page,
@@ -37,27 +12,30 @@ export async function prepareEditUser(
   slot: number,
   time: Date = new Date('2026-12-24T09:00:00+08:00'),
 ): Promise<void> {
-  const info = readEditInfo(
-    testInfo.project.name.includes('webkit') ? 'webkit' : 'chromium',
-  )
-  const user = editUserAt(info, slot, testInfo.repeatEachIndex)
+  const user = accountAt(testInfo, 'calendarEditUsers', slot)
   await installClock(page, time)
   await loginWith(page, user)
   await resetCalendarData(page)
 }
-/** 给新增的返工用例用每个槽位里没被占用的第三个预置用户。 */
+
+/** 返工用例用 30 号以后的独立槽位，和前面的 prepareEditUser 不共用。 */
 export async function prepareExtraEditUser(
   page: Page,
   testInfo: TestInfo,
   order: number,
   time: Date = new Date('2026-12-24T09:00:00+08:00'),
 ): Promise<void> {
-  const info = readEditInfo(
-    testInfo.project.name.includes('webkit') ? 'webkit' : 'chromium',
-  )
-  const index = 3 * (order * 2 + testInfo.repeatEachIndex) + 2
-  const user = info.calendarEditUsers[index]
-  if (!user) throw new Error('没有预置的日程编辑测试用户')
+  await prepareEditUser(page, testInfo, 30 + order, time)
+}
+
+/** agenda 用自己的账号池，不和 calendar-edit、day-drag 共用。 */
+export async function prepareAgendaUser(
+  page: Page,
+  testInfo: TestInfo,
+  slot: number,
+  time: Date = new Date('2026-12-24T09:00:00+08:00'),
+): Promise<void> {
+  const user = accountAt(testInfo, 'agendaUsers', slot)
   await installClock(page, time)
   await loginWith(page, user)
   await resetCalendarData(page)

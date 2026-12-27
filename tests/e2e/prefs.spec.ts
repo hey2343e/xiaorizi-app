@@ -1,58 +1,14 @@
 /// <reference lib="dom" />
-import { readFileSync } from 'node:fs'
 import { expect, request, test } from '@playwright/test'
 import type { Browser, BrowserContext, Locator, Page } from '@playwright/test'
+import { accountAt, type E2eUser } from './accounts.ts'
 import {
   DEFAULT_EFFECTS,
   DEFAULT_NOTIFY,
   DEFAULT_THEME,
 } from '../../shared/schemas/index.ts'
 
-interface PrefsUser {
-  username: string
-  nickname: string
-  password: string
-}
-
-interface TestInfoFile {
-  prefsUsers: PrefsUser[]
-  regenUsers: PrefsUser[]
-  switchAUsers: PrefsUser[]
-  switchBUsers: PrefsUser[]
-  expireAUsers: PrefsUser[]
-  expireBUsers: PrefsUser[]
-  reloginUsers: PrefsUser[]
-  migrateUsers: PrefsUser[]
-  otherUser: PrefsUser
-}
-
-function readInfo(browserName: string): TestInfoFile {
-  const dir = browserName === 'chromium' ? 'chromium' : 'webkit'
-  return JSON.parse(
-    readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
-  ) as TestInfoFile
-}
-
-function userFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
-  return info.prefsUsers[repeatIndex % info.prefsUsers.length]
-}
-
-function regenUserFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
-  return info.regenUsers[repeatIndex % info.regenUsers.length]
-}
-
-function accountFor(users: PrefsUser[], repeatIndex: number): PrefsUser {
-  return users[repeatIndex % users.length]
-}
-
-function migrateUserFor(
-  info: TestInfoFile,
-  repeatIndex: number,
-  slot = 0,
-): PrefsUser {
-  const index = slot * 5 + repeatIndex
-  return info.migrateUsers[index % info.migrateUsers.length]
-}
+type PrefsUser = E2eUser
 
 async function loginWith(
   page: Page,
@@ -401,11 +357,9 @@ test.describe.configure({ mode: 'serial' })
 
 test('换人登录：甲改过、不刷新直接退出，乙登录看到默认值且不替乙保存', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const userA = userFor(info, testInfo.repeatEachIndex)
-  const userB = info.otherUser
+  const userA = accountAt(testInfo, 'prefsUsers', 0)
+  const userB = accountAt(testInfo, 'otherUsers', 0)
   await loginWith(page, userA)
 
   let checkingB = false
@@ -462,10 +416,8 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
 
 test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不闪', async ({
   browser,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const user = userFor(info, testInfo.repeatEachIndex)
+  const user = accountAt(testInfo, 'prefsUsers', 1)
   const baseURL = testInfo.project.use.baseURL ?? ''
   const contextA = await makeContext(browser, baseURL)
   const pageA = await contextA.newPage()
@@ -552,10 +504,8 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
 
 test('搬一次：浏览器旧颜色搬到服务器；换没存过的人登录是默认颜色', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const fresh = migrateUserFor(info, testInfo.repeatEachIndex)
+  const fresh = accountAt(testInfo, 'migrateUsers', 0)
   await page.addInitScript(() => {
     if (!location.protocol.startsWith('http')) return
     if (sessionStorage.getItem('__oldPrefsSeeded')) return
@@ -586,7 +536,7 @@ test('搬一次：浏览器旧颜色搬到服务器；换没存过的人登录�
   })
 
   await logoutViaApiAndUi(page)
-  const other = info.otherUser
+  const other = accountAt(testInfo, 'otherUsers', 1)
   await loginWith(page, other)
   await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
@@ -605,11 +555,9 @@ test('搬一次：浏览器旧颜色搬到服务器；换没存过的人登录�
 
 test('重现一：搬一次失败后甲不刷新退出，乙登录不会拿到旧颜色也不替乙保存', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const fresh = migrateUserFor(info, testInfo.repeatEachIndex, 1)
-  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 4)
+  const fresh = accountAt(testInfo, 'migrateUsers', 1)
+  const userB = accountAt(testInfo, 'migrateUsers', 4)
   await seedOldPrefs(page)
 
   let failMigration = true
@@ -677,10 +625,8 @@ test('重现一：搬一次失败后甲不刷新退出，乙登录不会拿到�
 
 test('重新生成恢复码时关弹窗又退出：仍显示 8 个新码，能用新码重设密码', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const user = regenUserFor(info, testInfo.repeatEachIndex)
+  const user = accountAt(testInfo, 'regenUsers', 0)
   await loginWith(page, user)
   await page.goto('/settings/account')
   await expect(
@@ -751,11 +697,9 @@ test('重新生成恢复码时关弹窗又退出：仍显示 8 个新码，能�
 
 test('换人登录（退出）：甲卡住的重新生成回应到乙登录后才到，乙看不到新码、Cookie 还在且能存设置', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const userA = accountFor(info.switchAUsers, testInfo.repeatEachIndex)
-  const userB = accountFor(info.switchBUsers, testInfo.repeatEachIndex)
+  const userA = accountAt(testInfo, 'switchAUsers', 0)
+  const userB = accountAt(testInfo, 'switchBUsers', 0)
   await loginWith(page, userA)
   await page.goto('/settings/account')
   await expect(
@@ -849,11 +793,9 @@ test('换人登录（退出）：甲卡住的重新生成回应到乙登录后�
 
 test('换人登录（登录过期）：甲卡住的 401 回应（带删 Cookie 那一行）到乙登录后才到，乙看不到新码、Cookie 还在且能存设置', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const userA = accountFor(info.expireAUsers, testInfo.repeatEachIndex)
-  const userB = accountFor(info.expireBUsers, testInfo.repeatEachIndex)
+  const userA = accountAt(testInfo, 'expireAUsers', 0)
+  const userB = accountAt(testInfo, 'expireBUsers', 0)
   await loginWith(page, userA)
   await page.goto('/settings/account')
   await expect(
@@ -976,10 +918,8 @@ test('换人登录（登录过期）：甲卡住的 401 回应（带删 Cookie �
 
 test('同一个人重新登录：甲退出后自己再登录，卡住的重新生成回应到了仍显示 8 个新码', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const user = accountFor(info.reloginUsers, testInfo.repeatEachIndex)
+  const user = accountAt(testInfo, 'reloginUsers', 0)
   await loginWith(page, user)
   await page.goto('/settings/account')
   await expect(
@@ -1043,10 +983,8 @@ test('同一个人重新登录：甲退出后自己再登录，卡住的重新�
 
 test('消息提醒页弹窗开着时按浏览器返回先关弹窗，再返回离开；到外观页存颜色失败，提示条要出现在屏幕里', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 2))
   await page.route('**/api/prefs', async (route) => {
     if (route.request().method() !== 'PATCH') {
       await route.continue()
@@ -1103,11 +1041,9 @@ test('消息提醒页弹窗开着时按浏览器返回先关弹窗，再返回�
 
 test('重现二：搬一次失败后甲改绿存成功再退出，乙登录仍是默认值也不替乙保存', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const fresh = migrateUserFor(info, testInfo.repeatEachIndex, 2)
-  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 5)
+  const fresh = accountAt(testInfo, 'migrateUsers', 2)
+  const userB = accountAt(testInfo, 'migrateUsers', 5)
   await seedOldPrefs(page)
 
   let failMigration = true
@@ -1184,10 +1120,8 @@ test('重现二：搬一次失败后甲改绿存成功再退出，乙登录仍�
 
 test('外观：弹窗里选了两边一起变，换月小样能换月，示例打卡能划掉', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 3))
   await page.goto('/settings/appearance')
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
@@ -1264,10 +1198,8 @@ test('外观：弹窗里选了两边一起变，换月小样能换月，示例�
 
 test('消息提醒：右边文字、改时间、截止 3 天、取消与下滑不存、开关确认、全部关掉再打开', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 4))
   await page.goto('/settings/notifications')
   await expect(
     page.getByRole('heading', { name: '消息提醒', level: 1 }),
@@ -1375,10 +1307,8 @@ test('消息提醒：右边文字、改时间、截止 3 天、取消与下滑�
 
 test('自己写：插入、40 字、拦词、用回原来的、清空、写好了以后取消不存', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 5))
   await page.goto('/settings/notifications')
   await expect(
     page.getByRole('heading', { name: '消息提醒', level: 1 }),
@@ -1524,10 +1454,8 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
 
 test('存失败：颜色、开关、文字都弹回来并提示；断网时禁用、箭头收起', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 6))
 
   await page.route('**/api/prefs', async (route) => {
     if (route.request().method() !== 'PATCH') {
@@ -1615,10 +1543,8 @@ test('存失败：颜色、开关、文字都弹回来并提示；断网时禁�
 
 test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向溢出', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 7))
 
   let failGet = true
   let holdNext = false
@@ -1716,11 +1642,9 @@ test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向�
 
 test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const userA = userFor(info, testInfo.repeatEachIndex)
-  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 6)
+  const userA = accountAt(testInfo, 'prefsUsers', 8)
+  const userB = accountAt(testInfo, 'migrateUsers', 6)
   await loginWith(page, userA)
   await page.goto('/settings/appearance')
   await expect(
@@ -1807,10 +1731,8 @@ test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
 
 test('同一次登录里的请求返回 401 仍然回登录页并提示登录已过期', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await loginWith(page, userFor(info, testInfo.repeatEachIndex))
+  await loginWith(page, accountAt(testInfo, 'prefsUsers', 9))
   await page.goto('/settings/appearance')
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
@@ -1838,10 +1760,8 @@ test('同一次登录里的请求返回 401 仍然回登录页并提示登录已
 
 test('退出登录的请求不会被自己中断：退出后 Cookie 清掉，旧会话失效', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const user = userFor(info, testInfo.repeatEachIndex)
+  const user = accountAt(testInfo, 'prefsUsers', 10)
   await loginWith(page, user)
   const cookies = await page.context().cookies()
   const oldToken = cookies.find((cookie) => cookie.name === 'xrz_session')?.value
@@ -1873,10 +1793,8 @@ test('退出登录的请求不会被自己中断：退出后 Cookie 清掉，旧
 
 test('弹窗里存常用时间失败：弹窗开着显示行内提示，关掉弹窗后才弹提示条', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 11))
   await page.goto('/settings/notifications')
   await expect(
     page.getByRole('heading', { name: '消息提醒', level: 1 }),
@@ -1984,10 +1902,8 @@ test('弹窗里存常用时间失败：弹窗开着显示行内提示，关掉�
 
 test('弹窗里存常用时间失败：换了或重开弹窗都不显示红字，关掉弹窗后提示条才出现并留在屏幕里', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 12))
   await page.goto('/settings/notifications')
   await expect(
     page.getByRole('heading', { name: '消息提醒', level: 1 }),
@@ -2128,11 +2044,9 @@ test('弹窗里存常用时间失败：换了或重开弹窗都不显示红字�
 
 test('登录过期时也写标记：搬失败后甲真过期，不刷新换乙登录是默认值且没替乙保存', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const fresh = migrateUserFor(info, testInfo.repeatEachIndex, 3)
-  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 7)
+  const fresh = accountAt(testInfo, 'migrateUsers', 3)
+  const userB = accountAt(testInfo, 'migrateUsers', 7)
   await seedOldPrefs(page)
 
   let failMigration = true
@@ -2226,10 +2140,8 @@ test('登录过期时也写标记：搬失败后甲真过期，不刷新换乙�
 
 test('时区悄悄存：登录后和切回来时只改时区、别的设置不变、断网不发、没存上不打扰', async ({
   browser,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const user = userFor(info, testInfo.repeatEachIndex)
+  const user = accountAt(testInfo, 'prefsUsers', 13)
   const baseURL = testInfo.project.use.baseURL as string
 
   const contextA = await browser.newContext({ baseURL, timezoneId: 'Asia/Shanghai' })

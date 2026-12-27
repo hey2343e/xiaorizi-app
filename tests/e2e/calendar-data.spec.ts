@@ -16,10 +16,9 @@ import {
   nowPage,
   openDay,
   patchOccurrenceTitle,
+  calendarUserFor,
   prepareUser,
-  readInfo,
   resetCalendarData,
-  userFor,
   undoToast,
   logoutViaUi,
   touchDrag,
@@ -132,9 +131,8 @@ test('6. 退出换人看不到前一个人的；旧请求拖到后一个人登�
   page,
 }, testInfo) => {
   await installClock(page)
-  const info = readInfo(testInfo.project.name.includes('webkit') ? 'webkit' : 'chromium')
-  const userA = userFor(info, testInfo, 1)
-  const userB = userFor(info, testInfo, 2)
+  const userA = calendarUserFor(testInfo, 0)
+  const userB = calendarUserFor(testInfo, 1)
   await loginWith(page, userA)
   await resetCalendarData(page)
   await createEvent(page, { title: '甲的秘密', date: '2026-12-24' })
