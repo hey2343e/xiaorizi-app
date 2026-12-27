@@ -2366,6 +2366,175 @@ test.describe('微信推送：两种都绑、停了、断开和解除', () => {
     await page.goBack()
     await expect(page).not.toHaveURL('/settings/push/serverchan')
   })
+
+  test('解除以后真的按浏览器返回，两种绑定各连跑 10 次都回到提醒', async ({
+    page,
+  }) => {
+    test.setTimeout(120000)
+    const setup = await setupPush(page, {
+      ready: true,
+      clawbot: {
+        state: 'ok',
+        boundAt: BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 10,
+      },
+      serverchan: { state: 'ok', boundAt: BOUND_AT, last4: 'x7Kd' },
+    })
+    for (let round = 0; round < 10; round += 1) {
+      const which = round % 2 === 0 ? 'clawbot' : 'serverchan'
+      setup.fake.state.clawbot = {
+        state: 'ok',
+        boundAt: BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 10,
+      }
+      setup.fake.state.serverchan = {
+        state: 'ok',
+        boundAt: BOUND_AT,
+        last4: 'x7Kd',
+      }
+      await page.goto('/settings/reminders')
+      await expect(heading(page, '提醒')).toBeVisible({ timeout: 15000 })
+      await rowByTitle(page, '微信推送').click()
+      await expect(page).toHaveURL('/settings/push')
+      await expect(heading(page, '微信推送')).toBeVisible({
+        timeout: 15000,
+      })
+      if (which === 'clawbot') {
+        await mainRows(page).nth(0).click()
+        await expect(page).toHaveURL('/settings/push/clawbot')
+        await expect(heading(page, '微信ClawBot')).toBeVisible()
+      } else {
+        await mainRows(page).nth(1).click()
+        await expect(page).toHaveURL('/settings/push/serverchan')
+        await expect(heading(page, 'Server酱')).toBeVisible()
+      }
+      await page.getByRole('button', { name: '解除绑定' }).click()
+      const dialog = page.getByRole('dialog', {
+        name: which === 'clawbot' ? '解除微信ClawBot？' : '解除 Server酱？',
+      })
+      await expect(dialog).toBeVisible()
+      await dialog
+        .getByRole('button', { name: '解除', exact: true })
+        .click()
+      await expect(page).toHaveURL('/settings/push')
+      await expect(heading(page, '微信推送')).toBeVisible()
+      await expect(dialog).toHaveCount(0)
+      const rows = mainRows(page)
+      await expect(
+        rows.nth(which === 'clawbot' ? 0 : 1).locator('.hd-row__end'),
+      ).toHaveText('没绑')
+      await expect(
+        rows.nth(which === 'clawbot' ? 1 : 0).locator('.hd-row__end'),
+      ).toHaveText('在用')
+      // 真的按浏览器返回：一次就回到「提醒」，不再回到解除的那一页或扫码页。
+      await page.goBack()
+      await expect(page).toHaveURL('/settings/reminders')
+      await expect(heading(page, '提醒')).toBeVisible()
+      await expect(page).not.toHaveURL('/settings/push/clawbot')
+      await expect(page).not.toHaveURL('/settings/push/clawbot/bind')
+      await expect(page).not.toHaveURL('/settings/push/serverchan')
+    }
+  })
+
+  test('解除失败、断网、点两下、弹窗忙时和正在关时按返回都不乱跳', async ({
+    page,
+  }) => {
+    test.setTimeout(60000)
+    const setup = await setupPush(page, {
+      ready: true,
+      clawbot: {
+        state: 'ok',
+        boundAt: BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 10,
+      },
+      serverchan: { state: 'ok', boundAt: BOUND_AT, last4: 'x7Kd' },
+    })
+    await page.goto('/settings/reminders')
+    await expect(heading(page, '提醒')).toBeVisible({ timeout: 15000 })
+    await rowByTitle(page, '微信推送').click()
+    await expect(page).toHaveURL('/settings/push')
+    await mainRows(page).nth(0).click()
+    await expect(page).toHaveURL('/settings/push/clawbot')
+    const dropButton = page.getByRole('button', { name: '解除绑定' })
+    await dropButton.click()
+    const dialog = page.getByRole('dialog', {
+      name: '解除微信ClawBot？',
+    })
+    await expect(dialog).toBeVisible()
+    const confirm = dialog.getByRole('button', { name: '解除', exact: true })
+    const deleteCount = () =>
+      requestCount(setup.fake, '/api/push/clawbot', 'DELETE')
+
+    let release: (value: unknown) => void = () => undefined
+    setup.fake.handlers.deleteClawbot = () =>
+      new Promise((resolve) => {
+        release = resolve
+      })
+    await confirm.click()
+    await expect.poll(deleteCount).toBe(1)
+    // 点两下只发一次。
+    await confirm.evaluate((element) => {
+      ;(element as HTMLElement).click()
+    })
+    expect(deleteCount()).toBe(1)
+    // 弹窗还在处理时按系统返回：弹窗不关，还在这一页。
+    await page.goBack()
+    await expect(dialog).toBeVisible()
+    await expect(page).toHaveURL('/settings/push/clawbot')
+    // 失败：写原因，留在弹窗里。
+    release(
+      fakePushHttp(500, {
+        error: { code: 'ERROR', message: '服务器开小差了' },
+      }),
+    )
+    await expect(
+      dialog.getByText('服务器开小差了', { exact: true }),
+    ).toBeVisible()
+    await expect(dialog).toBeVisible()
+    await expect(page).toHaveURL('/settings/push/clawbot')
+    // 断网发不出去：也写原因，留在弹窗里。
+    setup.fake.handlers.deleteClawbot = () => fakePushNetworkError()
+    await confirm.click()
+    await expect.poll(deleteCount).toBe(2)
+    await expect(
+      dialog.getByText('解除失败，过一会儿再试', { exact: true }),
+    ).toBeVisible()
+    await page.context().setOffline(true)
+    await expect(confirm).toBeDisabled()
+    await page.context().setOffline(false)
+    await expect(confirm).toBeEnabled()
+    // 成功后，弹窗正在关时按系统返回：仍回到外面，不回到这一页或扫码页。
+    delete setup.fake.handlers.deleteClawbot
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('.hd-sheet')) {
+          observer.disconnect()
+          window.history.back()
+        }
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+    })
+    await confirm.click()
+    await expect
+      .poll(() => new URL(page.url()).pathname)
+      .toMatch(/^\/settings\/(push|reminders)$/)
+    // 浏览器可能在退完弹窗垫的记录后才处理刚才那次系统返回。
+    await page.waitForTimeout(200)
+    expect(new URL(page.url()).pathname).toMatch(
+      /^\/settings\/(push|reminders)$/,
+    )
+    await expect(page).not.toHaveURL('/settings/push/clawbot')
+    await expect(page).not.toHaveURL('/settings/push/clawbot/bind')
+    if (new URL(page.url()).pathname === '/settings/push') {
+      await expect(heading(page, '微信推送')).toBeVisible()
+      await page.goBack()
+    }
+    await expect(page).toHaveURL('/settings/reminders')
+    await expect(heading(page, '提醒')).toBeVisible()
+  })
 })
 
 test.describe('微信推送：加载、失败、断网、复制链接', () => {

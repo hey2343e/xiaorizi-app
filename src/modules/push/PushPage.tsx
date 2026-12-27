@@ -17,6 +17,7 @@ import { PushHomePage } from './PushHomePage'
 import { ServerchanBindPage } from './ServerchanBindPage'
 import { ServerchanDetailPage } from './ServerchanDetailPage'
 import type { PushRowTarget } from './pushLogic'
+import { waitForSheetClosedThen } from './waitSheetClosed'
 
 const CLAWBOT_PATH = '/settings/push/clawbot'
 const SERVERCHAN_PATH = '/settings/push/serverchan'
@@ -91,10 +92,16 @@ export function PushPage() {
   const navigate = useNavigate()
   const kind = pageKind(location.pathname)
   const state = locationState(location.state)
+  const fromPath =
+    typeof state.from === 'string' ? normalizePath(state.from) : ''
   const [load, setLoad] = useState<'loading' | 'ready' | 'error'>('loading')
   const [status, setStatus] = useState<PushStatus | null>(null)
   const [reload, setReload] = useState(0)
   const [bindHello, setBindHello] = useState(false)
+  const [unbindLeave, setUnbindLeave] = useState<{
+    fromPath: string
+    kind: PageKind
+  } | null>(null)
   const seqRef = useRef(0)
   const leavingDetailRef = useRef(false)
 
@@ -126,6 +133,25 @@ export function PushPage() {
     if (kind === 'home') leavingDetailRef.current = false
   }, [kind])
 
+  useEffect(() => {
+    if (unbindLeave === null) return
+    if (kind !== unbindLeave.kind) {
+      setUnbindLeave(null)
+      return
+    }
+    let cancelled = false
+    const cancel = waitForSheetClosedThen(() => {
+      if (cancelled) return
+      setUnbindLeave(null)
+      if (unbindLeave.fromPath === '/settings/push') navigate(-1)
+      else navigate('/settings/push', { replace: true })
+    })
+    return () => {
+      cancelled = true
+      cancel()
+    }
+  }, [unbindLeave, kind, navigate])
+
   if (kind === null) {
     return <Navigate to="/settings/push" replace />
   }
@@ -141,8 +167,6 @@ export function PushPage() {
             : '绑定微信'
           : '微信推送'
 
-  const fromPath =
-    typeof state.from === 'string' ? normalizePath(state.from) : ''
   let backAction = <BackButton key="back" parent="reminders" />
   if (kind !== 'home') {
     if (fromPath === CLAWBOT_PATH) {
@@ -272,7 +296,7 @@ export function PushPage() {
   const onUnbound = (push: PushStatus): void => {
     leavingDetailRef.current = true
     setStatus(push)
-    navigate('/settings/push', { replace: true })
+    setUnbindLeave({ fromPath, kind })
   }
 
   let content: ReactNode

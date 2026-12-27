@@ -1,5 +1,5 @@
 // 点进「Server酱」：只管这一种，不影响 ClawBot。
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { PushStatus } from '../../../shared/schemas/index.ts'
 import { AlertBar } from '../../components/ui/AlertBar'
 import { Button } from '../../components/ui/Button'
@@ -42,25 +42,44 @@ export function ServerchanDetailPage({
   const [dropOpen, setDropOpen] = useState(false)
   const [dropBusy, setDropBusy] = useState(false)
   const [dropError, setDropError] = useState<string | null>(null)
+  const dropBusyRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const confirmDrop = async (): Promise<void> => {
-    if (dropBusy) return
+    if (dropBusyRef.current) return
+    dropBusyRef.current = true
     setDropBusy(true)
     setDropError(null)
     try {
       const { push } = await api.deleteServerchan()
+      if (!mountedRef.current) return
       clearClawbotPending()
       setDropOpen(false)
       onUnbound(push)
     } catch (error) {
+      if (!mountedRef.current) return
       setDropError(
         error instanceof ApiError
           ? error.message
           : '解除失败，过一会儿再试',
       )
     } finally {
-      setDropBusy(false)
+      dropBusyRef.current = false
+      if (mountedRef.current) setDropBusy(false)
     }
+  }
+
+  const cancelDrop = (): void => {
+    if (dropBusyRef.current) return
+    setDropError(null)
+    setDropOpen(false)
   }
 
   return (
@@ -140,7 +159,7 @@ export function ServerchanDetailPage({
         online={online}
         busy={dropBusy}
         error={dropError}
-        onCancel={() => setDropOpen(false)}
+        onCancel={cancelDrop}
         onConfirm={() => {
           void confirmDrop()
         }}
