@@ -232,6 +232,32 @@ test('1. 日视图色块第三行：分类 · 备注，换行变空格、太长�
 test('2. 周视图：页头、周一开头、日期条色条最多两条和 +2，点日期或 +2 去日视图再按返回回到同一周同一钟点', async ({
   page,
 }, testInfo) => {
+  // 临时把 2026-12-22 和 2026-12-26 都设成放假，验证一周两段放假分开画荧光笔。
+  await page.route('**/shared/data/holidays-cn.json*', async (route) => {
+    const response = await route.fetch()
+    const text = await response.text()
+    if (!text.startsWith('export default')) {
+      await route.fulfill({ response, body: text })
+      return
+    }
+    const data = JSON.parse(
+      text.replace(/^export default\s*/, '').replace(/;?\s*$/, ''),
+    ) as {
+      '2026': {
+        off: Array<{ name: string; from: string; to: string }>
+        work: string[]
+      }
+    }
+    data['2026'].off.push(
+      { name: '测试假', from: '2026-12-22', to: '2026-12-22' },
+      { name: '测试假', from: '2026-12-26', to: '2026-12-26' },
+    )
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: `export default ${JSON.stringify(data)};`,
+    })
+  })
   await prepareWeekUser(page, testInfo, 1, new Date('2026-12-24T09:00:00+08:00'))
   await createEvent(page, {
     title: '整天',
@@ -288,6 +314,30 @@ test('2. 周视图：页头、周一开头、日期条色条最多两条和 +2�
     '.hd-cell[data-date="2026-12-24"]',
   )
   await expect(todayCell).toHaveAttribute('aria-current', 'date')
+  await expect(
+    nowPage(page).locator('.hd-weekrow .hd-cell[aria-pressed]'),
+  ).toHaveCount(0)
+
+  // 一周里两段放假（22 日、26 日）分开画两段荧光笔，不连成一段
+  await expect(
+    nowPage(page).locator('.hd-cell[data-date="2026-12-22"]'),
+  ).toHaveAttribute('data-holiday', 'wide')
+  await expect(
+    nowPage(page).locator('.hd-cell[data-date="2026-12-26"]'),
+  ).toHaveAttribute('data-holiday', 'wide')
+  const highlights = nowPage(page).locator('.hd-weekrow .hd-hl')
+  await expect(highlights).toHaveCount(2)
+  expect(
+    await highlights.evaluateAll((elements) =>
+      elements.map((element) => ({
+        from: (element as HTMLElement).style.getPropertyValue('--hd-from'),
+        days: (element as HTMLElement).style.getPropertyValue('--hd-days'),
+      })),
+    ),
+  ).toEqual([
+    { from: '1', days: '1' },
+    { from: '5', days: '1' },
+  ])
   await expect(todayCell.locator('.hd-cell__circle')).toHaveCount(1)
   await expect(todayCell.locator('.hd-cell__circle')).not.toHaveAttribute(
     'data-viewing',
@@ -326,6 +376,11 @@ test('2. 周视图：页头、周一开头、日期条色条最多两条和 +2�
     .click()
   await expect(title(page)).toHaveText('12月26日')
   await expect(page.locator('.hd-cal.hd-time[data-kind="day"]')).toBeVisible()
+  await expect(
+    page.locator(
+      '.hd-strip .hd-page[data-at="now"] .hd-cell[data-date="2026-12-26"]',
+    ),
+  ).toHaveAttribute('aria-pressed', 'true')
   await page.goBack()
   await expect(weekRoot(page)).toBeVisible()
   await expect(title(page)).toHaveText('12月')

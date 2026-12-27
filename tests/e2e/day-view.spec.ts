@@ -130,6 +130,23 @@ async function dragHorizontal(
   await page.mouse.up()
 }
 
+async function dragTo(
+  page: Page,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+): Promise<void> {
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  for (let step = 1; step <= 8; step += 1) {
+    await page.mouse.move(
+      from.x + ((to.x - from.x) * step) / 8,
+      from.y + ((to.y - from.y) * step) / 8,
+    )
+    await page.waitForTimeout(6)
+  }
+  await page.mouse.up()
+}
+
 async function createParallelEvents(
   page: Page,
   date: string,
@@ -344,6 +361,47 @@ test('2. 日视图换天：按钮模式箭头换天，左右滑只拖画布绝�
   })
   await dragHorizontal(page, nowScroll(page), 'left')
   await waitHeading(page, '12月24日')
+
+  // 拖完松手马上点「后一天」：不用等，日期要换
+  await cols.evaluate((element) => {
+    element.scrollLeft = 0
+  })
+  const nextButton = page.getByRole('button', { name: '后一天' })
+  const nextBox = await nextButton.boundingBox()
+  if (!nextBox) throw new Error('找不到后一天按钮')
+  await dragHorizontal(page, nowScroll(page), 'left')
+  await page.mouse.click(
+    nextBox.x + nextBox.width / 2,
+    nextBox.y + nextBox.height / 2,
+  )
+  await waitHeading(page, '12月25日')
+
+  // 再拖一次，松手马上点日期条上的另一天：也要换
+  const otherCell = page.locator(
+    '.hd-strip .hd-page[data-at="now"] .hd-cell[data-date="2026-12-27"]',
+  )
+  const otherBox = await otherCell.boundingBox()
+  if (!otherBox) throw new Error('找不到日期条上的另一天')
+  await dragHorizontal(page, nowScroll(page), 'left')
+  await page.mouse.click(
+    otherBox.x + otherBox.width / 2,
+    otherBox.y + otherBox.height / 2,
+  )
+  await waitHeading(page, '12月27日')
+
+  // 拖到箭头上才松手：不算点箭头，不换天
+  const arrowBox = await nextButton.boundingBox()
+  if (!arrowBox) throw new Error('找不到后一天按钮')
+  const arrowX = arrowBox.x + arrowBox.width / 2
+  const arrowY = arrowBox.y + arrowBox.height / 2
+  await dragTo(
+    page,
+    { x: arrowX - 120, y: arrowY },
+    { x: arrowX, y: arrowY },
+  )
+  await page.waitForTimeout(400)
+  await waitMainSettled(page)
+  await waitHeading(page, '12月27日')
 })
 
 test('3. 日视图换天：翻页模式没到头不换天，到头才换', async ({

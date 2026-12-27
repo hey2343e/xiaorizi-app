@@ -235,7 +235,7 @@ export function ComponentsSection({
               data-control-group=""
               data-pager-control=""
             >
-              <span className="hd-text-small text-ink-2">换月效果</span>
+              <span className="hd-text-small text-ink-2">翻页效果</span>
               <RadioOptions
                 label="换月效果"
                 options={[

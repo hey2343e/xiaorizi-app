@@ -3,7 +3,7 @@
  * 今天是墨色手绘圈，正在看的别的日子是灰色虚线圈；一周从周一开始。
  */
 import type { CSSProperties } from 'react'
-import { addDays, parseDateParts } from '../../../shared/logic/dateTime'
+import { parseDateParts } from '../../../shared/logic/dateTime'
 import { getHoliday, isMakeupWorkday } from '../../../shared/logic/holidays'
 import { highlight } from '../../design/assets/highlighter'
 import {
@@ -11,6 +11,7 @@ import {
   todayCircle,
   viewingCircle,
 } from '../../design/assets/todayCircle'
+import { holidaySegments } from './calendarMath'
 import { WEEKDAY_LABELS } from './calendarPlainText'
 import {
   safeCellNote,
@@ -43,21 +44,8 @@ export function WeekStrip({
   countOf,
 }: WeekStripProps) {
   const weekDates: Array<string | null> = [...days]
-  const run = weekDates.filter((date): date is string => date !== null && getHoliday(date) !== null)
-  const firstHoliday = run[0]
-  const lastHoliday = run[run.length - 1]
-  const paths =
-    firstHoliday && lastHoliday
-      ? highlight(
-          {
-            days: run.length,
-            seed: Number(firstHoliday.replaceAll('-', '')),
-            fromPrevious: getHoliday(addDays(firstHoliday, -1)) !== null,
-            toNext: getHoliday(addDays(lastHoliday, 1)) !== null,
-          },
-          'wide',
-        )
-      : null
+  const segments = holidaySegments(weekDates)
+  const hasSelection = selected !== ''
   const weekNumber = safeIsoWeekNumber(days[0] ?? today)
 
   return (
@@ -72,24 +60,36 @@ export function WeekStrip({
           {weekNumber}
         </span>
         <div className="hd-week">
-          {paths && firstHoliday ? (
-            <svg
-              className="hd-hl"
-              data-ink="green"
-              viewBox={paths.viewBox}
-              preserveAspectRatio="none"
-              aria-hidden="true"
-              style={
-                {
-                  '--hd-from': days.indexOf(firstHoliday),
-                  '--hd-days': run.length,
-                } as CSSProperties
-              }
-            >
-              <path className="hd-hl__ink" d={paths.ink} />
-              <path className="hd-hl__again" d={paths.again} />
-            </svg>
-          ) : null}
+          {segments.map((segment) => {
+            const paths = highlight(
+              {
+                days: segment.days,
+                seed: segment.seed,
+                fromPrevious: segment.fromPrevious,
+                toNext: segment.toNext,
+              },
+              'wide',
+            )
+            return (
+              <svg
+                key={`${segment.startIndex}-${segment.seed}`}
+                className="hd-hl"
+                data-ink="green"
+                viewBox={paths.viewBox}
+                preserveAspectRatio="none"
+                aria-hidden="true"
+                style={
+                  {
+                    '--hd-from': segment.startIndex,
+                    '--hd-days': segment.days,
+                  } as CSSProperties
+                }
+              >
+                <path className="hd-hl__ink" d={paths.ink} />
+                <path className="hd-hl__again" d={paths.again} />
+              </svg>
+            )
+          })}
           {days.map((date) => {
             const parts = parseDateParts(date)
             const note = safeCellNote(date)
@@ -118,7 +118,7 @@ export function WeekStrip({
                 data-selected={date === selected ? '' : undefined}
                 data-holiday={holiday ? 'wide' : undefined}
                 aria-current={date === today ? 'date' : undefined}
-                aria-pressed={date === selected}
+                aria-pressed={hasSelection ? date === selected : undefined}
                 aria-label={label}
                 onClick={() => onPick(date)}
               >
