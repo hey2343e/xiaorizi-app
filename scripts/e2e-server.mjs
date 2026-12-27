@@ -63,6 +63,11 @@ const DAY_DRAG_USERNAMES = Array.from(
   { length: 60 },
   (_, index) => `daydrag${index}`,
 )
+// 日视图测试专用。
+const DAY_VIEW_USERNAMES = Array.from(
+  { length: 51 },
+  (_, index) => `dayview${index}`,
+)
 const EXPIRE_B_USERNAMES = ['expireb0', 'expireb1', 'expireb2']
 const RELOGIN_USERNAMES = ['relogin0', 'relogin1', 'relogin2']
 // 分类页测试用的普通用户：两套服务器都预置，不是管理员。
@@ -109,6 +114,7 @@ const PREFS_USERS = [
   ...CALENDAR_EDIT_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...AGENDA_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...DAY_DRAG_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...DAY_VIEW_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...EXPIRE_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...RELOGIN_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...CATEGORY_USERNAMES.map((username) => ({ username, nickname: '小满' })),
@@ -261,6 +267,11 @@ const prefsInfo = {
     password: PREFS_PASSWORD,
   })),
   dayDragUsers: DAY_DRAG_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  dayViewUsers: DAY_VIEW_USERNAMES.map((username) => ({
     username,
     nickname: '小满',
     password: PREFS_PASSWORD,

@@ -389,6 +389,7 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
     effects: { noteFlat: true },
   })
 
+  await mockSetupNotNeeded(page)
   await logoutViaUiWithoutReload(page)
   checkingB = true
   await loginWith(page, userB)
@@ -439,7 +440,7 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
     .getByRole('radio', { name: '马克笔' })
     .click()
   await pageA
-    .getByRole('radiogroup', { name: '换月效果' })
+    .getByRole('radiogroup', { name: '翻页效果' })
     .getByRole('radio', { name: '平移' })
     .click()
   await pageA.getByRole('switch', { name: '粘住便利贴的角' }).click()
@@ -490,7 +491,7 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
     pageB.getByRole('radiogroup', { name: '打卡横线' }).getByRole('radio', { name: '马克笔' }),
   ).toBeChecked()
   await expect(
-    pageB.getByRole('radiogroup', { name: '换月效果' }).getByRole('radio', { name: '平移' }),
+    pageB.getByRole('radiogroup', { name: '翻页效果' }).getByRole('radio', { name: '平移' }),
   ).toBeChecked()
   await expect(pageB.getByRole('switch', { name: '粘住便利贴的角' })).toBeChecked()
   await pageB.goto('/settings/notifications')
@@ -535,6 +536,7 @@ test('搬一次：浏览器旧颜色搬到服务器；换没存过的人登录�
     base: 'dark',
   })
 
+  await mockSetupNotNeeded(page)
   await logoutViaApiAndUi(page)
   const other = accountAt(testInfo, 'otherUsers', 1)
   await loginWith(page, other)
@@ -1164,16 +1166,16 @@ test('外观：弹窗里选了两边一起变，换月小样能换月，示例�
   )
   await strikeDialog2.getByRole('button', { name: '好了', exact: true }).click()
 
-  await page.getByRole('button', { name: '预览换月效果' }).click()
-  const turnDialog = page.getByRole('dialog', { name: '换月效果' })
+  await page.getByRole('button', { name: '预览翻页效果' }).click()
+  const turnDialog = page.getByRole('dialog', { name: '翻页效果' })
   await expect(turnDialog).toBeVisible()
   await turnDialog
-    .getByRole('radiogroup', { name: '换月效果' })
+    .getByRole('radiogroup', { name: '翻页效果' })
     .getByRole('radio', { name: '平移' })
     .click()
   await expect(
     page
-      .getByRole('radiogroup', { name: '换月效果' })
+      .getByRole('radiogroup', { name: '翻页效果' })
       .getByRole('radio', { name: '平移' }),
   ).toBeChecked()
   const nowTitle = turnDialog.locator('.hd-page[data-at="now"] .hd-page__title')
@@ -1191,7 +1193,7 @@ test('外观：弹窗里选了两边一起变，换月小样能换月，示例�
   await expect(turnDialog).toHaveCount(0)
   await expect(
     page
-      .getByRole('radiogroup', { name: '换月效果' })
+      .getByRole('radiogroup', { name: '翻页效果' })
       .getByRole('radio', { name: '平移' }),
   ).toBeChecked()
 })
@@ -1748,6 +1750,7 @@ test('同一次登录里的请求返回 401 仍然回登录页并提示登录已
       body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
     })
   })
+  await mockSetupNotNeeded(page)
   await page
     .getByRole('radiogroup', { name: '马克笔' })
     .getByRole('radio', { name: '粉' })

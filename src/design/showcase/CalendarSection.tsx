@@ -159,6 +159,7 @@ export function CalendarSection({
           online={mode !== 'offline'}
           today="2026-12-24"
           monthTurn={pagerKind}
+          dayTurn="button"
           strike={strikeKind}
         />
       </div>

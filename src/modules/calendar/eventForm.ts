@@ -111,6 +111,8 @@ export function blankEventForm(params: {
   timeZone: string
   categoryId: string | null
   kind?: EventKind
+  /** 点空白加日程时，开始就是点的那半个钟头，长 1 小时（23:30 的到第二天 00:30） */
+  startTime?: string
 }): EventFormState {
   const times = defaultEventTimes(
     params.date,
@@ -118,6 +120,10 @@ export function blankEventForm(params: {
     params.now,
     params.timeZone,
   )
+  const fixed =
+    params.startTime && parseTimeParts(params.startTime)
+      ? { startTime: params.startTime, endTime: shiftTime(params.startTime, 60) }
+      : times
   return {
     kind: params.kind ?? 'event',
     title: '',
@@ -125,8 +131,8 @@ export function blankEventForm(params: {
     date: params.date,
     originalDate: params.date,
     allDay: false,
-    eventStart: times.startTime,
-    eventEnd: times.endTime,
+    eventStart: fixed.startTime,
+    eventEnd: fixed.endTime,
     deadlineTime: '23:59',
     categoryId: params.categoryId,
     remindMinutes: null,

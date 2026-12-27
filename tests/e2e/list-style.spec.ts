@@ -79,7 +79,7 @@ test('1. 外观里换列表样子：预览能勾不发请求、选了两边一�
       elements.map((element) => element.textContent?.trim() ?? ''),
     )
   const styleIndex = rowTexts.findIndex((text) => text.includes('列表样子'))
-  const turnIndex = rowTexts.findIndex((text) => text.includes('换月效果'))
+  const turnIndex = rowTexts.findIndex((text) => text.includes('翻页效果'))
   const festivalIndex = rowTexts.findIndex((text) => text.includes('节日装扮'))
   expect(styleIndex).toBeGreaterThan(turnIndex)
   expect(festivalIndex).toBeGreaterThan(styleIndex)

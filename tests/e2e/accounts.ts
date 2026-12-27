@@ -15,6 +15,7 @@ export type AccountPool =
   | 'agendaUsers'
   | 'calendarEditUsers'
   | 'dayDragUsers'
+  | 'dayViewUsers'
   | 'categoryUsers'
   | 'backKeyUsers'
   | 'backKeyBrowserUsers'
@@ -37,6 +38,7 @@ const POOL_STRIDE: Record<AccountPool, number> = {
   agendaUsers: 3,
   calendarEditUsers: 3,
   dayDragUsers: 3,
+  dayViewUsers: 3,
   categoryUsers: 3,
   backKeyUsers: 3,
   backKeyBrowserUsers: 3,
@@ -291,6 +293,23 @@ export const ACCOUNT_ALLOCATIONS = {
   'migrateUsers:3': { spec: 'prefs.spec.ts', title: '登录过期时也写标记：搬失败后甲真过期，不刷新换乙登录是默认值且没替乙保存' },
   'migrateUsers:7': { spec: 'prefs.spec.ts', title: '登录过期时也写标记：搬失败后甲真过期，不刷新换乙登录是默认值且没替乙保存' },
   'prefsUsers:13': { spec: 'prefs.spec.ts', title: '时区悄悄存：登录后和切回来时只改时区、别的设置不变、断网不发、没存上不打扰' },
+  'dayViewUsers:0': { spec: 'day-view.spec.ts', title: '1. 日视图：标题小字、日期条、跨半夜、并排、全天截止' },
+  'dayViewUsers:1': { spec: 'day-view.spec.ts', title: '2. 日视图换天：按钮模式箭头换天，左右滑只拖画布绝不换天' },
+  'dayViewUsers:2': { spec: 'day-view.spec.ts', title: '3. 日视图换天：翻页模式没到头不换天，到头才换' },
+  'dayViewUsers:3': { spec: 'day-view.spec.ts', title: '4. 日视图换天：平移模式；日期条点一天、左右滑换一周' },
+  'dayViewUsers:4': { spec: 'day-view.spec.ts', title: '5. 点空白冒框再点打开，开始时间是那半个钟头，23:30 到第二天 00:30' },
+  'dayViewUsers:5': { spec: 'day-view.spec.ts', title: '6. 点空白添加后改到别的日子，存好日视图换到那一天' },
+  'dayViewUsers:6': { spec: 'day-view.spec.ts', title: '7. 跨半夜在第二天勾，请求发给开始那天；点开改也是开始那天' },
+  'dayViewUsers:7': { spec: 'day-view.spec.ts', title: '8. 现在的线每分钟更新，过零点换到新的一天' },
+  'dayViewUsers:8': { spec: 'day-view.spec.ts', title: '9. 一条都看不见时下面还有几个，点了滚过去' },
+  'dayViewUsers:9': { spec: 'day-view.spec.ts', title: '10. 放大一档后重新打开还在，勾一条只重画现在那一页' },
+  'dayViewUsers:10': { spec: 'day-view.spec.ts', title: '11. 没取到、断网、空的一天各自写什么' },
+  'dayViewUsers:11': { spec: 'day-view.spec.ts', title: '12. 320 宽、125% 字号、浅色和夜间没有页面横向滚动' },
+  'dayViewUsers:12': { spec: 'day-view.spec.ts', title: '13. 外观：翻页效果改名，日视图换天三档，存服务器' },
+  'dayViewUsers:13': { spec: 'day-view.spec.ts', title: '14. 会话：从设置回来还在原来那天，过零点回来也不出错' },
+  'dayViewUsers:14': { spec: 'day-view.spec.ts', title: '15. 当地时区不是北京时间：今天、现在按手机当地时间，过当地零点换天' },
+  'dayViewUsers:15': { spec: 'day-view.spec.ts', title: '16. 流畅：勾一条只重新渲染那一条所在的那一页，拖画布不重画页' },
+  'dayViewUsers:16': { spec: 'day-view.spec.ts', title: '17. 换到日视图按整月取正在看的那天前后各一周，换回月视图换回月范围' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();

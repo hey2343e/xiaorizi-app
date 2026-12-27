@@ -925,6 +925,29 @@ describe('列表样子设置', () => {
   })
 })
 
+describe('日视图换天设置', () => {
+  it('改成平移只发 dayTurn；换人登录后回到默认按钮，不串', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    expect(h.store.getSnapshot().effects.dayTurn).toBe('button')
+    h.store.updateEffects({ dayTurn: 'slide' })
+    expect(h.store.getSnapshot().effects.dayTurn).toBe('slide')
+    expect(h.backend.calls).toEqual([{ effects: { dayTurn: 'slide' } }])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects.dayTurn).toBe('slide')
+    h.store.setAuth('bob', {
+      theme: DEFAULT_THEME,
+      effects: { ...DEFAULT_EFFECTS },
+    })
+    expect(h.store.getSnapshot().effects.dayTurn).toBe('button')
+  })
+})
+
 describe('悄悄存时区', () => {
   it('和存着的一样不发；不一样只 PATCH tz、不弹提示、别的设置不变', async () => {
     const h = createHarness()
