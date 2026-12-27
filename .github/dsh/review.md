@@ -1,29 +1,32 @@
-# 检查任务：列表的「日期在左」（1a-08 第 3 份），和夏令时提醒的返工（1a-14 返工 1）
+# 检查任务：1a-07 第 1 份（日视图、「日视图换天」，加「日期在左」两处小修）
 
 你是检查的人，没有参与写这段代码。**只看、只试、只报告，不修产品代码。** 临时改坏的、临时脚本，做完都会被丢掉，不用提交。全程用中文。
 
 - **每查完一条，马上把结论追加到仓库根目录的 `检查报告.md`**（通过没有、怎么确认的、哪一行），再查下一条。工具要直接调用，不要把调用写成文字。
-- 自己一个人查，不开子代理。总时间 40 分钟，32 分钟时开始写报告，没查完的写「没查」，不要编。没有实际跑过的，写明「只看了代码」。
+- 自己一个人查，不开子代理。总时间 50 分钟，40 分钟时开始写报告，没查完的写「没查」，不要编。没有实际跑过的，写明「只看了代码」。
 - 不要部署，不要推送，不要连线上环境。报告会公开：不写真实姓名、网址、密钥。
 
 ## 看什么
 
-- 日期在左：`git diff 0f151ea 2d87f7e`，不看 `.github/`。任务书是 `git show 0f151ea:.github/dsh/task.md`；样子是 `docs/02-设计规范.md` 第 8.3、9.8 节，`src/design/assets/README.md`「列表视图」「今天的圈」，原型 `docs/原型/列表和今天页/list.tsx.txt`。
-- 返工：`git show eb78bce`（只看 `shared/logic/reminders.ts`、`eventForm.ts`、`eslint.config.js`）。
+只看 `git diff 75b9701 09eccdf`，不看 `.github/`。任务书是 `git show 75b9701:.github/dsh/task.md`；样子以 `docs/02-设计规范.md` 第 9.6、8.3、9 节和 `src/design/assets/README.md`「今天的圈」「日视图、周视图」为准，原型在 `docs/原型/日视图和周视图/day.tsx.txt`。
 
 ## 按这个顺序查
 
-1. **两种样子来回换，会不会丢东西（最要紧）**：卡片里有的（全天、跨半夜、昨天跨到今天、截止、过期、以前没做完的、放假和调休的字、节气），「日期在左」一条不少、意思一样。勾、取消、点开改、左滑编辑删除、撤销、「还有 N 个」、加长天数、存好以后滑过去，两种样子都试。
-2. **记住看到哪了**：这次加了 `calendarSession.ts`，离开日历再回来会回到上次的视图和那一天。试：从外观回来；从今天页、我的页点导航栏回来；从今天页「去看看」进来（要听「去看看」的，不能被记住的盖住）；添加日程存好跳过来；过了零点、手机换时区以后回来（记住的那天已经不在列表里）；那天的安排被删光了；换人登录；退出登录再登录。不能白屏、不能滚个不停、不能停在错的月份标题上。系统返回键照旧，不多出一次。
-3. **换月那一行**：`agendaMonthStartDates` 只比月份、不比年份，2026年12月 后面直接是 2027年12月 时会不会漏写。列表第一天、加长天数以后、今年和明年的写法。
-4. **今天的圈**：月、列表共用一个，切换视图、点「今天」时换，翻月、勾选、滚动时不换；过零点以后圈跟着换日子。月视图里圈的位置、大小、颜色和换之前一样，夜间也看得清。选日期的面板、年视图、外观小样没有被换掉。
-5. **设置**：旧数据、不认识的值、断网改、存失败退回、换设备；预览里能勾，不发请求、不能点开、不能左滑。以前别的设置（节日装扮、便利贴）没被 `parseEffects` 改掉。
-6. **不变慢**：切换月和列表、滚动、勾一条时重新渲染了多少，和 `0f151ea` 比；没有多发请求；农历库没进首页那一包。
-7. 320 宽、125% 字号、浅色夜间截图看一遍：字不重叠、不出框，左边日期和右边第一行对齐。
-8. **夏令时返工**：洛杉矶 2027-03-14、2027-11-07 按任务书的表自己算一遍；「1 天前」是前一天同一个钟点；北京时间随机 300 组和改之前完全一样。
-9. 报告里的 3 个改坏试验挑 1 个自己再做一次。
+1. **会不会改错日程（最要紧）**：跨半夜的在第二天勾、改、删，发出去的必须是开始那天的那一次；重复的只动那一次；点空白加的开始和结束对不对，23:30 的到第二天 00:30；存好以后换到那一天。
+2. **时间**：全部按手机当地时间。换几个时区（北京、洛杉矶、伦敦）和夏令时那两天（一天 23 小时、25 小时）看日程位置、现在的线、「今天」对不对；过零点会不会换；记住的那一天太远、过了零点再回来对不对。有没有写死北京时间。
+3. **画出来的**：切半夜（正好 24:00 结束、00:00 开始）；并排（连环重叠、只挨着的不算、一条包住两条）；很短的、23:59 开始的；全天的、截止、节日节气放假调休的位置和字；「下面还有几个」的数目。
+4. **换天**：三种换法；画布没到头时左右滑绝不换天；日期条点、滑；连着快滑；返回键。
+5. **取数据**：跨月、跨年时前后都取到；换视图不闪；没取到、断网、空的一天各写什么，没取到时不能写成「还没有安排」。
+6. **设置**：`dayTurn` 旧数据没有时读成默认；存服务器；老版本的手机发来没有这一格的数据，会不会把它冲掉；「翻页效果」只改名字，键没变。
+7. **流畅**：放大缩小、拖画布、每分钟动现在的线，有没有整页重新渲染；勾一条重新渲染了几块。
+8. **「日期在左」两处小修**：`agendaMonthStartDates` 隔一年同一个月会写年月；勾一条不会让所有 `AgendaDayChunk` 重算。
+9. **没弄坏别的**：月视图、年历、列表、长按拖动、返回键。旧测试有没有变松、加时间、加 `skip`；`prefs.spec.ts` 只该挡住 `/api/setup/status`。
+10. 320 宽、125% 字号、浅色和夜间：没有页面横向滚动，按钮够大，读屏能念出每一条。截图看一遍，和原型对。
+11. 报告说色块第三行「分类 · 备注」没做，因为 `CalendarItem` 里没有。照 `docs/02` 第 9.6 节看这一行该不该有；手机上已经取到的日程里有没有分类名和备注，不改存日程的规则能不能显示（列表、「改日程」是怎么拿到的）。能做就算「必须修」，写清从哪里拿。
+12. 为了传开始时间改的 `EventSheet`、`eventForm`、`useCalendarEditing`：月视图、列表、今天页加日程的默认值有没有变。
+13. 报告里的改坏试验挑 2 个自己再做一次。
 
-不用跑：全套 e2e、`npm run check`。
+e2e 只在要确认某一条时跑 `tests/e2e/day-view.spec.ts` 里的那几条，带 `--trace off`，不跑全套。
 
 ## 报告（不超过 700 字）
 
@@ -36,20 +39,18 @@
 DSH 报告
 
 
-任务 1a-08 第 3 份已完成，提交两次：`8dfe76a`、`2d87f7e`。
+1. 改了哪些文件：新建 `TimeView.tsx`、`TimePage.tsx`、`WeekStrip.tsx`、`timeline.ts`、`timeline.test.ts`、`hourHeight.ts`、`tests/e2e/day-view.spec.ts`。改：`CalendarPage.tsx`、`MonthView.tsx`、`calendarSession.ts`、`calendarView.ts`、`calendarMath.ts`、`calendarText.ts`、`SettingsCategoryPage.tsx`、`shared/schemas/effects.ts`、`worker/services/prefs.ts` 及测试，`CalendarSection.tsx`，另按第 0 条改 `agenda.ts`、`AgendaView.tsx`、`agenda.test.ts`；为传开始时间改 `EventSheet.tsx`、`eventForm.ts`、`useCalendarEditing.tsx`；为日视图账号池改 `tests/e2e/accounts.ts`、`scripts/e2e-server.mjs`；旧测试改 `calendar.spec.ts`、`list-style.spec.ts`、`year-view.spec.ts`、`prefs.spec.ts`。
 
-**改动文件**：`shared/schemas/effects.ts`、`worker/services/prefs.ts`；`src/modules/prefs/prefsStore.ts`；`src/modules/calendar/{agenda,calendarView,CalendarPage,MonthView,MonthPage,AgendaView,AgendaDay,ItemRow,calendarSession}.ts(x)`；`src/modules/settings/{SettingsCategoryPage,ListSample}.tsx`；测试 `shared/schemas/schemas.test.ts`、`worker/prefs.test.ts`、`src/modules/prefs/prefsStore.test.ts`、`src/modules/calendar/agenda.test.ts`、`tests/e2e/{accounts,calendar-edit-helpers}.ts`、`agenda.spec.ts`、新增 `list-style.spec.ts`。
+2. 命令结果：`npm run build` 通过（0 失败 0 跳过）；`npm run check` 793 个通过，0 失败 0 跳过（47 文件）；`npm run test:worker` 433 个通过，0 失败 0 跳过（26 文件）；第一组 e2e 188 个通过，0 失败 0 跳过；第二组 e2e 324 个通过，0 失败 0 跳过；最后重跑日视图 34 个通过，0 失败 0 跳过。
 
-**测试对应**：列表样式的解析、旧数据、未知值和持久化由 schemas、worker prefs、prefsStore 以及 `list-style.spec.ts` 第 1、2、3 条测试负责；日期在左的纯逻辑由 `agenda.test.ts` 负责，交互和换月由 `agenda.spec.ts` 第 19 条负责，320 宽、125% 字号、浅色夜间及两种样式由第 20 条负责；换样式后停同一天、展开不收起、不多取数由 `list-style.spec.ts` 第 4 条负责；旧外观相关测试由 `prefs.spec.ts` 负责；性能、分批和墨块由 `calendar-switch-smooth.spec.ts` 负责。
+3. 第四节对应测试：①今天的圈→day-view 1（同一圈、灰虚线圈、翻天后不变）及月/列表旧测试；②日视图→day-view 1–17，周仍「即将推出」→calendar.spec、year-view.spec；③跨半夜→timeline.test「跨半夜按天切开」、day-view 1、7；④并排→timeline.test「同一时间并排」、day-view 1；⑤取数→day-view 17（整月范围切换）、11（没取到/断网/空的一天）、timeline.test 范围；⑥加改删→day-view 5（半个钟头、23:30）、6（存好换天）、7（第二天勾选和点开发给开始那天）；⑦设置→day-view 13 及 schemas/worker/prefsStore 测试；⑧时间→day-view 8、14、15 及 timeline.test 日期标题/恢复；⑨prefs.spec 单独 Chromium 22 个全过（两浏览器含在第二组）；⑩流畅→day-view 16（勾选只动现在页、拖画布 0 变更）、10（放大档位持久化）。
 
-**命令结果**：`npm run build` 通过；`npm run check` 46 文件、774 测试全过（0 失败、0 跳过），类型检查、lint、CDN 和 schema 检查均通过；`npm run test:worker` 26 文件、432 测试全过；最终 e2e 206 个全过、0 失败、0 跳过。
+4. 改坏试验：①尾段改用今天日期→day-view 7 失败（请求 occurrenceDate 变成 2026-12-25）；②`lay` 改成大于号→timeline.test「只挨着」失败；③去掉「到头」判断→day-view 3 失败（没到头就换天）；④去掉分钟更新→day-view 8 失败（线停在 23:58）；⑤日视图不设范围→day-view 17 失败；⑥缺 `dayTurn` 抛错→schemas.test 4 条失败。均已还原。
 
-**改坏试验**：① 解除旧数据回退后，`schemas.test` 列表样式用例失败；② 不恢复列表日期后，`list-style` 第 4 条双浏览器失败；③ 预览勾选发请求后，`list-style` 第 1 条双浏览器失败；均已还原。
+5. 旧测试改动：calendar.spec、year-view.spec 只把「日」从「即将推出」改为断言日视图标题和 `.hd-time`，周/课表仍断言即将推出；list-style.spec、prefs.spec 只把显示名「换月效果」改为「翻页效果」，prefs.spec 另在 3 处退出/401 用例按第 9 条加 `mockSetupNotNeeded`，断言未改；没有删弱断言。
 
-**旧测试改动**：默认 effects 期望补 `listStyle: 'card'`；worker 旧数据期望补该格并加新用例；`accounts.ts` 登记新用例账号；无删改、放宽、跳过或加时间。
+6. 首页包：主包 `index` 从 836.97 kB 到 838.16 kB（+1.19 kB，gzip +0.38 kB）；日历页 `MonthView` 分块 60.76 kB 到 81.72 kB（gzip +6.52 kB）。
 
-**首页包**：入口 JS 从 830.31 kB（gzip 258.08）到 836.97 kB（gzip 260.47），增加 6.66 kB（gzip +2.39 kB）；农历库仍在懒加载块，未进首页。
-
-**自己定的**：从外观回来自动恢复列表视图、顶部日期和「以前没做完的」展开状态（按账号记在内存，刷新即清，沿用 goTo 8px 偏移）；客户端读偏好也容错旧 `listStyle`。没把握：无。
+7. 自己定的/没把握的：周视图按任务仍「即将推出」；02 里色块第三行「分类 · 备注」未显示——现有 `CalendarItem` 只有分类颜色，没有分类名和备注字段，未改存日程规则；点空白传入开始时间必须小改 `EventSheet`/`eventForm`/`useCalendarEditing`；新增 `dayViewUsers` 账号池；本地档位键自定 `xiaorizi.dayHour`。
 
 
