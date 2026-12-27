@@ -46,10 +46,13 @@ async function prepareDragUser(
   const info = JSON.parse(
     readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
   ) as TestInfoFile
+  const pool = info.calendarEditUsers
   const repeat = testInfo.repeatEachIndex
-  const residue = repeat % 2 === 0 ? 1 : 0
-  const index = residue + 3 * (slot + Math.floor(repeat / 2) * 10)
-  const user = info.calendarEditUsers[index]
+  // 别的用例用 3 * 槽位 + 重复次数 取账号；这里整体错开一格（模 3 不同），
+  // 再在 60 个账号里循环，重复 20 轮或多个槽位都不会越界、撞上别的用例。
+  const span = Math.min(60, pool.length)
+  const index = 1 + ((slot * 3 + repeat) % span)
+  const user = pool[index]
   if (!user) throw new Error('没有预置的拖动测试用户')
   await installClock(page, new Date('2026-12-24T09:00:00+08:00'))
   await loginWith(page, user)
@@ -59,6 +62,22 @@ async function prepareDragUser(
 async function gotoCalendar(page: Page, month = '12月'): Promise<void> {
   await page.goto('/calendar')
   await expect(heading(page, month)).toBeVisible({ timeout: 15000 })
+}
+
+/** 等返回层把多余的备用历史记录退干净（回到基础记录）再按下一次返回。 */
+async function waitHistoryBase(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const state = window.history.state as Record<string, unknown> | null
+        return (
+          state === null ||
+          typeof state !== 'object' ||
+          !('__hdBackGuard' in state)
+        )
+      }),
+    )
+    .toBe(true)
 }
 
 function row(page: Page, title: string): Locator {
@@ -969,6 +988,7 @@ test('10. 返回键：拖着只取消拖动；放下以后返回次数和点开�
     'aria-expanded',
     'false',
   )
+  await waitHistoryBase(page)
   await page.goBack()
   await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
 
@@ -996,6 +1016,7 @@ test('10. 返回键：拖着只取消拖动；放下以后返回次数和点开�
     'aria-expanded',
     'false',
   )
+  await waitHistoryBase(page)
   await page.goBack()
   await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
 })
@@ -1424,6 +1445,7 @@ test('15. 拖着时按系统返回：展开着也只取消拖动，之后返回�
     'aria-expanded',
     'false',
   )
+  await waitHistoryBase(page)
   await page.goBack()
   await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
 
@@ -1485,6 +1507,7 @@ test('15. 拖着时按系统返回：展开着也只取消拖动，之后返回�
     'aria-expanded',
     'false',
   )
+  await waitHistoryBase(page)
   await page.goBack()
   await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
 })
