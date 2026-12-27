@@ -1451,3 +1451,155 @@ test('20. 农历代码没下载到，安排的行照常显示；小字失败不�
   await expect(page.getByText('安排没加载出来', { exact: true })).toHaveCount(0)
   await expect(row(schedule, '行不依赖农历')).toBeVisible()
 })
+
+test('21. 核对先发后回、换段取数后发先回：没合并的 1 月不记取过，跨到 1 月 1 日先骨架屏再显示安排', async ({
+  page,
+}, testInfo) => {
+  const { origin } = await prepare(page, testInfo, 55, { open: false })
+  await createEventApi(page, origin, {
+    title: '核对用',
+    date: '2026-12-24',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  await createEventApi(page, origin, {
+    title: '新年安排',
+    date: '2027-01-01',
+    startTime: '10:00',
+    endTime: '11:00',
+  })
+  await page.goto('/')
+  await expectTodayPage(page)
+  const schedule = listSection(page, '日程')
+  await expect(row(schedule, '核对用')).toBeVisible()
+
+  let calendarStarted: () => void = () => undefined
+  const calendarGateSeen = new Promise<void>((resolve) => {
+    calendarStarted = resolve
+  })
+  let releaseCalendar: () => void = () => undefined
+  const calendarGate = new Promise<void>((resolve) => {
+    releaseCalendar = resolve
+  })
+  let verifyStarted: () => void = () => undefined
+  const verifyGateSeen = new Promise<void>((resolve) => {
+    verifyStarted = resolve
+  })
+  let releaseVerify: () => void = () => undefined
+  const verifyGate = new Promise<void>((resolve) => {
+    releaseVerify = resolve
+  })
+  let calendarHeld = false
+  let verifyHeld = false
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2026-11-01' &&
+      url.searchParams.get('to') === '2027-01-31'
+    ) {
+      if (!calendarHeld) {
+        calendarHeld = true
+        calendarStarted()
+        await calendarGate
+      } else if (!verifyHeld) {
+        verifyHeld = true
+        verifyStarted()
+        await verifyGate
+      }
+    }
+    await route.continue()
+  })
+  await page.route('**/api/events/*/completion', (route) => route.abort())
+
+  // 进日历页的取数先压着；页面先用今天页已有的 12 月安排画出来。
+  await clickNav(page, '日历')
+  await expect(
+    page.getByRole('heading', { name: '12月', level: 1 }),
+  ).toBeVisible()
+  await calendarGateSeen
+  const cell = page.locator('.hd-cell[data-date="2026-12-24"]')
+  await expect(cell).toContainText('核对用')
+  await cell.click()
+  const dayCard = page.locator('.hd-dayview')
+  await expect(dayCard).toBeVisible()
+  const check = dayCard
+    .locator('.hd-row')
+    .filter({ hasText: '核对用' })
+    .getByRole('checkbox', { name: '完成：核对用' })
+  await expect(check).toBeVisible()
+
+  // 勾完成失败触发核对（12 月到 1 月），核对先发出去、压着。
+  await check.click()
+  await verifyGateSeen
+
+  // 切回今天页：今天页取 11 月到 12 月，后发先回。
+  const todayLoaded = page.waitForResponse((response) => {
+    const request = response.request()
+    if (request.method() !== 'GET') return false
+    const url = new URL(response.url())
+    return (
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2026-11-01' &&
+      url.searchParams.get('to') === '2026-12-31'
+    )
+  })
+  await clickNav(page, '今天')
+  await expectTodayPage(page)
+  await todayLoaded
+
+  // 压着的两次取数这时才回来：日历那批已被顶掉，核对序号也旧了。
+  let novJanResponses = 0
+  let bothResponses: () => void = () => undefined
+  const bothReturned = new Promise<void>((resolve) => {
+    bothResponses = resolve
+  })
+  page.on('response', (response) => {
+    const request = response.request()
+    if (request.method() !== 'GET') return
+    const url = new URL(response.url())
+    if (
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2026-11-01' &&
+      url.searchParams.get('to') === '2027-01-31'
+    ) {
+      novJanResponses += 1
+      if (novJanResponses === 2) bothResponses()
+    }
+  })
+  releaseCalendar()
+  releaseVerify()
+  await bothReturned
+  await expect(undoToast(page)).toContainText('没存上，已经改回来了')
+  await page.unroute('**/api/events/*/completion')
+  await page.unroute('**/api/events**')
+
+  // 跨到 1 月 1 日：取数放慢 3 秒。1 月没被误记成取过，要先骨架屏，不能先写今天很轻松。
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'GET' && url.pathname === '/api/events') {
+      await new Promise((resolve) => setTimeout(resolve, 3000))
+    }
+    await route.continue()
+  })
+  await startFrameWatch(page, '今天很轻松')
+  await page.clock.setFixedTime(new Date('2027-01-01T00:00:30+08:00'))
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(
+    page.locator('.hd-topbar__titles .hd-text-sub'),
+  ).toContainText('1月1日')
+  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+  await expect(page.getByText('今天很轻松', { exact: true })).toHaveCount(0)
+  const newYear = listSection(page, '日程')
+  await expect(row(newYear, '新年安排')).toBeVisible({ timeout: 8000 })
+  const frames = await stopFrameWatch(page)
+  await page.unroute('**/api/events**')
+  expect(frames.length).toBeGreaterThan(0)
+  expect(frames.some((frame) => frame.skeleton)).toBe(true)
+  expect(frames.some((frame) => frame.content)).toBe(false)
+})

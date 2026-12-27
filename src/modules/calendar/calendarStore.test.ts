@@ -900,6 +900,84 @@ describe('必现问题和断网翻月', () => {
     expect(h.store.getSnapshot().toast).toBeNull()
     expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
   })
+
+  it('核对先发后回、换段取数后发先回：晚到的核对内容没合并，不把 1 月记成取过', async () => {
+    const held = new Map<string, ReturnType<typeof deferred<EventListResult>>>()
+    for (const key of ['2026-12-01..2026-12-31', '2027-01-01..2027-01-31']) {
+      held.set(key, deferred<EventListResult>())
+    }
+    const janFetch = deferred<EventListResult>()
+    let phase: 'initial' | 'verify' | 'segment' | 'jan' = 'initial'
+    const h = createHarness({
+      listEvents: (from, to) => {
+        const key = `${from}..${to}`
+        if (phase === 'verify') {
+          const pending = held.get(key)
+          if (!pending) throw new Error(`核对没有预期取 ${key}`)
+          return pending.promise
+        }
+        if (phase === 'jan') return janFetch.promise
+        if (phase === 'initial') {
+          return Promise.resolve({
+            events: [event({ id: 'dec', date: '2026-12-24' })],
+            overrides: [],
+          })
+        }
+        return Promise.resolve({ events: [], overrides: [] })
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges([{ from: '2026-12-01', to: '2026-12-31' }])
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad.status).toBe('loaded')
+
+    // 核对覆盖 12 月到 1 月，先发出去、先不回来。
+    phase = 'verify'
+    const verifying = h.store.verifyRanges([
+      { from: '2027-01-01', to: '2027-01-31' },
+    ])
+    await flush()
+    expect(held.get('2026-12-01..2026-12-31')).toBeDefined()
+    expect(held.get('2027-01-01..2027-01-31')).toBeDefined()
+
+    // 换到 11 月到 12 月这一段，后发、先回来。
+    phase = 'segment'
+    h.store.setRanges([{ from: '2026-11-01', to: '2026-12-31' }])
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: '2026-11-01..2026-12-31',
+      status: 'loaded',
+    })
+
+    // 核对这时候才回来：序号旧，内容被丢掉，1 月不能记成取过。
+    held
+      .get('2026-12-01..2026-12-31')!
+      .resolve({ events: [event({ id: 'dec', date: '2026-12-24' })], overrides: [] })
+    held.get('2027-01-01..2027-01-31')!.resolve({
+      events: [event({ id: 'jan', date: '2027-01-05' })],
+      overrides: [],
+    })
+    await flush()
+    await verifying
+    expect(findItem(h.store, 'jan', '2027-01-05')).toBeUndefined()
+
+    phase = 'jan'
+    h.store.setRanges([{ from: '2027-01-01', to: '2027-01-31' }])
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: '2027-01-01..2027-01-31',
+      status: 'loading',
+    })
+    janFetch.resolve({
+      events: [event({ id: 'jan', date: '2027-01-05' })],
+      overrides: [],
+    })
+    await flush()
+    expect(h.store.getSnapshot().rangeLoad).toEqual({
+      key: '2027-01-01..2027-01-31',
+      status: 'loaded',
+    })
+    expect(findItem(h.store, 'jan', '2027-01-05')).toBeDefined()
+  })
 })
 
 describe('打开改日程时从服务器取最新的一份', () => {

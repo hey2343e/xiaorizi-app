@@ -296,14 +296,10 @@ export function createCalendarStore(
       void deps.listEvents(range.from, range.to).then(
         (result) => {
           if (stale()) return
-          everLoaded = true
-          markRangeFetched(range)
-          let loadChanged = false
-          if (batchKey === activeKey && rangesFetched(activeRanges)) {
-            loadChanged = setRangeLoad({ key: activeKey, status: 'loaded' })
-          }
           if (seq >= lastAppliedSeq) {
             lastAppliedSeq = seq
+            everLoaded = true
+            markRangeFetched(range)
             mergeRangeResponse(
               events,
               eventOverrides,
@@ -312,10 +308,13 @@ export function createCalendarStore(
               result,
             )
             setDataChanged()
-            emit()
-          } else if (loadChanged) {
+            if (batchKey === activeKey && rangesFetched(activeRanges)) {
+              setRangeLoad({ key: activeKey, status: 'loaded' })
+            }
             emit()
           }
+          // 序号旧、内容没合并：不记「取过」也不改加载状态。
+          // 仍要收尾这一批，否则页面会一直停在骨架屏；更新的那一次已经合并了当前段。
           settle(false)
         },
         (error: unknown) => {
@@ -530,10 +529,9 @@ export function createCalendarStore(
           result,
         )
       }
-      everLoaded = true
-      for (const range of copiedRanges) markRangeFetched(range)
       if (seq >= lastAppliedSeq) {
         lastAppliedSeq = seq
+        everLoaded = true
         for (const { range, result } of results) {
           mergeRangeResponse(
             events,
@@ -542,6 +540,11 @@ export function createCalendarStore(
             range.to,
             result,
           )
+        }
+        // 只有真的合并进仓库才记「取过」。
+        for (const range of copiedRanges) markRangeFetched(range)
+        if (activeRanges.length > 0 && rangesFetched(activeRanges)) {
+          setRangeLoad({ key: activeKey, status: 'loaded' })
         }
         snapshot = { ...snapshot, status: 'ready', loadFailed: false }
         setDataChanged()
