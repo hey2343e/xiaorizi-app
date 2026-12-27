@@ -1918,4 +1918,165 @@ describe('返工 2：检查出来的 4 处', () => {
       },
     ])
   })
+
+  it('单次改动把日程改成截止：按改动后的类别、日期和截止设置发', async () => {
+    const userId = 'u-override-to-deadline'
+    await insertUser(userId, 'u_override_to_deadline')
+    await seedServerchan(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: true, daysBefore: 2, time: '18:00' },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-kind-to-deadline',
+      userId,
+      title: '改类别',
+      date: '2026-12-10',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-kind-to-deadline',
+      userId,
+      occurrenceDate: '2026-12-15',
+      action: 'modify',
+      patch: { kind: 'deadline', date: '2026-12-17' },
+    })
+    const fake = new FakePush()
+    fake.registerServerchan(userId)
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.sends).toEqual([])
+    await runScheduled(Date.parse('2026-12-15T10:00:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】📌 2 天后截止：改类别',
+    ])
+  })
+
+  it('单次改动把截止改成日程：按改动后的时间、提前量发单独提醒', async () => {
+    const userId = 'u-override-to-event'
+    await insertUser(userId, 'u_override_to_event')
+    await seedServerchan(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: true, time: '20:00' },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-kind-to-event',
+      userId,
+      kind: 'deadline',
+      title: '改成日程',
+      date: '2026-12-10',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-kind-to-event',
+      userId,
+      occurrenceDate: '2026-12-15',
+      action: 'modify',
+      patch: {
+        kind: 'event',
+        date: '2026-12-15',
+        startTime: '10:00',
+        endTime: '11:00',
+        remindMinutes: 15,
+      },
+    })
+    const fake = new FakePush()
+    fake.registerServerchan(userId)
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 15 分钟后：改成日程',
+    ])
+  })
+
+  it('单次改动改提前量、全天都按改后的算，不改的时间不发', async () => {
+    const remindUser = 'u-override-remind'
+    await insertUser(remindUser, 'u_override_remind')
+    await seedServerchan(remindUser)
+    await setNotify(
+      remindUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-remind-patch',
+      userId: remindUser,
+      title: '改提前量',
+      date: '2026-12-10',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-remind-patch',
+      userId: remindUser,
+      occurrenceDate: '2026-12-15',
+      action: 'modify',
+      patch: { remindMinutes: 60 },
+    })
+    const remindFake = new FakePush()
+    remindFake.registerServerchan(remindUser)
+    await runScheduled(Date.parse('2026-12-15T01:00:00Z'), remindFake)
+    expect(remindFake.texts()).toEqual([
+      '【小日子】⏰ 1 小时后：改提前量',
+    ])
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), remindFake)
+    expect(remindFake.texts()).toHaveLength(1)
+
+    await prepareDatabase()
+    const allDayUser = 'u-override-allday'
+    await insertUser(allDayUser, 'u_override_allday')
+    await seedServerchan(allDayUser)
+    await setNotify(
+      allDayUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-allday-patch',
+      userId: allDayUser,
+      title: '改成全天',
+      date: '2026-12-10',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-allday-patch',
+      userId: allDayUser,
+      occurrenceDate: '2026-12-15',
+      action: 'modify',
+      patch: { allDay: true, remindMinutes: 480 },
+    })
+    const allDayFake = new FakePush()
+    allDayFake.registerServerchan(allDayUser)
+    // 全天提前 480 分钟 = 前一天 16:00。
+    await runScheduled(Date.parse('2026-12-14T08:00:00Z'), allDayFake)
+    expect(allDayFake.texts()).toEqual([
+      '【小日子】⏰ 明天：改成全天',
+    ])
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), allDayFake)
+    expect(allDayFake.texts()).toHaveLength(1)
+  })
 })

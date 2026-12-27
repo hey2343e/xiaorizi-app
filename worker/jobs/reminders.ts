@@ -557,6 +557,12 @@ async function loadCandidateRows(
      mods_raw AS (
        SELECT om.user_id, om.event_id,
               CASE WHEN json_valid(om.patch) THEN
+                CASE json_type(om.patch, '$.kind')
+                  WHEN 'text' THEN json_extract(om.patch, '$.kind')
+                  ELSE e.kind
+                END
+              ELSE e.kind END AS p_kind,
+              CASE WHEN json_valid(om.patch) THEN
                 CASE json_type(om.patch, '$.remindMinutes')
                   WHEN 'integer' THEN CAST(json_extract(om.patch, '$.remindMinutes') AS INTEGER)
                   WHEN 'real' THEN CAST(json_extract(om.patch, '$.remindMinutes') AS INTEGER)
@@ -580,12 +586,13 @@ async function loadCandidateRows(
               ELSE e.start_time END AS p_start_time
          FROM event_overrides om
          JOIN events e ON e.id = om.event_id AND e.user_id = om.user_id
+         JOIN target t ON t.uid = om.user_id
         WHERE om.action = 'modify' AND e.deleted_at IS NULL
      ),
      mods AS (
-       SELECT user_id, event_id, p_remind, p_all_day,
-              (CASE
-                WHEN p_all_day = 1 THEN
+       SELECT user_id, event_id, p_kind, p_remind, p_all_day,
+               (CASE
+                 WHEN p_all_day = 1 THEN
                   CASE WHEN p_remind BETWEEN -1439 AND 1440
                     THEN (((0 - p_remind) % 1440) + 1440) % 1440
                     ELSE NULL END
@@ -599,11 +606,18 @@ async function loadCandidateRows(
      included AS (
        SELECT b.user_id, b.id
          FROM base b
-        WHERE
-          (
-            b.item_flag = 1 AND b.kind = 'event' AND (
-              (b.dst = 1 AND b.remind_minutes IS NOT NULL)
-              OR (
+         WHERE
+           (
+             b.item_flag = 1 AND (
+               b.kind = 'event'
+               OR EXISTS (
+                 SELECT 1 FROM mods m
+                  WHERE m.event_id = b.id AND m.user_id = b.user_id
+                    AND m.p_kind = 'event'
+               )
+             ) AND (
+               (b.dst = 1 AND b.remind_minutes IS NOT NULL)
+               OR (
                 b.due_clock IS NOT NULL AND (
                   ${modDiff('b.now_min', 'b.due_clock')} <= ${GRACE_MINUTES}
                   OR (
@@ -668,10 +682,19 @@ async function loadCandidateRows(
                      )
                    )
               )
-            )
-          )
-          OR (b.deadline_flag = 1 AND b.kind = 'deadline')
-     )
+             )
+           )
+           OR (
+             b.deadline_flag = 1 AND (
+               b.kind = 'deadline'
+               OR EXISTS (
+                 SELECT 1 FROM mods m
+                  WHERE m.event_id = b.id AND m.user_id = b.user_id
+                    AND m.p_kind = 'deadline'
+               )
+             )
+           )
+       )
      SELECT 'e' AS row_type, inc.user_id, e.id, e.title, e.note, e.kind,
             e.category_id, e.date, e.all_day, e.start_time, e.end_time,
             e.remind_minutes, e.completed_at, e.rule_type, e.rule_params,
@@ -1210,50 +1233,45 @@ export async function runReminderJob(
     const rawRows = candidateRowsByUser.get(user.userId) ?? []
     const rows =
       rawRows.length > 0 ? pruneCandidateRows(rawRows, settled) : []
-    if (rows.length > 0 && user.itemReminderEnabled) {
-      const itemRows = rowsOfKind(rows, 'event')
-      if (itemRows.length > 0) {
+    const wantsItem = rows.length > 0 && user.itemReminderEnabled
+    const wantsDeadline =
+      rows.length > 0 &&
+      user.deadlinePossible &&
+      user.notify.deadline.enabled
+    if (wantsItem || wantsDeadline) {
+      const from = shiftLocalDate(user.clock.date, -1)
+      let to = shiftLocalDate(user.clock.date, 1)
+      if (wantsDeadline) {
+        const deadlineRange = reminderDateRange(
+          now,
+          narrowNotify(user.notify, { deadline: true }),
+        )
+        if (deadlineRange.to > to) to = deadlineRange.to
+      }
+      const cal = buildCalendar(rows)
+      const expanded = safeItemsFor(
+        expandCalendar(cal.events, cal.overrides, from, to),
+      )
+      if (wantsItem) {
         const itemNotify = narrowNotify(user.notify, {
           itemReminder: true,
         })
-        const cal = buildCalendar(itemRows)
-        const expanded = expandCalendar(
-          cal.events,
-          cal.overrides,
-          shiftLocalDate(user.clock.date, -1),
-          shiftLocalDate(user.clock.date, 1),
-        )
         const result = computeReminders({
           now,
           notify: itemNotify,
-          items: safeItemsFor(expanded),
+          items: expanded.filter((item) => item.kind === 'event'),
           sentKeys: settled,
         })
         addResult(result, false)
       }
-    }
-    if (
-      rows.length > 0 &&
-      user.deadlinePossible &&
-      user.notify.deadline.enabled
-    ) {
-      const deadlineRows = rowsOfKind(rows, 'deadline')
-      if (deadlineRows.length > 0) {
+      if (wantsDeadline) {
         const deadlineNotify = narrowNotify(user.notify, {
           deadline: true,
         })
-        const range = reminderDateRange(now, deadlineNotify)
-        const cal = buildCalendar(deadlineRows)
-        const expanded = expandCalendar(
-          cal.events,
-          cal.overrides,
-          range.from,
-          range.to,
-        )
         const result = computeReminders({
           now,
           notify: deadlineNotify,
-          items: safeItemsFor(expanded),
+          items: expanded.filter((item) => item.kind === 'deadline'),
           sentKeys: settled,
         })
         addResult(result, false)
