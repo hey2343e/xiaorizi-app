@@ -310,18 +310,32 @@ export function useYearZoom({
       })
     }
     return () => {
+      // destroy 只停下并清掉内联样式，不管根上的 data-view/data-near；
+      // 钩子自己的记录已经回到月历，根元素也要写成 month，
+      // 否则缩放中途切到列表再切回来时，CSS 还按年历把分段切换藏起来。
       zoom.destroy()
+      root.dataset.view = 'month'
+      root.dataset.near = 'month'
       window.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('pointerup', onPointerUp, true)
       window.removeEventListener('pointercancel', onPointerUp, true)
-      cancelPinchWatch()
-      provisionalRef.current = false
+      if (provisionalRef.current) {
+        // 两指撑开还没落定就离开了：把按住的取数放开
+        provisionalRef.current = false
+        cancelPinchWatch()
+        releaseHoldRef.current()
+      } else {
+        cancelPinchWatch()
+      }
       pendingDateRef.current = null
+      enteredRef.current = null
       touches.clear()
       if (zoomRef.current === zoom) zoomRef.current = null
       viewRef.current = 'month'
       cancelPendingBack()
       closeYearLayer()
+      // 和正常回到月历一样，让年历停稳后睡下去
+      onViewRef.current('month')
     }
   }, [enabled, rootRef])
 
