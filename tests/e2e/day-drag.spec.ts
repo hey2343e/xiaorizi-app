@@ -540,7 +540,7 @@ test('4. 停在边上翻两个月再放下', async ({ page }, testInfo) => {
   if (!cal) throw new Error('找不到月历')
   await page.mouse.move(cal.x + cal.width - 6, cal.y + cal.height / 2)
   await expect(heading(page, '1月')).toBeVisible({ timeout: 4000 })
-  await expect(heading(page, '2月')).toBeVisible({ timeout: 4000 })
+  await expect(cell(page, '2027-02-10')).toBeVisible({ timeout: 4000 })
   await expect
     .poll(() =>
       page.locator('.hd-cal .hd-pages').getAttribute('data-moving'),
@@ -565,7 +565,7 @@ test('4. 停在边上翻两个月再放下', async ({ page }, testInfo) => {
   await dragMonth(page, 'left')
   await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
   await dragMonth(page, 'left')
-  await expect(heading(page, '2月')).toBeVisible({ timeout: 5000 })
+  await expect(cell(page, '2027-02-10')).toBeVisible({ timeout: 5000 })
   await expect(bar(page, '2027-02-10', '翻月')).toBeVisible()
 })
 
@@ -1286,6 +1286,7 @@ test('14. 拖完马上勾、马上删、马上点开改；同一条连着拖两�
   await expect.poll(() => patches(requests).length).toBe(2)
   const swipe = dayCard(page).locator('.hd-swipe').filter({ hasText: '马上删' })
   await swipeLeftMouse(page, swipe)
+  await page.waitForTimeout(320)
   await swipe
     .getByRole('button', { name: '删除：马上删', exact: true })
     .click()
