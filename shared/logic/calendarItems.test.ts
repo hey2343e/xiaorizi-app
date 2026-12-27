@@ -356,3 +356,536 @@ describe('完成与单次改动内容', () => {
     })
   })
 })
+
+describe('不重复的日程', () => {
+  it('在范围里只显示一次', () => {
+    const event = baseEvent({
+      id: 'single-in',
+      date: '2026-12-15',
+      title: '交房租',
+      startTime: '09:00',
+      endTime: '10:00',
+      rule: { type: 'none' },
+    })
+    const items = expandCalendar([event], [], '2026-12-01', '2026-12-31')
+    expect(items).toEqual([
+      {
+        eventId: 'single-in',
+        originalDate: '2026-12-15',
+        date: '2026-12-15',
+        kind: 'event',
+        title: '交房租',
+        note: '',
+        categoryId: null,
+        allDay: false,
+        startTime: '09:00',
+        endTime: '10:00',
+        remindMinutes: null,
+        completed: false,
+        recurring: false,
+      },
+    ])
+  })
+
+  it('不在范围里不显示', () => {
+    const event = baseEvent({
+      id: 'single-out',
+      date: '2027-01-01',
+      rule: { type: 'none' },
+    })
+    expect(
+      expandCalendar([event], [], '2026-12-01', '2026-12-31'),
+    ).toEqual([])
+  })
+
+  it('跨半夜：开始那天显示一次，开始和结束时间原样保留', () => {
+    const event = baseEvent({
+      id: 'single-night',
+      date: '2026-12-31',
+      startTime: '23:00',
+      endTime: '00:30',
+      rule: { type: 'none' },
+    })
+    const december = expandCalendar(
+      [event],
+      [],
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(
+      december.map((item) => ({
+        originalDate: item.originalDate,
+        date: item.date,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        recurring: item.recurring,
+      })),
+    ).toEqual([
+      {
+        originalDate: '2026-12-31',
+        date: '2026-12-31',
+        startTime: '23:00',
+        endTime: '00:30',
+        recurring: false,
+      },
+    ])
+    expect(
+      expandCalendar([event], [], '2027-01-01', '2027-01-02'),
+    ).toEqual([])
+  })
+
+  it('带着单次改动也不看：改时间、改日期、取消都无效', () => {
+    const modified = baseEvent({
+      id: 'single-modify',
+      date: '2026-12-15',
+      title: '原样',
+      startTime: '09:00',
+      endTime: '10:00',
+      rule: { type: 'none' },
+    })
+    const cancelled = baseEvent({
+      id: 'single-cancel',
+      date: '2026-12-16',
+      title: '别取消我',
+      rule: { type: 'none' },
+    })
+    const overrides: CalendarOverrideSource[] = [
+      {
+        eventId: 'single-modify',
+        occurrenceDate: '2026-12-15',
+        action: 'modify',
+        patch: {
+          title: '不该生效',
+          date: '2026-12-20',
+          startTime: '18:00',
+          endTime: '19:00',
+        },
+        completedAt: '2026-12-15T03:00:00.000Z',
+      },
+      {
+        eventId: 'single-cancel',
+        occurrenceDate: '2026-12-16',
+        action: 'cancel',
+        patch: {},
+      },
+    ]
+    const items = expandCalendar(
+      [modified, cancelled],
+      overrides,
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(
+      items.map((item) => ({
+        eventId: item.eventId,
+        originalDate: item.originalDate,
+        date: item.date,
+        title: item.title,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        completed: item.completed,
+        recurring: item.recurring,
+      })),
+    ).toEqual([
+      {
+        eventId: 'single-modify',
+        originalDate: '2026-12-15',
+        date: '2026-12-15',
+        title: '原样',
+        startTime: '09:00',
+        endTime: '10:00',
+        completed: false,
+        recurring: false,
+      },
+      {
+        eventId: 'single-cancel',
+        originalDate: '2026-12-16',
+        date: '2026-12-16',
+        title: '别取消我',
+        startTime: '14:00',
+        endTime: '15:00',
+        completed: false,
+        recurring: false,
+      },
+    ])
+  })
+
+  it('农历规则照旧当不重复，在首次日期显示一次', () => {
+    const lunar = baseEvent({
+      id: 'lunar',
+      date: '2026-12-15',
+      title: '农历十五',
+      rule: {
+        type: 'lunar_monthly',
+        lunarDay: 15,
+      } as unknown as CalendarEventSource['rule'],
+    })
+    const items = expandCalendar([lunar], [], '2026-12-01', '2026-12-31')
+    expect(
+      items.map((item) => ({
+        originalDate: item.originalDate,
+        date: item.date,
+        title: item.title,
+        recurring: item.recurring,
+      })),
+    ).toEqual([
+      {
+        originalDate: '2026-12-15',
+        date: '2026-12-15',
+        title: '农历十五',
+        recurring: false,
+      },
+    ])
+  })
+})
+
+describe('重复的日程：改时间、改日期、删一次', () => {
+  it('每天：改时间、改日期挪到范围外、删一次', () => {
+    const event = baseEvent({
+      id: 'daily',
+      date: '2026-12-01',
+      title: '吃药',
+      startTime: '09:00',
+      endTime: '10:00',
+      rule: { type: 'rrule', rrule: 'FREQ=DAILY' },
+    })
+    const overrides: CalendarOverrideSource[] = [
+      {
+        eventId: 'daily',
+        occurrenceDate: '2026-12-02',
+        action: 'modify',
+        patch: { startTime: '10:00', endTime: '11:00' },
+      },
+      {
+        eventId: 'daily',
+        occurrenceDate: '2026-12-03',
+        action: 'modify',
+        patch: { date: '2026-12-06', title: '改到范围外' },
+      },
+      {
+        eventId: 'daily',
+        occurrenceDate: '2026-12-04',
+        action: 'cancel',
+        patch: {},
+      },
+    ]
+    const first = expandCalendar(
+      [event],
+      overrides,
+      '2026-12-01',
+      '2026-12-05',
+    )
+    expect(
+      first.map((item) => ({
+        originalDate: item.originalDate,
+        date: item.date,
+        title: item.title,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        recurring: item.recurring,
+      })),
+    ).toEqual([
+      {
+        originalDate: '2026-12-01',
+        date: '2026-12-01',
+        title: '吃药',
+        startTime: '09:00',
+        endTime: '10:00',
+        recurring: true,
+      },
+      {
+        originalDate: '2026-12-02',
+        date: '2026-12-02',
+        title: '吃药',
+        startTime: '10:00',
+        endTime: '11:00',
+        recurring: true,
+      },
+      {
+        originalDate: '2026-12-05',
+        date: '2026-12-05',
+        title: '吃药',
+        startTime: '09:00',
+        endTime: '10:00',
+        recurring: true,
+      },
+    ])
+    const moved = expandCalendar(
+      [event],
+      overrides,
+      '2026-12-06',
+      '2026-12-06',
+    )
+    expect(
+      moved.map((item) => ({
+        originalDate: item.originalDate,
+        date: item.date,
+        title: item.title,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        recurring: item.recurring,
+      })),
+    ).toEqual([
+      {
+        originalDate: '2026-12-06',
+        date: '2026-12-06',
+        title: '吃药',
+        startTime: '09:00',
+        endTime: '10:00',
+        recurring: true,
+      },
+      {
+        originalDate: '2026-12-03',
+        date: '2026-12-06',
+        title: '改到范围外',
+        startTime: '09:00',
+        endTime: '10:00',
+        recurring: true,
+      },
+    ])
+  })
+
+  it('每周：改时间、改日期、删一次', () => {
+    const event = baseEvent({
+      id: 'weekly',
+      date: '2026-12-01',
+      title: '例会',
+      startTime: '09:00',
+      endTime: '10:00',
+      rule: { type: 'rrule', rrule: 'FREQ=WEEKLY;BYDAY=TU;WKST=MO' },
+    })
+    const overrides: CalendarOverrideSource[] = [
+      {
+        eventId: 'weekly',
+        occurrenceDate: '2026-12-08',
+        action: 'modify',
+        patch: { startTime: '16:00', endTime: '17:00' },
+      },
+      {
+        eventId: 'weekly',
+        occurrenceDate: '2026-12-15',
+        action: 'modify',
+        patch: { date: '2026-12-16' },
+      },
+      {
+        eventId: 'weekly',
+        occurrenceDate: '2026-12-22',
+        action: 'cancel',
+        patch: {},
+      },
+    ]
+    const items = expandCalendar(
+      [event],
+      overrides,
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(
+      items.map((item) => ({
+        originalDate: item.originalDate,
+        date: item.date,
+        title: item.title,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        recurring: item.recurring,
+      })),
+    ).toEqual([
+      {
+        originalDate: '2026-12-01',
+        date: '2026-12-01',
+        title: '例会',
+        startTime: '09:00',
+        endTime: '10:00',
+        recurring: true,
+      },
+      {
+        originalDate: '2026-12-08',
+        date: '2026-12-08',
+        title: '例会',
+        startTime: '16:00',
+        endTime: '17:00',
+        recurring: true,
+      },
+      {
+        originalDate: '2026-12-15',
+        date: '2026-12-16',
+        title: '例会',
+        startTime: '09:00',
+        endTime: '10:00',
+        recurring: true,
+      },
+      {
+        originalDate: '2026-12-29',
+        date: '2026-12-29',
+        title: '例会',
+        startTime: '09:00',
+        endTime: '10:00',
+        recurring: true,
+      },
+    ])
+  })
+})
+
+describe('坏规则和坏日期', () => {
+  it('坏规则在首次日期显示一次，不看单次改动', () => {
+    const modified = baseEvent({
+      id: 'bad-modify',
+      date: '2026-12-10',
+      title: '坏规则',
+      startTime: '14:00',
+      endTime: '15:00',
+      rule: { type: 'rrule', rrule: 'FREQ=HOURLY' },
+      completedAt: '2026-12-10T01:00:00.000Z',
+    })
+    const cancelled = baseEvent({
+      id: 'bad-cancel',
+      date: '2026-12-12',
+      title: '坏规则别取消',
+      startTime: '14:00',
+      endTime: '15:00',
+      rule: { type: 'rrule', rrule: 'FREQ=HOURLY' },
+    })
+    const overrides: CalendarOverrideSource[] = [
+      {
+        eventId: 'bad-modify',
+        occurrenceDate: '2026-12-10',
+        action: 'modify',
+        patch: {
+          title: '不该生效',
+          date: '2026-12-11',
+          startTime: '18:00',
+          endTime: '19:00',
+        },
+        completedAt: null,
+      },
+      {
+        eventId: 'bad-cancel',
+        occurrenceDate: '2026-12-12',
+        action: 'cancel',
+        patch: {},
+      },
+    ]
+    const items = expandCalendar(
+      [modified, cancelled],
+      overrides,
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(
+      items.map((item) => ({
+        eventId: item.eventId,
+        originalDate: item.originalDate,
+        date: item.date,
+        title: item.title,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        completed: item.completed,
+        recurring: item.recurring,
+      })),
+    ).toEqual([
+      {
+        eventId: 'bad-modify',
+        originalDate: '2026-12-10',
+        date: '2026-12-10',
+        title: '坏规则',
+        startTime: '14:00',
+        endTime: '15:00',
+        completed: true,
+        recurring: false,
+      },
+      {
+        eventId: 'bad-cancel',
+        originalDate: '2026-12-12',
+        date: '2026-12-12',
+        title: '坏规则别取消',
+        startTime: '14:00',
+        endTime: '15:00',
+        completed: false,
+        recurring: false,
+      },
+    ])
+  })
+
+  it('坏规则首次日期也不合法的不显示，不影响别的日程', () => {
+    const badDateRule = baseEvent({
+      id: 'bad-date-rule',
+      date: '2026-02-30',
+      rule: { type: 'rrule', rrule: 'FREQ=HOURLY' },
+    })
+    const badDateSingle = baseEvent({
+      id: 'bad-date-single',
+      date: '2026-02-30',
+      rule: { type: 'none' },
+    })
+    const good = baseEvent({
+      id: 'good',
+      date: '2026-12-15',
+      title: '正常日程',
+      rule: { type: 'none' },
+    })
+    const items = expandCalendar(
+      [badDateRule, badDateSingle, good],
+      [],
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(
+      items.map((item) => ({
+        eventId: item.eventId,
+        date: item.date,
+        title: item.title,
+        recurring: item.recurring,
+      })),
+    ).toEqual([
+      {
+        eventId: 'good',
+        date: '2026-12-15',
+        title: '正常日程',
+        recurring: false,
+      },
+    ])
+  })
+})
+
+describe('不重复的日程不再靠抛错分辨', () => {
+  it('300 条不重复的日程展开一个月，造出的 RangeError 是 0 次', () => {
+    const OriginalRangeError = globalThis.RangeError
+    let created = 0
+    class CountingRangeError extends OriginalRangeError {
+      constructor(message?: string) {
+        super(message)
+        created += 1
+      }
+    }
+    Object.defineProperty(globalThis, 'RangeError', {
+      value: CountingRangeError,
+      configurable: true,
+      writable: true,
+    })
+    try {
+      const events: CalendarEventSource[] = Array.from(
+        { length: 300 },
+        (_, index) =>
+          baseEvent({
+            id: `single-${index}`,
+            date: `2026-12-${String((index % 28) + 1).padStart(2, '0')}`,
+            rule: { type: 'none' },
+          }),
+      )
+      const items = expandCalendar(
+        events,
+        [],
+        '2026-12-01',
+        '2026-12-31',
+      )
+      expect(created).toBe(0)
+      expect(items).toHaveLength(300)
+    } finally {
+      Object.defineProperty(globalThis, 'RangeError', {
+        value: OriginalRangeError,
+        configurable: true,
+        writable: true,
+      })
+    }
+  })
+})

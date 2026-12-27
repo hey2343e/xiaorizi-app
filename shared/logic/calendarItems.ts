@@ -134,17 +134,8 @@ function expandOneEvent(
 
   let occurrences
   let recurring = true
-  try {
-    if (!isRecurringRule) throw new RangeError('不重复')
-    occurrences = expandOccurrences(
-      event.date,
-      event.rule as RuleInput,
-      validOverrides,
-      from,
-      to,
-    )
-  } catch {
-    // 坏的规则当作不重复，在首次日期显示；不重复的日程不看单次改动。
+  if (!isRecurringRule) {
+    // 不重复的直接按不重复展开，不靠抛错来分辨。
     recurring = false
     try {
       occurrences = expandOccurrences(
@@ -155,7 +146,32 @@ function expandOneEvent(
         to,
       )
     } catch {
+      // 首次日期不合法：不显示，不影响别的日程。
       return
+    }
+  } else {
+    try {
+      occurrences = expandOccurrences(
+        event.date,
+        event.rule as RuleInput,
+        validOverrides,
+        from,
+        to,
+      )
+    } catch {
+      // 坏的规则当作不重复，在首次日期显示；不重复的日程不看单次改动。
+      recurring = false
+      try {
+        occurrences = expandOccurrences(
+          event.date,
+          { type: 'none' },
+          [],
+          from,
+          to,
+        )
+      } catch {
+        return
+      }
     }
   }
 
