@@ -220,7 +220,14 @@ export async function updateUserPrefs(
   }
 
   const updatedAt = nowIso()
-  await upsertUserPrefs(db, userId, changes, parsed.effects, updatedAt)
+  await upsertUserPrefs(
+    db,
+    userId,
+    changes,
+    parsed.effects,
+    undefined,
+    updatedAt,
+  )
 
   return getUserPrefs(db, userId)
 }
@@ -334,6 +341,30 @@ function effectsInsertValue(patch: EffectsPatch): string {
   return JSON.stringify(mergeEffects(DEFAULT_EFFECTS, patch))
 }
 
+/** 新行、没有这一行时的 notify：默认值上合并本次带来的几项。 */
+function notifyInsertValue(patch: Partial<Notify>): string {
+  return JSON.stringify({ ...DEFAULT_NOTIFY, ...patch })
+}
+
+/**
+ * 在一条 SQL 里只改 notify 里本次带来的那几项，没带来的原样留着。
+ * 省的/时区的并发写入互不覆盖；空列、坏 JSON、不是对象时从默认值开始改。
+ */
+function mergeNotifySql(patch: Partial<Notify>): SQL {
+  const defaults = JSON.stringify(DEFAULT_NOTIFY)
+  const existing = sql`(CASE
+    WHEN json_valid(notify) THEN
+      CASE WHEN json_type(notify) = 'object' THEN notify ELSE ${defaults} END
+    ELSE ${defaults} END)`
+  let merged: SQL = existing
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue
+    const path = sql.raw(`'$.${key.replace(/[^a-zA-Z0-9_]/g, '')}'`)
+    merged = sql`json_set(${merged}, ${path}, json(${JSON.stringify(value)}))`
+  }
+  return merged
+}
+
 /**
  * 在一条 SQL 里把 effects 合并进数据库里当时的内容：
  * - 只改本次带了的格子；
@@ -410,12 +441,16 @@ async function upsertUserPrefs(
   userId: string,
   changes: Partial<typeof userPrefs.$inferInsert>,
   effectsPatch: EffectsPatch | undefined,
+  notifyPatch: Partial<Notify> | undefined,
   updatedAt: string,
 ): Promise<void> {
   const set = {
     ...changes,
     ...(effectsPatch !== undefined
       ? { effects: mergeEffectsSql(effectsPatch) }
+      : {}),
+    ...(notifyPatch !== undefined
+      ? { notify: mergeNotifySql(notifyPatch) }
       : {}),
     updatedAt,
   }
@@ -448,9 +483,9 @@ export async function patchClientPrefs(
     throw toApiError(error)
   }
 
-  // 只有 notify / calendar 还需要在内存里合并；effects 完全交给 SQL。
+  // 只有 calendar 还需要在内存里合并；effects 和 notify 完全交给 SQL。
   const row =
-    parsed.notify !== undefined || parsed.calendar !== undefined
+    parsed.calendar !== undefined
       ? await db
           .select()
           .from(userPrefs)
@@ -459,6 +494,7 @@ export async function patchClientPrefs(
       : undefined
 
   const changes: Partial<typeof userPrefs.$inferInsert> = {}
+  let notifyPatch: Partial<Notify> | undefined
   if (parsed.theme !== undefined) {
     changes.theme = JSON.stringify(parsed.theme)
   }
@@ -466,10 +502,8 @@ export async function patchClientPrefs(
     changes.effects = effectsInsertValue(parsed.effects)
   }
   if (parsed.notify !== undefined) {
-    const base = parseNotify(row?.notify ?? null)
-    const cleaned = cleanNotifyPatch(parsed.notify)
-    const next: Notify = { ...base, ...cleaned }
-    changes.notify = JSON.stringify(next)
+    notifyPatch = cleanNotifyPatch(parsed.notify)
+    changes.notify = notifyInsertValue(notifyPatch)
   }
   if (parsed.calendar !== undefined) {
     const base = parseCalendar(row?.calendar ?? null)
@@ -489,7 +523,14 @@ export async function patchClientPrefs(
   }
 
   const updatedAt = nowIso()
-  await upsertUserPrefs(db, userId, changes, parsed.effects, updatedAt)
+  await upsertUserPrefs(
+    db,
+    userId,
+    changes,
+    parsed.effects,
+    notifyPatch,
+    updatedAt,
+  )
 
   return getClientPrefs(db, userId)
 }

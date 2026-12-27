@@ -1098,6 +1098,47 @@ describe('省条数和时区', () => {
     expect(unchanged.notify.tz).toBe('America/Los_Angeles')
   })
 
+  it('同时改省条数和时区，两种先后都不丢', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const care = {
+      word: '在',
+      reply: '收到',
+      ten: { enabled: true, at: 9, text: '还有 {几条} 条' },
+      nudge: { enabled: false },
+    }
+    for (const first of ['clawbot', 'tz'] as const) {
+      for (let round = 0; round < 20; round += 1) {
+        await execSql(`DELETE FROM user_prefs WHERE user_id = 'u1'`)
+        const carePatch = request(
+          'PATCH',
+          '/api/prefs',
+          { notify: { clawbot: care } },
+          ck,
+        )
+        const tzPatch = request(
+          'PATCH',
+          '/api/prefs',
+          { notify: { tz: 'Asia/Kolkata' } },
+          ck,
+        )
+        const results =
+          first === 'clawbot'
+            ? await Promise.all([carePatch, tzPatch])
+            : await Promise.all([tzPatch, carePatch])
+        for (const res of results) {
+          expect(res.status, `${first} 第 ${round + 1} 轮`).toBe(200)
+        }
+        const got = await request('GET', '/api/prefs', undefined, ck)
+        const notify = (await json<typeof DEFAULT_CLIENT_PREFS>(got)).notify
+        expect(notify.clawbot, `${first} 第 ${round + 1} 轮省条数`).toEqual(care)
+        expect(notify.tz, `${first} 第 ${round + 1} 轮时区`).toBe(
+          'Asia/Kolkata',
+        )
+      }
+    }
+  })
+
   it('省条数写入整理、拦词和范围都照规范', async () => {
     const token = await createSession('u1')
     const ck = { cookie: cookieHeader(token) }
