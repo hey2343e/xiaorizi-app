@@ -702,7 +702,7 @@ describe('微信推送 4 × 3 组合', () => {
         detailTen: null,
         detailTenAlone: true,
         detailUnbind: false,
-        scUnbind: UNBIND_ALL_TEXT,
+        scUnbind: UNBIND_SERVERCHAN_ASSISTANT_SPARE_TEXT,
         tag: '发不出去',
       },
       {
@@ -738,7 +738,7 @@ describe('微信推送 4 × 3 组合', () => {
         detailTen: null,
         detailTenAlone: false,
         detailUnbind: false,
-        scUnbind: UNBIND_ALL_TEXT,
+        scUnbind: UNBIND_SERVERCHAN_ASSISTANT_SPARE_TEXT,
         tag: '先用 Server酱',
       },
       {
@@ -771,7 +771,7 @@ describe('微信推送 4 × 3 组合', () => {
         detailTen: null,
         detailTenAlone: false,
         detailUnbind: false,
-        scUnbind: UNBIND_ALL_TEXT,
+        scUnbind: UNBIND_SERVERCHAN_ASSISTANT_SPARE_TEXT,
         tag: '发不出去',
       },
     ])

@@ -525,9 +525,7 @@ export function buildPushCombo(
     swapSubtitle: '新的绑好了，才会换掉原来的',
     showTest: sc === 'ok',
     unbindText: isAssistant
-      ? assistant === 'failed'
-        ? UNBIND_ALL_TEXT
-        : UNBIND_SERVERCHAN_ASSISTANT_SPARE_TEXT
+      ? UNBIND_SERVERCHAN_ASSISTANT_SPARE_TEXT
       : claw === 'ok' || claw === 'paused'
         ? UNBIND_SERVERCHAN_SPARE_TEXT
         : UNBIND_ALL_TEXT,
