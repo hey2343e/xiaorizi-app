@@ -4,8 +4,11 @@ import type {
   CategoryCreateInput,
   CategoryDto,
   CategoryPatchInput,
+  ClawbotCheckBody,
   Effects,
   Notify,
+  PushStatus,
+  PushVia,
   Theme,
 } from '../../shared/schemas/index.ts'
 import { normalizeUsername } from '../../shared/schemas/index.ts'
@@ -242,6 +245,46 @@ export interface MeResult {
   prefs?: AuthPrefs
 }
 
+export interface ClawbotQrResult {
+  url: string
+  pending: string
+  expiresAt: string
+}
+
+export interface ClawbotCheckResult {
+  status:
+    | 'waiting'
+    | 'scanned'
+    | 'needCode'
+    | 'wrongCode'
+    | 'expired'
+    | 'hello'
+    | 'failed'
+  pending?: string
+}
+
+export interface ClawbotHelloResult {
+  status: 'waiting' | 'bound' | 'expired' | 'failed'
+  pending?: string
+  push?: PushStatus
+}
+
+export interface ServerchanBindResponse {
+  push: PushStatus
+  result: 'sent' | 'failed' | 'quota'
+}
+
+export interface PushTestResponse {
+  result: 'sent' | 'failed' | 'quota'
+  via: 'clawbot' | 'serverchan' | null
+  fellBack: boolean
+  push: PushStatus
+}
+
+function withSignal(init: RequestInit, signal?: AbortSignal): RequestInit {
+  return signal ? { ...init, signal } : init
+}
+
 function jsonInit(body: unknown, method: string): RequestInit {
   return {
     method,
@@ -302,5 +345,61 @@ export const api = {
       `/api/categories/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
       { timeoutMs: CATEGORY_TIMEOUT_MS },
+    ),
+  getPush: (options: { handleUnauthorized?: boolean } = {}) =>
+    apiFetch<PushStatus>('/api/push', undefined, {
+      handleUnauthorized: options.handleUnauthorized ?? true,
+    }),
+  startClawbotQr: (options: { signal?: AbortSignal } = {}) =>
+    apiFetch<ClawbotQrResult>(
+      '/api/push/clawbot/qr',
+      withSignal({ method: 'POST' }, options.signal),
+    ),
+  checkClawbot: (
+    body: ClawbotCheckBody,
+    options: { signal?: AbortSignal } = {},
+  ) =>
+    apiFetch<ClawbotCheckResult>(
+      '/api/push/clawbot/check',
+      withSignal(jsonInit(body, 'POST'), options.signal),
+    ),
+  helloClawbot: (
+    body: { pending: string },
+    options: { signal?: AbortSignal } = {},
+  ) =>
+    apiFetch<ClawbotHelloResult>(
+      '/api/push/clawbot/hello',
+      withSignal(jsonInit(body, 'POST'), options.signal),
+    ),
+  pollClawbot: (options: { signal?: AbortSignal } = {}) =>
+    apiFetch<PushStatus>(
+      '/api/push/clawbot/poll',
+      withSignal({ method: 'POST' }, options.signal),
+    ),
+  bindServerchan: (
+    sendKey: string,
+    options: { signal?: AbortSignal } = {},
+  ) =>
+    apiFetch<ServerchanBindResponse>(
+      '/api/push/serverchan',
+      withSignal(jsonInit({ sendKey }, 'PUT'), options.signal),
+    ),
+  deleteClawbot: (options: { signal?: AbortSignal } = {}) =>
+    apiFetch<{ push: PushStatus }>(
+      '/api/push/clawbot',
+      withSignal({ method: 'DELETE' }, options.signal),
+    ),
+  deleteServerchan: (options: { signal?: AbortSignal } = {}) =>
+    apiFetch<{ push: PushStatus }>(
+      '/api/push/serverchan',
+      withSignal({ method: 'DELETE' }, options.signal),
+    ),
+  sendTest: (
+    via: PushVia,
+    options: { signal?: AbortSignal } = {},
+  ) =>
+    apiFetch<PushTestResponse>(
+      '/api/push/test',
+      withSignal(jsonInit({ via }, 'POST'), options.signal),
     ),
 }
