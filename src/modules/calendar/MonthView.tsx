@@ -29,7 +29,9 @@ import type { CalendarItem } from './types'
 import type { CalendarView, MonthCalendarProps } from './calendarView'
 import { DayView } from './DayView'
 import {
+  agendaFirstScreenKnown,
   INK_SETTLE_MS,
+  monthKnown,
   monthsInRangesKey,
   prefersReducedMotion,
   rangesKey,
@@ -201,6 +203,12 @@ export function MonthCalendar({
       rangesKnown(ranges, rangeLoad, loadedMonthsRef.current),
     [rangeLoad],
   )
+
+  // 第一屏已经挂出来的组放不满一屏时，马上取后面的数据；剩下的组仍等墨块
+  const applyListRangesNow = useCallback((): void => {
+    if (viewRef.current !== 'list' || heavyReadyRef.current) return
+    applyRanges(agendaRanges(todayRef.current, agendaDaysRef.current))
+  }, [applyRanges])
 
   const isPaging = useCallback(
     () => pagesRef.current?.dataset.moving !== undefined,
@@ -445,8 +453,10 @@ export function MonthCalendar({
       )
       const ranges = calendarRanges(ym, extra)
       if (!heavyReady) {
-        // 要的数据仓库里没有：照旧马上取，不等墨块
-        if (!rangesHaveData(ranges)) finishHeavyWait()
+        // 第一屏（当前这个月）没有数据才马上取；有了就等墨块，前后两个月也等
+        if (!monthKnown(ym, rangeLoad, loadedMonthsRef.current)) {
+          applyRanges(ranges)
+        }
         return
       }
       if (heldRangesRef.current) return
@@ -454,7 +464,16 @@ export function MonthCalendar({
     } else if (view === 'list') {
       const ranges = agendaRanges(today, agendaDays)
       if (!heavyReady) {
-        if (!rangesHaveData(ranges)) finishHeavyWait()
+        // 第一屏（今天所在的月和下个月）没有数据才马上取；有了就等墨块
+        if (
+          !agendaFirstScreenKnown(
+            today,
+            rangeLoad,
+            loadedMonthsRef.current,
+          )
+        ) {
+          applyRanges(ranges)
+        }
         return
       }
       applyRanges(ranges)
@@ -467,8 +486,7 @@ export function MonthCalendar({
     agendaDays,
     applyRanges,
     heavyReady,
-    rangesHaveData,
-    finishHeavyWait,
+    rangeLoad,
   ])
 
   useEffect(() => {
@@ -591,23 +609,10 @@ export function MonthCalendar({
       setAgendaDays(AGENDA_STEP)
     }
     const nextView = next as CalendarView
-    const sideMonths = Object.values(sideRef.current).filter(
-      (value): value is number => typeof value === 'number',
-    )
-    const nextDataKnown =
-      nextView === 'month'
-        ? rangesHaveData(
-            calendarRanges(ymRef.current, sideMonths),
-          )
-        : nextView === 'list'
-          ? rangesHaveData(
-              agendaRanges(todayRef.current, agendaDaysRef.current),
-            )
-          : false
     if (
       (nextView === 'month' || nextView === 'list') &&
-      !prefersReducedMotion() &&
-      nextDataKnown
+      rangeLoad !== undefined &&
+      !prefersReducedMotion()
     ) {
       deferHeavy()
     } else {
@@ -766,6 +771,7 @@ export function MonthCalendar({
             onMonth={handleAgendaMonth}
             deferChunks={!heavyReady}
             onFlushHeavy={finishHeavyNow}
+            onShortFirstScreen={applyListRangesNow}
           />
         ) : view !== 'month' ? (
           <div className="hd-empty flex-1 justify-center">

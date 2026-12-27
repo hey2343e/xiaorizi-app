@@ -125,6 +125,53 @@ async function openCalendar(page: Page): Promise<void> {
   )
 }
 
+/** 打开日历，但让第一次（今天所在月）的取数一直停着，模拟「今天所在的月还没取到」。 */
+async function openCalendarWaitingFirstLoad(
+  page: Page,
+  events: readonly FakeCalendarEvent[],
+): Promise<() => void> {
+  await page.clock.install({
+    time: new Date('2026-12-24T09:00:00+08:00'),
+  })
+  await mockAccount(page, events)
+  let releaseInitial = (): void => undefined
+  const initialGate = new Promise<void>((resolve) => {
+    releaseInitial = resolve
+  })
+  let started = false
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      !started
+    ) {
+      started = true
+      await initialGate
+    }
+    await route.fallback()
+  })
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await expect.poll(() => started, { timeout: 5000 }).toBe(true)
+  return () => releaseInitial()
+}
+
+function spyEventRequests(page: Page): string[] {
+  const requests: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname === '/api/events' && request.method() === 'GET') {
+      requests.push(
+        `${url.searchParams.get('from')}..${url.searchParams.get('to')}`,
+      )
+    }
+  })
+  return requests
+}
+
 /** 先把列表的月份数据取齐，再停到指定视图（后续切换都属于「数据仓库里已有」） */
 async function warmTo(page: Page, target: 'month' | 'list'): Promise<void> {
   await openCalendar(page)
@@ -490,6 +537,208 @@ test.describe('刚切过来马上操作', () => {
   })
 })
 
+test.describe('打开日历后第一次点列表', () => {
+  test('月 → 列表（第一次）：墨块期间行数不变、不请求，滑完才取数并挂齐', async ({
+    page,
+  }) => {
+    await openCalendar(page)
+    const requests = spyEventRequests(page)
+    await armMotionProbe(page, '列表')
+    await switchView(page, '列表')
+    const probe = await expectStableDuringDrop(page)
+    expect(probe.firstFrameRows).toBeGreaterThan(0)
+    expect(probe.firstFrameRows).toBeLessThan(EVENT_COUNT)
+    await waitListComplete(page)
+    await expect
+      .poll(() => [...requests].sort())
+      .toEqual(['2026-11-01..2027-01-31', '2027-02-01..2027-02-28'])
+    await expect(
+      page.locator(`.hd-agenda__day[data-day="${TODAY}"]`),
+    ).toContainText('第0天安排1')
+  })
+
+  test('第一次点列表后马上往下滑到底：不空着，后面的月份会取回来', async ({
+    page,
+  }) => {
+    await openCalendar(page)
+    const requests = spyEventRequests(page)
+    await switchView(page, '列表')
+    const started = Date.now()
+    await scrollBox(page).evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+      element.dispatchEvent(new Event('scroll'))
+    })
+    await expect(allRows(page)).toHaveCount(EVENT_COUNT, { timeout: 1200 })
+    expect(Date.now() - started).toBeLessThan(600)
+    await expect
+      .poll(() => requests.includes('2027-02-01..2027-02-28'), {
+        timeout: 3000,
+      })
+      .toBe(true)
+    await waitListComplete(page)
+  })
+
+  test('第一次点列表后马上点今天：不空着，后面的月份会取回来', async ({
+    page,
+  }) => {
+    await openCalendar(page)
+    const requests = spyEventRequests(page)
+    await switchView(page, '列表')
+    await page.getByRole('button', { name: '今天', exact: true }).click()
+    await expect(
+      page.locator(`.hd-agenda__day[data-day="${TODAY}"]`),
+    ).toContainText('第0天安排1')
+    await expect
+      .poll(() => requests.includes('2027-02-01..2027-02-28'), {
+        timeout: 3000,
+      })
+      .toBe(true)
+    await waitListComplete(page)
+  })
+
+  test('日程很少、第一屏放不满：马上取后面的月份，不等墨块', async ({
+    page,
+  }) => {
+    await page.clock.install({
+      time: new Date('2026-12-24T09:00:00+08:00'),
+    })
+    await mockAccount(page, [
+      {
+        id: 'sparse-today',
+        kind: 'event',
+        title: '今天只有一条',
+        date: TODAY,
+        startTime: '09:00',
+        endTime: '10:00',
+      },
+      {
+        id: 'sparse-next',
+        kind: 'event',
+        title: '一月初一条',
+        date: '2027-01-05',
+        startTime: '09:00',
+        endTime: '10:00',
+      },
+    ])
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await expect(
+      page
+        .locator('.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]')
+        .locator('.hd-bar')
+        .first(),
+    ).toContainText('今天只有一条')
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    )
+    await armMotionProbe(page, '列表')
+    const started = Date.now()
+    await switchView(page, '列表')
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              (window as unknown as MotionWindow).__eventFetchTimes?.length ??
+              0,
+          ),
+        { timeout: 500 },
+      )
+      .toBeGreaterThan(0)
+    expect(Date.now() - started).toBeLessThan(500)
+    await waitDropDone(page)
+    const timing = await page.evaluate(() => {
+      const w = window as unknown as MotionWindow
+      const probe = w.__motionProbe
+      return {
+        seen: Boolean(probe?.dropSeen),
+        fetchAt: w.__eventFetchTimes?.[0] ?? null,
+        dropEndAt: probe?.dropEnd?.t ?? null,
+      }
+    })
+    expect(timing.seen).toBe(true)
+    expect(timing.fetchAt).not.toBeNull()
+    expect(timing.dropEndAt).not.toBeNull()
+    expect(timing.fetchAt ?? Number.POSITIVE_INFINITY).toBeLessThan(
+      timing.dropEndAt ?? 0,
+    )
+    await expect(
+      page.locator(`.hd-agenda__day[data-day="${TODAY}"]`),
+    ).toContainText('今天只有一条')
+  })
+})
+
+test.describe('今天所在的月还没取到', () => {
+  test('点列表：500 毫秒内发请求、显示加载，墨块里回来的数据只先换第一屏', async ({
+    page,
+  }) => {
+    const releaseInitial = await openCalendarWaitingFirstLoad(
+      page,
+      manyEvents(),
+    )
+    const requests = spyEventRequests(page)
+    let listRequests = 0
+    await page.route('**/api/events**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (request.method() === 'GET' && url.pathname === '/api/events') {
+        listRequests += 1
+        // 让数据在墨块滑到一半时回来，第一屏该换就换，剩下的还是要等滑完
+        await new Promise((resolve) => setTimeout(resolve, 380))
+      }
+      await route.fallback()
+    })
+    await page.evaluate(() => {
+      const w = window as unknown as { __agendaLoadingSeen?: boolean }
+      w.__agendaLoadingSeen = false
+      const check = (): void => {
+        if (document.querySelector('.hd-agenda .hd-skeleton')) {
+          w.__agendaLoadingSeen = true
+        }
+      }
+      new MutationObserver(check).observe(document.body, {
+        childList: true,
+        subtree: true,
+      })
+      check()
+    })
+    await armMotionProbe(page, '列表')
+    const started = Date.now()
+    await switchView(page, '列表')
+    await expect
+      .poll(() => listRequests, { timeout: 500 })
+      .toBeGreaterThan(0)
+    expect(Date.now() - started).toBeLessThan(500)
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __agendaLoadingSeen?: boolean })
+              .__agendaLoadingSeen ?? false,
+        ),
+      )
+      .toBe(true)
+    await expect
+      .poll(() => allRows(page).count(), { timeout: 1500 })
+      .toBeGreaterThan(0)
+    await waitDropDone(page)
+    const probe = await readProbe(page)
+    const during = probe.dropSamples.filter((sample) => sample.rows > 0)
+    expect(during.length).toBeGreaterThan(0)
+    expect(during[0]?.rows).toBeGreaterThan(0)
+    expect(during[0]?.rows).toBeLessThan(EVENT_COUNT)
+    for (const sample of during) {
+      expect(sample.rows).toBe(during[0]?.rows)
+    }
+    expect(probe.dropEnd?.rows).toBe(during[0]?.rows)
+    await expect
+      .poll(() => [...requests].sort())
+      .toEqual(['2026-11-01..2027-01-31', '2027-02-01..2027-02-28'])
+    await waitListComplete(page)
+    releaseInitial()
+  })
+})
+
 test.describe('没取到数据与减少动态效果', () => {
   test('第一次打开就是列表：不等，马上取数、马上显示骨架屏', async ({
     page,
@@ -534,8 +783,13 @@ test.describe('没取到数据与减少动态效果', () => {
     await waitListComplete(page)
   })
 
-  test('断网：马上请求、马上写出错，不等 600 毫秒', async ({ page }) => {
-    await openCalendar(page)
+  test('断网：今天所在的月没取到时马上请求、马上写出错，不等 600 毫秒', async ({
+    page,
+  }) => {
+    const releaseInitial = await openCalendarWaitingFirstLoad(
+      page,
+      manyEvents(),
+    )
     let failed = 0
     await page.route('**/api/events**', async (route) => {
       const request = route.request()
@@ -554,10 +808,16 @@ test.describe('没取到数据与减少动态效果', () => {
       timeout: 1000,
     })
     expect(Date.now() - started).toBeLessThan(600)
+    releaseInitial()
   })
 
-  test('取失败：马上请求、马上写出错，不等 600 毫秒', async ({ page }) => {
-    await openCalendar(page)
+  test('取失败：今天所在的月没取到时马上请求、马上写出错，不等 600 毫秒', async ({
+    page,
+  }) => {
+    const releaseInitial = await openCalendarWaitingFirstLoad(
+      page,
+      manyEvents(),
+    )
     let failed = 0
     await page.route('**/api/events**', async (route) => {
       const request = route.request()
@@ -580,6 +840,7 @@ test.describe('没取到数据与减少动态效果', () => {
       timeout: 1000,
     })
     expect(Date.now() - started).toBeLessThan(600)
+    releaseInitial()
   })
 
   test('减少动态效果：没有墨块，不等待，前后两个月和剩下的组马上做', async ({

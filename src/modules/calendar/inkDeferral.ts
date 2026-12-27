@@ -63,12 +63,42 @@ export function rangesKnown(
   if (rangeLoad === undefined) return false
   const key = rangesKey(ranges)
   if (rangeLoad.key === key && rangeLoad.status === 'loaded') return true
-  const known = new Set(knownMonths)
-  if (rangeLoad.status === 'loaded') {
-    for (const serial of monthsInRangesKey(rangeLoad.key)) known.add(serial)
-  }
+  const known = knownMonthsOf(rangeLoad, knownMonths)
   for (const serial of monthsInRanges(ranges)) {
     if (!known.has(serial)) return false
   }
   return true
+}
+
+function knownMonthsOf(
+  rangeLoad: { key: string; status: string } | undefined,
+  knownMonths: ReadonlySet<number>,
+): Set<number> {
+  const known = new Set(knownMonths)
+  if (rangeLoad !== undefined && rangeLoad.status === 'loaded') {
+    for (const serial of monthsInRangesKey(rangeLoad.key)) known.add(serial)
+  }
+  return known
+}
+
+/** 某个月份的数据是否已经取到过（月视图第一屏只看当前这个月）。 */
+export function monthKnown(
+  serial: number,
+  rangeLoad: { key: string; status: string } | undefined,
+  knownMonths: ReadonlySet<number>,
+): boolean {
+  if (rangeLoad === undefined) return false
+  return knownMonthsOf(rangeLoad, knownMonths).has(serial)
+}
+
+/** 列表第一屏要的数据：今天所在的月和下个月都取到过。 */
+export function agendaFirstScreenKnown(
+  today: string,
+  rangeLoad: { key: string; status: string } | undefined,
+  knownMonths: ReadonlySet<number>,
+): boolean {
+  if (rangeLoad === undefined) return false
+  const serial = dateMonthSerial(today)
+  const known = knownMonthsOf(rangeLoad, knownMonths)
+  return known.has(serial) && known.has(serial + 1)
 }
