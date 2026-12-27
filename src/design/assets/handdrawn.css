@@ -712,7 +712,7 @@
   .hd-pages[data-moving] .hd-day { pointer-events: none; }
   /* 翻书：一张纸顺着弯的方向切成几条，由 monthPager.ts 一条条转过去，连起来是弯的。纸背是素的；明暗用很淡的渐变接起来，看着才是弯的（只有这里可以，别处照旧不用渐变） */
   .hd-page[data-shown] { visibility: visible !important; }
-  .hd-pages[data-moving="turn"] .hd-page { will-change: auto; } /* 两页本身不动，动的是复印出来的那张 */
+  .hd-pages[data-moving="turn"] .hd-page { isolation: isolate; will-change: auto; } /* 两页本身不动，动的是复印出来的那张。各自成一层，不然下面那页的数字会浮到上面来 */
   .hd-page[data-leaf] { opacity: 0; } /* 不用 visibility 藏，不然键盘焦点会丢 */
   .hd-page[data-leaf="half"] { z-index: 1; opacity: 1; } /* 复印件还没做完：还平着的那一半先露出原来这页 */
   .hd-leaf { position: absolute; z-index: 2; left: 0; width: 100%; pointer-events: none; perspective: 2200px; perspective-origin: 50% 45%; }
