@@ -318,6 +318,31 @@ test.describe('微信推送：组合文案与页面进出', () => {
     await expect(heading(page, 'Server酱')).toBeVisible()
   })
 
+  test('没绑时直接打开 /clawbot 或 /serverchan，自动转过去后返回用 replace 回微信推送', async ({
+    page,
+  }) => {
+    await setupPush(page, notBoundState())
+    for (const [path, title] of [
+      ['/settings/push/clawbot', '绑定微信'],
+      ['/settings/push/serverchan', 'Server酱'],
+    ] as const) {
+      await page.goto('/settings/reminders')
+      await expect(heading(page, '提醒')).toBeVisible({ timeout: 15000 })
+      await page.evaluate(() => sessionStorage.clear())
+      await page.goto(path)
+      await expect(page).toHaveURL(`${path}/bind`)
+      await expect(heading(page, title)).toBeVisible({ timeout: 15000 })
+      await page.getByRole('button', { name: '返回微信推送' }).click()
+      await expect(page).toHaveURL('/settings/push')
+      await expect(heading(page, '微信推送')).toBeVisible()
+      await expect(page.locator('.hd-paper')).toBeVisible()
+      // 替换掉的是绑定页那条记录，再按返回回到「提醒」，不是空白页。
+      await page.goBack()
+      await expect(page).toHaveURL('/settings/reminders')
+      await expect(heading(page, '提醒')).toBeVisible()
+    }
+  })
+
   test('12 格组合外面那一页的提示、两行、按钮、10 条提示都对', async ({
     page,
   }) => {

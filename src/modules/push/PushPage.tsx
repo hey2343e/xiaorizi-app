@@ -241,7 +241,6 @@ export function PushPage() {
       <Navigate
         to={CLAWBOT_BIND_PATH}
         replace
-        state={{ from: '/settings/push' }}
       />
     )
   }
@@ -254,7 +253,6 @@ export function PushPage() {
       <Navigate
         to={SERVERCHAN_BIND_PATH}
         replace
-        state={{ from: '/settings/push' }}
       />
     )
   }
