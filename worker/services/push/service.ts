@@ -1227,11 +1227,13 @@ async function claimPushLog(
   if (row.kind === 'test') return { claimed: false }
   if (row.status !== 'failed') return { claimed: false }
   const oldItems = parseItems(row.items)
-  if (oldItems.tried.some((entry) => entry.result === 'unconfirmed')) {
+  const lastTried = oldItems.tried[oldItems.tried.length - 1]
+  // 只有最后一次是「分不清」才永不重发；前面分不清、最后 Server酱 429
+  // 的，等 3 分钟还可以重发（可能收到两遍，但比漏掉好）。
+  if (lastTried?.result === 'unconfirmed') {
     return { claimed: false }
   }
   // Server酱 返回 429（limited）：从上次占位起 3 分钟内不再重发。
-  const lastTried = oldItems.tried[oldItems.tried.length - 1]
   if (lastTried?.result === 'limited') {
     const createdMs = parseTimeMs(row.created_at)
     if (

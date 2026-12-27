@@ -2384,6 +2384,84 @@ describe('429 冷却和发成功时保留错误说明', () => {
     expect(fake.serverchanCalls().length).toBe(failedCalls + 1)
   })
 
+  it('ClawBot 分不清后 Server酱 又 429：3 分钟后可以重发；最后一次分不清才永不重发', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    await bindServerchan(token)
+    // 先把 ClawBot 设成超时（分不清），ClawBot 退回 Server酱；Server酱 返回 429。
+    // 让 ClawBot 发送超时（分不清），ClawBot 退回 Server酱；Server酱 返回 429。
+    const baseFetch = fake.fetch
+    fake.fetch = async (input, init) => {
+      const url = String(input)
+      if (url.includes('/ilink/bot/sendmessage')) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new Error('FAKERAWABORT'))
+          })
+        })
+      }
+      return baseFetch(input, init)
+    }
+    vi.useFakeTimers()
+    fake.serverchan = () => new Response('rate', { status: 429 })
+    const pending = deliverOne({
+      dedupeKey: 'k-unconfirmed-limited',
+      via: 'auto',
+    })
+    await vi.advanceTimersByTimeAsync(15_000)
+    let res = await pending
+    vi.useRealTimers()
+    expect(res.status).toBe('failed')
+    expect(res.error).toBe('limited')
+    const log = (await pushLogRows('u1')).find(
+      (row) => row.dedupe_key === 'k-unconfirmed-limited',
+    )
+    expect(JSON.parse(String(log?.items)).tried).toEqual([
+      { via: 'clawbot', result: 'unconfirmed' },
+      { via: 'serverchan', result: 'limited' },
+    ])
+
+    setClock(() => NOW + 2 * 60_000 + 59_000)
+    res = await deliverOne({
+      dedupeKey: 'k-unconfirmed-limited',
+      via: 'auto',
+    })
+    expect(res.status).toBe('duplicate')
+
+    const callsBeforeRetry = fake.calls.length
+    setClock(() => NOW + 3 * 60_000)
+    fake.fetch = baseFetch
+    fake.sendClawbot = () => ({ ret: 0, message_id: 'msg-after-429' })
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    res = await deliverOne({
+      dedupeKey: 'k-unconfirmed-limited',
+      via: 'auto',
+    })
+    expect(res.status).toBe('sent')
+    expect(fake.calls.length).toBeGreaterThan(callsBeforeRetry)
+
+    // 最后一次是分不清，永不重发。
+    await execSql(
+      `INSERT INTO push_log (id, user_id, kind, dedupe_key, status, items, created_at)
+       VALUES ('last-unconfirmed', 'u1', 'summary', 'k-last-unconfirmed', 'failed', ?, ?)`,
+      [
+        JSON.stringify({
+          keys: ['k-last-unconfirmed'],
+          tried: [
+            { via: 'serverchan', result: 'limited' },
+            { via: 'clawbot', result: 'unconfirmed' },
+          ],
+        }),
+        new Date(NOW - 60_000).toISOString(),
+      ],
+    )
+    res = await deliverOne({
+      dedupeKey: 'k-last-unconfirmed',
+      via: 'auto',
+    })
+    expect(res.status).toBe('duplicate')
+  })
+
   it('发成功时只有状态 ok 才清 last_error；停了、断开的留着，last_success_at 照写（两种推送）', async () => {
     const token = await login('u1')
     await bindClawbot(token)
