@@ -7,6 +7,13 @@ import {
   mockPrefsApi,
 } from './helpers.ts'
 import type { FakeCalendarEvent } from './helpers.ts'
+import {
+  dialog,
+  fillEventTitle,
+  setDateField,
+  topAddButton,
+  waitSheetIn,
+} from './calendar-edit-helpers.ts'
 
 const TODAY = '2026-12-24'
 const LAST_DAY = '2027-01-30'
@@ -437,19 +444,40 @@ test.describe('日历切换墨块期间不卡', () => {
 })
 
 test.describe('刚切过来马上操作', () => {
-  test('马上下滑到底：不空着，后面的日子都挂上', async ({ page }) => {
+  test('马上下滑到底：不等墨块滑完就挂，不空着，后面的日子都在', async ({
+    page,
+  }) => {
     await warmTo(page, 'month')
+    // 让墨块停在原处、时钟也不走：只靠下滑本身放行，不靠等时间
+    await page.evaluate(() => {
+      const original = Element.prototype.animate
+      Element.prototype.animate = function (
+        this: Element,
+        ...args: Parameters<Element['animate']>
+      ) {
+        const animation = original.apply(this, args)
+        if (this.closest('.hd-options')) animation.pause()
+        return animation
+      } as typeof Element.prototype.animate
+    })
+    await page.clock.pauseAt(
+      (await page.evaluate(() => Date.now())) + 500,
+    )
     await switchView(page, '列表')
-    const started = Date.now()
+    await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
+    const first = await allRows(page).count()
+    expect(first).toBeGreaterThan(0)
+    expect(first).toBeLessThan(EVENT_COUNT)
     await scrollBox(page).evaluate((element) => {
       element.scrollTop = element.scrollHeight
       element.dispatchEvent(new Event('scroll'))
     })
-    await expect(allRows(page)).toHaveCount(EVENT_COUNT, { timeout: 1200 })
-    expect(Date.now() - started).toBeLessThan(600)
+    // 不推时钟：滑到底就该把剩下的组一次挂上
+    await expect(allRows(page)).toHaveCount(EVENT_COUNT, { timeout: 1000 })
     await expect(
       page.locator(`.hd-agenda__day[data-day="${LAST_DAY}"]`),
     ).toContainText('第37天安排1')
+    await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
   })
 
   test('马上点今天：立刻回今天、前后两个月都在', async ({ page }) => {
@@ -462,6 +490,186 @@ test.describe('刚切过来马上操作', () => {
     await expect(
       page.locator('.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]'),
     ).toBeVisible()
+  })
+
+  test('墨块还在时跳去别的月：翻页从头到尾都有内容，停在对的月和日', async ({
+    page,
+  }) => {
+    await warmTo(page, 'list')
+    await topAddButton(page).click()
+    const sheet = dialog(page, '添加日程')
+    await waitSheetIn(sheet)
+    await fillEventTitle(sheet, '墨块里跳月')
+    await setDateField(page, sheet, '日期', '2027-02-15')
+
+    // 把时钟停住，并让选项墨块停在原处：切到月视图后的重活一直等不到 600 毫秒
+    await page.evaluate(() => {
+      const original = Element.prototype.animate
+      Element.prototype.animate = function (
+        this: Element,
+        ...args: Parameters<Element['animate']>
+      ) {
+        const animation = original.apply(this, args)
+        if (this.closest('.hd-options')) animation.pause()
+        return animation
+      } as typeof Element.prototype.animate
+    })
+    await page.clock.pauseAt(
+      (await page.evaluate(() => Date.now())) + 500,
+    )
+    await page.evaluate(() => {
+      const radio = [
+        ...document.querySelectorAll<HTMLElement>('[role="radio"]'),
+      ].find((item) => item.textContent?.trim() === '月')
+      if (!radio) throw new Error('找不到「月」切换按钮')
+      radio.click()
+    })
+    await expect(page.locator('.hd-cal.hd-agenda')).toHaveCount(0)
+    await expect(monthPages(page)).toHaveCount(1)
+    await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
+    // 展开今天，保存后跳月时会先把这一天收起；借那一刻同步看页面有没有补齐
+    await page.evaluate(() => {
+      const cell = document.querySelector<HTMLElement>(
+        '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
+      )
+      if (!cell) throw new Error('找不到今天这一格')
+      cell.click()
+    })
+    await expect(page.locator('.hd-days[data-open]')).toHaveCount(1)
+
+    await page.evaluate(() => {
+      const state = window as unknown as {
+        __goToProbe?: {
+          start: {
+            pages: number
+            now: boolean
+            target: boolean
+            moving: boolean
+          } | null
+          frames: Array<{
+            pages: number
+            now: boolean
+            target: boolean
+            moving: boolean
+          }>
+          done: boolean
+          syncPages: number | null
+        }
+      }
+      const probe = {
+        start: null,
+        frames: [],
+        done: false,
+        syncPages: null,
+      } as NonNullable<typeof state.__goToProbe>
+      state.__goToProbe = probe
+      const snap = () => ({
+        pages: document.querySelectorAll('.hd-cal .hd-page').length,
+        now:
+          document.querySelector(
+            '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
+          ) !== null,
+        target:
+          document.querySelector(
+            '.hd-page[data-at="next"] .hd-cell[data-date="2027-02-15"]',
+          ) !== null,
+        moving:
+          document
+            .querySelector<HTMLElement>('.hd-cal .hd-pages')
+            ?.hasAttribute('data-moving') ?? false,
+      })
+      const sample = (): void => {
+        if (probe.done) return
+        if (snap().moving) {
+          probe.frames.push(snap())
+          originalRaf(sample)
+        }
+      }
+      const originalRaf = window.requestAnimationFrame.bind(window)
+      const originalToggle = Element.prototype.toggleAttribute
+      Element.prototype.toggleAttribute = function (
+        this: Element,
+        name: string,
+        force?: boolean,
+      ) {
+        const result = originalToggle.call(this, name, force)
+        if (
+          probe.syncPages === null &&
+          this.matches('.hd-days') &&
+          name === 'data-shown'
+        ) {
+          probe.syncPages = document.querySelectorAll('.hd-cal .hd-page').length
+        }
+        return result
+      }
+      // 翻页一开始（同一段同步代码里）就记下 DOM，不等 React 下一轮渲染
+      window.requestAnimationFrame = (callback: FrameRequestCallback) => {
+        if (probe.start === null && snap().moving) {
+          probe.start = snap()
+          originalRaf(sample)
+        }
+        return originalRaf(callback)
+      }
+      ;(window as unknown as { __stopGoToProbe?: () => void }).__stopGoToProbe =
+        () => {
+          probe.done = true
+          window.requestAnimationFrame = originalRaf
+          Element.prototype.toggleAttribute = originalToggle
+        }
+    })
+
+    await sheet.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(sheet).toHaveCount(0)
+    const pages = page.locator('.hd-cal .hd-pages')
+    await expect(pages).toHaveAttribute('data-moving', /^.+$/)
+    await page.clock.resume()
+    await expect
+      .poll(() => pages.getAttribute('data-moving'))
+      .toBeNull()
+    await expect(heading(page, '2月')).toBeVisible({ timeout: 5000 })
+    await expect(
+      page.locator(
+        '.hd-page[data-at="now"] .hd-cell[data-date="2027-02-15"]',
+      ),
+    ).toHaveAttribute('data-selected', '')
+    await expect(
+      page
+        .locator('.hd-page[data-at="now"] .hd-cell[data-date="2027-02-15"]')
+        .locator('.hd-bar')
+        .filter({ hasText: '墨块里跳月' }),
+    ).toBeVisible()
+    const probe = await page.evaluate(() => {
+      ;(window as unknown as { __stopGoToProbe?: () => void }).__stopGoToProbe?.()
+      const state = window as unknown as {
+        __goToProbe?: {
+          start: {
+            pages: number
+            now: boolean
+            target: boolean
+            moving: boolean
+          } | null
+          frames: Array<{
+            pages: number
+            now: boolean
+            target: boolean
+            moving: boolean
+          }>
+          syncPages: number | null
+        }
+      }
+      return state.__goToProbe
+    })
+    expect(probe?.start).not.toBeNull()
+    expect(probe?.start?.pages).toBe(3)
+    expect(probe?.start?.now).toBe(true)
+    expect(probe?.start?.target).toBe(true)
+    expect(probe?.syncPages).toBe(3)
+    expect(probe?.frames.length).toBeGreaterThan(0)
+    for (const frame of probe?.frames ?? []) {
+      expect(frame.pages).toBe(3)
+      expect(frame.now).toBe(true)
+      expect(frame.target).toBe(true)
+    }
   })
 
   test('马上横划翻月：先把前后两个月补上再翻，翻到 1 月有内容', async ({
@@ -562,14 +770,21 @@ test.describe('打开日历后第一次点列表', () => {
   }) => {
     await openCalendar(page)
     const requests = spyEventRequests(page)
+    // 时钟停住：下滑放行不再靠等满 600 毫秒
+    await page.clock.pauseAt(
+      (await page.evaluate(() => Date.now())) + 500,
+    )
     await switchView(page, '列表')
-    const started = Date.now()
+    await expect
+      .poll(() => allRows(page).count(), { timeout: 1000 })
+      .toBeGreaterThan(0)
+    expect(await allRows(page).count()).toBeLessThan(EVENT_COUNT)
     await scrollBox(page).evaluate((element) => {
       element.scrollTop = element.scrollHeight
       element.dispatchEvent(new Event('scroll'))
     })
-    await expect(allRows(page)).toHaveCount(EVENT_COUNT, { timeout: 1200 })
-    expect(Date.now() - started).toBeLessThan(600)
+    await expect(allRows(page)).toHaveCount(EVENT_COUNT, { timeout: 1000 })
+    await page.clock.resume()
     await expect
       .poll(() => requests.includes('2027-02-01..2027-02-28'), {
         timeout: 3000,
@@ -678,13 +893,17 @@ test.describe('今天所在的月还没取到', () => {
     )
     const requests = spyEventRequests(page)
     let listRequests = 0
+    let releaseData = (): void => undefined
+    const dataGate = new Promise<void>((resolve) => {
+      releaseData = resolve
+    })
     await page.route('**/api/events**', async (route) => {
       const request = route.request()
       const url = new URL(request.url())
       if (request.method() === 'GET' && url.pathname === '/api/events') {
         listRequests += 1
-        // 让数据在墨块滑到一半时回来，第一屏该换就换，剩下的还是要等滑完
-        await new Promise((resolve) => setTimeout(resolve, 380))
+        // 等测试确认墨块还在、加载也出来了以后再让数据回来
+        await dataGate
       }
       await route.fallback()
     })
@@ -702,6 +921,22 @@ test.describe('今天所在的月还没取到', () => {
       })
       check()
     })
+    await page.evaluate(() => {
+      const original = Element.prototype.animate
+      const held: Animation[] = []
+      ;(window as unknown as { __heldInk?: Animation[] }).__heldInk = held
+      Element.prototype.animate = function (
+        this: Element,
+        ...args: Parameters<Element['animate']>
+      ) {
+        const animation = original.apply(this, args)
+        if (this.closest('.hd-options')) {
+          animation.pause()
+          held.push(animation)
+        }
+        return animation
+      } as typeof Element.prototype.animate
+    })
     await armMotionProbe(page, '列表')
     const started = Date.now()
     await switchView(page, '列表')
@@ -718,9 +953,16 @@ test.describe('今天所在的月还没取到', () => {
         ),
       )
       .toBe(true)
+    await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
+    releaseData()
     await expect
       .poll(() => allRows(page).count(), { timeout: 1500 })
       .toBeGreaterThan(0)
+    await page.evaluate(() => {
+      ;(
+        window as unknown as { __heldInk?: Animation[] }
+      ).__heldInk?.forEach((animation) => animation.play())
+    })
     await waitDropDone(page)
     const probe = await readProbe(page)
     const during = probe.dropSamples.filter((sample) => sample.rows > 0)
@@ -856,23 +1098,20 @@ test.describe('没取到数据与减少动态效果', () => {
     expect(probe.firstFramePages).toBe(3)
 
     await armMotionProbe(page, '列表')
-    await switchView(page, '列表')
-    const first = await page.evaluate(
-      () =>
-        new Promise<number>((resolve) => {
-          requestAnimationFrame(() => {
-            resolve(
-              document.querySelectorAll('.hd-agenda__scroll .hd-row').length,
-            )
-          })
-        }),
+    // 把时钟停住：如果还要靠定时器或下一帧分批补，剩下的组就不会出来
+    await page.clock.pauseAt(
+      (await page.evaluate(() => Date.now())) + 500,
     )
-    expect(first).toBeGreaterThan(0)
-    expect(first).toBeLessThanOrEqual(25)
-    await expect
-      .poll(() => allRows(page).count(), { timeout: 500 })
-      .toBeGreaterThan(first)
-    await waitListComplete(page)
+    await switchView(page, '列表')
+    await expect(allRows(page)).toHaveCount(EVENT_COUNT, { timeout: 1000 })
+    await expect(
+      page.locator('.hd-agenda__day[data-day]'),
+    ).toHaveCount(38, { timeout: 1000 })
+    await expect(
+      page.locator(`.hd-agenda__day[data-day="${LAST_DAY}"]`),
+    ).toContainText('第37天安排1')
+    const listProbe = await readProbe(page)
+    expect(listProbe.dropSeen).toBe(false)
   })
 })
 

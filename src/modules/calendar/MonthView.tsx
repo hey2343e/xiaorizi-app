@@ -645,7 +645,8 @@ export function MonthCalendar({
   }, [today, view])
 
   const goTo = (date: string): void => {
-    finishHeavyWait()
+    // 和点「今天」、横划、进年历一样先把前后两个月补上再翻，不能等到下一帧
+    finishHeavyNow()
     const target = clampMonthSerial(dateMonthSerial(date))
     const pager = pagerRef.current
     pager?.settle()
