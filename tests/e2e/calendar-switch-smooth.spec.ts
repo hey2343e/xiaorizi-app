@@ -1,0 +1,757 @@
+/// <reference lib="dom" />
+import { expect, test } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
+import {
+  createFakePrefs,
+  mockCalendarApi,
+  mockPrefsApi,
+} from './helpers.ts'
+import type { FakeCalendarEvent } from './helpers.ts'
+
+const TODAY = '2026-12-24'
+const LAST_DAY = '2027-01-30'
+const EVENT_COUNT = 142
+
+function dateAfter(start: string, days: number): string {
+  return new Date(
+    Date.parse(`${start}T00:00:00Z`) + days * 86_400_000,
+  ).toISOString().slice(0, 10)
+}
+
+/** 142 条安排分在 38 天里：天天都有，第一屏只画得下一小部分 */
+function manyEvents(): FakeCalendarEvent[] {
+  const events: FakeCalendarEvent[] = []
+  for (let day = 0; day < 38; day += 1) {
+    const date = dateAfter(TODAY, day)
+    const count = day < 28 ? 4 : 3
+    for (let index = 0; index < count; index += 1) {
+      events.push({
+        id: `many-${day}-${index}`,
+        kind: 'event',
+        title: `第${day}天安排${index + 1}`,
+        date,
+        startTime: `${String(8 + index).padStart(2, '0')}:00`,
+        endTime: `${String(9 + index).padStart(2, '0')}:00`,
+      })
+    }
+  }
+  return events
+}
+
+async function mockAccount(
+  page: Page,
+  events: readonly FakeCalendarEvent[],
+): Promise<void> {
+  const fake = createFakePrefs()
+  await mockPrefsApi(page, fake)
+  await mockCalendarApi(page, { events })
+  await page.route('**/api/auth/me', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        user: { username: 'xiaoman', nickname: '小满', role: 'user' },
+        prefs: fake.authPrefs(),
+      }),
+    }),
+  )
+  await page.route('**/api/setup/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"needed":false}',
+    }),
+  )
+}
+
+function viewGroup(page: Page): Locator {
+  return page.getByRole('radiogroup', { name: '看哪种' })
+}
+
+function viewRadio(page: Page, name: string): Locator {
+  return viewGroup(page)
+    .getByRole('radio', { name, exact: true })
+}
+
+function heading(page: Page, name: string): Locator {
+  return page.getByRole('heading', { name, level: 1 })
+}
+
+function scrollBox(page: Page): Locator {
+  return page.locator('.hd-agenda__scroll')
+}
+
+function allRows(page: Page): Locator {
+  return page.locator('.hd-agenda__scroll .hd-row')
+}
+
+function monthPages(page: Page): Locator {
+  return page.locator('.hd-cal .hd-page')
+}
+
+async function switchView(page: Page, name: string): Promise<void> {
+  await viewRadio(page, name).click()
+}
+
+async function waitListComplete(page: Page): Promise<void> {
+  await expect(scrollBox(page)).not.toHaveAttribute('data-chunking', '', {
+    timeout: 10000,
+  })
+  await expect(allRows(page)).toHaveCount(EVENT_COUNT, { timeout: 10000 })
+  await expect(
+    page.locator('.hd-agenda__day[data-day]'),
+  ).toHaveCount(38, { timeout: 10000 })
+  await expect(
+    page.locator(`.hd-agenda__day[data-day="${LAST_DAY}"]`),
+  ).toContainText('第37天安排1')
+}
+
+async function openCalendar(page: Page): Promise<void> {
+  await page.clock.install({
+    time: new Date('2026-12-24T09:00:00+08:00'),
+  })
+  await mockAccount(page, manyEvents())
+  await page.goto('/calendar')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await expect(
+    page
+      .locator('.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]')
+      .locator('.hd-bar')
+      .first(),
+  ).toContainText('第0天安排1')
+  // 让取数成功的记录写进 loadedMonths
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+  )
+}
+
+/** 先把列表的月份数据取齐，再停到指定视图（后续切换都属于「数据仓库里已有」） */
+async function warmTo(page: Page, target: 'month' | 'list'): Promise<void> {
+  await openCalendar(page)
+  await switchView(page, '列表')
+  await waitListComplete(page)
+  // 第一次切列表会马上取 2 月，等这次响应合并并记录取过
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const list = document.querySelector('.hd-agenda__day[data-day]')
+        return Boolean(list)
+      }),
+    )
+    .toBe(true)
+  await page.waitForTimeout(120)
+  if (target === 'list') return
+  await switchView(page, '月')
+  await expect(heading(page, '12月')).toBeVisible()
+  await page.waitForTimeout(700)
+  await expect(monthPages(page)).toHaveCount(3)
+  await page.waitForTimeout(80)
+}
+
+interface MotionProbe {
+  label: string
+  firstFrameRows: number
+  firstFramePages: number
+  dropSeen: boolean
+  dropStart: { rows: number; pages: number; t: number } | null
+  dropEnd: { rows: number; pages: number; t: number } | null
+  dropSamples: Array<{ rows: number; pages: number; t: number }>
+}
+
+interface MotionWindow extends Window {
+  __motionProbe?: MotionProbe
+  __motionObserver?: MutationObserver
+  __motionClick?: (event: Event) => void
+  __eventFetchTimes?: number[]
+  __fetchPatched?: boolean
+}
+
+async function armMotionProbe(page: Page, label: string): Promise<void> {
+  await page.evaluate((nextLabel) => {
+    const w = window as unknown as MotionWindow
+    if (!w.__fetchPatched) {
+      w.__fetchPatched = true
+      const original = window.fetch.bind(window)
+      window.fetch = (...args: Parameters<typeof fetch>) => {
+        const input = args[0]
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url
+        if (url.includes('/api/events')) {
+          w.__eventFetchTimes ??= []
+          w.__eventFetchTimes.push(performance.now())
+        }
+        return original(...args)
+      }
+    }
+    if (w.__motionObserver) w.__motionObserver.disconnect()
+    if (w.__motionClick) {
+      document.removeEventListener('click', w.__motionClick, true)
+    }
+    w.__eventFetchTimes = []
+    const rowCount = (): number =>
+      document.querySelectorAll('.hd-agenda__scroll .hd-row').length
+    const pageCount = (): number =>
+      document.querySelectorAll('.hd-cal .hd-page').length
+    const snap = () => ({
+      rows: rowCount(),
+      pages: pageCount(),
+      t: performance.now(),
+    })
+    const probe: MotionProbe = {
+      label: nextLabel,
+      firstFrameRows: -1,
+      firstFramePages: -1,
+      dropSeen: false,
+      dropStart: null,
+      dropEnd: null,
+      dropSamples: [],
+    }
+    w.__motionProbe = probe
+    let sampling = false
+    const sample = (): void => {
+      if (!document.querySelector('.hd-ink-drop')) {
+        sampling = false
+        return
+      }
+      probe.dropSamples.push(snap())
+      requestAnimationFrame(sample)
+    }
+    const observer = new MutationObserver(() => {
+      const drop = document.querySelector('.hd-ink-drop')
+      if (drop && !probe.dropSeen) {
+        probe.dropSeen = true
+        probe.dropStart = snap()
+        if (!sampling) {
+          sampling = true
+          sample()
+        }
+      } else if (!drop && probe.dropSeen && probe.dropEnd === null) {
+        probe.dropEnd = snap()
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    w.__motionObserver = observer
+    const onClick = (event: Event): void => {
+      const target =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>('[role="radio"]')
+          : null
+      if (!target || target.textContent?.trim() !== nextLabel) return
+      requestAnimationFrame(() => {
+        probe.firstFrameRows = rowCount()
+        probe.firstFramePages = pageCount()
+      })
+    }
+    document.addEventListener('click', onClick, true)
+    w.__motionClick = onClick
+  }, label)
+}
+
+async function readProbe(page: Page): Promise<MotionProbe & { fetchesDuringDrop: number }> {
+  return page.evaluate(() => {
+    const w = window as unknown as MotionWindow
+    const probe = w.__motionProbe
+    if (!probe) throw new Error('没有动画探针')
+    w.__motionObserver?.disconnect()
+    if (w.__motionClick) {
+      document.removeEventListener('click', w.__motionClick, true)
+    }
+    const start = probe.dropStart?.t ?? Number.POSITIVE_INFINITY
+    const end = probe.dropEnd?.t ?? Number.NEGATIVE_INFINITY
+    const fetchesDuringDrop = (w.__eventFetchTimes ?? []).filter(
+      (time) => time >= start && time <= end,
+    ).length
+    return { ...probe, fetchesDuringDrop }
+  })
+}
+
+async function waitDropDone(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const probe = (window as unknown as MotionWindow).__motionProbe
+          return Boolean(probe?.dropSeen && probe.dropEnd !== null)
+        }),
+      { timeout: 4000 },
+    )
+    .toBe(true)
+}
+
+async function expectStableDuringDrop(page: Page): Promise<MotionProbe> {
+  await waitDropDone(page)
+  const probe = await readProbe(page)
+  expect(probe.dropSeen).toBe(true)
+  expect(probe.dropStart).not.toBeNull()
+  expect(probe.dropEnd).not.toBeNull()
+  if (probe.dropStart && probe.dropEnd) {
+    expect(probe.dropEnd.rows).toBe(probe.dropStart.rows)
+    expect(probe.dropEnd.pages).toBe(probe.dropStart.pages)
+    for (const sample of probe.dropSamples) {
+      expect(sample.rows).toBe(probe.dropStart.rows)
+      expect(sample.pages).toBe(probe.dropStart.pages)
+    }
+  }
+  expect(probe.fetchesDuringDrop).toBe(0)
+  return probe
+}
+
+async function dragHorizontal(
+  page: Page,
+  target: Locator,
+  direction: 'left' | 'right',
+): Promise<void> {
+  const box = await target.boundingBox()
+  if (!box) throw new Error('找不到月历')
+  const y = box.y + box.height / 2
+  const startX =
+    direction === 'left' ? box.x + box.width * 0.82 : box.x + box.width * 0.18
+  const endX =
+    direction === 'left' ? box.x + box.width * 0.18 : box.x + box.width * 0.82
+  await page.mouse.move(startX, y)
+  await page.mouse.down()
+  for (let step = 1; step <= 8; step += 1) {
+    await page.mouse.move(startX + ((endX - startX) * step) / 8, y)
+    await page.waitForTimeout(6)
+  }
+  await page.mouse.up()
+}
+
+test.describe('日历切换墨块期间不卡', () => {
+  test('月 → 列表：下一帧不超过 25 行，墨块期间不动、不请求，滑完全部挂齐', async ({
+    page,
+  }) => {
+    await warmTo(page, 'month')
+    await armMotionProbe(page, '列表')
+    await switchView(page, '列表')
+    const probe = await expectStableDuringDrop(page)
+    expect(probe.firstFrameRows).toBeGreaterThan(0)
+    expect(probe.firstFrameRows).toBeLessThanOrEqual(25)
+    await waitListComplete(page)
+    await expect(
+      page.locator(`.hd-agenda__day[data-day="${TODAY}"]`),
+    ).toContainText('第0天安排1')
+  })
+
+  test('列表 → 月：下一帧只画当前月，墨块期间不动、不请求，滑完补上前后两个月', async ({
+    page,
+  }) => {
+    await warmTo(page, 'list')
+    await armMotionProbe(page, '月')
+    await switchView(page, '月')
+    const probe = await expectStableDuringDrop(page)
+    expect(probe.firstFramePages).toBe(1)
+    await expect(monthPages(page)).toHaveCount(3, { timeout: 5000 })
+    await expect(
+      page
+        .locator('.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]')
+        .locator('.hd-bar')
+        .first(),
+    ).toContainText('第0天安排1')
+    await expect(
+      page.locator('.hd-page[data-at="prev"] .hd-cell[data-date="2026-12-24"]'),
+    ).toHaveCount(0)
+    await expect(
+      page
+        .locator('.hd-page[data-at="next"] .hd-cell[data-date="2027-01-01"]'),
+    ).toHaveCount(1)
+  })
+
+  test('周 → 列表：下一帧不超过 25 行，墨块期间不动、不请求，滑完全部挂齐', async ({
+    page,
+  }) => {
+    await warmTo(page, 'month')
+    await switchView(page, '周')
+    await expect(heading(page, '日历')).toBeVisible()
+    await armMotionProbe(page, '列表')
+    await switchView(page, '列表')
+    const probe = await expectStableDuringDrop(page)
+    expect(probe.firstFrameRows).toBeGreaterThan(0)
+    expect(probe.firstFrameRows).toBeLessThanOrEqual(25)
+    await waitListComplete(page)
+  })
+
+  test('周 → 月：下一帧只画当前月，墨块期间不动、不请求，滑完补上前后两个月', async ({
+    page,
+  }) => {
+    await warmTo(page, 'month')
+    await switchView(page, '周')
+    await expect(heading(page, '日历')).toBeVisible()
+    await armMotionProbe(page, '月')
+    await switchView(page, '月')
+    const probe = await expectStableDuringDrop(page)
+    expect(probe.firstFramePages).toBe(1)
+    await expect(monthPages(page)).toHaveCount(3, { timeout: 5000 })
+  })
+})
+
+test.describe('刚切过来马上操作', () => {
+  test('马上下滑到底：不空着，后面的日子都挂上', async ({ page }) => {
+    await warmTo(page, 'month')
+    await switchView(page, '列表')
+    const started = Date.now()
+    await scrollBox(page).evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+      element.dispatchEvent(new Event('scroll'))
+    })
+    await expect(allRows(page)).toHaveCount(EVENT_COUNT, { timeout: 1200 })
+    expect(Date.now() - started).toBeLessThan(600)
+    await expect(
+      page.locator(`.hd-agenda__day[data-day="${LAST_DAY}"]`),
+    ).toContainText('第37天安排1')
+  })
+
+  test('马上点今天：立刻回今天、前后两个月都在', async ({ page }) => {
+    await warmTo(page, 'list')
+    await switchView(page, '月')
+    await expect(monthPages(page)).toHaveCount(1)
+    await page.getByRole('button', { name: '今天', exact: true }).click()
+    await expect(monthPages(page)).toHaveCount(3)
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]'),
+    ).toBeVisible()
+  })
+
+  test('马上横划翻月：先把前后两个月补上再翻，翻到 1 月有内容', async ({
+    page,
+  }) => {
+    await warmTo(page, 'list')
+    await switchView(page, '月')
+    await expect(monthPages(page)).toHaveCount(1)
+    await dragHorizontal(page, monthPages(page).first(), 'left')
+    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+    await expect
+      .poll(() => page.locator('.hd-cal .hd-pages').getAttribute('data-moving'))
+      .toBeNull()
+    await expect(monthPages(page)).toHaveCount(3)
+    await expect(
+      page
+        .locator('.hd-page[data-at="now"] .hd-cell[data-date="2027-01-05"]'),
+    ).toBeVisible()
+  })
+
+  test('马上点年份进年历：前后两个月已补上，年历正常出现', async ({
+    page,
+  }) => {
+    await warmTo(page, 'list')
+    await switchView(page, '月')
+    await expect(monthPages(page)).toHaveCount(1)
+    await page
+      .getByRole('button', { name: '看 2026 年的年历', exact: true })
+      .click()
+    await expect(heading(page, '2026年')).toBeVisible({ timeout: 5000 })
+    await expect(monthPages(page)).toHaveCount(3)
+    await expect
+      .poll(() =>
+        page.locator('.hd-zoom').evaluate((element) => ({
+          view: element.getAttribute('data-view'),
+          zooming: element.hasAttribute('data-zooming'),
+        })),
+      )
+      .toEqual({ view: 'year', zooming: false })
+  })
+
+  test('600 毫秒里连着点三个视图：前一次等待作废，最后范围跟最后视图', async ({
+    page,
+  }) => {
+    await warmTo(page, 'month')
+    const requests: string[] = []
+    page.on('request', (request) => {
+      const url = new URL(request.url())
+      if (url.pathname === '/api/events' && request.method() === 'GET') {
+        requests.push(
+          `${url.searchParams.get('from')}..${url.searchParams.get('to')}`,
+        )
+      }
+    })
+    await viewRadio(page, '列表').click()
+    await viewRadio(page, '周').click()
+    await viewRadio(page, '月').click()
+    await page.waitForTimeout(750)
+    expect(requests).toEqual([])
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(monthPages(page)).toHaveCount(3)
+
+    // 再试一次最后停在列表：只设列表范围
+    await viewRadio(page, '周').click()
+    await viewRadio(page, '月').click()
+    await viewRadio(page, '列表').click()
+    await page.waitForTimeout(750)
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect
+      .poll(() => [...requests].sort())
+      .toEqual(['2026-11-01..2027-01-31', '2027-02-01..2027-02-28'])
+    await waitListComplete(page)
+  })
+})
+
+test.describe('没取到数据与减少动态效果', () => {
+  test('第一次打开就是列表：不等，马上取数、马上显示骨架屏', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      window.history.replaceState(
+        {
+          usr: {
+            calendarFocus: { date: '2026-12-24', view: 'list' },
+          },
+          key: 'initial-list',
+          idx: 0,
+        },
+        '',
+        '/calendar',
+      )
+    })
+    let started = 0
+    let release = (): void => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await page.clock.install({
+      time: new Date('2026-12-24T09:00:00+08:00'),
+    })
+    await mockAccount(page, manyEvents())
+    await page.route('**/api/events**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (request.method() === 'GET' && url.pathname === '/api/events') {
+        started += 1
+        await gate
+      }
+      await route.fallback()
+    })
+    await page.goto('/calendar')
+    await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+    await expect(viewRadio(page, '列表')).toBeChecked()
+    await expect.poll(() => started, { timeout: 300 }).toBeGreaterThan(0)
+    await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+    release()
+    await waitListComplete(page)
+  })
+
+  test('断网：马上请求、马上写出错，不等 600 毫秒', async ({ page }) => {
+    await openCalendar(page)
+    let failed = 0
+    await page.route('**/api/events**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (request.method() === 'GET' && url.pathname === '/api/events') {
+        failed += 1
+        await route.abort()
+        return
+      }
+      await route.fallback()
+    })
+    const started = Date.now()
+    await switchView(page, '列表')
+    await expect.poll(() => failed, { timeout: 500 }).toBeGreaterThan(0)
+    await expect(page.getByText('安排没加载出来')).toBeVisible({
+      timeout: 1000,
+    })
+    expect(Date.now() - started).toBeLessThan(600)
+  })
+
+  test('取失败：马上请求、马上写出错，不等 600 毫秒', async ({ page }) => {
+    await openCalendar(page)
+    let failed = 0
+    await page.route('**/api/events**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (request.method() === 'GET' && url.pathname === '/api/events') {
+        failed += 1
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+        })
+        return
+      }
+      await route.fallback()
+    })
+    const started = Date.now()
+    await switchView(page, '列表')
+    await expect.poll(() => failed, { timeout: 500 }).toBeGreaterThan(0)
+    await expect(page.getByText('安排没加载出来')).toBeVisible({
+      timeout: 1000,
+    })
+    expect(Date.now() - started).toBeLessThan(600)
+  })
+
+  test('减少动态效果：没有墨块，不等待，前后两个月和剩下的组马上做', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await warmTo(page, 'list')
+    await armMotionProbe(page, '月')
+    await switchView(page, '月')
+    await expect(monthPages(page)).toHaveCount(3)
+    const probe = await readProbe(page)
+    expect(probe.dropSeen).toBe(false)
+    expect(probe.firstFramePages).toBe(3)
+
+    await armMotionProbe(page, '列表')
+    await switchView(page, '列表')
+    const first = await page.evaluate(
+      () =>
+        new Promise<number>((resolve) => {
+          requestAnimationFrame(() => {
+            resolve(
+              document.querySelectorAll('.hd-agenda__scroll .hd-row').length,
+            )
+          })
+        }),
+    )
+    expect(first).toBeGreaterThan(0)
+    expect(first).toBeLessThanOrEqual(25)
+    await expect
+      .poll(() => allRows(page).count(), { timeout: 500 })
+      .toBeGreaterThan(first)
+    await waitListComplete(page)
+  })
+})
+
+interface SwipeWindow extends Window {
+  __swipeMeasures?: number
+  __swipeObservers?: number
+}
+
+async function installSwipeProbe(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const desc = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'offsetWidth',
+    )
+    if (desc?.get) {
+      Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+        configurable: true,
+        get(this: HTMLElement) {
+          if (this.classList?.contains('hd-swipe__actions')) {
+            const w = window as unknown as SwipeWindow
+            w.__swipeMeasures = (w.__swipeMeasures ?? 0) + 1
+          }
+          return desc.get?.call(this) ?? 0
+        },
+      })
+    }
+    const NativeObserver = window.ResizeObserver
+    if (NativeObserver) {
+      window.ResizeObserver = class extends NativeObserver {
+        observe(target: Element, options?: ResizeObserverOptions): void {
+          if (target.classList?.contains('hd-swipe__actions')) {
+            const w = window as unknown as SwipeWindow
+            w.__swipeObservers = (w.__swipeObservers ?? 0) + 1
+          }
+          super.observe(target, options)
+        }
+      }
+    }
+  })
+}
+
+async function openListForSwipe(page: Page): Promise<void> {
+  await installSwipeProbe(page)
+  await page.clock.install({
+    time: new Date('2026-12-24T09:00:00+08:00'),
+  })
+  await mockAccount(page, manyEvents())
+  await page.goto('/calendar')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await switchView(page, '列表')
+  await expect(
+    page.locator(`.hd-agenda__day[data-day="${TODAY}"] .hd-swipe`).first(),
+  ).toBeVisible({ timeout: 10000 })
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+  )
+}
+
+test.describe('左滑宽度用到再量', () => {
+  test('没拉开时不量不监听；第一次就能拉开且宽度对；展开后字号变了跟着变', async ({
+    page,
+  }) => {
+    await openListForSwipe(page)
+    const counts = () =>
+      page.evaluate(() => {
+        const w = window as unknown as SwipeWindow
+        return {
+          measures: w.__swipeMeasures ?? 0,
+          observers: w.__swipeObservers ?? 0,
+        }
+      })
+    expect(await counts()).toEqual({ measures: 0, observers: 0 })
+
+    const swipe = page
+      .locator(`.hd-agenda__day[data-day="${TODAY}"] .hd-swipe`)
+      .first()
+    const content = swipe.locator('.hd-swipe__content')
+    const box = await content.boundingBox()
+    if (!box) throw new Error('找不到左滑行')
+    const y = box.y + box.height / 2
+    await page.mouse.move(box.x + box.width * 0.82, y)
+    await page.mouse.down()
+    for (let step = 1; step <= 8; step += 1) {
+      await page.mouse.move(box.x + box.width * (0.82 - step * 0.07), y)
+      await page.waitForTimeout(6)
+    }
+    await page.mouse.up()
+    await expect(swipe).toHaveAttribute('data-open', '')
+    const afterOpen = await counts()
+    expect(afterOpen.measures).toBeGreaterThan(0)
+    expect(afterOpen.observers).toBeGreaterThan(0)
+
+    const widthOfActions = async (): Promise<number> => {
+      const rect = await swipe
+        .locator('.hd-swipe__actions')
+        .evaluate((element) => element.getBoundingClientRect().width)
+      return rect
+    }
+    const readOffset = async (): Promise<number> =>
+      swipe.evaluate((element) =>
+        Number.parseFloat(
+          (element as HTMLElement).style.getPropertyValue('--hd-swipe'),
+        ),
+      )
+    const firstWidth = await widthOfActions()
+    expect(Math.abs((await readOffset()) + firstWidth)).toBeLessThanOrEqual(1)
+
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '125%'
+    })
+    await expect
+      .poll(async () => {
+        const width = await widthOfActions()
+        const offset = await readOffset()
+        return Math.abs(offset + width) <= 1 && width !== firstWidth
+      })
+      .toBe(true)
+  })
+
+  test('键盘聚焦操作按钮能拉开，宽度对', async ({ page }) => {
+    await openListForSwipe(page)
+    const swipe = page
+      .locator(`.hd-agenda__day[data-day="${TODAY}"] .hd-swipe`)
+      .first()
+    const before = await page.evaluate(() => {
+      const w = window as unknown as SwipeWindow
+      return { measures: w.__swipeMeasures ?? 0, observers: w.__swipeObservers ?? 0 }
+    })
+    expect(before).toEqual({ measures: 0, observers: 0 })
+    await swipe.locator('button.hd-row__main').first().focus()
+    await page.keyboard.press('Shift+Tab')
+    await expect(swipe).toHaveAttribute('data-open', '')
+    const width = await swipe
+      .locator('.hd-swipe__actions')
+      .evaluate((element) => element.getBoundingClientRect().width)
+    const offset = await swipe.evaluate((element) =>
+      Number.parseFloat(
+        (element as HTMLElement).style.getPropertyValue('--hd-swipe'),
+      ),
+    )
+    expect(Math.abs(offset + width)).toBeLessThanOrEqual(1)
+  })
+})

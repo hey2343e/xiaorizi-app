@@ -28,6 +28,13 @@ import { CALENDAR_VIEW_OPTIONS, NO_CALENDAR_ITEMS } from './calendarView'
 import type { CalendarItem } from './types'
 import type { CalendarView, MonthCalendarProps } from './calendarView'
 import { DayView } from './DayView'
+import {
+  INK_SETTLE_MS,
+  monthsInRangesKey,
+  prefersReducedMotion,
+  rangesKey,
+  rangesKnown,
+} from './inkDeferral'
 import { MonthPage } from './MonthPage'
 import { useCalendarDayHistory } from './useCalendarDayHistory'
 import { useCalendarLayout } from './useCalendarLayout'
@@ -35,10 +42,6 @@ import { useDeadlineClock } from './useDeadlineClock'
 import { useTodayRollover } from './useTodayRollover'
 import { useYearZoom } from './useYearZoom'
 import { YearView } from './YearView'
-
-function rangesKey(ranges: readonly CalendarDateRange[]): string {
-  return ranges.map((range) => `${range.from}..${range.to}`).join(',')
-}
 
 /** 日历页的内容：标题、今天、+、分段切换、月视图、列表、点开一天。不发请求，数据由外面传。 */
 export function MonthCalendar({
@@ -77,6 +80,7 @@ export function MonthCalendar({
   const [agendaMonth, setAgendaMonth] = useState(() =>
     dateMonthSerial(today),
   )
+  const [heavyReady, setHeavyReady] = useState(true)
   const [height, setHeight] = useState(0)
   const [rem, setRem] = useState(16)
   const [yearBuilt, setYearBuilt] = useState(false)
@@ -102,6 +106,11 @@ export function MonthCalendar({
   const onViewChangeRef = useRef(onViewChange)
   const agendaRef = useRef<AgendaHandle | null>(null)
   const activeRangeKeyRef = useRef('')
+  const heavyReadyRef = useRef(true)
+  const heavyTimerRef = useRef<number | null>(null)
+  const heavyTokenRef = useRef(0)
+  const loadedMonthsRef = useRef<Set<number>>(new Set())
+  const agendaDaysRef = useRef(agendaDays)
   const viewRef = useRef<CalendarView>(view)
   const handledFocusKeyRef = useRef<number | null>(null)
   const changeViewRef = useRef<(next: string) => void>(() => undefined)
@@ -114,8 +123,68 @@ export function MonthCalendar({
   onRangesChangeRef.current = onRangesChange
   onViewChangeRef.current = onViewChange
   viewRef.current = view
+  agendaDaysRef.current = agendaDays
   yearBuiltRef.current = yearBuilt
   yearAwakeRef.current = yearAwake
+
+  const cancelHeavyWait = useCallback((): void => {
+    if (heavyTimerRef.current !== null) {
+      window.clearTimeout(heavyTimerRef.current)
+      heavyTimerRef.current = null
+    }
+    heavyTokenRef.current += 1
+  }, [])
+
+  const finishHeavyWait = useCallback((): void => {
+    cancelHeavyWait()
+    if (heavyReadyRef.current) return
+    heavyReadyRef.current = true
+    setHeavyReady(true)
+  }, [cancelHeavyWait])
+
+  const finishHeavyNow = useCallback((): void => {
+    cancelHeavyWait()
+    if (heavyReadyRef.current) return
+    heavyReadyRef.current = true
+    flushSync(() => setHeavyReady(true))
+  }, [cancelHeavyWait])
+
+  const deferHeavy = useCallback((): void => {
+    cancelHeavyWait()
+    heavyReadyRef.current = false
+    setHeavyReady(false)
+    const token = heavyTokenRef.current
+    const settle = (): void => {
+      if (token !== heavyTokenRef.current) return
+      // 墨块还在就再等一帧，保证重活一定在它消失之后
+      if (document.querySelector('.hd-ink-drop')) {
+        heavyTimerRef.current = window.setTimeout(settle, 16)
+        return
+      }
+      heavyTimerRef.current = null
+      heavyReadyRef.current = true
+      setHeavyReady(true)
+    }
+    heavyTimerRef.current = window.setTimeout(settle, INK_SETTLE_MS)
+  }, [cancelHeavyWait])
+
+  useEffect(() => () => cancelHeavyWait(), [cancelHeavyWait])
+
+  // 记下这次登录后确实取到过的月份；换人重置后清空
+  useEffect(() => {
+    if (rangeLoad === undefined) {
+      loadedMonthsRef.current.clear()
+      return
+    }
+    if (rangeLoad.key === '' && rangeLoad.status === 'loaded') {
+      loadedMonthsRef.current.clear()
+      return
+    }
+    if (rangeLoad.status !== 'loaded') return
+    for (const serial of monthsInRangesKey(rangeLoad.key)) {
+      loadedMonthsRef.current.add(serial)
+    }
+  }, [rangeLoad])
 
   const applyRanges = useCallback(
     (ranges: CalendarDateRange[]): void => {
@@ -125,6 +194,12 @@ export function MonthCalendar({
       onRangesChangeRef.current(ranges)
     },
     [],
+  )
+
+  const rangesHaveData = useCallback(
+    (ranges: readonly CalendarDateRange[]): boolean =>
+      rangesKnown(ranges, rangeLoad, loadedMonthsRef.current),
+    [rangeLoad],
   )
 
   const isPaging = useCallback(
@@ -257,6 +332,7 @@ export function MonthCalendar({
       applyRanges(calendarRanges(ymRef.current, extra))
     },
     before: () => {
+      finishHeavyNow()
       pagerRef.current?.settle()
       if (openRef.current) dayRef.current?.close()
       wakeYear()
@@ -307,6 +383,43 @@ export function MonthCalendar({
     }
   }, [view, land])
 
+  // 墨块还在滑时横划翻月：先把前后两个月补进 DOM，再让翻页动
+  useLayoutEffect(() => {
+    if (view !== 'month' || heavyReady) return
+    const pages = pagesRef.current
+    if (!pages) return
+    let start: { x: number; y: number } | null = null
+    const onDown = (event: PointerEvent): void => {
+      if (!event.isPrimary || event.button !== 0) return
+      start = { x: event.clientX, y: event.clientY }
+    }
+    const onMove = (event: PointerEvent): void => {
+      if (!start) return
+      const dx = Math.abs(event.clientX - start.x)
+      const dy = Math.abs(event.clientY - start.y)
+      if (Math.max(dx, dy) < 8) return
+      if (dx >= dy) {
+        start = null
+        finishHeavyNow()
+      } else {
+        start = null
+      }
+    }
+    const onEnd = (): void => {
+      start = null
+    }
+    pages.addEventListener('pointerdown', onDown, true)
+    pages.addEventListener('pointermove', onMove, true)
+    pages.addEventListener('pointerup', onEnd, true)
+    pages.addEventListener('pointercancel', onEnd, true)
+    return () => {
+      pages.removeEventListener('pointerdown', onDown, true)
+      pages.removeEventListener('pointermove', onMove, true)
+      pages.removeEventListener('pointerup', onEnd, true)
+      pages.removeEventListener('pointercancel', onEnd, true)
+    }
+  }, [view, heavyReady, finishHeavyNow])
+
   useLayoutEffect(() => {
     if (view !== 'month') return
     const el = pagesRef.current?.querySelector<HTMLElement>(
@@ -327,15 +440,36 @@ export function MonthCalendar({
 
   useEffect(() => {
     if (view === 'month') {
-      if (heldRangesRef.current) return
       const extra = Object.values(side).filter(
         (value): value is number => typeof value === 'number',
       )
-      applyRanges(calendarRanges(ym, extra))
+      const ranges = calendarRanges(ym, extra)
+      if (!heavyReady) {
+        // 要的数据仓库里没有：照旧马上取，不等墨块
+        if (!rangesHaveData(ranges)) finishHeavyWait()
+        return
+      }
+      if (heldRangesRef.current) return
+      applyRanges(ranges)
     } else if (view === 'list') {
-      applyRanges(agendaRanges(today, agendaDays))
+      const ranges = agendaRanges(today, agendaDays)
+      if (!heavyReady) {
+        if (!rangesHaveData(ranges)) finishHeavyWait()
+        return
+      }
+      applyRanges(ranges)
     }
-  }, [view, ym, side, today, agendaDays, applyRanges])
+  }, [
+    view,
+    ym,
+    side,
+    today,
+    agendaDays,
+    applyRanges,
+    heavyReady,
+    rangesHaveData,
+    finishHeavyWait,
+  ])
 
   useEffect(() => {
     onViewChangeRef.current?.(view)
@@ -346,6 +480,7 @@ export function MonthCalendar({
   }, [today, view])
 
   const goTo = (date: string): void => {
+    finishHeavyWait()
     const target = clampMonthSerial(dateMonthSerial(date))
     const pager = pagerRef.current
     pager?.settle()
@@ -422,6 +557,7 @@ export function MonthCalendar({
   }
 
   const handleToday = (): void => {
+    finishHeavyNow()
     if (view === 'list') {
       setAgendaMonth(dateMonthSerial(today))
       agendaRef.current?.goTo(today)
@@ -454,8 +590,31 @@ export function MonthCalendar({
     } else if (view === 'list') {
       setAgendaDays(AGENDA_STEP)
     }
-    setView(next as CalendarView)
-    onViewChangeRef.current?.(next as CalendarView)
+    const nextView = next as CalendarView
+    const sideMonths = Object.values(sideRef.current).filter(
+      (value): value is number => typeof value === 'number',
+    )
+    const nextDataKnown =
+      nextView === 'month'
+        ? rangesHaveData(
+            calendarRanges(ymRef.current, sideMonths),
+          )
+        : nextView === 'list'
+          ? rangesHaveData(
+              agendaRanges(todayRef.current, agendaDaysRef.current),
+            )
+          : false
+    if (
+      (nextView === 'month' || nextView === 'list') &&
+      !prefersReducedMotion() &&
+      nextDataKnown
+    ) {
+      deferHeavy()
+    } else {
+      finishHeavyWait()
+    }
+    setView(nextView)
+    onViewChangeRef.current?.(nextView)
   }
   changeViewRef.current = changeView
 
@@ -466,15 +625,26 @@ export function MonthCalendar({
   const shown = status === 'error' ? NO_CALENDAR_ITEMS : items
   const { year, month } = yearMonthOf(ym)
   const agendaYm = yearMonthOf(agendaMonth)
-  const requiredAgendaKey = rangesKey(agendaRanges(today, agendaDays))
+  const requiredAgendaRanges = agendaRanges(today, agendaDays)
+  const requiredAgendaKey = rangesKey(requiredAgendaRanges)
   const agendaLoaded =
     rangeLoad !== undefined
-      ? rangeLoad.key === requiredAgendaKey && rangeLoad.status === 'loaded'
+      ? rangesHaveData(requiredAgendaRanges)
       : activeRangeKeyRef.current === requiredAgendaKey
   const agendaViewPending =
     view === 'list' && !agendaLoaded && !loadFailed
   const prevMonth = side.prev ?? ym - 1
   const nextMonth = side.next ?? ym + 1
+  const monthPages: readonly (readonly [
+    number,
+    'prev' | 'now' | 'next',
+  ])[] = heavyReady
+    ? [
+        [prevMonth, 'prev'],
+        [ym, 'now'],
+        [nextMonth, 'next'],
+      ]
+    : [[ym, 'now']]
   const fallbackLists = useMemo(() => {
     if (monthItems) return null
     const map = new Map<number, CalendarItem[]>()
@@ -594,6 +764,8 @@ export function MonthCalendar({
             onDelete={onDelete}
             onAdd={onAdd}
             onMonth={handleAgendaMonth}
+            deferChunks={!heavyReady}
+            onFlushHeavy={finishHeavyNow}
           />
         ) : view !== 'month' ? (
           <div className="hd-empty flex-1 justify-center">
@@ -604,13 +776,7 @@ export function MonthCalendar({
           <>
             <div className="hd-cal" inert={inYear}>
               <div className="hd-pages" ref={pagesRef}>
-                {(
-                  [
-                    [prevMonth, 'prev'],
-                    [ym, 'now'],
-                    [nextMonth, 'next'],
-                  ] as const
-                ).map(([monthSerial, at]) => (
+                {monthPages.map(([monthSerial, at]) => (
                   <MonthPage
                     key={monthSerial}
                     month={monthSerial}
