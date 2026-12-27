@@ -1109,6 +1109,14 @@ test('换人登录后看不到前一个人的分类', async ({
   await expect(page).toHaveURL(/\/settings\/account-data$/)
   await page.getByRole('link', { name: '账号与安全' }).click()
   await expect(page).toHaveURL(/\/settings\/account$/)
+  // 测试服务器可能还没有管理员；挡住 setup/status，退出后登录页才不会被带去 /setup。
+  await page.route('**/api/setup/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"needed":false}',
+    }),
+  )
   await page.getByRole('button', { name: '退出登录' }).click()
   await expect(page).toHaveURL(/\/login$/)
 
