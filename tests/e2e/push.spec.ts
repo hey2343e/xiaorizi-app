@@ -1094,6 +1094,81 @@ test.describe('微信推送：扫码绑定', () => {
     ).toBeVisible()
   })
 
+  test('填数字时前 2 次没连上不写出错，保持原样；第 3 次才写并给重试', async ({
+    page,
+  }) => {
+    test.setTimeout(60000)
+    const setup = await setupPush(page, notBoundState())
+    const codePending = 'FAKEPENDINGCODERETRY000001'
+    const helloPending = 'FAKEPENDINGHELLORETRY000001'
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: codePending,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    let attempts = 0
+    setup.fake.handlers.check = (body) => {
+      const payload = body as { pending: string; code?: string }
+      if (payload.code === undefined) {
+        return { status: 'needCode', pending: payload.pending }
+      }
+      attempts += 1
+      if (attempts === 1) return { status: 'failed' }
+      if (attempts === 2) return fakePushNetworkError()
+      if (attempts === 3) return { status: 'failed' }
+      return { status: 'hello', pending: helloPending }
+    }
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    const input = page.getByLabel('微信上显示的数字', { exact: true })
+    await expect(input).toBeVisible()
+    const submit = page.getByRole('button', { name: '填好了' })
+    const errorText = page.getByText('没连上，点重试接着来', {
+      exact: true,
+    })
+    await input.fill('123456')
+
+    await submit.click()
+    await expect.poll(() => attempts).toBe(1)
+    await expect(errorText).toHaveCount(0)
+    await expect(input).toHaveValue('123456')
+    await expect(input).toBeEnabled()
+    await expect(submit).toBeVisible()
+
+    await submit.click()
+    await expect.poll(() => attempts).toBe(2)
+    await expect(errorText).toHaveCount(0)
+    await expect(input).toHaveValue('123456')
+    await expect(input).toBeEnabled()
+    await expect(submit).toBeVisible()
+
+    await submit.click()
+    await expect.poll(() => attempts).toBe(3)
+    await expect(errorText).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '重试', exact: true }),
+    ).toBeVisible()
+    const codeRequests = requestsFor(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    ).filter((item) => (item.body as { code?: string }).code !== undefined)
+    expect(codeRequests).toHaveLength(3)
+    for (const request of codeRequests) {
+      expect(request.body).toEqual({ pending: codePending, code: '123456' })
+    }
+
+    await page.getByRole('button', { name: '重试', exact: true }).click()
+    await expect(errorText).toHaveCount(0)
+    await expect(input).toHaveValue('123456')
+    await submit.click()
+    await expect(heading(page, '微信推送')).toBeVisible()
+    await expect.poll(() => attempts).toBe(4)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+  })
+
   test('扫码到一半刷新页面，用存着的 pending 接着问，不重新要二维码', async ({
     page,
   }) => {

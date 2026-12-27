@@ -373,9 +373,7 @@ export function ClawbotBindPage({
           break
         case 'failed':
           applyPending(result.pending, stepRef.current ?? 'code')
-          if (registerFailure('code')) {
-            setCodeError('没连上，点重试接着来')
-          }
+          registerFailure('code')
           break
       }
     } catch (error) {
@@ -386,9 +384,7 @@ export function ClawbotBindPage({
       ) {
         return
       }
-      if (registerFailure('code')) {
-        setCodeError('没连上，点重试接着来')
-      }
+      registerFailure('code')
     } finally {
       submittingRef.current = false
       if (mountedRef.current) setSubmittingCode(false)
