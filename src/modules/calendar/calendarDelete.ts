@@ -38,17 +38,7 @@ export function createDeleteActions(
       ctx.emit()
       return
     }
-    const current = ctx.getToast()
-    if (
-      current &&
-      current.action === 'undo' &&
-      current.opId !== undefined &&
-      current.opId !== op.id
-    ) {
-      ctx.emit()
-      return
-    }
-    ctx.setToast('没删掉，已经放回来了', '知道了', 'none')
+    ctx.setToast('没删掉，已经放回来了', '知道了', 'none', op.id)
   }
 
   const runDelete = async (

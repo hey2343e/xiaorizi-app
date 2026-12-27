@@ -1023,3 +1023,65 @@ describe('拖动还在存时点勾：不重复的按最新的那天发', () => {
     expect(findItem(h.store, 'e1', '2026-12-24')?.completed).toBe(true)
   })
 })
+
+
+describe('失败提示不顶掉别的操作的撤销', () => {
+  it('底部正放着删除的撤销：先不顶掉，等它收起来再提示没存上；新的撤销照旧顶掉旧的', async () => {
+    const server = createFakeServer([
+      event({ id: 'e1', date: '2026-12-24', title: '甲' }),
+      event({ id: 'e2', date: '2026-12-26', title: '乙' }),
+    ])
+    let release = (): void => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const h = moveHarness(server, {
+      update: async (eventId, body, state) => {
+        if (eventId === 'e1') {
+          await gate
+          throw new ApiError(500, 'INTERNAL', '坏了')
+        }
+        return applyUpdate(state, eventId, body)
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const first = findItem(h.store, 'e1', '2026-12-24')!
+    const second = findItem(h.store, 'e2', '2026-12-26')!
+    h.store.moveItem(first, '2026-12-19')
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已挪到 12月19日',
+      action: 'undo',
+    })
+    h.store.deleteItem(second, 'all')
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已删除',
+      action: 'undo',
+    })
+    // 甲的挪动这时没存上：不能把乙的撤销顶掉。
+    release()
+    await flush()
+    await flush()
+    await flush()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已删除',
+      action: 'undo',
+    })
+    // 等乙的撤销收起来，再提示甲没存上。
+    h.store.dismissToast()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '没存上，已经改回来了',
+      action: 'none',
+    })
+    // 新的撤销照旧可以顶掉旧的提示。
+    h.store.moveItem(findItem(h.store, 'e2', '2026-12-26')!, '2026-12-20')
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '已挪到 12月20日',
+      action: 'undo',
+    })
+  })
+})

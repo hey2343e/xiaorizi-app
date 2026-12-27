@@ -109,6 +109,12 @@ export function createCalendarStore(
   const fetchedMonths = new Set<number>()
   let opSeq = 0
   let toastSeq = 0
+  /** 底部正放着别的操作的「撤销」时，晚到的失败提示先存这里，等撤销收起来再显示。 */
+  let pendingToast: {
+    message: string
+    actionLabel: string
+    action: ToastAction
+  } | null = null
   let everLoaded = false
   let requestSeq = 0
   let lastAppliedSeq = 0
@@ -161,17 +167,50 @@ export function createCalendarStore(
       }
     }
   }
+  const showPendingToast = (): void => {
+    if (snapshot.toast !== null || pendingToast === null) return
+    const next = pendingToast
+    pendingToast = null
+    toastSeq += 1
+    snapshot = {
+      ...snapshot,
+      toast: { key: toastSeq, message: next.message, actionLabel: next.actionLabel, action: next.action },
+    }
+    cleanupDeleteOps()
+  }
   const setToast = (
     message: string, actionLabel: string, action: ToastAction, opId?: number,
   ): void => {
+    const current = snapshot.toast
+    if (
+      action === 'none' &&
+      current !== null &&
+      current.action === 'undo' &&
+      current.opId !== opId
+    ) {
+      // 别的操作的「撤销」还放着：先留着，等它收起来再提示。
+      pendingToast = { message, actionLabel, action }
+      return
+    }
+    pendingToast = action === 'none' ? null : pendingToast
     toastSeq += 1
-    snapshot = { ...snapshot, toast: { key: toastSeq, message, actionLabel, action, opId } }
+    snapshot = {
+      ...snapshot,
+      toast: {
+        key: toastSeq,
+        message,
+        actionLabel,
+        action,
+        opId: action === 'undo' ? opId : undefined,
+      },
+    }
     cleanupDeleteOps()
     emit()
   }
   const clearToastForOp = (opId: number): void => {
     if (snapshot.toast?.opId !== opId) return
     snapshot = { ...snapshot, toast: null }
+    showPendingToast()
   }
   const applyEvent = (event: EventDto): void => {
     events.set(event.id, event)
@@ -370,6 +409,7 @@ export function createCalendarStore(
     completionOverlay.clear()
     toggles.clear()
     deleteOps.length = 0
+    pendingToast = null
     moveOverlays.clear()
     eventQueues.clear()
     activeRanges.length = 0
@@ -609,6 +649,7 @@ export function createCalendarStore(
     if (!snapshot.toast) return
     if (key !== undefined && snapshot.toast.key !== key) return
     snapshot = { ...snapshot, toast: null }
+    showPendingToast()
     cleanupDeleteOps()
     emit()
   }

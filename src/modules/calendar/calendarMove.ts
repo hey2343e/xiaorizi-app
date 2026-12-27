@@ -193,7 +193,7 @@ export function createMoveActions(
     }
   }
 
-  /** 较新的拖动提示还在时，旧的那次没存上不要把它顶掉。 */
+  /** 同一个操作的失败提示顶掉它自己的撤销；别的操作的撤销由仓库留着，等收起来再提示。 */
   const showToastFor = (
     requestId: number,
     message: string,
@@ -201,17 +201,7 @@ export function createMoveActions(
     action: 'none' | 'undo',
     opId?: number,
   ): void => {
-    const current = ctx.getToast()
-    if (
-      current &&
-      current.action === 'undo' &&
-      current.opId !== undefined &&
-      current.opId !== requestId &&
-      ops.has(current.opId)
-    ) {
-      return
-    }
-    ctx.setToast(message, actionLabel, action, opId)
+    ctx.setToast(message, actionLabel, action, opId ?? requestId)
   }
 
   const fetchLatest = async (
