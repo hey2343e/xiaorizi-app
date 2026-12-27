@@ -17,12 +17,14 @@ export const CRON_MAX_POLLS_PER_RUN = 10
 export const CRON_NORMAL_INTERVAL_MS = 5 * 60_000
 const MS_PER_MINUTE = 60_000
 
-const SELECT_CLAWBOT_CHANNELS_SQL = `SELECT id, user_id, provider, secret_encrypted, enabled,
-       last_success_at, last_error, session_encrypted,
-       updates_cursor, last_spoke_at, state, created_at
-  FROM push_channels
- WHERE provider = 'clawbot' AND enabled = 1
-   AND COALESCE(state, 'ok') <> 'broken'`
+const SELECT_CLAWBOT_CHANNELS_SQL = `SELECT p.id, p.user_id, p.provider, p.secret_encrypted, p.enabled,
+       p.last_success_at, p.last_error, p.session_encrypted,
+       p.updates_cursor, p.last_spoke_at, p.state, p.created_at
+  FROM push_channels p
+  JOIN users u ON u.id = p.user_id
+ WHERE p.provider = 'clawbot' AND p.enabled = 1
+   AND COALESCE(p.state, 'ok') <> 'broken'
+   AND (? = 0 OR u.role <> 'admin')`
 
 export interface PollClawbotJobDeps {
   key: Uint8Array | null
@@ -30,6 +32,8 @@ export interface PollClawbotJobDeps {
   fetch: FetchLike
   now: () => number
   random?: () => number
+  /** 部署时配好了微信助理：管理员账号的旧 ClawBot 行跳过不收。 */
+  assistant?: boolean
 }
 
 function defaultRandom(): number {
@@ -137,7 +141,11 @@ export async function runPollClawbot(
   try {
     const now = deps.now()
     db = deps.getDb()
-    rows = await queryRaw<ChannelRow>(db, SELECT_CLAWBOT_CHANNELS_SQL, [])
+    rows = await queryRaw<ChannelRow>(
+      db,
+      SELECT_CLAWBOT_CHANNELS_SQL,
+      [deps.assistant === true ? 1 : 0],
+    )
     const selected = selectClawbotChannels(rows, now)
     // 一次运行里只导入一次钥匙，后面每条记录都复用，不放进全局变量。
     const cryptoKey = await importEncryptionKey(deps.key)

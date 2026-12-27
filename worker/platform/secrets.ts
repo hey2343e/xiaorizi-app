@@ -1,9 +1,12 @@
-// 唯一允许读取 SESSION_PEPPER、SETUP_TOKEN、ENCRYPTION_KEY 的地方。
+// 唯一允许读取 SESSION_PEPPER、SETUP_TOKEN、ENCRYPTION_KEY、
+// ASSISTANT_SEND_URL / ASSISTANT_SEND_KEY 的地方。
 // 其余代码只能通过这里拿密钥；ESLint 的 platform-boundary 会拦住别处的
-// env.SESSION_PEPPER / env.SETUP_TOKEN / env.ENCRYPTION_KEY（含解构、变量键等写法）。
+// env.SESSION_PEPPER / env.SETUP_TOKEN / env.ENCRYPTION_KEY
+// / env.ASSISTANT_SEND_URL / env.ASSISTANT_SEND_KEY（含解构、变量键等写法）。
 
 export const SESSION_PEPPER_MIN_LENGTH = 32
 export const SETUP_TOKEN_MIN_LENGTH = 16
+export const ASSISTANT_SEND_KEY_MIN_LENGTH = 16
 
 /** SESSION_PEPPER：会话令牌与恢复码的哈希附加值。缺省或过短返回 null。 */
 export function getSessionPepper(
@@ -44,4 +47,58 @@ export function getEncryptionKey(
   } catch {
     return null
   }
+}
+
+
+export interface AssistantPushConfig {
+  url: string
+  key: string
+}
+
+/**
+ * ASSISTANT_SEND_URL：微信助理代发接口的完整 https 网址。
+ * 缺省、不是 https、带用户名密码或格式不对都返回 null。
+ */
+export function getAssistantSendUrl(
+  env: Pick<Env, 'ASSISTANT_SEND_URL'>,
+): string | null {
+  const raw = env.ASSISTANT_SEND_URL
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || /\s/.test(trimmed)) return null
+  let url: URL
+  try {
+    url = new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'https:') return null
+  if (url.username !== '' || url.password !== '') return null
+  if (url.hostname.length === 0) return null
+  return url.toString()
+}
+
+/**
+ * ASSISTANT_SEND_KEY：微信助理代发的密钥，至少 16 个字符。
+ * 缺省、不是字符串或太短返回 null。
+ */
+export function getAssistantSendKey(
+  env: Pick<Env, 'ASSISTANT_SEND_KEY'>,
+): string | null {
+  const raw = env.ASSISTANT_SEND_KEY
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (trimmed.length < ASSISTANT_SEND_KEY_MIN_LENGTH) return null
+  return trimmed
+}
+
+/** 两个密钥都配好才返回配置；缺一个或校验不过都当成没配。 */
+export function getAssistantConfig(
+  env: Pick<Env, 'ASSISTANT_SEND_URL' | 'ASSISTANT_SEND_KEY'>,
+): AssistantPushConfig | null {
+  const url = getAssistantSendUrl(env)
+  if (url === null) return null
+  const key = getAssistantSendKey(env)
+  if (key === null) return null
+  return { url, key }
 }

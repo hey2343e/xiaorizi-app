@@ -11,7 +11,10 @@ import {
 import { ApiError, ERROR_CODES } from '../errors.ts'
 import { nowMs } from '../platform/clock.ts'
 import { createDb } from '../platform/db.ts'
-import { getEncryptionKey } from '../platform/secrets.ts'
+import {
+  getAssistantConfig,
+  getEncryptionKey,
+} from '../platform/secrets.ts'
 import {
   bindServerchan,
   checkClawbotPending,
@@ -25,11 +28,31 @@ import {
 } from '../services/push/service.ts'
 
 function makeDeps(c: Context): PushServiceDeps {
+  const user = c.get('authUser')
   return {
     key: getEncryptionKey(c.env),
+    assistant: getAssistantConfig(c.env),
+    role: user?.role,
     fetch: (input, init) => globalThis.fetch(input, init),
     now: nowMs,
     random: () => Math.floor(Math.random() * 0x1_0000_0000),
+  }
+}
+
+/** 两个密钥都配好，而且当前是管理员账号，才由微信助理代发。 */
+function isAssistantAccount(c: Context): boolean {
+  const user = c.get('authUser')
+  return user?.role === 'admin' && getAssistantConfig(c.env) !== null
+}
+
+/** 微信助理账号不用 ClawBot：这些接口一律 409，不碰微信。 */
+function rejectAssistantClawbot(c: Context): void {
+  if (isAssistantAccount(c)) {
+    throw new ApiError(
+      409,
+      'CONFLICT',
+      '微信助理代发时不使用 ClawBot',
+    )
   }
 }
 
@@ -82,12 +105,14 @@ export async function getPushHandler(c: Context): Promise<Response> {
 
 export async function startClawbotQrHandler(c: Context): Promise<Response> {
   requireReady(c)
+  rejectAssistantClawbot(c)
   const user = c.get('authUser')
   return c.json(await startClawbotQr(user.id, makeDeps(c)))
 }
 
 export async function checkClawbotHandler(c: Context): Promise<Response> {
   requireReady(c)
+  rejectAssistantClawbot(c)
   const user = c.get('authUser')
   const body = parseBody(clawbotCheckBodySchema, await readBody(c))
   return c.json(
@@ -102,6 +127,7 @@ export async function checkClawbotHandler(c: Context): Promise<Response> {
 
 export async function helloClawbotHandler(c: Context): Promise<Response> {
   requireReady(c)
+  rejectAssistantClawbot(c)
   const user = c.get('authUser')
   const db = createDb(c.env)
   const body = parseBody(pushPendingBodySchema, await readBody(c))
@@ -120,6 +146,7 @@ export async function bindServerchanHandler(c: Context): Promise<Response> {
 
 export async function deleteClawbotHandler(c: Context): Promise<Response> {
   requireReady(c)
+  rejectAssistantClawbot(c)
   const user = c.get('authUser')
   const db = createDb(c.env)
   return c.json({
@@ -138,6 +165,7 @@ export async function deleteServerchanHandler(c: Context): Promise<Response> {
 
 export async function pollClawbotHandler(c: Context): Promise<Response> {
   requireReady(c)
+  rejectAssistantClawbot(c)
   const user = c.get('authUser')
   const db = createDb(c.env)
   return c.json(

@@ -6,7 +6,7 @@ export const PUSH_PROVIDER_VALUES = ['clawbot', 'serverchan'] as const
 export const pushProviderSchema = z.enum(PUSH_PROVIDER_VALUES)
 export type PushProvider = z.infer<typeof pushProviderSchema>
 
-export const PUSH_VIA_VALUES = ['auto', 'clawbot', 'serverchan'] as const
+export const PUSH_VIA_VALUES = ['auto', 'clawbot', 'serverchan', 'assistant'] as const
 export const pushViaSchema = z.enum(PUSH_VIA_VALUES)
 export type PushVia = z.infer<typeof pushViaSchema>
 
@@ -39,6 +39,9 @@ export type ClawbotStatusState = z.infer<typeof clawbotStatusStateSchema>
 
 export const serverchanStatusStateSchema = z.enum(['none', 'ok', 'broken'])
 export type ServerchanStatusState = z.infer<typeof serverchanStatusStateSchema>
+
+export const assistantStatusStateSchema = z.enum(['ok', 'paused', 'failed'])
+export type AssistantStatusState = z.infer<typeof assistantStatusStateSchema>
 
 export const clawbotCheckBodySchema = z
   .object({
@@ -99,10 +102,16 @@ export interface ServerchanPushStatus {
   last4: string | null
 }
 
+export interface AssistantPushStatus {
+  state: AssistantStatusState
+}
+
 export interface PushStatus {
   ready: boolean
   clawbot: ClawbotPushStatus
   serverchan: ServerchanPushStatus
+  /** 只有配好微信助理密钥的管理员账号才有这一项。 */
+  assistant?: AssistantPushStatus
 }
 
 export const CLAWBOT_PENDING_QR_TTL_MS = 5 * 60 * 1000

@@ -2,7 +2,10 @@
 // 不引入网站的 Hono app，不读请求参数，不碰数据库和密钥。
 import { nowMs } from './platform/clock.ts'
 import { createDb } from './platform/db.ts'
-import { getEncryptionKey } from './platform/secrets.ts'
+import {
+  getAssistantConfig,
+  getEncryptionKey,
+} from './platform/secrets.ts'
 import { runPollClawbot } from './jobs/pollClawbot.ts'
 
 export async function scheduled(
@@ -14,6 +17,7 @@ export async function scheduled(
   const scheduledTime = controller.scheduledTime
   await runPollClawbot({
     key: getEncryptionKey(env),
+    assistant: getAssistantConfig(env) !== null,
     getDb: () => createDb(env),
     fetch: (input, init) => globalThis.fetch(input, init),
     now: () =>

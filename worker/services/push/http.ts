@@ -80,6 +80,10 @@ export async function requestRaw(
     timeoutMs: number
     /** 是否连 4xx（429 除外）的正文也读；默认不读。 */
     read4xxBody?: boolean
+    /** 是否所有状态码的正文都读（例如要靠正文判断 queued）；默认不读。 */
+    readAllBody?: boolean
+    /** 正文最多读多少字节；默认 MAX_RESPONSE_BYTES。 */
+    maxResponseBytes?: number
   },
 ): Promise<RawResponseResult> {
   const controller = new AbortController()
@@ -122,7 +126,8 @@ export async function requestRaw(
         response.status >= 400 &&
         response.status < 500 &&
         response.status !== 429
-      if (!isOk && !read4xx) {
+      const readAll = options.readAllBody === true
+      if (!isOk && !read4xx && !readAll) {
         // 不需要错误响应正文，顺手释放连接
         try {
           await response.body?.cancel()
@@ -140,12 +145,12 @@ export async function requestRaw(
       readerToCancel = reader
       const read = await readLimitedTextFromReader(
         reader,
-        MAX_RESPONSE_BYTES,
+        options.maxResponseBytes ?? MAX_RESPONSE_BYTES,
       )
       readerToCancel = null
       if (timedOut) return { kind: 'failure', reason: 'timeout' }
       if (!read.ok) {
-        if (read4xx) {
+        if (read4xx && !readAll) {
           // 4xx 的正文只是用来分原因，读不出来时不改变 HTTP 错误本身。
           return { kind: 'response', status: response.status, text: '' }
         }

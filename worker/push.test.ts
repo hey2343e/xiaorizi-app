@@ -32,6 +32,12 @@ const FAKE_SENDKEY = 'SCTFAKEKEYFORTEST0000'
 const FAKE_SENDKEY_2 = 'SCTFAKEKEYFORTEST9999'
 const FAKE_FRIEND_TEXT = 'FAKEFRIENDMESSAGEONLYFORTEST'
 const FAKE_RAW_TEXT = 'FAKERAWWEIXINRESPONSEONLYFORTEST'
+const ASSISTANT_URL = 'https://assistant.example/send'
+const ASSISTANT_KEY = 'FAKE-ASSISTANT-KEY-FOR-TEST'
+const ASSISTANT_ENV = {
+  ASSISTANT_SEND_URL: ASSISTANT_URL,
+  ASSISTANT_SEND_KEY: ASSISTANT_KEY,
+}
 
 const PREFIX = '【小日子】'
 const TEST_TEXT = `${PREFIX}这是一条测试，看到就说明能收到提醒`
@@ -156,6 +162,9 @@ class FakePushServer {
     code: 0,
     message: '',
   })
+  assistant: (body: Record<string, unknown> | null) => FakeResult = () => ({
+    ok: true,
+  })
 
   fetch: (input: string, init?: RequestInit) => Promise<Response> = async (
     input,
@@ -214,6 +223,9 @@ class FakePushServer {
         await this.serverchan(new URLSearchParams(rawBody ?? '')),
       )
     }
+    if (url === ASSISTANT_URL) {
+      return this.toResponse(await this.assistant(body))
+    }
     throw new Error('unexpected fake fetch url')
   }
 
@@ -240,6 +252,10 @@ class FakePushServer {
     return this.calls
       .filter((call) => call.url.includes('sctapi.ftqq.com'))
       .map((call) => call.form ?? new URLSearchParams())
+  }
+
+  assistantCalls(): RecordedCall[] {
+    return this.calls.filter((call) => call.url === ASSISTANT_URL)
   }
 }
 
@@ -3111,5 +3127,584 @@ describe('补充边界', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+
+describe('微信助理代发', () => {
+  async function addAdmin(id = 'admin1'): Promise<string> {
+    await insertUser(id, id, 'admin')
+    return login(id)
+  }
+
+  function adminDeps(fetchOverride?: PushServiceDeps['fetch']): PushServiceDeps {
+    return serviceDeps({
+      role: 'admin',
+      assistant: { url: ASSISTANT_URL, key: ASSISTANT_KEY },
+      ...(fetchOverride ? { fetch: fetchOverride } : {}),
+    })
+  }
+
+  function deliverForAdmin(
+    dedupeKey: string,
+    via: 'auto' | 'assistant' | 'serverchan' = 'auto',
+    fetchOverride?: PushServiceDeps['fetch'],
+    userId = 'admin1',
+  ) {
+    return deliver(
+      db(),
+      {
+        userId,
+        title: '标题',
+        lines: ['第一行'],
+        kind: 'summary',
+        dedupeKey,
+        via,
+      },
+      adminDeps(fetchOverride),
+    )
+  }
+
+  function assistantResponse(
+    status: number,
+    body: unknown,
+  ): PushServiceDeps['fetch'] {
+    return async (input, init) => {
+      if (String(input) === ASSISTANT_URL) {
+        return new Response(
+          typeof body === 'string' ? body : JSON.stringify(body),
+          {
+            status,
+            headers: { 'content-type': 'application/json' },
+          },
+        )
+      }
+      return fake.fetch(input, init)
+    }
+  }
+
+  it('只对两个密钥都配好的管理员生效，别的账号看不出；409 接口不往外发请求', async () => {
+    const adminToken = await addAdmin()
+    const userToken = await login('u1')
+    await bindClawbot(adminToken)
+    const beforeRow = await channelRows('admin1')
+
+    for (const envOverride of [
+      {},
+      { ASSISTANT_SEND_URL: ASSISTANT_URL },
+      { ASSISTANT_SEND_KEY: ASSISTANT_KEY },
+      { ...ASSISTANT_ENV, ASSISTANT_SEND_URL: 'http://assistant.example/send' },
+      {
+        ...ASSISTANT_ENV,
+        ASSISTANT_SEND_URL: 'https://user:pass@assistant.example/send',
+      },
+      { ...ASSISTANT_ENV, ASSISTANT_SEND_KEY: 'too-short' },
+    ]) {
+      const res = await request('GET', '/api/push', adminToken, undefined, envOverride)
+      expect(res.status).toBe(200)
+      const body = await json<Record<string, unknown>>(res)
+      expect(body, JSON.stringify(envOverride)).not.toHaveProperty('assistant')
+    }
+
+    // 普通账号即使服务器配好了两个密钥，返回也没有 assistant，ClawBot 照旧能用。
+    const userStatusRes = await request(
+      'GET',
+      '/api/push',
+      userToken,
+      undefined,
+      ASSISTANT_ENV,
+    )
+    expect(await userStatusRes.json()).not.toHaveProperty('assistant')
+    fake.calls.length = 0
+    const userQr = await request(
+      'POST',
+      '/api/push/clawbot/qr',
+      userToken,
+      {},
+      ASSISTANT_ENV,
+    )
+    expect(userQr.status).toBe(200)
+    expect(fake.calls).toHaveLength(1)
+
+    // 管理员配好后 GET 多返回 assistant；以前留下的 ClawBot 行不动。
+    const adminStatus = await json<Record<string, unknown>>(
+      await request('GET', '/api/push', adminToken, undefined, ASSISTANT_ENV),
+    )
+    expect(adminStatus.assistant).toEqual({ state: 'ok' })
+    expect(adminStatus).toHaveProperty('serverchan')
+
+    fake.calls.length = 0
+    for (const [method, path, body] of [
+      ['POST', '/api/push/clawbot/qr', {}],
+      ['POST', '/api/push/clawbot/check', { pending: 'x' }],
+      ['POST', '/api/push/clawbot/hello', { pending: 'x' }],
+      ['POST', '/api/push/clawbot/poll', {}],
+      ['DELETE', '/api/push/clawbot', undefined],
+    ] as const) {
+      const res = await request(method, path, adminToken, body, ASSISTANT_ENV)
+      expect(res.status, path).toBe(409)
+    }
+    expect(fake.calls).toHaveLength(0)
+    expect(await channelRows('admin1')).toEqual(beforeRow)
+  })
+
+  it('返回表：2xx ok / queued / ret=-2 / 超时 / 断线 / 401 / 404 / 5xx / 坏 JSON / 跳转 / 超大内容', async () => {
+    await addAdmin()
+    type Case = {
+      name: string
+      fetch?: PushServiceDeps['fetch']
+      expectedStatus: 'sent' | 'failed'
+      expectedError: string | null
+      expectedToken: string
+      expectedState: 'ok' | 'paused' | 'failed'
+    }
+    const cases: Case[] = [
+      {
+        name: '202 ok',
+        fetch: assistantResponse(202, { ok: true }),
+        expectedStatus: 'sent',
+        expectedError: null,
+        expectedToken: 'sent',
+        expectedState: 'ok',
+      },
+      {
+        name: '202 queued',
+        fetch: assistantResponse(202, { queued: true }),
+        expectedStatus: 'failed',
+        expectedError: 'paused',
+        expectedToken: 'paused',
+        expectedState: 'paused',
+      },
+      {
+        name: '500 queued',
+        fetch: assistantResponse(500, { queued: true }),
+        expectedStatus: 'failed',
+        expectedError: 'paused',
+        expectedToken: 'paused',
+        expectedState: 'paused',
+      },
+      {
+        name: 'ret -2',
+        fetch: assistantResponse(200, { ret: -2 }),
+        expectedStatus: 'failed',
+        expectedError: 'paused',
+        expectedToken: 'paused',
+        expectedState: 'paused',
+      },
+      {
+        name: '断线',
+        fetch: async (input, init) => {
+          if (String(input) === ASSISTANT_URL) {
+            throw new Error('FAKERAWNETWORKASSISTANT')
+          }
+          return fake.fetch(input, init)
+        },
+        expectedStatus: 'failed',
+        expectedError: 'unconfirmed',
+        expectedToken: 'unconfirmed',
+        expectedState: 'failed',
+      },
+      {
+        name: '401',
+        fetch: assistantResponse(401, { ok: false }),
+        expectedStatus: 'failed',
+        expectedError: 'failed',
+        expectedToken: 'failed',
+        expectedState: 'failed',
+      },
+      {
+        name: '404',
+        fetch: assistantResponse(404, { ok: false }),
+        expectedStatus: 'failed',
+        expectedError: 'failed',
+        expectedToken: 'failed',
+        expectedState: 'failed',
+      },
+      {
+        name: '5xx',
+        fetch: assistantResponse(503, { ok: false }),
+        expectedStatus: 'failed',
+        expectedError: 'failed',
+        expectedToken: 'failed',
+        expectedState: 'failed',
+      },
+      {
+        name: '坏 JSON',
+        fetch: assistantResponse(200, 'not-json'),
+        expectedStatus: 'failed',
+        expectedError: 'failed',
+        expectedToken: 'failed',
+        expectedState: 'failed',
+      },
+      {
+        name: '跳转',
+        fetch: async (input, init) => {
+          if (String(input) === ASSISTANT_URL) {
+            return new Response('', {
+              status: 302,
+              headers: { location: 'https://other.example/x' },
+            })
+          }
+          return fake.fetch(input, init)
+        },
+        expectedStatus: 'failed',
+        expectedError: 'failed',
+        expectedToken: 'failed',
+        expectedState: 'failed',
+      },
+      {
+        name: '超大内容',
+        fetch: async (input, init) => {
+          if (String(input) === ASSISTANT_URL) {
+            return new Response('x'.repeat(64 * 1024 + 1), { status: 200 })
+          }
+          return fake.fetch(input, init)
+        },
+        expectedStatus: 'failed',
+        expectedError: 'failed',
+        expectedToken: 'failed',
+        expectedState: 'failed',
+      },
+    ]
+    for (const item of cases) {
+      const result = await deliverForAdmin(`k-${item.name}`, 'assistant', item.fetch)
+      expect(result.status, item.name).toBe(item.expectedStatus)
+      expect(result.error, item.name).toBe(item.expectedError)
+      const row = (await pushLogRows('admin1')).find(
+        (r) => r.dedupe_key === `k-${item.name}`,
+      )
+      const items = JSON.parse(String(row?.items)) as {
+        tried: Array<{ via: string; result: string }>
+      }
+      expect(items.tried, item.name).toEqual([
+        { via: 'assistant', result: item.expectedToken },
+      ])
+      const status = await json<Record<string, unknown>>(
+        await request('GET', '/api/push', await login('admin1'), undefined, ASSISTANT_ENV),
+      )
+      expect(
+        (status.assistant as { state: string }).state,
+        item.name,
+      ).toBe(item.expectedState)
+    }
+
+    // 超时：同样算分不清、出错。
+    vi.useFakeTimers()
+    const hanging = async (input: string, init?: RequestInit) => {
+      if (String(input) === ASSISTANT_URL) {
+        return new Promise<Response>(() => {})
+      }
+      return fake.fetch(input, init)
+    }
+    const pending = deliverForAdmin('k-timeout', 'assistant', hanging)
+    await vi.advanceTimersByTimeAsync(15_000)
+    const timeoutResult = await pending
+    vi.useRealTimers()
+    expect(timeoutResult).toMatchObject({
+      status: 'failed',
+      via: 'assistant',
+      error: 'unconfirmed',
+    })
+  })
+
+  it('停了、出错了改用 Server酱 带对应文字；下一次照样先试微信助理，成功就变回正常', async () => {
+    const token = await addAdmin()
+    await bindServerchan(token)
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    fake.assistant = () => ({ queued: true })
+    fake.calls.length = 0
+    let result = await deliverForAdmin('k-paused-fallback')
+    expect(result).toMatchObject({
+      status: 'sent',
+      via: 'serverchan',
+      fellBack: true,
+      error: null,
+    })
+    expect(fake.assistantCalls()).toHaveLength(1)
+    expect(fake.assistantCalls()[0]?.headers.Authorization).toBe(
+      `Bearer ${ASSISTANT_KEY}`,
+    )
+    const pausedForm = fake.serverchanCalls().at(-1)
+    expect(pausedForm?.get('desp')).toContain(
+      '微信助理发不出去了，去跟它说一句话就能恢复。',
+    )
+    expect(fake.assistantCalls()[0]?.body).toEqual({
+      text: '【小日子】标题\n第一行',
+      keep: false,
+    })
+    let status = await json<Record<string, unknown>>(
+      await request('GET', '/api/push', token, undefined, ASSISTANT_ENV),
+    )
+    expect(status.assistant).toEqual({ state: 'paused' })
+
+    fake.calls.length = 0
+    fake.assistant = () => ({ ok: true })
+    fake.sendClawbot = () => ({ ret: 0, message_id: 'should-not-use' })
+    result = await deliverForAdmin('k-after-paused')
+    expect(result).toMatchObject({
+      status: 'sent',
+      via: 'assistant',
+      fellBack: false,
+    })
+    expect(fake.assistantCalls()).toHaveLength(1)
+    expect(fake.serverchanCalls()).toHaveLength(0)
+    status = await json<Record<string, unknown>>(
+      await request('GET', '/api/push', token, undefined, ASSISTANT_ENV),
+    )
+    expect(status.assistant).toEqual({ state: 'ok' })
+
+    // 出错了也是下一次先试它；改用 Server酱 时带出错文字。
+    fake.calls.length = 0
+    fake.assistant = () => new Response('oops', { status: 500 })
+    result = await deliverForAdmin('k-failed-fallback')
+    expect(result).toMatchObject({
+      status: 'sent',
+      via: 'serverchan',
+      fellBack: true,
+    })
+    expect(fake.serverchanCalls().at(-1)?.get('desp')).toContain(
+      '微信助理出错了，去它的设置页看「最近一次出错」。',
+    )
+    status = await json<Record<string, unknown>>(
+      await request('GET', '/api/push', token, undefined, ASSISTANT_ENV),
+    )
+    expect(status.assistant).toEqual({ state: 'failed' })
+
+    fake.calls.length = 0
+    fake.assistant = () => ({ queued: false, ok: true })
+    result = await deliverForAdmin('k-after-failed')
+    expect(result).toMatchObject({
+      status: 'sent',
+      via: 'assistant',
+      fellBack: false,
+    })
+    expect(fake.assistantCalls()).toHaveLength(1)
+    expect(fake.serverchanCalls()).toHaveLength(0)
+  })
+
+  it('点进去只试微信助理、不改用 Server酱；测试返回分得清停了和出错，别人传 assistant 是 400', async () => {
+    const token = await addAdmin('admin2')
+    await bindServerchan(token)
+    fake.calls.length = 0
+    fake.assistant = () => ({ queued: true })
+    const res = await deliverForAdmin(
+      'k-detail-paused',
+      'assistant',
+      undefined,
+      'admin2',
+    )
+    expect(res).toMatchObject({
+      status: 'failed',
+      via: 'assistant',
+      fellBack: false,
+      error: 'paused',
+    })
+    expect(fake.serverchanCalls()).toHaveLength(0)
+
+    // HTTP 测试接口：detail via assistant 停了 -> result=paused，push.assistant.state=paused。
+    setClock(() => NOW + 6_000)
+    const httpRes = await request(
+      'POST',
+      '/api/push/test',
+      token,
+      { via: 'assistant' },
+      ASSISTANT_ENV,
+    )
+    expect(httpRes.status).toBe(200)
+    const httpBody = await json<LooseBody>(httpRes)
+    expect(httpBody).toMatchObject({
+      result: 'paused',
+      via: 'assistant',
+      fellBack: false,
+    })
+    expect(httpBody.push.assistant).toEqual({ state: 'paused' })
+
+    // 出错了 -> result=failed，状态 failed。
+    setClock(() => NOW + 12_000)
+    fake.assistant = () => new Response('bad', { status: 500 })
+    const failedRes = await request(
+      'POST',
+      '/api/push/test',
+      token,
+      { via: 'assistant' },
+      ASSISTANT_ENV,
+    )
+    const failedBody = await json<LooseBody>(failedRes)
+    expect(failedBody).toMatchObject({ result: 'failed', via: 'assistant' })
+    expect(failedBody.push.assistant).toEqual({ state: 'failed' })
+
+    // 发出去了 -> 马上变回正常；测试文字和 keep:false 都对。
+    setClock(() => NOW + 18_000)
+    fake.assistant = () => ({ ok: true })
+    fake.calls.length = 0
+    const sentRes = await request(
+      'POST',
+      '/api/push/test',
+      token,
+      { via: 'auto' },
+      ASSISTANT_ENV,
+    )
+    const sentBody = await json<LooseBody>(sentRes)
+    expect(sentBody).toMatchObject({
+      result: 'sent',
+      via: 'assistant',
+      fellBack: false,
+    })
+    expect(sentBody.push.assistant).toEqual({ state: 'ok' })
+    expect(fake.assistantCalls()[0]?.body).toEqual({
+      text: TEST_TEXT,
+      keep: false,
+    })
+
+    // 别的账号传 via=assistant：400，不往外发请求，也不多建测试记录。
+    fake.calls.length = 0
+    setClock(() => NOW + 24_000)
+    const normalUser = await login('u1')
+    const beforeLogs = await pushLogRows('u1')
+    const badRes = await request(
+      'POST',
+      '/api/push/test',
+      normalUser,
+      { via: 'assistant' },
+      ASSISTANT_ENV,
+    )
+    expect(badRes.status).toBe(400)
+    expect(fake.calls).toHaveLength(0)
+    expect(await pushLogRows('u1')).toEqual(beforeLogs)
+  })
+
+  it('网址、密钥和返回原文不进日志、接口返回和 push_log', async () => {
+    const token = await addAdmin('admin3')
+    const logs: string[] = []
+    for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        logs.push(args.map((arg) => String(arg)).join(' '))
+      })
+    }
+    const responses: string[] = []
+    for (const [key, body] of [
+      ['k-leak-ok', { ok: true, raw: FAKE_RAW_TEXT }],
+      ['k-leak-queued', { queued: true, raw: FAKE_RAW_TEXT }],
+      ['k-leak-failed', { ok: false, raw: FAKE_RAW_TEXT }],
+    ] as const) {
+      fake.assistant = () =>
+        new Response(JSON.stringify(body), { status: 200 })
+      await deliverForAdmin(key, 'auto', undefined, 'admin3')
+      const res = await request('GET', '/api/push', token, undefined, ASSISTANT_ENV)
+      responses.push(await res.text())
+    }
+    const allLogs = logs.join('\n')
+    const allResponses = responses.join('\n')
+    const logsAndDb = JSON.stringify({
+      logs: allLogs,
+      responses: allResponses,
+      pushLog: await pushLogRows('admin3'),
+      channels: await channelRows('admin3'),
+    })
+    for (const forbidden of [
+      'assistant.example',
+      ASSISTANT_URL,
+      ASSISTANT_KEY,
+      FAKE_RAW_TEXT,
+    ]) {
+      expect(logsAndDb).not.toContain(forbidden)
+    }
+  })
+
+  it('查微信助理状态只按时间取最近一条，不把发送记录全取出来', async () => {
+    const token = await addAdmin('admin5')
+    for (let i = 0; i < 60; i += 1) {
+      await execSql(
+        `INSERT INTO push_log (id, user_id, kind, dedupe_key, status, items, error, created_at)
+         VALUES (?, 'admin5', 'summary', ?, 'sent', ?, NULL, ?)`,
+        [
+          `old-${i}`,
+          `old-key-${i}`,
+          JSON.stringify({
+            keys: [`old-key-${i}`],
+            tried: [{ via: i === 0 ? 'assistant' : 'clawbot', result: 'sent' }],
+          }),
+          new Date(NOW - 10 * 60_000 - i * 1000).toISOString(),
+        ],
+      )
+    }
+    let returnedRows = 0
+    const wrap = (stmt: PreparedStatementLike): PreparedStatementLike =>
+      new Proxy(stmt, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target)
+          if (typeof value !== 'function') return value
+          if (prop === 'bind') {
+            return (...args: unknown[]) =>
+              wrap(
+                (value as (...a: unknown[]) => PreparedStatementLike).apply(
+                  target,
+                  args,
+                ),
+              )
+          }
+          if (prop === 'all') {
+            return async (...args: unknown[]) => {
+              const result = await (
+                value as (...a: unknown[]) => Promise<{ results?: unknown[] }>
+              ).apply(target, args)
+              returnedRows += result.results?.length ?? 0
+              return result
+            }
+          }
+          return (...args: unknown[]) =>
+            (value as (...a: unknown[]) => unknown).apply(target, args)
+        },
+      }) as PreparedStatementLike
+    const rawDb = rawTestDb()
+    const spyDb = new Proxy(rawDb, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target)
+        if (typeof value !== 'function') return value
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            const stmt = (
+              value as (sql: string) => PreparedStatementLike
+            ).call(target, sql)
+            if (sql.includes('FROM push_log')) return wrap(stmt)
+            return stmt
+          }
+        }
+        return (...args: unknown[]) =>
+          (value as (...a: unknown[]) => unknown).apply(target, args)
+      },
+    }) as Env['DB']
+    const res = await request('GET', '/api/push', token, undefined, {
+      ...ASSISTANT_ENV,
+      DB: spyDb,
+    })
+    const body = await json<Record<string, unknown>>(res)
+    expect(body.assistant).toEqual({ state: 'ok' })
+    expect(returnedRows).toBeLessThanOrEqual(1)
+  })
+
+  it('管理员缺一个密钥或不是管理员时走原来的路', async () => {
+    const adminToken = await addAdmin('admin4')
+    await bindClawbot(adminToken)
+    fake.calls.length = 0
+    fake.sendClawbot = () => ({ ret: 0, message_id: 'claw-ok' })
+    // 只有网址没有密钥：管理员仍按 ClawBot 发，不请求助理。
+    const result = await deliver(
+      db(),
+      {
+        userId: 'admin4',
+        title: '标题',
+        lines: ['第一行'],
+        kind: 'summary',
+        dedupeKey: 'k-admin-no-key',
+        via: 'auto',
+      },
+      serviceDeps({
+        role: 'admin',
+        assistant: null,
+      }),
+    )
+    expect(result).toMatchObject({ status: 'sent', via: 'clawbot' })
+    expect(fake.assistantCalls()).toHaveLength(0)
   })
 })

@@ -8,3 +8,9 @@ SESSION_PEPPER=
 # SETUP_TOKEN：初始化口令，至少 16 个字符，由用户自己起。
 # 只用来在网页里创建第一个管理员，建好后可以删掉。
 SETUP_TOKEN=
+
+# ASSISTANT_SEND_URL：微信助理代发接口的完整 https 网址（只在部署时填，不要写进代码或文档）。
+ASSISTANT_SEND_URL=
+
+# ASSISTANT_SEND_KEY：微信助理代发的密钥，至少 16 个字符。
+ASSISTANT_SEND_KEY=

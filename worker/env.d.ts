@@ -7,6 +7,8 @@ declare global {
     SESSION_PEPPER?: string
     SETUP_TOKEN?: string
     ENCRYPTION_KEY?: string
+    ASSISTANT_SEND_URL?: string
+    ASSISTANT_SEND_KEY?: string
     ASSETS?: Fetcher
   }
 }

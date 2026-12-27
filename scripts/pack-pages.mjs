@@ -123,7 +123,7 @@ async function buildCronBundle() {
   rmSync(cronOutdir, { recursive: true, force: true })
   mkdirSync(cronOutdir, { recursive: true })
   run(
-    `wrangler deploy --dry-run --outdir "${cronOutdir}" --config wrangler.cron.jsonc --upload-source-maps=false`,
+    `wrangler deploy --dry-run --outdir "${cronOutdir}" --config wrangler.cron.jsonc --upload-source-maps=false --minify`,
     root,
     {
       TEMP: join(root, '.wrangler', 'tmp'),

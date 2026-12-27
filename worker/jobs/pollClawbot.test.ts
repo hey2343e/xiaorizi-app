@@ -151,6 +151,7 @@ interface SeedOptions {
   id?: string
   userId: string
   username?: string
+  role?: 'admin' | 'user'
   provider?: 'clawbot' | 'serverchan'
   state?: string
   enabled?: number
@@ -177,7 +178,7 @@ async function seedChannel(options: SeedOptions): Promise<SeededChannel> {
   const userId = options.userId
   const rawUsername = options.username ?? `user_${userId}`
   const username = rawUsername.toLowerCase().replace(/[^a-z0-9_]/g, '_')
-  await insertUser(userId, username)
+  await insertUser(userId, username, options.role)
   const id = options.id ?? newUuidV7()
   const provider = options.provider ?? 'clawbot'
   const token = options.token ?? `FAKETOKEN-${userId}`
@@ -398,6 +399,38 @@ describe('定时收消息：每次收谁', () => {
     )
   })
 
+  it('配好了微信助理时，管理员留下的 ClawBot 行跳过不收；没配好照常收', async () => {
+    const admin = await seedChannel({
+      userId: 'u-admin-skip',
+      role: 'admin',
+      id: (() => {
+        for (let i = 0; ; i += 1) {
+          const candidate = `fake-channel-admin-${i}-00000000`
+          if (clawbotSlot(candidate) === 0) return candidate
+        }
+      })(),
+      lastSpokeAt: new Date(NOW - 1000).toISOString(),
+    })
+    const normal = await seedChannel({
+      userId: 'u-normal-keep',
+      state: 'paused',
+      lastSpokeAt: new Date(NOW - 1000).toISOString(),
+    })
+    const fetched: string[] = []
+    const fetchImpl: FetchLike = async (input, init) => {
+      fetched.push(parseCall(input, init).token)
+      return noSpoke(parseCall(input, init).cursor)
+    }
+    await runPollClawbot(jobDeps(fetchImpl, { assistant: true }))
+    expect(fetched).toEqual([normal.token])
+    expect(admin.userId).toBe('u-admin-skip')
+
+    // 没配好微信助理时，管理员照旧和别人一样收。
+    fetched.length = 0
+    await runPollClawbot(jobDeps(fetchImpl, { assistant: false }))
+    expect(fetched.sort()).toEqual([admin.token, normal.token].sort())
+  })
+
   it('45 个人时每次不超过 10，多跑几轮每个人都收到过', async () => {
     const ids: string[] = []
     for (let i = 0; ids.length < 45; i += 1) {
@@ -523,7 +556,7 @@ describe('定时收消息：每次收谁', () => {
       await seedChannel({
         userId: `u-import-key-${i}`,
         state: 'paused',
-        sessionEncrypted: 'v1.bad.bad',
+        session: 'v1.bad.bad',
         cursor: `cursor-import-${i}`,
       })
     }

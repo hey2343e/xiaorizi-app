@@ -12,6 +12,8 @@ const SECRET_ENV_NAMES = new Set([
   'SESSION_PEPPER',
   'SETUP_TOKEN',
   'ENCRYPTION_KEY',
+  'ASSISTANT_SEND_URL',
+  'ASSISTANT_SEND_KEY',
 ])
 
 function staticString(node, context, seen = new Set()) {
@@ -79,7 +81,7 @@ const platformBoundaryRule = {
         'Drizzle 的 D1 驱动只能在 worker/platform/ 中引用（包括 import、import() 和再导出）。',
       noTestClock: 'setClock 和 resetClock 只允许测试文件引入。',
       noSecret:
-        '密钥 SESSION_PEPPER、SETUP_TOKEN、ENCRYPTION_KEY 只能通过 worker/platform/secrets.ts 读取。',
+        '密钥 SESSION_PEPPER、SETUP_TOKEN、ENCRYPTION_KEY、ASSISTANT_SEND_URL、ASSISTANT_SEND_KEY 只能通过 worker/platform/secrets.ts 读取。',
     },
   },
   create(context) {

@@ -8,6 +8,7 @@ import {
   PUSH_TEST_TEXT,
   SERVERCHAN_BAD_KEY_MESSAGE,
   pushLogItemsSchema,
+  type AssistantStatusState,
   type ClawbotPushStatus,
   type PushLogItems,
   type PushLogKind,
@@ -45,14 +46,24 @@ import {
   maskSendKey,
   sendServerchan,
 } from './serverchan.ts'
+import { ASSISTANT_FALLBACK_HINTS, sendAssistant } from './assistant.ts'
+import type { AssistantPushConfig } from '../../platform/secrets.ts'
 
 export interface PushServiceDeps {
   key: Uint8Array | null
   /** 定时任务等一次运行里预先导入好的钥匙；没传时每次重新 importKey。 */
   cryptoKey?: PreparedEncryptionKey | null
+  /** 管理员账号部署时配好的微信助理代发配置；别人没有。 */
+  assistant?: AssistantPushConfig | null
+  /** 当前账号的角色，用来判断是不是那个管理员。 */
+  role?: 'admin' | 'user'
   fetch: FetchLike
   now: () => number
   random: () => number
+}
+
+function isAssistantAccount(deps: PushServiceDeps): boolean {
+  return deps.role === 'admin' && deps.assistant != null
 }
 
 const PURPOSE_CLAWBOT = 'push:clawbot'
@@ -63,6 +74,7 @@ const PURPOSE_PENDING = 'push:pending'
 const DEFAULT_CLAWBOT_STATE = 'ok' as const
 
 type Provider = 'clawbot' | 'serverchan'
+type AttemptVia = Provider | 'assistant'
 
 export interface ChannelRow {
   id: string
@@ -314,7 +326,9 @@ async function loadChannelRows(
   return map
 }
 
-function batchChangedRows(results: D1Result<unknown>[]): number {
+function batchChangedRows(
+  results: Awaited<ReturnType<typeof batchRaw>>,
+): number {
   let total = 0
   for (const result of results) {
     const changes = result?.meta?.changes
@@ -678,6 +692,48 @@ async function describeServerchanChannel(
   }
 }
 
+/**
+ * 微信助理现在是哪种情况：只看最近一次带 assistant 的发送记录。
+ * 在 SQL 里按时间倒序只取一条，不把发送记录全取出来。
+ */
+async function getAssistantState(
+  db: Database,
+  userId: string,
+): Promise<AssistantStatusState> {
+  const rows = await queryRaw<{ items: string }>(
+    db,
+    `SELECT items
+       FROM push_log
+      WHERE user_id = ?
+        AND json_valid(items)
+        AND EXISTS (
+          SELECT 1
+            FROM json_each(
+              CASE
+                WHEN json_type(json_extract(items, '$.tried')) = 'array'
+                  THEN json_extract(items, '$.tried')
+                ELSE '[]'
+              END
+            ) AS t
+           WHERE json_extract(t.value, '$.via') = 'assistant'
+        )
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1`,
+    [userId],
+  )
+  const row = rows[0]
+  if (!row) return 'ok'
+  const items = parseItems(row.items)
+  for (let i = items.tried.length - 1; i >= 0; i -= 1) {
+    const entry = items.tried[i]
+    if (entry.via !== 'assistant') continue
+    if (entry.result === 'sent') return 'ok'
+    if (entry.result === 'paused') return 'paused'
+    return 'failed'
+  }
+  return 'ok'
+}
+
 /** GET /api/push 返回的状态。没配 ENCRYPTION_KEY 时 ready=false，不碰密文。 */
 export async function getPushStatus(
   db: Database,
@@ -698,13 +754,17 @@ export async function getPushStatus(
   }
   const rows = await loadChannelRows(db, userId)
   const now = deps.now()
-  const clawInfo = await describeClawbotChannel(
-    db,
-    userId,
-    rows.get('clawbot'),
-    deps,
-    now,
-  )
+  const assistantActive = isAssistantAccount(deps)
+  // 微信助理账号以前绑过 ClawBot 留下的那一行不删、不用，状态也不从它来。
+  const clawInfo = assistantActive
+    ? null
+    : await describeClawbotChannel(
+        db,
+        userId,
+        rows.get('clawbot'),
+        deps,
+        now,
+      )
   const serverInfo = await describeServerchanChannel(
     userId,
     rows.get('serverchan'),
@@ -730,7 +790,13 @@ export async function getPushStatus(
         last4: serverInfo.last4,
       }
     : { state: 'none', boundAt: null, last4: null }
-  return { ready: true, clawbot, serverchan }
+  const result: PushStatus = { ready: true, clawbot, serverchan }
+  if (assistantActive) {
+    result.assistant = {
+      state: await getAssistantState(db, userId),
+    }
+  }
+  return result
 }
 
 /** POST /api/push/clawbot/qr：拿二维码，把中间状态加密成 pending。 */
@@ -1190,7 +1256,7 @@ export interface DeliverInput {
 
 export interface DeliverResult {
   status: 'sent' | 'failed' | 'quota' | 'duplicate'
-  via: 'clawbot' | 'serverchan' | null
+  via: AttemptVia | null
   fellBack: boolean
   error: string | null
 }
@@ -1332,7 +1398,7 @@ function shortErrorForResult(result: string): string {
 
 interface AttemptOutcome {
   token: string
-  attemptedVia: Provider | null
+  attemptedVia: AttemptVia | null
 }
 
 async function attemptClawbotSend(
@@ -1421,6 +1487,34 @@ async function attemptServerchanSend(
   return { token, attemptedVia: 'serverchan' }
 }
 
+async function attemptAssistantSend(
+  input: DeliverInput,
+  config: AssistantPushConfig,
+  deps: PushServiceDeps,
+): Promise<AttemptOutcome> {
+  // 文字和 ClawBot 一样拼：不转义、1500 字封顶、开头【小日子】、拦词照旧；
+  // 不加「还能再发几条」的提示，那是微信助理自己加的。
+  const bodyLines = [input.title, ...input.lines]
+  const text = composePushText(bodyLines, { escapeMarkdown: false })
+  if (!text.ok) {
+    return { token: 'banned', attemptedVia: null }
+  }
+  const result = await sendAssistant(
+    { url: config.url, key: config.key, text: text.text },
+    { fetch: deps.fetch, now: deps.now },
+  )
+  if (result.status === 'sent') {
+    return { token: 'sent', attemptedVia: 'assistant' }
+  }
+  if (result.status === 'paused') {
+    return { token: 'paused', attemptedVia: 'assistant' }
+  }
+  if (result.status === 'unconfirmed') {
+    return { token: 'unconfirmed', attemptedVia: 'assistant' }
+  }
+  return { token: 'failed', attemptedVia: 'assistant' }
+}
+
 /**
  * 发一条推送。先占 push_log（同一个 dedupeKey 只发一次；确定没送到的 failed
  * 可以重来），再按 via 选渠道。deliver 自己不循环重发。
@@ -1431,6 +1525,14 @@ export async function deliver(
   deps: PushServiceDeps,
 ): Promise<DeliverResult> {
   const key = requireKey(deps)
+  const assistantActive = isAssistantAccount(deps)
+  if (input.via === 'assistant' && !assistantActive) {
+    throw new ApiError(
+      400,
+      ERROR_CODES.INVALID_INPUT,
+      '请求内容不完整或格式不对',
+    )
+  }
   const now = deps.now()
   const nowIso = isoFromMs(now)
   const claim = await claimPushLog(
@@ -1447,7 +1549,7 @@ export async function deliver(
   const tried: PushLogTried[] = []
   const finish = async (
     status: 'sent' | 'failed' | 'quota',
-    via: 'clawbot' | 'serverchan' | null,
+    via: AttemptVia | null,
     fellBack: boolean,
     errorToken: string | null,
   ): Promise<DeliverResult> => {
@@ -1469,15 +1571,16 @@ export async function deliver(
   }
 
   const rows = await loadChannelRows(db, input.userId)
-  const clawRow = rows.get('clawbot')
+  // 微信助理账号以前绑过 ClawBot 留下的那一行不删、不用。
+  const clawRow = assistantActive ? undefined : rows.get('clawbot')
   const serverRow = rows.get('serverchan')
   // 只发一种时不去解另一种的密文，免得钥匙或密文有问题时互相牵连。
   const clawInfo =
-    input.via === 'serverchan'
+    assistantActive || input.via === 'serverchan'
       ? null
       : await describeClawbotChannel(db, input.userId, clawRow, deps, now)
   const serverInfo =
-    input.via === 'clawbot'
+    input.via === 'clawbot' && !assistantActive
       ? null
       : await describeServerchanChannel(input.userId, serverRow, deps)
   const clawUsable =
@@ -1525,6 +1628,12 @@ export async function deliver(
       nowIso,
     )
   }
+  const attemptAssistant = async (): Promise<AttemptOutcome> => {
+    if (!deps.assistant || !assistantActive) {
+      return { token: 'broken', attemptedVia: null }
+    }
+    return attemptAssistantSend(input, deps.assistant, deps)
+  }
   const recordTried = (outcome: AttemptOutcome): void => {
     if (!outcome.attemptedVia) return
     tried.push({ via: outcome.attemptedVia, result: outcome.token })
@@ -1551,6 +1660,38 @@ export async function deliver(
       'failed',
       outcome.attemptedVia ?? null,
       fellBack,
+      shortErrorForResult(outcome.token),
+    )
+  }
+
+  if (
+    assistantActive &&
+    (input.via === 'assistant' ||
+      input.via === 'auto' ||
+      input.via === 'clawbot')
+  ) {
+    // 微信助理没有查状态的办法，停了、出错了下一次也照样先试它。
+    const outcome = await attemptAssistant()
+    recordTried(outcome)
+    if (outcome.token === 'sent') {
+      return finish('sent', 'assistant', false, null)
+    }
+    if (outcome.token === 'banned') {
+      return finish('failed', null, false, PUSH_ERROR_WORDS.banned)
+    }
+    if (input.via === 'auto' && serverReallyUsable) {
+      const hint =
+        outcome.token === 'paused'
+          ? ASSISTANT_FALLBACK_HINTS.paused
+          : ASSISTANT_FALLBACK_HINTS.failed
+      const fallback = await attemptServerchan(hint)
+      recordTried(fallback)
+      return finishFromServer(fallback, true)
+    }
+    return finish(
+      'failed',
+      outcome.attemptedVia ?? 'assistant',
+      false,
       shortErrorForResult(outcome.token),
     )
   }
@@ -1659,12 +1800,20 @@ export async function sendTest(
   via: PushVia,
   deps: PushServiceDeps,
 ): Promise<{
-  result: 'sent' | 'failed' | 'quota'
-  via: 'clawbot' | 'serverchan' | null
+  result: 'sent' | 'failed' | 'quota' | 'paused'
+  via: AttemptVia | null
   fellBack: boolean
   push: PushStatus
 }> {
   requireKey(deps)
+  const assistantActive = isAssistantAccount(deps)
+  if (via === 'assistant' && !assistantActive) {
+    throw new ApiError(
+      400,
+      ERROR_CODES.INVALID_INPUT,
+      '请求内容不完整或格式不对',
+    )
+  }
   const now = deps.now()
   const last5 = isoFromMs(now - 5_000)
   const last10Min = isoFromMs(now - 10 * 60_000)
@@ -1715,12 +1864,14 @@ export async function sendTest(
       '点得太快了，过一会儿再试',
     )
   }
-  const result: 'sent' | 'failed' | 'quota' =
+  const result: 'sent' | 'failed' | 'quota' | 'paused' =
     outcome.status === 'sent'
       ? 'sent'
       : outcome.status === 'quota'
         ? 'quota'
-        : 'failed'
+        : assistantActive && outcome.error === PUSH_ERROR_WORDS.paused
+          ? 'paused'
+          : 'failed'
   return {
     result,
     via: outcome.via,
