@@ -171,15 +171,15 @@ function isHolidayRequest(url: string): boolean {
   )
 }
 
-const CHRISTMAS = '2026-12-25T10:00:00+08:00'
-/** 故意用和北京时间不同的时区，确认日期都按北京时间算。 */
+const CHRISTMAS = '2026-12-25T10:00:00-08:00'
+/** 故意用和默认时区不同的时区，确认今天和节日都按手机当地日期算。 */
 const FEST_TZ = 'America/Los_Angeles'
 
 type PileKindName = 'bits' | 'snow'
 
 const PILE_DATES: readonly { kind: PileKindName; time: string }[] = [
   // 12月31日：一种一种的小东西（彩纸）。
-  { kind: 'bits', time: '2026-12-31T10:00:00+08:00' },
+  { kind: 'bits', time: '2026-12-31T10:00:00-08:00' },
   // 12月25日：连成片的雪，没有个数，看画出来的线的高度。
   { kind: 'snow', time: CHRISTMAS },
 ]
@@ -574,11 +574,11 @@ test.describe('节日装扮', () => {
     const [user] = usersFor(browserName, 0, testInfo.repeatEachIndex)
     const origin = baseUrl(testInfo)
     const cases: [string, boolean][] = [
-      // 取北京时间刚过零点的时刻：电脑时区（洛杉矶）还是前一天。
-      ['2026-12-19T00:30:00+08:00', false],
-      ['2026-12-20T00:30:00+08:00', true],
-      ['2026-12-26T23:30:00+08:00', true],
-      ['2026-12-27T00:30:00+08:00', false],
+      // 取洛杉矶当地刚过零点的时刻。
+      ['2026-12-19T00:30:00-08:00', false],
+      ['2026-12-20T00:30:00-08:00', true],
+      ['2026-12-26T23:30:00-08:00', true],
+      ['2026-12-27T00:30:00-08:00', false],
     ]
     for (const [time, decorated] of cases) {
       const { context, page } = await newSignedInContext(
@@ -711,7 +711,7 @@ test.describe('节日装扮', () => {
       page,
       origin,
       user,
-      '2026-12-31T23:59:50+08:00',
+      '2026-12-31T23:59:50-08:00',
     )
     await waitFestival(page)
     await expect(page.getByText('12月31日 周四', { exact: true })).toBeVisible()
@@ -810,13 +810,13 @@ test.describe('节日装扮', () => {
       page,
       origin,
       user,
-      '2026-12-29T10:00:00+08:00',
+      '2026-12-29T10:00:00-08:00',
       { ...DEFAULT_EFFECTS, festivalForever: 'newyear' },
     )
     await waitFestival(page)
     await expect(page.locator('.hd-fest-turn')).toHaveCount(0)
 
-    await page.clock.setFixedTime(new Date('2026-12-30T10:00:00+08:00'))
+    await page.clock.setFixedTime(new Date('2026-12-30T10:00:00-08:00'))
     await page.evaluate(() => {
       document.dispatchEvent(new Event('visibilitychange'))
     })
@@ -833,7 +833,7 @@ test.describe('节日装扮', () => {
   }, testInfo) => {
     const [user] = usersFor(browserName, 3, testInfo.repeatEachIndex)
     const origin = baseUrl(testInfo)
-    await openSignedIn(page, origin, user, '2027-01-03T23:59:50+08:00', {
+    await openSignedIn(page, origin, user, '2027-01-03T23:59:50-08:00', {
       ...DEFAULT_EFFECTS,
       festivalNewYear: 2027,
     })
@@ -851,7 +851,7 @@ test.describe('节日装扮', () => {
   }, testInfo) => {
     const [userA, userB] = usersFor(browserName, 4, testInfo.repeatEachIndex, 2)
     const origin = baseUrl(testInfo)
-    const jan1 = '2027-01-01T10:00:00+08:00'
+    const jan1 = '2027-01-01T10:00:00-08:00'
 
     const first = await newSignedInContext(browser, origin, userA!, jan1)
     const firstPage = first.page
@@ -1316,7 +1316,7 @@ test.describe('节日装扮', () => {
   }, testInfo) => {
     const [user] = usersFor(browserName, 8, testInfo.repeatEachIndex)
     const origin = baseUrl(testInfo)
-    await openSignedIn(page, origin, user, '2027-02-13T10:00:00+08:00')
+    await openSignedIn(page, origin, user, '2027-02-13T10:00:00-08:00')
 
     await page.goto('/me')
     await openStickyBehind(page)
@@ -1347,7 +1347,7 @@ test.describe('节日装扮', () => {
       .toBe(true)
 
     // 2 月 14 日：情人节被保护计划当成没有，今天页不打扮，也不请求节日代码。
-    await page.clock.setFixedTime(new Date('2027-02-14T10:00:00+08:00'))
+    await page.clock.setFixedTime(new Date('2027-02-14T10:00:00-08:00'))
     let holidayRequests = 0
     page.on('request', (request) => {
       if (isHolidayRequest(request.url())) holidayRequests += 1
@@ -1665,7 +1665,7 @@ test.describe('节日装扮', () => {
     await expect(heading(changed.page, '今天')).toBeVisible({ timeout: 15000 })
     await changedReady
     await changed.page.clock.setFixedTime(
-      new Date('2026-12-27T10:00:00+08:00'),
+      new Date('2026-12-27T10:00:00-08:00'),
     )
     await changed.page.evaluate(() => {
       document.dispatchEvent(new Event('visibilitychange'))
@@ -1976,7 +1976,7 @@ test.describe('节日装扮', () => {
       origin,
       user,
       'bits',
-      '2026-12-31T10:00:00+08:00',
+      '2026-12-31T10:00:00-08:00',
     )
   })
 

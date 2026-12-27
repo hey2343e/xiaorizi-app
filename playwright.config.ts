@@ -1,8 +1,12 @@
 import { defineConfig, devices } from '@playwright/test'
+import { DEFAULT_TIME_ZONE } from './shared/logic/timezone.ts'
 
 export default defineConfig({
   testDir: './tests/e2e',
   fullyParallel: true,
+  use: {
+    timezoneId: DEFAULT_TIME_ZONE,
+  },
   projects: [
     {
       name: 'android-chromium',

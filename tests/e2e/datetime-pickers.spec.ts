@@ -265,8 +265,8 @@ async function dragMouse(
 
 test.describe('选日期', () => {
   test('选日期、换月、方向键跨月、取消与确定', async ({ page }) => {
-    // 上海 2026-12-22 09:00（洛杉矶还是 12-21），验证不按手机时区算今天。
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    // 洛杉矶 2026-12-22 09:00，今天按手机当地时区算。
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
     const trigger = triggerFor(page, '日期输入框')
     await expect(trigger).toHaveAccessibleName('日期输入框：12月22日 周二')
@@ -337,7 +337,7 @@ test.describe('选日期', () => {
   test('空日期显示占位文字，星期天开始的月份也固定 6 行', async ({
     page,
   }) => {
-    await page.clock.install({ time: new Date('2026-02-01T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-02-01T09:00:00-08:00') })
     await gotoDesign(page)
     const trigger = triggerFor(page, '出错的日期输入框')
     await expect(trigger).toHaveText('选日期')
@@ -492,10 +492,10 @@ test.describe('选时间', () => {
     await expect(trigger).toHaveAccessibleName('时间输入框：12:00')
   })
 
-  test('空的时间从上海当前整点开始，滚轮第一帧就在目标位置', async ({
+  test('空的时间从当地当前整点开始，滚轮第一帧就在目标位置', async ({
     page,
   }) => {
-    await page.clock.install({ time: new Date('2026-10-20T09:37:00+08:00') })
+    await page.clock.install({ time: new Date('2026-10-20T09:37:00-07:00') })
     await gotoDesign(page)
     const trigger = triggerFor(page, '空的时间输入框')
     await expect(trigger).toHaveText('选时间')
@@ -900,7 +900,7 @@ test.describe('选时间', () => {
   test('读屏名称带各自标签，有报错时能读到；出错日期选好后去掉报错', async ({
     page,
   }) => {
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
 
     await expect(triggerFor(page, '时间输入框')).toHaveAccessibleName(

@@ -73,7 +73,7 @@ function heading(page: Page, name: string) {
   return page.getByRole('heading', { name, level: 1 })
 }
 
-/** 日历页的大标题是当前月份，按北京时间算。 */
+/** 日历页的大标题是当前月份，按默认时区（北京）算。 */
 function calendarHeading(): string {
   const month = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Shanghai',
@@ -968,17 +968,17 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
   })
 })
 
-test.describe('今天页日期按北京时间（手机时区洛杉矶）', () => {
+test.describe('今天页日期按手机当地时区（洛杉矶）', () => {
   test.use({ timezoneId: 'America/Los_Angeles' })
 
-  test('北京零点前显示当天，拨过零点切回前台变成后一天', async ({
+  test('当地零点前显示当天，拨过零点切回前台变成后一天', async ({
     page,
   }) => {
     await mockSignedIn(page)
-    // 北京 2026-12-23 23:59:30（洛杉矶 12-23 07:59:30）；
-    // 拨过北京零点后北京是 12-24，洛杉矶仍是 12-23，改成本地时区就会停在旧日期。
+    // 洛杉矶 2026-12-23 23:59:30（北京已经是 12-24 15:59:30）；
+    // 拨过当地零点后洛杉矶是 12-24，按北京时间算会提前换天。
     await page.clock.install({
-      time: new Date('2026-12-23T23:59:30+08:00'),
+      time: new Date('2026-12-23T23:59:30-08:00'),
     })
     await page.goto('/')
     await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
@@ -986,7 +986,7 @@ test.describe('今天页日期按北京时间（手机时区洛杉矶）', () =>
       page.getByText('12月23日 周三', { exact: true }),
     ).toBeVisible()
 
-    await page.clock.setFixedTime(new Date('2026-12-24T00:00:30+08:00'))
+    await page.clock.setFixedTime(new Date('2026-12-24T00:00:30-08:00'))
     // 模拟从后台切回前台。
     await page.evaluate(() => {
       document.dispatchEvent(new Event('visibilitychange'))

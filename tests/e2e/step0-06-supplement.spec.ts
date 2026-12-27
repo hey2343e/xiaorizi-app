@@ -385,7 +385,7 @@ test.describe('选日期翻页', () => {
   }) => {
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
     const { dialog } = await openDatePicker(page)
     const pages = dialog.locator('.hd-page')
@@ -506,7 +506,7 @@ test.describe('选日期翻页', () => {
     page,
     browserName,
   }) => {
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
     const { trigger, dialog } = await openDatePicker(page)
     const swipeTarget = nowPage(dialog).locator('.hd-month')
@@ -567,7 +567,7 @@ test.describe('选日期翻页', () => {
   test('翻页途中点确定、取消、关弹窗、卸载都不报错', async ({ page }) => {
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
     const clickNextAnd = (dialog: Locator, name: '确定' | '取消') => {
       return dialog.evaluate((element, buttonName) => {
@@ -622,7 +622,7 @@ test.describe('选日期翻页', () => {
   test('换月效果可选平移，刷新后两组展示页选项恢复默认且不写存储', async ({
     page,
   }) => {
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
     const effectGroup = page.getByRole('radiogroup', { name: '换月效果' })
     await expect(
@@ -676,7 +676,7 @@ test.describe('自定义常用日期', () => {
   }) => {
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
     const { trigger, dialog } = await openDatePicker(page)
     const quick = dialog.locator('.hd-quick')
@@ -886,7 +886,7 @@ test.describe('自定义常用日期', () => {
   })
 
   test('月与天不互相去重，天与周始终相等算已经有了', async ({ page }) => {
-    await page.clock.install({ time: new Date('2026-11-25T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-11-25T09:00:00-08:00') })
     await gotoDesign(page)
     const { dialog } = await openDatePicker(page)
     const quick = dialog.locator('.hd-quick')
@@ -949,7 +949,7 @@ test.describe('自定义常用日期', () => {
   })
 
   test('最多存 8 个自定义日期，满了提示先删一个', async ({ page }) => {
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
     const { dialog } = await openDatePicker(page)
     const quick = dialog.locator('.hd-quick')
@@ -993,7 +993,7 @@ test.describe('动效、外观与适配', () => {
     page,
   }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
     const section = examples(page)
     const row = checkinRow(page, '喝八杯水')
@@ -1060,7 +1060,7 @@ test.describe('动效、外观与适配', () => {
   })
 
   test('四种马克笔外观在浅色和夜间都正常', async ({ page }) => {
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
     const theme = page.locator('#root [data-section="theme"]')
     const baseGroup = theme.getByRole('radiogroup', { name: '底色' })
@@ -1115,7 +1115,7 @@ test.describe('动效、外观与适配', () => {
 
   test('360 宽加 125% 字号无横向溢出', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 })
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '125%'
@@ -1179,7 +1179,7 @@ test.describe('动效、外观与适配', () => {
 
 test.describe('选日期补充修复', () => {
   const TODAY = '2026-12-22'
-  const FIXED_TIME = new Date('2026-12-22T09:00:00+08:00')
+  const FIXED_TIME = new Date('2026-12-22T09:00:00-08:00')
 
   function isoFromToday(days: number): string {
     const date = new Date(Date.UTC(2026, 11, 22 + days))
@@ -1897,7 +1897,7 @@ test.describe('选日期补充修复', () => {
     browserName,
   }) => {
     test.setTimeout(240_000)
-    await page.clock.install({ time: new Date('2026-12-22T09:00:00+08:00') })
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     const seeds = [101, 202, 303]
     for (const kind of ['turn', 'slide'] as const) {
       for (const seed of seeds) {
