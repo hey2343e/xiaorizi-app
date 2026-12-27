@@ -908,6 +908,88 @@ describe('getUpdates 拉消息', () => {
     ).toMatchObject({ status: 'ok', spoke: true, contextToken: 'no-time-2' })
   })
 
+  it('刷新用的话去重键：编号优先，没有编号用原样时间，都没有为 null，多句取最后一句', async () => {
+    const withId = updatesFetch({
+      msgs: [
+        {
+          message_id: 101,
+          from_user_id: FAKE_USER,
+          create_time_ms: 10_000,
+          item_list: [{ type: 1, text_item: { text: '/' } }],
+        },
+        {
+          from_user_id: FAKE_USER,
+          create_time_ms: 20_000,
+          item_list: [{ type: 1, text_item: { text: '/' } }],
+        },
+      ],
+      get_updates_buf: 'next',
+    })
+    const idResult = await getUpdates(
+      {
+        token: FAKE_TOKEN,
+        cursor: 'c',
+        timeoutMs: 500,
+        userId: FAKE_USER,
+        refreshWord: '/',
+      },
+      makeDeps(withId.fetch),
+    )
+    expect(idResult).toMatchObject({
+      status: 'ok',
+      refreshMatched: true,
+      // 最后一句是 20_000，没有编号用原样时间。
+      refreshKey: new Date(20_000).toISOString(),
+    })
+    expect(JSON.stringify(idResult)).not.toContain('/')
+
+    const idPriority = updatesFetch({
+      msgs: [
+        {
+          message_id: 'm-1',
+          from_user_id: FAKE_USER,
+          create_time_ms: 20_000,
+          item_list: [{ type: 1, text_item: { text: ' / ' } }],
+        },
+      ],
+      get_updates_buf: 'next',
+    })
+    expect(
+      await getUpdates(
+        {
+          token: FAKE_TOKEN,
+          cursor: 'c',
+          timeoutMs: 500,
+          userId: FAKE_USER,
+          refreshWord: '/',
+        },
+        makeDeps(idPriority.fetch),
+      ),
+    ).toMatchObject({ status: 'ok', refreshMatched: true, refreshKey: 'm-1' })
+
+    const bare = updatesFetch({
+      msgs: [
+        {
+          from_user_id: FAKE_USER,
+          item_list: [{ type: 1, text_item: { text: '/' } }],
+        },
+      ],
+      get_updates_buf: 'next',
+    })
+    expect(
+      await getUpdates(
+        {
+          token: FAKE_TOKEN,
+          cursor: 'c',
+          timeoutMs: 500,
+          userId: FAKE_USER,
+          refreshWord: '/',
+        },
+        makeDeps(bare.fetch),
+      ),
+    ).toMatchObject({ status: 'ok', refreshMatched: true, refreshKey: null })
+  })
+
   it('超时、断线、3xx、4xx、非 JSON、过大、参数不对都失败', async () => {
     expect(
       await timeoutResult(

@@ -297,15 +297,26 @@ function deps(
 
 function spokeUpdate(
   userId: string,
-  options: { cursor?: string; createTime?: number; text?: string; items?: unknown } = {},
+  options: {
+    cursor?: string
+    createTime?: number | null
+    messageId?: string | number | null
+    text?: string
+    items?: unknown
+  } = {},
 ): unknown {
+  const createTime =
+    options.createTime === undefined ? NOW - 500 : options.createTime
   return {
     ret: 0,
     get_updates_buf: options.cursor ?? 'cursor-1',
     msgs: [
       {
         from_user_id: `fake-wx-${userId}`,
-        create_time_ms: options.createTime ?? NOW - 500,
+        ...(createTime === null ? {} : { create_time_ms: createTime }),
+        ...(options.messageId === undefined || options.messageId === null
+          ? {}
+          : { message_id: options.messageId }),
         context_token: 'FAKECONTEXT0000',
         item_list:
           options.items ??
@@ -510,6 +521,200 @@ describe('刷新用的话和自动回', () => {
     expect(result.sort()).toEqual(['none', 'spoke'])
     expect(fake.sends()).toEqual(['【小日子】收到'])
     expect((await logsFor('u-race')).filter((l) => l.kind === 'alert')).toHaveLength(1)
+  })
+
+  it('同一句先后被两路收到：正常时间、没有时间、比现在晚都只回一次', async () => {
+    const cases: Array<{
+      name: string
+      createTime: number | null
+      messageId?: string
+      nowA: number
+      nowB: number
+    }> = [
+      {
+        name: '正常时间有编号',
+        createTime: NOW - 500,
+        messageId: 'msg-normal-id',
+        nowA: NOW,
+        nowB: NOW + 1000,
+      },
+      {
+        name: '正常时间没编号',
+        createTime: NOW - 500,
+        nowA: NOW,
+        nowB: NOW + 1000,
+      },
+      {
+        name: '没有时间有编号',
+        createTime: null,
+        messageId: 'msg-no-time-id',
+        nowA: NOW,
+        nowB: NOW + 1000,
+      },
+      {
+        name: '没有时间没编号',
+        createTime: null,
+        nowA: NOW,
+        nowB: NOW + 1000,
+      },
+      {
+        name: '时间比现在晚',
+        createTime: NOW + 5000,
+        nowA: NOW,
+        nowB: NOW + 1000,
+      },
+    ]
+    for (const item of cases) {
+      await prepareDatabase()
+      const userId = `u-same-${item.name}`
+      const row = await seedClawbot({
+        userId,
+        care: careWith({ word: '/', reply: '收到' }),
+      })
+      const fake = new FakePush()
+      fake.updates = () =>
+        spokeUpdate(userId, {
+          cursor: 'c-same',
+          createTime: item.createTime,
+          messageId: item.messageId,
+          text: '/',
+        })
+      await pollClawbotOnce(db(), userId, row, deps(fake, { now: item.nowA }), {
+        timeoutMs: 100,
+      })
+      await pollClawbotOnce(db(), userId, row, deps(fake, { now: item.nowB }), {
+        timeoutMs: 100,
+      })
+      expect(fake.sends(), item.name).toEqual(['【小日子】收到'])
+      expect(
+        (await logsFor(userId)).filter((l) => l.kind === 'alert'),
+        item.name,
+      ).toHaveLength(1)
+    }
+  })
+
+  it('另一路已经收到更晚的一句时，这一句刷新用的话仍然回；按那一句的编号去重', async () => {
+    const row = await seedClawbot({
+      userId: 'u-older-slash',
+      care: careWith({ word: '/', reply: '收到' }),
+    })
+    const fake = new FakePush()
+    let call = 0
+    fake.updates = () => {
+      call += 1
+      if (call === 1) {
+        return {
+          ret: 0,
+          get_updates_buf: 'c-other',
+          msgs: [
+            {
+              message_id: 'msg-other',
+              from_user_id: 'fake-wx-u-older-slash',
+              create_time_ms: NOW - 1000,
+              context_token: 'FAKECONTEXT0000',
+              item_list: [{ type: 1, text_item: { text: '别的' } }],
+            },
+          ],
+        }
+      }
+      return {
+        ret: 0,
+        get_updates_buf: 'c-slash',
+        msgs: [
+          {
+            message_id: 'msg-slash-older',
+            from_user_id: 'fake-wx-u-older-slash',
+            create_time_ms: NOW - 5000,
+            context_token: 'FAKECONTEXT0000',
+            item_list: [{ type: 1, text_item: { text: '/' } }],
+          },
+        ],
+      }
+    }
+    await pollClawbotOnce(db(), 'u-older-slash', row, deps(fake), {
+      timeoutMs: 100,
+    })
+    await pollClawbotOnce(db(), 'u-older-slash', row, deps(fake), {
+      timeoutMs: 100,
+    })
+    expect(fake.sends()).toEqual(['【小日子】收到'])
+    const logs = (await logsFor('u-older-slash')).filter(
+      (l) => l.kind === 'alert',
+    )
+    expect(logs).toHaveLength(1)
+    expect(logs[0].dedupe_key).toBe('reply:msg-slash-older')
+  })
+
+  it('一路收到「/」，另一路收到「/」加后面一句别的，两种先后都只回一次、都不漏', async () => {
+    for (const order of ['slash-first', 'both-first'] as const) {
+      await prepareDatabase()
+      const userId = `u-split-${order}`
+      const row = await seedClawbot({
+        userId,
+        care: careWith({ word: '/', reply: '收到' }),
+      })
+      const slashMsg = {
+        message_id: 'msg-slash',
+        from_user_id: `fake-wx-${userId}`,
+        create_time_ms: NOW - 5000,
+        context_token: 'FAKECONTEXT0000',
+        item_list: [{ type: 1, text_item: { text: '/' } }],
+      }
+      const otherMsg = {
+        message_id: 'msg-after',
+        from_user_id: `fake-wx-${userId}`,
+        create_time_ms: NOW - 1000,
+        context_token: 'FAKECONTEXT0000',
+        item_list: [{ type: 1, text_item: { text: '别的' } }],
+      }
+      const onlySlash = {
+        ret: 0,
+        get_updates_buf: 'c-slash',
+        msgs: [slashMsg],
+      }
+      const both = {
+        ret: 0,
+        get_updates_buf: 'c-both',
+        msgs: [slashMsg, otherMsg],
+      }
+      const fake = new FakePush()
+      let call = 0
+      fake.updates = () => {
+        call += 1
+        if (call === 1) return order === 'slash-first' ? onlySlash : both
+        return order === 'slash-first' ? both : onlySlash
+      }
+      await pollClawbotOnce(db(), userId, row, deps(fake), { timeoutMs: 100 })
+      await pollClawbotOnce(db(), userId, row, deps(fake), { timeoutMs: 100 })
+      expect(fake.sends(), order).toEqual(['【小日子】收到'])
+      expect(
+        (await logsFor(userId)).filter((l) => l.kind === 'alert'),
+        order,
+      ).toHaveLength(1)
+    }
+  })
+
+  it('换绑后的旧进度收到刷新用的话也不回', async () => {
+    const row = await seedClawbot({
+      userId: 'u-rebind-reply',
+      care: careWith({ word: '/', reply: '收到' }),
+    })
+    await execSql(
+      `UPDATE push_channels SET id = ?, updates_cursor = 'c-new-binding'
+        WHERE id = ? AND user_id = 'u-rebind-reply'`,
+      [newUuidV7(), row.id],
+    )
+    const fake = new FakePush()
+    fake.updates = () =>
+      spokeUpdate('u-rebind-reply', {
+        cursor: 'c-old',
+        messageId: 'msg-old-binding',
+        text: '/',
+      })
+    await pollClawbotOnce(db(), 'u-rebind-reply', row, deps(fake), {
+      timeoutMs: 100,
+    })
+    expect(fake.sends()).toEqual([])
   })
 })
 

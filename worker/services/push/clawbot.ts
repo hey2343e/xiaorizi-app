@@ -77,6 +77,12 @@ export type GetUpdatesResult =
       userId: string | null
       /** 传了 refreshWord 才有：这批本人消息里有没有一句正好是刷新用的话 */
       refreshMatched?: boolean
+      /**
+       * 传了 refreshWord 才有：最后一句刷新用的话的键。
+       * 优先用上游给的消息编号，没有就用它原样的 create_time_ms，两样都没有是 null。
+       * 只用于去重，不含文字。
+       */
+      refreshKey?: string | null
     }
   | { status: 'needRebind' }
   | { status: 'failed'; reason: ClawbotFailureReason; code?: number }
@@ -261,6 +267,28 @@ function baseInfo(): { channel_version: string; bot_agent: string } {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
+}
+
+/**
+ * 一条消息的去重键：消息编号优先（大整数在解析前已经转成字符串），
+ * 没有编号就用上游原样的 create_time_ms（不截断、不换成现在），两样都没有返回 null。
+ */
+function messageDedupeKey(msg: Record<string, unknown>): string | null {
+  for (const field of ['message_id', 'msg_id', 'svr_id']) {
+    const raw = msg[field]
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      return raw.trim()
+    }
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return String(raw)
+    }
+  }
+  const timeRaw = msg.create_time_ms
+  if (typeof timeRaw === 'number' && Number.isFinite(timeRaw)) {
+    const date = new Date(timeRaw)
+    if (Number.isFinite(date.getTime())) return date.toISOString()
+  }
+  return null
 }
 
 function readOptionalNumber(
@@ -552,6 +580,7 @@ export async function getUpdates(
   let contextToken: string | null = null
   let contextTokenTime: number | null = null
   let refreshMatched = false
+  let refreshKey: string | null = null
   const refreshWord =
     typeof input.refreshWord === 'string' && input.refreshWord.length > 0
       ? input.refreshWord.trim()
@@ -572,6 +601,8 @@ export async function getUpdates(
           }
           if (textItem.text.trim() === refreshWord) {
             refreshMatched = true
+            // 同一次收到好几句刷新用的话时，用最后那一句的键去重。
+            refreshKey = messageDedupeKey(msg)
           }
         }
       }
@@ -609,7 +640,9 @@ export async function getUpdates(
     lastSpokeAt,
     contextToken,
     userId: spoke ? input.userId : null,
-    ...(input.refreshWord !== undefined ? { refreshMatched } : {}),
+    ...(input.refreshWord !== undefined
+      ? { refreshMatched, refreshKey }
+      : {}),
   }
 }
 
