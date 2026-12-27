@@ -1377,6 +1377,11 @@ export interface DeliverInput {
   retryOnFailed?: boolean
   /** 快满一天那句：不接「几条没回」，发出去也算说过了 */
   suppressTenHint?: boolean
+  /**
+   * 快满一天专用：占位前核对库里最新的 last_spoke_at 还是不是选人时那个时间，
+   * 变了（他刚又说了话）就不发也不占位。用下面已经取到的频道行，不多查一次库。
+   */
+  expectLastSpokeAt?: number | null
 }
 
 export interface DeliverResult {
@@ -1689,6 +1694,15 @@ export async function deliver(
   }
   const now = deps.now()
   const nowIso = isoFromMs(now)
+  // 先取最新的一行：快满一天要用最新的 last_spoke_at 再对一次，后面的渠道信息也复用这份。
+  const rows = await loadChannelRows(db, input.userId)
+  if (input.expectLastSpokeAt !== undefined) {
+    const freshClaw = rows.get('clawbot')
+    const latestLastSpokeAt = parseTimeMs(freshClaw?.last_spoke_at)
+    if (latestLastSpokeAt !== input.expectLastSpokeAt) {
+      return { status: 'duplicate', via: null, fellBack: false, error: null }
+    }
+  }
   const claim = await claimPushLog(
     db,
     input.userId,
@@ -1730,7 +1744,6 @@ export async function deliver(
     return finish('failed', null, false, PUSH_ERROR_WORDS.banned)
   }
 
-  const rows = await loadChannelRows(db, input.userId)
   // 微信助理账号以前绑过 ClawBot 留下的那一行不删、不用。
   const clawRow = assistantActive ? undefined : rows.get('clawbot')
   const serverRow = rows.get('serverchan')
@@ -2060,6 +2073,7 @@ export async function dispatchNearDayNudges(
           via: 'clawbot',
           retryOnFailed: false,
           suppressTenHint: true,
+          expectLastSpokeAt: candidate.lastSpokeAt,
         },
         deps,
       )

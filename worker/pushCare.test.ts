@@ -1063,6 +1063,25 @@ describe('快满一天提醒', () => {
     expect(fake2.serverchanSends()).toEqual([])
   })
 
+  it('发之前用库里最新的 last_spoke_at 再对一次，变了就不发也不占位', async () => {
+    const oldSpokeAt = new Date(NOW - 21 * MS_PER_HOUR).toISOString()
+    const row = await seedClawbot({
+      userId: 'u-nudge-spoke-again',
+      lastSpokeAt: oldSpokeAt,
+    })
+    // 选完人以后，他在网页那边又说了话，库里已经是最新的时间。
+    await execSql(
+      `UPDATE push_channels SET last_spoke_at = ?
+        WHERE user_id = 'u-nudge-spoke-again' AND provider = 'clawbot'`,
+      [new Date(NOW - 60_000).toISOString()],
+    )
+    const fake = new FakePush()
+    await dispatchNearDayNudges(db(), [row], new Set(), deps(fake), NOW)
+    expect(fake.sends()).toEqual([])
+    expect(fake.calls).toEqual([])
+    expect(await logsFor('u-nudge-spoke-again')).toEqual([])
+  })
+
   it('同时跑两个只发一句；按存着的时区算夜里', async () => {
     const row = await seedClawbot({
       userId: 'u-nudge-race',
