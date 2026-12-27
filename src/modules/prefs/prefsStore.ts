@@ -19,6 +19,10 @@ import {
   type CustomDate,
 } from '../../../shared/logic/dateTime.ts'
 import { STORAGE_KEY } from '../../../shared/logic/theme.ts'
+import {
+  DEFAULT_TIME_ZONE,
+  isValidTimeZone,
+} from '../../../shared/logic/timezone.ts'
 import { ApiError, api } from '../../lib/api.ts'
 import { applyUserTheme, loadTheme, saveTheme } from '../../design/themes.ts'
 import {
@@ -81,6 +85,7 @@ export interface PrefsStoreDeps {
   applyTheme: (theme: Theme) => void
   getPrefs: () => Promise<PrefsResponse>
   patchPrefs: (patch: PrefsPatch) => Promise<PrefsResponse>
+  isOnline?: () => boolean
   timeoutMs?: number
 }
 
@@ -112,6 +117,8 @@ const defaultDeps: PrefsStoreDeps = {
   applyTheme: (theme) => applyUserTheme(theme),
   getPrefs: () => api.prefs(),
   patchPrefs: (patch) => api.patchPrefs(patch),
+  isOnline: () =>
+    typeof navigator === 'undefined' || navigator.onLine !== false,
   timeoutMs: PREFS_SAVE_TIMEOUT_MS,
 }
 
@@ -135,6 +142,8 @@ export interface PrefsStore {
   loadRemote: () => Promise<PrefsResponse>
   setLoadedPrefs: (response: PrefsResponse) => void
   updateNotify: <K extends keyof Notify>(key: K, value: Notify[K]) => void
+  /** 登录后、切回来时：手机时区和存着的不一样就悄悄改一次；失败不打扰。 */
+  syncTimezone: (timeZone: string) => Promise<void>
   updateCustomTimes: (
     times: string[],
     options?: CustomTimesUpdateOptions,
@@ -152,6 +161,9 @@ export function createPrefsStore(
 ): PrefsStore {
   const deps: PrefsStoreDeps = { ...defaultDeps, ...overrides }
   const timeoutMs = deps.timeoutMs ?? PREFS_SAVE_TIMEOUT_MS
+  const isOnline =
+    deps.isOnline ??
+    (() => typeof navigator === 'undefined' || navigator.onLine !== false)
   const listeners = new Set<() => void>()
 
   const cachedTheme = deps.readThemeCache()
@@ -179,6 +191,7 @@ export function createPrefsStore(
   let inFlight: QueueItem | null = null
   let toastSeq = 0
   let toastBlocked = false
+  let timezoneSyncBusy = false
 
   const emit = (): void => {
     snapshot = { ...snapshot }
@@ -639,6 +652,39 @@ export function createPrefsStore(
     enqueue(`notify.${key}`, notifyPatch(key, value))
   }
 
+  const syncTimezone = async (timeZone: string): Promise<void> => {
+    if (!authActive) return
+    if (typeof timeZone !== 'string' || !isValidTimeZone(timeZone)) return
+    if (!isOnline()) return
+    if (timezoneSyncBusy) return
+    const gen = generation
+    timezoneSyncBusy = true
+    try {
+      if (snapshot.notify === null) {
+        try {
+          const response = await deps.getPrefs()
+          if (gen !== generation || !authActive) return
+          setLoadedPrefs(response)
+        } catch {
+          // 没取到不打扰，下次再试。
+          return
+        }
+      }
+      const stored = snapshot.notify?.tz ?? DEFAULT_TIME_ZONE
+      if (stored === timeZone) return
+      if (
+        inFlight?.key === 'notify.tz' ||
+        queue.some((item) => item.key === 'notify.tz')
+      ) {
+        return
+      }
+      // 只带 tz，不碰别的提醒设置；悄悄存，没存上不弹提示、不先改界面。
+      enqueue('notify.tz', { notify: { tz: timeZone } }, { silentFailure: true })
+    } finally {
+      timezoneSyncBusy = false
+    }
+  }
+
   const updateCustomTimes = (
     times: string[],
     options: CustomTimesUpdateOptions = {},
@@ -698,6 +744,7 @@ export function createPrefsStore(
     loadRemote,
     setLoadedPrefs,
     updateNotify,
+    syncTimezone,
     updateCustomTimes,
     updateCustomDates,
     setToastBlocked,

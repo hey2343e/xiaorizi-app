@@ -104,6 +104,7 @@ function createHarness() {
   const store = createStore()
   return {
     store,
+    storeDepsForTest: deps,
     reopenStore: () => createStore(),
     backend,
     storage,
@@ -838,5 +839,71 @@ describe('节日装扮设置', () => {
     h.store.setAuth('bob', { theme: DEFAULT_THEME, effects: DEFAULT_EFFECTS })
     expect(h.store.getSnapshot().effects.festivalForever).toBe('none')
     expect(h.store.getSnapshot().effects.festivalSolo).toBe(false)
+  })
+})
+
+describe('悄悄存时区', () => {
+  it('和存着的一样不发；不一样只 PATCH tz、不弹提示、别的设置不变', async () => {
+    const h = createHarness()
+    h.store.setAuth('alice', NULL_PREFS)
+    h.store.setLoadedPrefs({
+      ...h.backend.response,
+      notify: { ...DEFAULT_NOTIFY, tz: 'Asia/Shanghai', summary: { enabled: true, time: '09:30' } },
+    })
+    const callsBefore = h.backend.calls.length
+    await h.store.syncTimezone('Asia/Shanghai')
+    expect(h.backend.calls.length).toBe(callsBefore)
+
+    await h.store.syncTimezone('America/Los_Angeles')
+    expect(h.backend.calls.length).toBe(callsBefore + 1)
+    expect(h.backend.calls.at(-1)).toEqual({
+      notify: { tz: 'America/Los_Angeles' },
+    })
+    h.backend.resolveNext({
+      ...h.backend.response,
+      notify: {
+        ...h.backend.response.notify,
+        tz: 'America/Los_Angeles',
+        summary: { enabled: true, time: '09:30' },
+      },
+    })
+    await flushAsync()
+    expect(h.store.getSnapshot().notify?.tz).toBe('America/Los_Angeles')
+    expect(h.store.getSnapshot().notify?.summary.time).toBe('09:30')
+    expect(h.store.getSnapshot().toast).toBeNull()
+  })
+
+  it('没存上不弹提示、不改界面，下次再试', async () => {
+    const h = createHarness()
+    h.store.setAuth('alice', NULL_PREFS)
+    h.store.setLoadedPrefs({
+      ...h.backend.response,
+      notify: { ...DEFAULT_NOTIFY, tz: 'Asia/Shanghai' },
+    })
+    await h.store.syncTimezone('UTC')
+    expect(h.backend.calls.at(-1)).toEqual({ notify: { tz: 'UTC' } })
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().toast).toBeNull()
+    expect(h.store.getSnapshot().notify?.tz).toBe('Asia/Shanghai')
+    await h.store.syncTimezone('UTC')
+    expect(h.backend.calls).toHaveLength(2)
+  })
+
+  it('断网不发请求', async () => {
+    const h = createHarness()
+    let online = true
+    const offlineStore = createPrefsStore({
+      ...h.storeDepsForTest,
+      isOnline: () => online,
+    })
+    offlineStore.setAuth('alice', NULL_PREFS)
+    offlineStore.setLoadedPrefs({
+      ...h.backend.response,
+      notify: { ...DEFAULT_NOTIFY, tz: 'Asia/Shanghai' },
+    })
+    online = false
+    await offlineStore.syncTimezone('UTC')
+    expect(h.backend.calls).toEqual([])
   })
 })

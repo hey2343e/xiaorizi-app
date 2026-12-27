@@ -5,6 +5,7 @@ import { AlertBar } from '../../components/ui/AlertBar'
 import { Button } from '../../components/ui/Button'
 import { List, ListRow } from '../../components/ui/List'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
+import { usePrefs } from '../prefs/prefs-context'
 import { ClawbotStoppedWait } from './ClawbotStoppedWait'
 import { WhereSheet } from './PushSheets'
 import { PushRowItem, SpeakSteps, TenAlert } from './PushShared'
@@ -25,6 +26,7 @@ export function PushHomePage({
   openRow: (target: PushRowTarget) => void
 }) {
   const online = useBrowserOnline()
+  const { notify } = usePrefs()
   const combo = buildPushCombo(status)
   const main = combo.main
   const assistant = status.assistant !== undefined
@@ -130,6 +132,7 @@ export function PushHomePage({
         <TenAlert
           spare={main.ten === 'spare'}
           alone={main.tenAlone}
+          word={assistant ? undefined : (notify?.clawbot.word ?? '/')}
         />
       ) : null}
     </>

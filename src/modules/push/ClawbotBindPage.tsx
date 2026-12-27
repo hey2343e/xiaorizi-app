@@ -12,6 +12,7 @@ import { RadioOptions } from '../../components/ui/RadioOptions'
 import { Skeleton } from '../../components/ui/Skeleton'
 import { api, RequestAbortedError } from '../../lib/api'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
+import { usePrefs } from '../prefs/prefs-context'
 import {
   clearClawbotPending,
   readClawbotPending,
@@ -70,6 +71,7 @@ export function ClawbotBindPage({
   onBound,
 }: ClawbotBindPageProps) {
   const online = useBrowserOnline()
+  const { notify } = usePrefs()
   const visible = useDocumentVisible()
   const [initialPending] = useState<ClawbotPendingState | null>(() =>
     readClawbotPending(),
@@ -713,7 +715,11 @@ export function ClawbotBindPage({
       <>
         <AlertBar tone="success">连上了，还差一句话</AlertBar>
         <SpeakSteps hello />
-        <TenAlert spare={spare} alone={status.serverchan.state === 'none'} />
+        <TenAlert
+          spare={spare}
+          alone={status.serverchan.state === 'none'}
+          word={notify?.clawbot.word ?? '/'}
+        />
         {phase === 'failed' ? (
           <AlertBar tone="error" dismissLabel="重试" onDismiss={retryFailed}>
             没连上，点重试接着来

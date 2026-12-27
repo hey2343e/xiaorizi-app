@@ -7,11 +7,49 @@ import type {
   ServerchanStatusState,
 } from '../../../shared/schemas/index.ts'
 
-export const TEN_NORMAL =
+const TEN_NORMAL_BASE =
   '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下'
-export const TEN_SPARE =
+const TEN_SPARE_BASE =
   '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就先改用 Server酱 发，再回一句就换回来。记得每天随手回一下'
-export const TEN_NORMAL_ALONE = `${TEN_NORMAL}，建议两种都绑上`
+
+/** 10 条的提示：word 跟着设置变；微信助理没有「刷新用的话」时传 undefined。 */
+export function buildTenText({
+  spare,
+  alone,
+  word,
+}: {
+  spare: boolean
+  alone: boolean
+  word?: string
+}): string {
+  const base = spare ? TEN_SPARE_BASE : TEN_NORMAL_BASE
+  const withWord = word ? `${base}，不想聊就发「${word}」` : base
+  if (!alone) return withWord
+  return word
+    ? `${withWord}。建议两种都绑上`
+    : `${withWord}，建议两种都绑上`
+}
+
+export const TEN_NORMAL = buildTenText({
+  spare: false,
+  alone: false,
+  word: '/',
+})
+export const TEN_SPARE = buildTenText({ spare: true, alone: false, word: '/' })
+export const TEN_NORMAL_ALONE = buildTenText({
+  spare: false,
+  alone: true,
+  word: '/',
+})
+export const TEN_ASSISTANT_NORMAL = buildTenText({
+  spare: false,
+  alone: false,
+})
+export const TEN_ASSISTANT_SPARE = buildTenText({ spare: true, alone: false })
+export const TEN_ASSISTANT_NORMAL_ALONE = buildTenText({
+  spare: false,
+  alone: true,
+})
 
 export type PushAlertTone = 'info' | 'warning' | 'error'
 
@@ -64,6 +102,7 @@ export interface PushClawbotDetailView {
   showTest: boolean
   ten: 'normal' | 'spare' | null
   tenAlone: boolean
+  showCare: boolean
   showUnbind: boolean
   unbindText: string
 }
@@ -480,6 +519,7 @@ export function buildPushCombo(
               ? 'spare'
               : 'normal',
         tenAlone: sc === 'none',
+        showCare: false,
         showUnbind: false,
         unbindText: '',
       }
@@ -507,6 +547,7 @@ export function buildPushCombo(
               : 'normal'
             : null,
         tenAlone: sc === 'none',
+        showCare: claw !== 'none' && claw !== 'broken',
         showUnbind: true,
         unbindText: clawUnbindText,
       }

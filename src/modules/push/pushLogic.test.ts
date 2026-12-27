@@ -10,9 +10,13 @@ import {
   buildPushCombo,
   formatBoundDate,
   reminderTag,
+  TEN_ASSISTANT_NORMAL,
+  TEN_ASSISTANT_NORMAL_ALONE,
+  TEN_ASSISTANT_SPARE,
   TEN_NORMAL,
   TEN_NORMAL_ALONE,
   TEN_SPARE,
+  buildTenText,
   UNBIND_ALL_TEXT,
   UNBIND_CLAWBOT_SPARE_TEXT,
   UNBIND_SERVERCHAN_ASSISTANT_SPARE_TEXT,
@@ -775,6 +779,43 @@ describe('微信推送 4 × 3 组合', () => {
         tag: '发不出去',
       },
     ])
+  })
+
+  it('10 条的提示跟着刷新用的话变，助理没有那句；后面建议两种都绑上', () => {
+    expect(buildTenText({ spare: false, alone: false, word: '在' })).toBe(
+      `${TEN_NORMAL.slice(0, -TEN_NORMAL.length + TEN_NORMAL.lastIndexOf('，'))}，不想聊就发「在」`,
+    )
+    expect(buildTenText({ spare: false, alone: true, word: '在' })).toBe(
+      `${buildTenText({ spare: false, alone: false, word: '在' })}。建议两种都绑上`,
+    )
+    expect(buildTenText({ spare: true, alone: false, word: '在' })).toContain(
+      '不想聊就发「在」',
+    )
+    expect(buildTenText({ spare: false, alone: false })).toBe(TEN_ASSISTANT_NORMAL)
+    expect(buildTenText({ spare: false, alone: true })).toBe(
+      TEN_ASSISTANT_NORMAL_ALONE,
+    )
+    expect(buildTenText({ spare: true, alone: false })).toBe(
+      TEN_ASSISTANT_SPARE,
+    )
+    expect(TEN_ASSISTANT_NORMAL_ALONE).not.toContain('不想聊')
+  })
+
+  it('断开或没绑时不放省条数；正常和停了放；微信助理不放', () => {
+    expect(buildPushCombo(statusOf('ok', 'none'), NOW).clawbotDetail.showCare).toBe(
+      true,
+    )
+    expect(
+      buildPushCombo(statusOf('paused', 'none'), NOW).clawbotDetail.showCare,
+    ).toBe(true)
+    expect(
+      buildPushCombo(statusOf('broken', 'none'), NOW).clawbotDetail.showCare,
+    ).toBe(false)
+    const assistant: PushStatus = {
+      ...statusOf('none', 'none'),
+      assistant: { state: 'ok' },
+    }
+    expect(buildPushCombo(assistant, NOW).clawbotDetail.showCare).toBe(false)
   })
 
   it('提醒页右边六种写法都对', () => {

@@ -6,6 +6,12 @@ import { Button } from '../../components/ui/Button'
 import { List, ListRow } from '../../components/ui/List'
 import { api, ApiError } from '../../lib/api'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
+import {
+  DEFAULT_CLAWBOT_CARE,
+  type ClawbotCare,
+} from '../../../shared/logic/clawbotCare.ts'
+import { usePrefs } from '../prefs/prefs-context'
+import { NudgeSheet, WordSheet } from './CareSheets'
 import { ClawbotStoppedWait } from './ClawbotStoppedWait'
 import { clearClawbotPending } from './pending'
 import { SpeakSteps, TenAlert } from './PushShared'
@@ -25,6 +31,8 @@ export function ClawbotDetailPage({
   onUnbound: (push: PushStatus) => void
 }) {
   const online = useBrowserOnline()
+  const { notify, updateNotify } = usePrefs()
+  const care = notify?.clawbot ?? DEFAULT_CLAWBOT_CARE
   const assistant = status.assistant !== undefined
   const combo = buildPushCombo(status)
   const detail = combo.clawbotDetail
@@ -34,6 +42,7 @@ export function ClawbotDetailPage({
     bothBound: false,
     assistant,
   })
+  const [sheet, setSheet] = useState<'word' | 'ten' | 'nudge' | null>(null)
   const [dropOpen, setDropOpen] = useState(false)
   const [dropBusy, setDropBusy] = useState(false)
   const [dropError, setDropError] = useState<string | null>(null)
@@ -75,6 +84,11 @@ export function ClawbotDetailPage({
     if (dropBusyRef.current) return
     setDropError(null)
     setDropOpen(false)
+  }
+
+  const saveCare = (next: ClawbotCare): void => {
+    setSheet(null)
+    updateNotify('clawbot', next)
   }
 
   return (
@@ -156,6 +170,49 @@ export function ClawbotDetailPage({
         <TenAlert
           spare={detail.ten === 'spare'}
           alone={detail.tenAlone}
+          word={assistant ? undefined : care.word}
+        />
+      ) : null}
+      {detail.showCare ? (
+        <List title="省条数">
+          <ListRow
+            setting
+            icon="refresh"
+            title="刷新用的话"
+            subtitle={`发「${care.word}」就重新算条数，${
+              care.reply === null ? '它不回' : '它回一句'
+            }`}
+            arrow={online}
+            onClick={online ? () => setSheet('word') : undefined}
+          />
+          <ListRow
+            setting
+            icon="bell"
+            title="几条没回提醒我"
+            subtitle={`连着 ${care.ten.at} 条没回，顺带提醒你回一句`}
+            end={<span className="hd-text-sub">{care.ten.enabled ? '开' : '关'}</span>}
+            arrow={online}
+            onClick={online ? () => setSheet('ten') : undefined}
+          />
+          <ListRow
+            setting
+            icon="clock"
+            title="快满一天提醒我"
+            subtitle="约 20 小时没说话，提醒你回一句"
+            end={<span className="hd-text-sub">{care.nudge.enabled ? '开' : '关'}</span>}
+            arrow={online}
+            onClick={online ? () => setSheet('nudge') : undefined}
+          />
+        </List>
+      ) : null}
+      {sheet === 'word' ? (
+        <WordSheet v={care} close={() => setSheet(null)} save={saveCare} />
+      ) : sheet === 'ten' || sheet === 'nudge' ? (
+        <NudgeSheet
+          ten={sheet === 'ten'}
+          v={care}
+          close={() => setSheet(null)}
+          save={saveCare}
         />
       ) : null}
       {detail.showUnbind ? (

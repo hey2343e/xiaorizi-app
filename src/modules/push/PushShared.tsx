@@ -5,7 +5,7 @@ import { AlertBar } from '../../components/ui/AlertBar'
 import { Button } from '../../components/ui/Button'
 import { Icon } from '../../components/ui/Icon'
 import { List, ListRow } from '../../components/ui/List'
-import { TEN_NORMAL, TEN_NORMAL_ALONE, TEN_SPARE } from './pushLogic'
+import { buildTenText } from './pushLogic'
 import type { PushRowView } from './pushLogic'
 
 export function NumberBadge({ n }: { n: number }) {
@@ -28,15 +28,17 @@ export function Waiting({ children }: { children: ReactNode }) {
 }
 
 export function TenAlert({
-  spare,
-  alone,
+  spare = false,
+  alone = false,
+  word,
 }: {
   spare?: boolean
   alone?: boolean
+  word?: string
 }) {
   return (
     <AlertBar tone="info">
-      {spare ? TEN_SPARE : alone ? TEN_NORMAL_ALONE : TEN_NORMAL}
+      {buildTenText({ spare, alone, word })}
     </AlertBar>
   )
 }
