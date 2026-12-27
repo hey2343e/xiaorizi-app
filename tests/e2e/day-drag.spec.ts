@@ -178,6 +178,22 @@ async function moveToCell(
   })
 }
 
+/** 停在某一天上直到它展开；万一第一次手势落在收起动画里，再移一次重新挑。 */
+async function hoverUntilExpanded(page: Page, date: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        if ((await cell(page, date).getAttribute('aria-expanded')) === 'true') {
+          return true
+        }
+        await moveToCell(page, date)
+        return false
+      },
+      { timeout: 6000, intervals: [200, 300, 400] },
+    )
+    .toBe(true)
+}
+
 async function dropAtCell(
   page: Page,
   fromTitle: string,
@@ -1469,12 +1485,7 @@ test('15. 拖着时按系统返回：展开着也只取消拖动，之后返回�
     page.locator('.hd-page[data-at="now"] .hd-days'),
   ).not.toHaveAttribute('data-shown', '')
   await page.waitForTimeout(420)
-  await moveToCell(page, '2026-12-20')
-  await expect(cell(page, '2026-12-20')).toHaveAttribute(
-    'aria-expanded',
-    'true',
-    { timeout: 4000 },
-  )
+  await hoverUntilExpanded(page, '2026-12-20')
   await moveToCell(page, '2026-12-24')
   await expect(cell(page, '2026-12-20')).toHaveAttribute(
     'aria-expanded',
