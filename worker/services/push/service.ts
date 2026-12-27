@@ -1072,8 +1072,8 @@ export async function pollClawbot(
                SET updates_cursor = ?,
                    session_encrypted = COALESCE(?, session_encrypted),
                    last_spoke_at = ?,
-                   state = 'ok',
-                   last_error = NULL
+                   last_error = CASE WHEN state = 'broken' THEN last_error ELSE NULL END,
+                   state = CASE WHEN state = 'broken' THEN 'broken' ELSE 'ok' END
              WHERE id = ? AND user_id = ? AND provider = 'clawbot'
                AND COALESCE(updates_cursor, '') = ?`,
       params: [

@@ -1374,6 +1374,47 @@ describe('GET 状态、收一次消息 pollClawbot', () => {
     expect(status.clawbot.state).toBe('ok')
   })
 
+  it('broken 收到消息还是 broken，错误说明不清掉，进度和最后说话时间照常更新', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    await execSql(
+      `UPDATE push_channels SET state = 'broken', last_error = 'needRebind'
+        WHERE user_id = 'u1' AND provider = 'clawbot'`,
+    )
+    setClock(() => NOW + 60_000)
+    const spokeAt = NOW + 55_000
+    fake.updates = () => ({
+      ret: 0,
+      get_updates_buf: 'cursor-after-broken',
+      msgs: [
+        {
+          from_user_id: FAKE_CLAWBOT_USER,
+          create_time_ms: spokeAt,
+          context_token: 'FAKECONTEXTBROKEN0000',
+        },
+      ],
+    })
+    const status = await json<LooseBody>(
+      await request('POST', '/api/push/clawbot/poll', token),
+    )
+    expect(status.clawbot.state).toBe('broken')
+    const row = (await channelRows('u1')).find(
+      (r) => r.provider === 'clawbot',
+    )
+    expect(row?.state).toBe('broken')
+    expect(row?.last_error).toBe('needRebind')
+    expect(row?.updates_cursor).toBe('cursor-after-broken')
+    expect(row?.last_spoke_at).toBe(new Date(spokeAt).toISOString())
+    const key = getEncryptionKey({ ENCRYPTION_KEY })
+    if (!key) throw new Error('测试密钥无效')
+    expect(
+      await decryptText(key, String(row?.session_encrypted), {
+        userId: 'u1',
+        purpose: 'push:clawbot-session',
+      }),
+    ).toBe('FAKECONTEXTBROKEN0000')
+  })
+
   it('Server酱 状态：ok/broken；解密失败（钥匙换过）都算 broken 不报 500', async () => {
     const token = await login('u1')
     await bindServerchan(token)
