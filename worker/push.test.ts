@@ -66,6 +66,13 @@ function testEnv(overrides: Record<string, unknown> = {}): Env {
   } as Env
 }
 
+// 测试插桩需要包一层原始数据库来统计取回行数/卡住并发；业务代码不走这里。
+function rawTestDb(): Env['DB'] {
+  return Reflect.get(env, 'DB') as Env['DB']
+}
+
+type PreparedStatementLike = ReturnType<Env['DB']['prepare']>
+
 async function createSession(userId: string): Promise<string> {
   const token = generateSessionToken()
   const tokenHash = await hashSessionToken(PEPPER, token)
@@ -336,7 +343,7 @@ function createPushLogReadSpy(): {
   stats: { queries: number; rows: number }
 } {
   const stats = { queries: 0, rows: 0 }
-  const wrap = (stmt: D1PreparedStatement): D1PreparedStatement =>
+  const wrap = (stmt: PreparedStatementLike): PreparedStatementLike =>
     new Proxy(stmt, {
       get(target, prop) {
         const value = Reflect.get(target, prop, target)
@@ -347,7 +354,7 @@ function createPushLogReadSpy(): {
               (
                 value as (
                   ...a: unknown[]
-                ) => D1PreparedStatement
+                ) => PreparedStatementLike
               ).apply(target, args),
             )
         }
@@ -366,15 +373,15 @@ function createPushLogReadSpy(): {
         return (...args: unknown[]) =>
           (value as (...a: unknown[]) => unknown).apply(target, args)
       },
-    }) as D1PreparedStatement
-  const db = new Proxy(env.DB, {
+    }) as PreparedStatementLike
+  const db = new Proxy(rawTestDb(), {
     get(target, prop) {
       const value = Reflect.get(target, prop, target)
       if (typeof value !== 'function') return value
       if (prop === 'prepare') {
         return (sqlText: string) => {
           const stmt = (
-            value as (sql: string) => D1PreparedStatement
+            value as (sql: string) => PreparedStatementLike
           ).call(target, sqlText)
           if (
             sqlText.includes('FROM push_log') &&
@@ -1444,7 +1451,7 @@ describe('GET 状态、收一次消息 pollClawbot', () => {
     const token = await login('u1')
     await bindClawbot(token)
     const insert = (i: number, createdAt: string) =>
-      env.DB.prepare(
+      rawTestDb().prepare(
         `INSERT INTO push_log (id, user_id, kind, dedupe_key, status, items, created_at)
          VALUES (?, 'u1', 'summary', ?, 'sent', ?, ?)`,
       ).bind(
@@ -1456,14 +1463,14 @@ describe('GET 状态、收一次消息 pollClawbot', () => {
         }),
         createdAt,
       )
-    const oldStatements: D1PreparedStatement[] = []
+    const oldStatements: PreparedStatementLike[] = []
     for (let i = 0; i < 3000; i += 1) {
       oldStatements.push(
         insert(i, new Date(NOW - 10 * 60_000 - i * 1000).toISOString()),
       )
     }
     for (let start = 0; start < oldStatements.length; start += 100) {
-      await env.DB.batch(oldStatements.slice(start, start + 100))
+      await rawTestDb().batch(oldStatements.slice(start, start + 100))
     }
     for (const [i, offset] of [500, 400].entries()) {
       await insert(3000 + i, new Date(NOW - offset).toISOString()).run()
@@ -2175,7 +2182,7 @@ describe('发一条测试 POST /api/push/test', () => {
     const allArrived = new Promise<void>((resolve) => {
       allArrivedResolve = resolve
     })
-    const wrap = (stmt: D1PreparedStatement): D1PreparedStatement =>
+    const wrap = (stmt: PreparedStatementLike): PreparedStatementLike =>
       new Proxy(stmt, {
         get(target, prop) {
           const value = Reflect.get(target, prop, target)
@@ -2186,7 +2193,7 @@ describe('发一条测试 POST /api/push/test', () => {
                 (
                   value as (
                     ...a: unknown[]
-                  ) => D1PreparedStatement
+                  ) => PreparedStatementLike
                 ).apply(target, args),
               )
           }
@@ -2204,15 +2211,15 @@ describe('发一条测试 POST /api/push/test', () => {
           return (...args: unknown[]) =>
             (value as (...a: unknown[]) => unknown).apply(target, args)
         },
-      }) as D1PreparedStatement
-    const gatedDb = new Proxy(env.DB, {
+      }) as PreparedStatementLike
+    const gatedDb = new Proxy(rawTestDb(), {
       get(target, prop) {
         const value = Reflect.get(target, prop, target)
         if (typeof value !== 'function') return value
         if (prop === 'prepare') {
           return (sqlText: string) => {
             const stmt = (
-              value as (sql: string) => D1PreparedStatement
+              value as (sql: string) => PreparedStatementLike
             ).call(target, sqlText)
             if (
               sqlText.includes('SELECT created_at FROM push_log') &&
