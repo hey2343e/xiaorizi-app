@@ -1,0 +1,2423 @@
+/// <reference lib="dom" />
+import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import qrcode from 'qrcode-generator'
+import {
+  createFakePrefs,
+  fakePushHttp,
+  fakePushNetworkError,
+  mockPrefsApi,
+  mockPushApi,
+} from './helpers.ts'
+import type { FakePushApi, FakePushRequest } from './helpers.ts'
+
+const FIXED_NOW = new Date('2026-12-24T09:00:00+08:00')
+const FIXED_NOW_MS = FIXED_NOW.getTime()
+const BOUND_AT = '2026-12-24T02:00:00.000Z'
+const OLD_BOUND_AT = '2025-12-24T02:00:00.000Z'
+const FAKE_SENDKEY = 'SCTFAKEKEYFORTEST0000000001'
+const FAKE_PENDING = 'FAKEPENDINGTOKENFORTEST0000000001'
+const FAKE_QR_URL = 'https://weixin.qq.com/qr/fake-scan-check'
+const TEN_NORMAL =
+  '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下'
+const TEN_SPARE =
+  '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就先改用 Server酱 发，再回一句就换回来。记得每天随手回一下'
+const UNBIND_CLAW_SPARE =
+  '以后提醒只用 Server酱 发，免费的每天只有 5 条。设好的提醒都还在。'
+const UNBIND_SC_SPARE =
+  '以后就没有备用了，ClawBot 发不出去时，会收不到提醒。设好的提醒都还在。'
+
+interface TestUser {
+  username: string
+  nickname: string
+  role: 'admin' | 'user'
+}
+
+interface SetupResult {
+  fake: FakePushApi
+  setUser: (user: TestUser) => void
+  consoleMessages: string[]
+}
+
+async function setupPush(
+  page: Page,
+  initial: Partial<FakePushApi['state']> = {},
+  options: { user?: TestUser; withClock?: boolean } = {},
+): Promise<SetupResult> {
+  if (options.withClock !== false) {
+    await page.clock.install({ time: FIXED_NOW })
+  }
+  const fake = await mockPushApi(page, initial)
+  const fakePrefs = createFakePrefs()
+  await mockPrefsApi(page, fakePrefs)
+  let currentUser: TestUser = options.user ?? {
+    username: 'xiaoman',
+    nickname: '小满',
+    role: 'user',
+  }
+  await page.route('**/api/auth/me', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        user: currentUser,
+        prefs: fakePrefs.authPrefs(),
+      }),
+    }),
+  )
+  await page.route('**/api/auth/recovery-codes', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"remaining":7}',
+    }),
+  )
+  await page.route('**/api/auth/password', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"ok":true}',
+    }),
+  )
+  await page.route('**/api/auth/logout', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"ok":true}',
+    }),
+  )
+  await page.route('**/api/setup/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"needed":false}',
+    }),
+  )
+  const consoleMessages: string[] = []
+  page.on('console', (message) => consoleMessages.push(message.text()))
+  return {
+    fake,
+    setUser: (user) => {
+      currentUser = user
+    },
+    consoleMessages,
+  }
+}
+
+function heading(page: Page, name: string) {
+  return page.getByRole('heading', { name, level: 1 })
+}
+
+function requestCount(
+  fake: FakePushApi,
+  path: string,
+  method?: string,
+): number {
+  return fake.requests.filter(
+    (request) =>
+      request.path === path &&
+      (method === undefined || request.method === method),
+  ).length
+}
+
+function requestsFor(
+  fake: FakePushApi,
+  path: string,
+  method?: string,
+): FakePushRequest[] {
+  return fake.requests.filter(
+    (request) =>
+      request.path === path &&
+      (method === undefined || request.method === method),
+  )
+}
+
+function mainRows(page: Page) {
+  return page
+    .locator('.hd-card--list')
+    .filter({
+      has: page.locator('.hd-row__title', {
+        hasText: /^微信ClawBot$/,
+      }),
+    })
+    .first()
+    .locator('.hd-row')
+}
+
+function rowByTitle(page: Page, title: string) {
+  return page
+    .locator('.hd-row')
+    .filter({
+      has: page.locator('.hd-row__title', {
+        hasText: new RegExp(`^${title}$`),
+      }),
+    })
+    .first()
+}
+
+async function expectNoOverflow(page: Page): Promise<void> {
+  const metrics = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+    bodyScrollWidth: document.body.scrollWidth,
+  }))
+  expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth)
+  expect(metrics.bodyScrollWidth).toBeLessThanOrEqual(metrics.clientWidth)
+}
+
+async function gotoPush(
+  page: Page,
+  path = '/settings/push',
+  title = '微信推送',
+): Promise<void> {
+  await page.goto(path)
+  await expect(heading(page, title)).toBeVisible({ timeout: 15000 })
+}
+
+function notBoundState(): Partial<FakePushApi['state']> {
+  return {
+    ready: true,
+    clawbot: {
+      state: 'none',
+      boundAt: null,
+      lastSpokeAt: null,
+      remaining: 0,
+    },
+    serverchan: { state: 'none', boundAt: null, last4: null },
+  }
+}
+
+test.describe('微信推送：组合文案与页面进出', () => {
+  test('外面都没绑：两行文字、预览弹窗打开后才加载截图、预览可看', async ({
+    page,
+  }) => {
+    await setupPush(page, notBoundState())
+    const imageRequests: string[] = []
+    page.on('request', (request) => {
+      if (request.url().includes('/assets/')) imageRequests.push(request.url())
+    })
+    await gotoPush(page)
+    await expect(page.locator('nav.hd-nav')).toHaveCount(0)
+    await expect(
+      page.getByText('先绑一种，提醒会发到你的微信', { exact: true }),
+    ).toBeVisible()
+    const rows = mainRows(page)
+    await expect(rows).toHaveCount(2)
+    await expect(rows.nth(0).locator('.hd-row__title')).toHaveText('微信ClawBot')
+    await expect(rows.nth(0).locator('.hd-row__sub')).toHaveText(
+      '扫码就行。收满约 10 条，或大约一天没跟它说话，就可能收不到，要随手回它一下，才能接着收',
+    )
+    await expect(rows.nth(0).locator('.hd-row__end')).toHaveText('')
+    await expect(rows.nth(1).locator('.hd-row__title')).toHaveText('Server酱')
+    await expect(rows.nth(1).locator('.hd-row__sub')).toHaveText(
+      '免费每天 5 条，想多发要付费',
+    )
+    await expect(rows.nth(1).locator('.hd-row__end')).toHaveText('')
+    await expect(
+      page.getByText(
+        '两种都绑更稳：ClawBot 发不出去时，自动改用 Server酱。',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    expect(
+      imageRequests.filter((url) => url.includes('wechat-list')),
+    ).toHaveLength(0)
+
+    const preview = rowByTitle(page, '在微信里长什么样')
+    await preview.click()
+    const dialog = page.getByRole('dialog', { name: '在微信里长这样' })
+    await expect(dialog).toBeVisible()
+    await expect(
+      dialog.getByText(
+        '像一个聊天的人。头像和名字可以自己改，图里是改过的',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await expect(
+      dialog.getByText('收在「服务号」里，写着「方糖Connect」', {
+        exact: true,
+      }),
+    ).toBeVisible()
+    const image = dialog.locator('figure.hd-shot img')
+    await expect(image).toHaveAttribute('width', '840')
+    await expect(image).toHaveAttribute('height', '1867')
+    await expect
+      .poll(() =>
+        imageRequests.filter((url) => url.includes('wechat-list')).length,
+      )
+      .toBeGreaterThan(0)
+    await dialog.getByRole('button', { name: '看好了' }).click()
+    await expect(dialog).toHaveCount(0)
+  })
+
+  test('没绑点行进扫码/填 SendKey；打开 /clawbot 自动去扫码；返回是上一层', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    await gotoPush(page)
+    await mainRows(page).nth(0).click()
+    await expect(page).toHaveURL('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible()
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'))
+      .toBe(1)
+    await expect(
+      page.getByText('连好以后，这里会自己变', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '复制链接' }),
+    ).toBeVisible()
+    await page.getByRole('button', { name: '返回微信推送' }).click()
+    await expect(page).toHaveURL('/settings/push')
+    await expect(heading(page, '微信推送')).toBeVisible()
+
+    await mainRows(page).nth(1).click()
+    await expect(page).toHaveURL('/settings/push/serverchan/bind')
+    await expect(heading(page, 'Server酱')).toBeVisible()
+    await expect(page.getByLabel('SendKey', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '返回微信推送' }).click()
+    await expect(page).toHaveURL('/settings/push')
+
+    // 没绑的人直接打开 /clawbot：自动转到扫码页，返回不再回 /clawbot。
+    await page.goto('/settings/push/clawbot')
+    await expect(page).toHaveURL('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible()
+    await page.getByRole('button', { name: '返回微信推送' }).click()
+    await expect(page).toHaveURL('/settings/push')
+  })
+
+  test('五个地址都能直接打开；绑过的点进行自己的页面', async ({ page }) => {
+    await setupPush(page, {
+      ready: true,
+      clawbot: {
+        state: 'ok',
+        boundAt: BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 10,
+      },
+      serverchan: { state: 'ok', boundAt: BOUND_AT, last4: 'x7Kd' },
+    })
+    for (const [path, title] of [
+      ['/settings/push', '微信推送'],
+      ['/settings/push/clawbot', '微信ClawBot'],
+      ['/settings/push/serverchan', 'Server酱'],
+      ['/settings/push/clawbot/bind', '绑定微信'],
+      ['/settings/push/serverchan/bind', 'Server酱'],
+    ] as const) {
+      await gotoPush(page, path, title)
+      await expect(page.locator('.hd-paper')).toBeVisible()
+    }
+    await gotoPush(page)
+    await mainRows(page).nth(0).click()
+    await expect(page).toHaveURL('/settings/push/clawbot')
+    await expect(heading(page, '微信ClawBot')).toBeVisible()
+    await page.getByRole('button', { name: '返回微信推送' }).click()
+    await expect(page).toHaveURL('/settings/push')
+    await mainRows(page).nth(1).click()
+    await expect(page).toHaveURL('/settings/push/serverchan')
+    await expect(heading(page, 'Server酱')).toBeVisible()
+  })
+
+  test('12 格组合外面那一页的提示、两行、按钮、10 条提示都对', async ({
+    page,
+  }) => {
+    test.setTimeout(90000)
+    const setup = await setupPush(page, notBoundState())
+    type ClawState = 'none' | 'ok' | 'paused' | 'broken'
+    type ScState = 'none' | 'ok' | 'broken'
+    interface Expected {
+      claw: ClawState
+      sc: ScState
+      alert: { tone: string; text: string } | null
+      clawSub: string
+      clawEnd: string
+      scSub: string
+      scEnd: string
+      action: string | null
+      note: boolean
+      ten: string | null
+      unbound: boolean
+    }
+    const unboundClaw =
+      '扫码就行。收满约 10 条，或大约一天没跟它说话，就可能收不到，要随手回它一下，才能接着收'
+    const boundClaw =
+      '扫码就行。绑上以后平时用它发，发不出去再用 Server酱'
+    const unboundSc = '免费每天 5 条，想多发要付费'
+    const boundSc =
+      '绑上它当备用，ClawBot 发不出去时自动改用它。免费每天 5 条'
+    const expected: Expected[] = [
+      {
+        claw: 'none',
+        sc: 'none',
+        alert: null,
+        clawSub: unboundClaw,
+        clawEnd: '',
+        scSub: unboundSc,
+        scEnd: '',
+        action: null,
+        note: false,
+        ten: null,
+        unbound: true,
+      },
+      {
+        claw: 'none',
+        sc: 'ok',
+        alert: null,
+        clawSub: boundClaw,
+        clawEnd: '没绑',
+        scSub: 'SendKey 最后 4 位是 x7Kd',
+        scEnd: '在用',
+        action: '发一条测试',
+        note: false,
+        ten: null,
+        unbound: false,
+      },
+      {
+        claw: 'none',
+        sc: 'broken',
+        alert: { tone: '', text: 'SendKey 用不了了，提醒发不出去' },
+        clawSub: boundClaw,
+        clawEnd: '没绑',
+        scSub: '要重新填一次 SendKey',
+        scEnd: '用不了了',
+        action: '重新填 SendKey',
+        note: true,
+        ten: null,
+        unbound: false,
+      },
+      {
+        claw: 'ok',
+        sc: 'none',
+        alert: null,
+        clawSub: '12月24日绑的',
+        clawEnd: '在用',
+        scSub: boundSc,
+        scEnd: '没绑',
+        action: '发一条测试',
+        note: false,
+        ten: TEN_NORMAL,
+        unbound: false,
+      },
+      {
+        claw: 'ok',
+        sc: 'ok',
+        alert: null,
+        clawSub: '平时用它发',
+        clawEnd: '在用',
+        scSub: 'ClawBot 发不出去时，自动改用它',
+        scEnd: '备用',
+        action: '发一条测试',
+        note: false,
+        ten: TEN_SPARE,
+        unbound: false,
+      },
+      {
+        claw: 'ok',
+        sc: 'broken',
+        alert: {
+          tone: 'warning',
+          text: '提醒照常发，但备用的 Server酱 用不了了',
+        },
+        clawSub: '平时用它发',
+        clawEnd: '在用',
+        scSub: '要重新填一次 SendKey',
+        scEnd: '用不了了',
+        action: '重新填 SendKey',
+        note: true,
+        ten: null,
+        unbound: false,
+      },
+      {
+        claw: 'paused',
+        sc: 'none',
+        alert: { tone: 'warning', text: '提醒停了，去微信里说一句就好' },
+        clawSub: '跟它说一句就好',
+        clawEnd: '停了',
+        scSub: boundSc,
+        scEnd: '没绑',
+        action: null,
+        note: false,
+        ten: TEN_NORMAL,
+        unbound: false,
+      },
+      {
+        claw: 'paused',
+        sc: 'ok',
+        alert: {
+          tone: 'info',
+          text: 'ClawBot 停了，提醒先用 Server酱 发，免费的每天只有 5 条。去跟 ClawBot 说一句，就会换回来',
+        },
+        clawSub: '跟它说一句就好',
+        clawEnd: '停了',
+        scSub: 'ClawBot 发不出去时，自动改用它',
+        scEnd: '在用',
+        action: null,
+        note: false,
+        ten: TEN_SPARE,
+        unbound: false,
+      },
+      {
+        claw: 'paused',
+        sc: 'broken',
+        alert: { tone: 'warning', text: '提醒停了，去微信里说一句就好' },
+        clawSub: '跟它说一句就好',
+        clawEnd: '停了',
+        scSub: '要重新填一次 SendKey',
+        scEnd: '用不了了',
+        action: null,
+        note: false,
+        ten: TEN_NORMAL,
+        unbound: false,
+      },
+      {
+        claw: 'broken',
+        sc: 'none',
+        alert: { tone: '', text: '微信断开了，提醒发不出去' },
+        clawSub: '要重新绑一次',
+        clawEnd: '断开了',
+        scSub: boundSc,
+        scEnd: '没绑',
+        action: '重新绑定',
+        note: true,
+        ten: null,
+        unbound: false,
+      },
+      {
+        claw: 'broken',
+        sc: 'ok',
+        alert: {
+          tone: 'info',
+          text: 'ClawBot 断开了，提醒先用 Server酱 发，免费的每天只有 5 条。重新绑好，就会换回来',
+        },
+        clawSub: '要重新绑一次',
+        clawEnd: '断开了',
+        scSub: 'ClawBot 发不出去时，自动改用它',
+        scEnd: '在用',
+        action: '重新绑定',
+        note: true,
+        ten: null,
+        unbound: false,
+      },
+      {
+        claw: 'broken',
+        sc: 'broken',
+        alert: { tone: '', text: '两种都用不了了，提醒发不出去' },
+        clawSub: '要重新绑一次',
+        clawEnd: '断开了',
+        scSub: '要重新填一次 SendKey',
+        scEnd: '用不了了',
+        action: '重新绑定',
+        note: true,
+        ten: null,
+        unbound: false,
+      },
+    ]
+
+    for (const item of expected) {
+      setup.fake.state.clawbot = {
+        state: item.claw,
+        boundAt: item.claw === 'none' ? null : BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 10,
+      }
+      setup.fake.state.serverchan = {
+        state: item.sc,
+        boundAt: item.sc === 'none' ? null : BOUND_AT,
+        last4: item.sc === 'none' ? null : 'x7Kd',
+      }
+      await gotoPush(page)
+      const rows = mainRows(page)
+      await expect(rows).toHaveCount(2)
+      await expect(rows.nth(0).locator('.hd-row__sub')).toHaveText(
+        item.clawSub,
+      )
+      await expect(rows.nth(0).locator('.hd-row__end')).toHaveText(
+        item.clawEnd,
+      )
+      await expect(rows.nth(1).locator('.hd-row__sub')).toHaveText(
+        item.scSub,
+      )
+      await expect(rows.nth(1).locator('.hd-row__end')).toHaveText(
+        item.scEnd,
+      )
+      if (item.alert) {
+        const alert = page.locator('.hd-alert').filter({
+          hasText: item.alert.text,
+        })
+        await expect(alert).toHaveCount(1)
+        if (item.alert.tone) {
+          await expect(alert).toHaveAttribute(
+            'data-tone',
+            item.alert.tone,
+          )
+        } else {
+          await expect(alert).not.toHaveAttribute('data-tone', /.*/)
+        }
+      }
+      if (item.ten) {
+        await expect(
+          page.locator('.hd-alert').filter({ hasText: item.ten }),
+        ).toHaveCount(1)
+      } else {
+        await expect(
+          page.locator('.hd-alert').filter({ hasText: TEN_NORMAL }),
+        ).toHaveCount(0)
+        await expect(
+          page.locator('.hd-alert').filter({ hasText: TEN_SPARE }),
+        ).toHaveCount(0)
+      }
+      if (item.action) {
+        await expect(
+          page.getByRole('button', { name: item.action, exact: true }),
+        ).toBeVisible()
+      } else {
+        for (const name of ['发一条测试', '重新绑定', '重新填 SendKey']) {
+          await expect(
+            page.getByRole('button', { name, exact: true }),
+          ).toHaveCount(0)
+        }
+      }
+      await expect(
+        page.getByText('设好的提醒都还在', { exact: true }),
+      ).toHaveCount(item.note ? 1 : 0)
+      await expect(
+        page.getByText(
+          '先绑一种，提醒会发到你的微信',
+          { exact: true },
+        ),
+      ).toHaveCount(item.unbound ? 1 : 0)
+      await expect(
+        rowByTitle(page, '在微信里长什么样'),
+      ).toHaveCount(item.unbound ? 1 : 0)
+    }
+  })
+
+  test('提醒页右边 12 格写法；没取到就空着、不挡别的行', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    type ClawState = 'none' | 'ok' | 'paused' | 'broken'
+    type ScState = 'none' | 'ok' | 'broken'
+    const tags: Array<[ClawState, ScState, string]> = [
+      ['none', 'none', '还没绑定'],
+      ['none', 'ok', '已绑定'],
+      ['none', 'broken', '要重新填'],
+      ['ok', 'none', '已绑定'],
+      ['ok', 'ok', '已绑定'],
+      ['ok', 'broken', '备用的要重新填'],
+      ['paused', 'none', '要说句话'],
+      ['paused', 'ok', '先用 Server酱'],
+      ['paused', 'broken', '要说句话'],
+      ['broken', 'none', '断开了'],
+      ['broken', 'ok', '先用 Server酱'],
+      ['broken', 'broken', '断开了'],
+    ]
+    for (const [clawState, scState, label] of tags) {
+      setup.fake.state.clawbot = {
+        state: clawState,
+        boundAt: clawState === 'none' ? null : BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 10,
+      }
+      setup.fake.state.serverchan = {
+        state: scState,
+        boundAt: scState === 'none' ? null : BOUND_AT,
+        last4: scState === 'none' ? null : 'x7Kd',
+      }
+      await page.goto('/settings/reminders')
+      await expect(heading(page, '提醒')).toBeVisible({ timeout: 15000 })
+      const pushRow = rowByTitle(page, '微信推送')
+      await expect(pushRow.locator('.hd-row__end')).toHaveText(label, {
+        timeout: 5000,
+      })
+    }
+
+    // 取不到时右边保持空，不写「还没绑定」，也不影响下面别的行。
+    setup.fake.handlers.get = () =>
+      fakePushHttp(500, {
+        error: { code: 'ERROR', message: '服务器开小差了' },
+      })
+    await page.goto('/settings/reminders')
+    await expect(heading(page, '提醒')).toBeVisible({ timeout: 15000 })
+    const pushRow = rowByTitle(page, '微信推送')
+    await expect(pushRow).toBeVisible()
+    await page.waitForTimeout(300)
+    await expect(pushRow.locator('.hd-row__end')).toHaveText('')
+    await expect(page.getByText('还没绑定', { exact: true })).toHaveCount(0)
+    const notifications = rowByTitle(page, '消息提醒')
+    await expect(notifications).toBeVisible()
+    await notifications.click()
+    await expect(page).toHaveURL('/settings/notifications')
+  })
+
+  test('绑定日期按北京时间，不今年带上年份', async ({ page }) => {
+    const setup = await setupPush(page, {
+      ready: true,
+      clawbot: {
+        state: 'ok',
+        boundAt: OLD_BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 10,
+      },
+      serverchan: { state: 'none', boundAt: null, last4: null },
+    })
+    await gotoPush(page)
+    const rows = mainRows(page)
+    await expect(rows.nth(0).locator('.hd-row__sub')).toHaveText(
+      '2025年12月24日绑的',
+    )
+    setup.fake.state.clawbot.boundAt = BOUND_AT
+    await gotoPush(page)
+    await expect(mainRows(page).nth(0).locator('.hd-row__sub')).toHaveText(
+      '12月24日绑的',
+    )
+  })
+})
+
+test.describe('微信推送：扫码绑定', () => {
+  test('从没绑到扫码：自动换新、扫到了、要数字、填错、确认、说话、绑好', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    let qrSeq = 0
+    setup.fake.handlers.qr = () => {
+      qrSeq += 1
+      return {
+        url: `https://weixin.qq.com/qr/fake-${qrSeq}`,
+        pending: `FAKEPENDINGTOKENFORTEST00000${qrSeq}`,
+        expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+      }
+    }
+    const checkSequence = [
+      { status: 'expired' },
+      {
+        status: 'waiting',
+        pending: 'FAKEPENDINGTOKENFORTEST000002',
+      },
+      {
+        status: 'scanned',
+        pending: 'FAKEPENDINGTOKENFORTEST000002',
+      },
+      {
+        status: 'needCode',
+        pending: 'FAKEPENDINGTOKENFORTEST000002',
+      },
+    ]
+    let codeAttempts = 0
+    setup.fake.handlers.check = (body) => {
+      const payload = body as { pending: string; code?: string }
+      if (payload.code !== undefined) {
+        codeAttempts += 1
+        return codeAttempts === 1
+          ? {
+              status: 'wrongCode',
+              pending: 'FAKEPENDINGTOKENFORTEST000002',
+            }
+          : {
+              status: 'hello',
+              pending: 'FAKEPENDINGTOKENFORTEST000003',
+            }
+      }
+      return (
+        checkSequence.shift() ?? {
+          status: 'waiting',
+          pending: payload.pending,
+        }
+      )
+    }
+    let helloAttempts = 0
+    const boundPush = {
+      ready: true,
+      clawbot: {
+        state: 'ok' as const,
+        boundAt: BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 10,
+      },
+      serverchan: { state: 'none' as const, boundAt: null, last4: null },
+    }
+    setup.fake.handlers.hello = (body) => {
+      helloAttempts += 1
+      if (helloAttempts === 1) {
+        return {
+          status: 'waiting',
+          pending: (body as { pending: string }).pending,
+        }
+      }
+      return { status: 'bound', push: boundPush }
+    }
+
+    await gotoPush(page)
+    await mainRows(page).nth(0).click()
+    await expect(page).toHaveURL('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible()
+
+    // 第一次 check 说 expired，自动换新，不显「过期了」。
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'))
+      .toBe(2)
+    await expect(
+      page.getByRole('button', { name: '复制链接' }),
+    ).toBeVisible()
+    await expect(page.getByText('链接过期了', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('这张过期了', { exact: true })).toHaveCount(0)
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBeGreaterThanOrEqual(3)
+
+    // 扫到了。
+    await expect(
+      page.getByText('扫到了，在微信里点确认', { exact: true }),
+    ).toBeVisible({ timeout: 5000 })
+    await expect(
+      page.getByText('连好以后，这里会自己变', { exact: true }),
+    ).toBeVisible()
+
+    // 要填数字；填数字时不在背后换二维码、不再问 check。
+    const input = page.getByLabel('微信上显示的数字', { exact: true })
+    await expect(input).toBeVisible({ timeout: 5000 })
+    const checkCountBeforeCode = requestCount(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    await page.clock.fastForward(5000)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(checkCountBeforeCode)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(2)
+    await expect(input).toHaveAccessibleDescription(
+      '看一眼微信，把数字填到这里',
+    )
+
+    // 填错：焦点回到输入框，不重新扫码。
+    await input.fill('000000')
+    await page.getByRole('button', { name: '填好了' }).click()
+    await expect(page.getByText('数字不对', { exact: true })).toBeVisible()
+    await expect(input).toBeFocused()
+    expect(codeAttempts).toBe(1)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(2)
+
+    // 填对：到差一句话，标题变回微信推送。
+    await input.fill('abc123456')
+    await expect(input).toHaveValue('123456')
+    await page.getByRole('button', { name: '填好了' }).click()
+    await expect(heading(page, '微信推送')).toBeVisible()
+    await expect(
+      page.getByText('连上了，还差一句话', { exact: true }),
+    ).toBeVisible()
+    await expect(page).toHaveURL('/settings/push/clawbot/bind')
+    await expect(
+      page.getByText('打开微信里的「微信ClawBot」', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('跟它说一句「你好」', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('它收到了，才能给你发提醒', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByText(TEN_NORMAL, { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('说完以后，这里会自己变', { exact: true }),
+    ).toBeVisible()
+
+    // 说了一句话，绑好，回到外面。
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/hello', 'POST'))
+      .toBeGreaterThanOrEqual(1)
+    await page.clock.fastForward(1200)
+    await expect(page).toHaveURL('/settings/push', { timeout: 5000 })
+    await expect(heading(page, '微信推送')).toBeVisible()
+    const rows = mainRows(page)
+    await expect(rows.nth(0).locator('.hd-row__sub')).toHaveText(
+      '12月24日绑的',
+    )
+    await expect(rows.nth(0).locator('.hd-row__end')).toHaveText('在用')
+    await expect(
+      page.getByRole('button', { name: '发一条测试' }),
+    ).toBeVisible()
+    await expect(page.getByText(TEN_NORMAL, { exact: true })).toBeVisible()
+    await expect(heading(page, '绑定微信')).toHaveCount(0)
+
+    // pending 删掉了；网址、localStorage、console 里没有假令牌。
+    const storageDump = await page.evaluate(() => ({
+      session: Object.values(sessionStorage),
+      local: Object.values(localStorage),
+      href: location.href,
+    }))
+    expect(storageDump.session.join('|')).not.toContain('FAKEPENDINGTOKEN')
+    expect(storageDump.local.join('|')).not.toContain('FAKEPENDINGTOKEN')
+    expect(storageDump.local.join('|')).not.toContain(FAKE_SENDKEY)
+    expect(storageDump.href).not.toContain('FAKEPENDINGTOKEN')
+    for (const message of setup.consoleMessages) {
+      expect(message).not.toContain('FAKEPENDINGTOKEN')
+      expect(message).not.toContain(FAKE_SENDKEY)
+    }
+  })
+
+  test('过期自动换新最多 3 次，换满才写过期；手动换一张重新开始', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    let qrSeq = 0
+    setup.fake.handlers.qr = () => {
+      qrSeq += 1
+      return {
+        url: `https://weixin.qq.com/qr/fake-expire-${qrSeq}`,
+        pending: `FAKEPENDINGEXPIRED${qrSeq}`,
+        expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+      }
+    }
+    setup.fake.handlers.check = () => ({ status: 'expired' })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    const expiredText = page.getByText('链接过期了', { exact: true })
+    await expect(expiredText).toBeVisible({ timeout: 5000 })
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(4)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(4)
+    expect(
+      await page.evaluate(() => Object.values(sessionStorage).join('|')),
+    ).not.toContain('FAKEPENDINGEXPIRED')
+    await expect(
+      page.getByRole('button', { name: '换一个' }),
+    ).toBeVisible()
+
+    // 在另一台：过期的码变淡，盖一行「这张过期了」和「换一张」。
+    await page.getByRole('radio', { name: '在另一台' }).click()
+    await expect(page.locator('.hd-qr[data-old]')).toBeVisible()
+    await expect(
+      page.getByText('这张过期了', { exact: true }),
+    ).toBeVisible()
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.getByRole('button', { name: '换一张' }).click()
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'))
+      .toBe(5)
+    await expect(
+      page.getByText('用微信扫一扫，再点确认', { exact: true }),
+    ).toBeVisible()
+    await expect(page.locator('.hd-qr[data-old]')).toHaveCount(0)
+    await expect(page.getByText('这张过期了', { exact: true })).toHaveCount(0)
+    await expect(page.locator('.hd-qr svg')).toBeVisible()
+  })
+
+  test('二维码到期时间到了也自动换新', async ({ page }) => {
+    const setup = await setupPush(page, notBoundState())
+    let qrSeq = 0
+    setup.fake.handlers.qr = () => {
+      qrSeq += 1
+      return {
+        url: `https://weixin.qq.com/qr/fake-timed-${qrSeq}`,
+        pending: `FAKEPENDINGTIMED${qrSeq}`,
+        expiresAt: new Date(
+          FIXED_NOW_MS + (qrSeq === 1 ? 5000 : 60 * 60_000),
+        ).toISOString(),
+      }
+    }
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBeGreaterThanOrEqual(1)
+    await page.clock.fastForward(6000)
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'))
+      .toBe(2)
+    await expect(page.getByText('链接过期了', { exact: true })).toHaveCount(0)
+  })
+
+  test('连着 3 次没连上才出错，重试接着用现在的 pending', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    let calls = 0
+    setup.fake.handlers.check = (body) => {
+      calls += 1
+      if (calls === 1) return { status: 'failed' }
+      if (calls === 2) return fakePushNetworkError()
+      if (calls === 3) return { status: 'failed' }
+      return {
+        status: 'waiting',
+        pending: (body as { pending: string }).pending,
+      }
+    }
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    const errorText = page.getByText('没连上，点重试接着来', { exact: true })
+    await expect(errorText).toHaveCount(0)
+    await expect(errorText).toBeVisible({ timeout: 6000 })
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(3)
+    await expect(page.getByText('链接过期了', { exact: true })).toHaveCount(0)
+    await expect(
+      page.getByRole('button', { name: '重试', exact: true }),
+    ).toBeVisible()
+
+    await page.getByRole('button', { name: '重试', exact: true }).click()
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBe(4)
+    const checks = requestsFor(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    expect(checks[checks.length - 1]?.body).toEqual({
+      pending: FAKE_PENDING,
+    })
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+    await expect(errorText).toHaveCount(0)
+    await expect(
+      page.getByText('连好以后，这里会自己变', { exact: true }),
+    ).toBeVisible()
+  })
+
+  test('hello 返回 failed 也算没连上，3 次后重试还接着用现在的 pending', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    setup.fake.handlers.check = () => ({
+      status: 'hello',
+      pending: 'FAKEPENDINGHELLO0000000001',
+    })
+    let helloCalls = 0
+    setup.fake.handlers.hello = (body) => {
+      helloCalls += 1
+      if (helloCalls <= 3) return { status: 'failed' }
+      return {
+        status: 'waiting',
+        pending: (body as { pending: string }).pending,
+      }
+    }
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '微信推送')).toBeVisible({
+      timeout: 15000,
+    })
+    const errorText = page.getByText('没连上，点重试接着来', { exact: true })
+    await expect(errorText).toBeVisible({ timeout: 6000 })
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/hello', 'POST'),
+    ).toBe(3)
+    await expect(page.getByText('链接过期了', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('这张过期了', { exact: true })).toHaveCount(0)
+
+    await page.getByRole('button', { name: '重试', exact: true }).click()
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/hello', 'POST'))
+      .toBe(4)
+    const hellos = requestsFor(
+      setup.fake,
+      '/api/push/clawbot/hello',
+      'POST',
+    )
+    expect(hellos[hellos.length - 1]?.body).toEqual({
+      pending: 'FAKEPENDINGHELLO0000000001',
+    })
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+    await expect(errorText).toHaveCount(0)
+    await expect(
+      page.getByText('说完以后，这里会自己变', { exact: true }),
+    ).toBeVisible()
+  })
+
+  test('扫码到一半刷新页面，用存着的 pending 接着问，不重新要二维码', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    await expect(
+      page.getByRole('button', { name: '复制链接' }),
+    ).toBeVisible()
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBeGreaterThanOrEqual(1)
+    expect(
+      await page.evaluate(() => Object.values(sessionStorage).join('|')),
+    ).toContain(FAKE_PENDING)
+
+    setup.fake.handlers.check = (body) => ({
+      status: 'needCode',
+      pending: (body as { pending: string }).pending,
+    })
+    const checksBefore = requestCount(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    await page.reload()
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    await expect(
+      page.getByLabel('微信上显示的数字', { exact: true }),
+    ).toBeVisible()
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+    const checks = requestsFor(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    expect(checks.length).toBeGreaterThan(checksBefore)
+    expect(checks[checks.length - 1]?.body).toEqual({
+      pending: FAKE_PENDING,
+    })
+  })
+
+  test('切到后台就停，切回来马上接着问', async ({ page }) => {
+    const setup = await setupPush(page, notBoundState())
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBeGreaterThanOrEqual(1)
+    const beforeHide = requestCount(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await page.clock.fastForward(3000)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(beforeHide)
+
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'), {
+        timeout: 800,
+      })
+      .toBeGreaterThan(beforeHide)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+  })
+
+  test('快速进出扫码页 5 次，同时只有一个请求在等', async ({ page }) => {
+    const setup = await setupPush(page, notBoundState())
+    await page.addInitScript(() => {
+      const state = { active: 0, max: 0 }
+      ;(
+        window as unknown as {
+          __fetchState: { active: number; max: number }
+        }
+      ).__fetchState = state
+      const original = window.fetch.bind(window)
+      window.fetch = async (input, init) => {
+        state.active += 1
+        state.max = Math.max(state.max, state.active)
+        try {
+          return await original(input, init)
+        } finally {
+          state.active -= 1
+        }
+      }
+    })
+    setup.fake.handlers.qr = () =>
+      new Promise((resolve) => {
+        setTimeout(() => {
+          resolve({
+            url: FAKE_QR_URL,
+            pending: FAKE_PENDING,
+            expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+          })
+        }, 200)
+      })
+    await gotoPush(page)
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __fetchState: { active: number }
+              }
+            ).__fetchState.active,
+        ),
+      )
+      .toBe(0)
+    await page.evaluate(() => {
+      const state = (
+        window as unknown as {
+          __fetchState: { active: number; max: number }
+        }
+      ).__fetchState
+      state.max = state.active
+    })
+    for (let index = 1; index <= 5; index += 1) {
+      await mainRows(page).nth(0).click()
+      await expect(page).toHaveURL('/settings/push/clawbot/bind')
+      await expect
+        .poll(() => requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'))
+        .toBe(index)
+      await page.getByRole('button', { name: '返回微信推送' }).click()
+      await expect(page).toHaveURL('/settings/push')
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (
+                window as unknown as {
+                  __fetchState: { active: number }
+                }
+              ).__fetchState.active,
+          ),
+        )
+        .toBe(0)
+    }
+    const maxActive = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __fetchState: { max: number }
+          }
+        ).__fetchState.max,
+    )
+    expect(maxActive).toBeLessThanOrEqual(1)
+  })
+
+  test('离开扫码页以后不再问', async ({ page }) => {
+    const setup = await setupPush(page, notBoundState())
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBeGreaterThanOrEqual(1)
+    await page.getByRole('button', { name: '返回微信推送' }).click()
+    await expect(page).toHaveURL('/settings/push')
+    await expect(
+      page.getByText('先绑一种，提醒会发到你的微信', { exact: true }),
+    ).toBeVisible()
+    await page.waitForTimeout(50)
+    const checks = requestCount(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    const qrs = requestCount(setup.fake, '/api/push/clawbot/qr', 'POST')
+    await page.clock.fastForward(5000)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(checks)
+    expect(requestCount(setup.fake, '/api/push/clawbot/qr', 'POST')).toBe(qrs)
+  })
+})
+
+test.describe('微信推送：填 SendKey', () => {
+  test('费用、七步教程、预览、四种错和三种结果、输入框属性、绑好离开填 SendKey 页', async ({
+    page,
+  }) => {
+    test.setTimeout(60000)
+    const setup = await setupPush(page, {
+      ready: true,
+      clawbot: {
+        state: 'ok',
+        boundAt: BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 10,
+      },
+      serverchan: { state: 'none', boundAt: null, last4: null },
+    })
+    const imageRequests: string[] = []
+    page.on('request', (request) => {
+      if (request.url().includes('/assets/')) imageRequests.push(request.url())
+    })
+
+    await page.goto('/settings/push/serverchan/bind')
+    await expect(heading(page, 'Server酱')).toBeVisible({ timeout: 15000 })
+    await expect(
+      page.getByText(
+        '绑上它当备用。平时还是用 ClawBot，发不出去时自动改用它',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await expect(page.getByText('0 元', { exact: true })).toBeVisible()
+    await expect(page.getByText(/8 元一个月/)).toBeVisible()
+    await expect(page.getByText(/39 元一年/)).toBeVisible()
+    await expect(
+      page.getByText(/新用户头 7 天，免费也有每天 1000 条/),
+    ).toBeVisible()
+    await expect(
+      page.getByText('用电脑的，打开 sct.ftqq.com 扫码，后面一样。', {
+        exact: true,
+      }),
+    ).toBeVisible()
+    const guideRows = page.locator('.hd-card--list').filter({
+      hasText: '微信里搜「方糖」，点进去',
+    })
+    await expect(guideRows.locator('.hd-row')).toHaveCount(7)
+    await expect(
+      rowByTitle(page, '关掉「消息免打扰」').locator('.hd-row__end svg'),
+    ).toHaveCount(0)
+
+    // 截图在弹窗打开后才加载；看图教程只有一个弹窗，换步时滚回最上面。
+    expect(
+      imageRequests.filter((url) => url.includes('sendkey-')),
+    ).toHaveLength(0)
+    await rowByTitle(page, '微信里搜「方糖」，点进去').click()
+    const guide = page.getByRole('dialog', { name: '第 1 步，共 7 步' })
+    await expect(guide).toBeVisible()
+    await expect(
+      guide.getByRole('button', { name: '上一步' }),
+    ).toBeDisabled()
+    const firstImage = guide.locator('img')
+    await expect(firstImage).toHaveAttribute('width', '840')
+    await expect(firstImage).toHaveAttribute('height', '1867')
+    await expect
+      .poll(() =>
+        imageRequests.filter((url) => url.includes('sendkey-1')).length,
+      )
+      .toBeGreaterThan(0)
+    await guide.getByRole('button', { name: '下一步' }).click()
+    await expect(
+      page.getByRole('dialog', { name: '第 2 步，共 7 步' }),
+    ).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+    for (let step = 2; step < 6; step += 1) {
+      await page
+        .getByRole('dialog')
+        .getByRole('button', { name: '下一步' })
+        .click()
+    }
+    const lastGuide = page.getByRole('dialog', { name: '第 6 步，共 7 步' })
+    await expect(lastGuide).toBeVisible()
+    await expect(
+      lastGuide.getByRole('button', { name: '看好了' }),
+    ).toBeVisible()
+    await lastGuide.getByRole('button', { name: '看好了' }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+
+    expect(
+      imageRequests.filter((url) => url.includes('serverchan-')),
+    ).toHaveLength(0)
+    await rowByTitle(page, '提醒长什么样').click()
+    const messageDialog = page.getByRole('dialog', {
+      name: '提醒长什么样，往下滑有 2 张',
+    })
+    await expect(messageDialog).toBeVisible()
+    await expect(messageDialog.locator('figure.hd-shot img')).toHaveCount(2)
+    await expect(
+      messageDialog.getByText('微信里收到的，看最下面那张卡片', {
+        exact: true,
+      }),
+    ).toBeVisible()
+    await expect(
+      messageDialog.getByText('点「查看详情」，看到全文', { exact: true }),
+    ).toBeVisible()
+    await messageDialog.getByRole('button', { name: '看好了' }).click()
+    await expect(messageDialog).toHaveCount(0)
+
+    const input = page.getByLabel('SendKey', { exact: true })
+    await expect(input).toHaveAttribute('placeholder', 'SCT 开头的一长串')
+    await expect(input).toHaveAttribute('autocomplete', 'off')
+    await expect(input).toHaveAttribute('autocapitalize', 'none')
+    await expect(input).toHaveAttribute('autocorrect', 'off')
+    await expect(input).toHaveAttribute('spellcheck', 'false')
+    await expect(
+      page.getByText(
+        '它像密码一样，别发给别人。存好以后只显示最后 4 位',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    const submit = page.getByRole('button', { name: '绑定，发一条试试' })
+
+    const putCount = () =>
+      requestCount(setup.fake, '/api/push/serverchan', 'PUT')
+    // 没填
+    await submit.click()
+    await expect(
+      page.getByText('还没填 SendKey', { exact: true }),
+    ).toBeVisible()
+    await expect(input).toBeFocused()
+    expect(putCount()).toBe(0)
+
+    // Server酱 Max
+    await input.fill('sctp12345678901234567890')
+    await submit.click()
+    await expect(
+      page.getByText(
+        '这是 Server酱 Max 的，发不到微信，要 SCT 开头的那种',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await expect(input).toBeFocused()
+    expect(putCount()).toBe(0)
+
+    // 不像
+    await input.fill('SCTshort')
+    await submit.click()
+    await expect(
+      page.getByText(
+        '不太像，SendKey 是 SCT 开头的一长串，重新复制一遍',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await expect(input).toBeFocused()
+    expect(putCount()).toBe(0)
+
+    // 对方说不对
+    setup.fake.handlers.bindServerchan = () =>
+      fakePushHttp(400, {
+        error: {
+          code: 'INVALID_INPUT',
+          message: '这个 SendKey 不对，回去重新复制一遍',
+        },
+      })
+    await input.fill(FAKE_SENDKEY)
+    await submit.click()
+    await expect(
+      page.getByText('这个 SendKey 不对，回去重新复制一遍', {
+        exact: true,
+      }),
+    ).toBeVisible()
+    await expect(input).toBeFocused()
+    expect(putCount()).toBe(1)
+    expect(requestsFor(setup.fake, '/api/push/serverchan', 'PUT')[0]?.body).toEqual({
+      sendKey: FAKE_SENDKEY,
+    })
+    await expect(
+      page.getByText('已经绑好 Server酱', { exact: true }),
+    ).toHaveCount(0)
+
+    const results = [
+      {
+        result: 'sent' as const,
+        tone: 'success',
+        text: '发出去了，去微信看看',
+      },
+      {
+        result: 'failed' as const,
+        tone: '',
+        text: '没发出去，过一会儿再试',
+      },
+      {
+        result: 'quota' as const,
+        tone: '',
+        text: '没发出去，今天的条数用完了，明天再试',
+      },
+    ]
+    for (const [index, item] of results.entries()) {
+      const boundState: FakePushApi['state'] = {
+        ready: true,
+        clawbot: {
+          state: 'ok',
+          boundAt: BOUND_AT,
+          lastSpokeAt: null,
+          remaining: 10,
+        },
+        serverchan: {
+          state: 'ok',
+          boundAt: BOUND_AT,
+          last4: FAKE_SENDKEY.slice(-4),
+        },
+      }
+      setup.fake.handlers.bindServerchan = () => ({
+        push: boundState,
+        result: item.result,
+      })
+      if (index === 0) {
+        setup.fake.state.clawbot = boundState.clawbot
+        setup.fake.state.serverchan = {
+          state: 'none',
+          boundAt: null,
+          last4: null,
+        }
+        await gotoPush(page)
+        await mainRows(page).nth(1).click()
+        await expect(page).toHaveURL('/settings/push/serverchan/bind')
+      } else {
+        setup.fake.state.clawbot = boundState.clawbot
+        setup.fake.state.serverchan = boundState.serverchan
+        await page.goto('/settings/push/serverchan/bind')
+      }
+      await expect(heading(page, 'Server酱')).toBeVisible({
+        timeout: 15000,
+      })
+      await page.getByLabel('SendKey', { exact: true }).fill(FAKE_SENDKEY)
+      await page.getByRole('button', { name: '绑定，发一条试试' }).click()
+      await expect(page).toHaveURL('/settings/push/serverchan')
+      await expect(heading(page, 'Server酱')).toBeVisible()
+      const notice = page.locator('.hd-alert').filter({ hasText: item.text })
+      await expect(notice).toHaveCount(1)
+      if (item.tone) {
+        await expect(notice).toHaveAttribute('data-tone', item.tone)
+      } else {
+        await expect(notice).not.toHaveAttribute('data-tone', /.*/)
+      }
+      await expect(
+        page.getByText('微信里没收到？', { exact: true }),
+      ).toBeVisible()
+      await expect(
+        page.getByText('已经绑好 Server酱', { exact: true }),
+      ).toBeVisible()
+      await expect(
+        page.getByText('SendKey 最后 4 位是 0001', { exact: true }),
+      ).toBeVisible()
+      await expect(page.getByLabel('SendKey', { exact: true })).toHaveCount(0)
+      const leaks = await page.evaluate((key) => ({
+        local: Object.values(localStorage).join('|'),
+        href: location.href,
+        body: document.body.innerHTML,
+        key,
+      }), FAKE_SENDKEY)
+      expect(leaks.local).not.toContain(FAKE_SENDKEY)
+      expect(leaks.href).not.toContain(FAKE_SENDKEY)
+      expect(leaks.body).not.toContain(FAKE_SENDKEY)
+      for (const message of setup.consoleMessages) {
+        expect(message).not.toContain(FAKE_SENDKEY)
+      }
+      if (index === 0) {
+        await page.getByRole('button', { name: '返回微信推送' }).click()
+        await expect(page).toHaveURL('/settings/push')
+        await expect(page).not.toHaveURL('/settings/push/serverchan/bind')
+      }
+    }
+  })
+})
+
+test.describe('微信推送：两种都绑、停了、断开和解除', () => {
+  test('两种都绑：发测试先 ClawBot、回退 Server酱、429、按钮点过不能再点', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, {
+      ready: true,
+      clawbot: {
+        state: 'ok',
+        boundAt: BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 10,
+      },
+      serverchan: { state: 'ok', boundAt: BOUND_AT, last4: 'x7Kd' },
+    })
+    await gotoPush(page)
+    const rows = mainRows(page)
+    await expect(rows.nth(0).locator('.hd-row__sub')).toHaveText(
+      '平时用它发',
+    )
+    await expect(rows.nth(1).locator('.hd-row__sub')).toHaveText(
+      'ClawBot 发不出去时，自动改用它',
+    )
+    await expect(rows.nth(1).locator('.hd-row__end')).toHaveText('备用')
+    await expect(page.getByText(TEN_SPARE, { exact: true })).toBeVisible()
+
+    let resolveFirst: (
+      value: {
+        result: 'sent'
+        via: 'clawbot'
+        fellBack: boolean
+        push: FakePushApi['state']
+      },
+    ) => void = () => undefined
+    setup.fake.handlers.test = () =>
+      new Promise((resolve) => {
+        resolveFirst = resolve
+      })
+    const testButton = page
+      .locator('button.hd-btn--primary')
+      .filter({ hasText: '发一条测试' })
+    await testButton.click()
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/test', 'POST'))
+      .toBe(1)
+    await expect(testButton).toHaveAttribute('data-loading', '', {
+      timeout: 1000,
+    })
+    await testButton.evaluate((element) => {
+      ;(element as HTMLElement).click()
+    })
+    expect(requestCount(setup.fake, '/api/push/test', 'POST')).toBe(1)
+    resolveFirst({
+      result: 'sent',
+      via: 'clawbot',
+      fellBack: false,
+      push: setup.fake.state,
+    })
+    await expect(
+      page.getByText('用 ClawBot 发出去了，去微信看看', {
+        exact: true,
+      }),
+    ).toBeVisible()
+
+    setup.fake.handlers.test = () => ({
+      result: 'sent',
+      via: 'serverchan',
+      fellBack: true,
+      push: setup.fake.state,
+    })
+    await testButton.click()
+    await expect(
+      page.getByText(
+        'ClawBot 没发出去，改用 Server酱 发了，去微信看看',
+        { exact: true },
+      ),
+    ).toBeVisible()
+
+    setup.fake.handlers.test = () =>
+      fakePushHttp(429, {
+        error: {
+          code: 'RATE_LIMITED',
+          message: '测试发得太多了，过一会儿再试',
+        },
+      })
+    await testButton.click()
+    await expect(
+      page.getByText('点得太快了，等一会儿再试', { exact: true }),
+    ).toBeVisible()
+    await expect(testButton).not.toHaveAttribute('data-loading', /.*/)
+
+    setup.fake.handlers.test = () => ({
+      result: 'quota',
+      via: 'serverchan',
+      fellBack: true,
+      push: setup.fake.state,
+    })
+    await testButton.click()
+    await expect(
+      page.getByText('没发出去，今天的条数用完了，明天再试', {
+        exact: true,
+      }),
+    ).toBeVisible()
+  })
+
+  test('停了：等待提示照放，每 5 秒问一次，说一句话后自己变回正常', async ({
+    page,
+  }) => {
+    const pausedPush: FakePushApi['state'] = {
+      ready: true,
+      clawbot: {
+        state: 'paused',
+        boundAt: BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 0,
+      },
+      serverchan: { state: 'ok', boundAt: BOUND_AT, last4: 'x7Kd' },
+    }
+    const okPush: FakePushApi['state'] = {
+      ready: true,
+      clawbot: {
+        state: 'ok',
+        boundAt: BOUND_AT,
+        lastSpokeAt: new Date(FIXED_NOW_MS).toISOString(),
+        remaining: 10,
+      },
+      serverchan: { state: 'ok', boundAt: BOUND_AT, last4: 'x7Kd' },
+    }
+    const setup = await setupPush(page, pausedPush)
+    let polls = 0
+    setup.fake.handlers.poll = () => {
+      polls += 1
+      return polls === 1 ? pausedPush : okPush
+    }
+    await gotoPush(page)
+    await expect(
+      page.getByText(
+        'ClawBot 停了，提醒先用 Server酱 发，免费的每天只有 5 条。去跟 ClawBot 说一句，就会换回来',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await expect(
+      page.getByText('打开微信里的「微信ClawBot」', { exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText('随便说一句', { exact: true })).toBeVisible()
+    await expect(
+      page.getByText('就会换回来，不用重新绑', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('说完以后，这里会自己变', { exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText(TEN_SPARE, { exact: true })).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '发一条测试' }),
+    ).toHaveCount(0)
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/poll', 'POST'))
+      .toBe(1)
+    expect(
+      requestsFor(setup.fake, '/api/push/clawbot/poll', 'POST')[0]?.method,
+    ).toBe('POST')
+    await page.clock.fastForward(5000)
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/poll', 'POST'))
+      .toBe(2)
+    await expect(
+      page.getByRole('button', { name: '发一条测试' }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('随便说一句', { exact: true }),
+    ).toHaveCount(0)
+    await expect(
+      page.getByText(
+        'ClawBot 停了，提醒先用 Server酱 发，免费的每天只有 5 条。去跟 ClawBot 说一句，就会换回来',
+        { exact: true },
+      ),
+    ).toHaveCount(0)
+    await expect(mainRows(page).nth(0).locator('.hd-row__end')).toHaveText(
+      '在用',
+    )
+  })
+
+  test('点进去：停了、断开、用不了各照 8.5 节，重新绑定/重填回自己页面', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, {
+      ready: true,
+      clawbot: {
+        state: 'paused',
+        boundAt: BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 0,
+      },
+      serverchan: { state: 'none', boundAt: null, last4: null },
+    })
+    await gotoPush(page, '/settings/push/clawbot', '微信ClawBot')
+    await expect(
+      page.getByText('它停了，去微信里说一句就好', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('就能继续收到提醒，不用重新绑', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('已经绑好微信ClawBot', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('12月24日绑的', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('换一个微信', { exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText(TEN_NORMAL, { exact: true })).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '发一条测试' }),
+    ).toHaveCount(0)
+
+    setup.fake.state.clawbot = {
+      state: 'broken',
+      boundAt: BOUND_AT,
+      lastSpokeAt: null,
+      remaining: 0,
+    }
+    await gotoPush(page, '/settings/push/clawbot', '微信ClawBot')
+    await expect(
+      page.getByText('微信断开了，要重新绑一次', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '重新绑定' }),
+    ).toBeVisible()
+    await expect(page.getByText('换一个微信', { exact: true })).toHaveCount(0)
+    await expect(page.getByText(TEN_NORMAL, { exact: true })).toHaveCount(0)
+    await expect(
+      page.getByRole('button', { name: '发一条测试' }),
+    ).toHaveCount(0)
+    await page.getByRole('button', { name: '重新绑定' }).click()
+    await expect(page).toHaveURL('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible()
+    await page.getByRole('button', { name: '返回微信ClawBot' }).click()
+    await expect(page).toHaveURL('/settings/push/clawbot')
+
+    setup.fake.state.clawbot = {
+      state: 'ok',
+      boundAt: BOUND_AT,
+      lastSpokeAt: null,
+      remaining: 10,
+    }
+    setup.fake.state.serverchan = {
+      state: 'broken',
+      boundAt: BOUND_AT,
+      last4: 'x7Kd',
+    }
+    await gotoPush(
+      page,
+      '/settings/push/serverchan',
+      'Server酱',
+    )
+    await expect(
+      page.getByText('SendKey 用不了了，要重新填一次', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: '重新填 SendKey' }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('换一个 SendKey', { exact: true }),
+    ).toHaveCount(0)
+    await expect(
+      page.getByText('微信里没收到？', { exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText(/8 元一个月/)).toBeVisible()
+    await page.getByRole('button', { name: '重新填 SendKey' }).click()
+    await expect(page).toHaveURL('/settings/push/serverchan/bind')
+    await page.getByRole('button', { name: '返回Server酱' }).click()
+    await expect(page).toHaveURL('/settings/push/serverchan')
+  })
+
+  test('解除绑定：说明、先留着、解除后回外面、返回不回已解除那一页', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, {
+      ready: true,
+      clawbot: {
+        state: 'ok',
+        boundAt: BOUND_AT,
+        lastSpokeAt: null,
+        remaining: 10,
+      },
+      serverchan: { state: 'ok', boundAt: BOUND_AT, last4: 'x7Kd' },
+    })
+    await gotoPush(page, '/settings/push/clawbot', '微信ClawBot')
+    const dropButton = page.getByRole('button', { name: '解除绑定' })
+    await dropButton.click()
+    const clawSheet = page.getByRole('dialog', {
+      name: '解除微信ClawBot？',
+    })
+    await expect(clawSheet).toBeVisible()
+    await expect(
+      clawSheet.getByText(UNBIND_CLAW_SPARE, { exact: true }),
+    ).toBeVisible()
+    await expect(
+      clawSheet.getByRole('button', { name: '解除', exact: true }),
+    ).toHaveClass(/hd-btn--danger/)
+    await expect(
+      clawSheet.getByRole('button', { name: '先留着', exact: true }),
+    ).toHaveClass(/hd-btn--primary/)
+    await clawSheet.getByRole('button', { name: '先留着' }).click()
+    await expect(clawSheet).toHaveCount(0)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot', 'DELETE'),
+    ).toBe(0)
+
+    await page.evaluate(() => {
+      sessionStorage.setItem(
+        'xiaorizi:push:clawbot-pending',
+        'FAKEPENDINGONUNBIND',
+      )
+    })
+    await dropButton.click()
+    await page
+      .getByRole('dialog', { name: '解除微信ClawBot？' })
+      .getByRole('button', { name: '解除', exact: true })
+      .click()
+    await expect(page).toHaveURL('/settings/push')
+    await expect(heading(page, '微信推送')).toBeVisible()
+    const rowsAfterClaw = mainRows(page)
+    await expect(rowsAfterClaw.nth(0).locator('.hd-row__end')).toHaveText(
+      '没绑',
+    )
+    await expect(rowsAfterClaw.nth(1).locator('.hd-row__end')).toHaveText(
+      '在用',
+    )
+    await expect(
+      page.getByText(TEN_NORMAL, { exact: true }),
+    ).toHaveCount(0)
+    expect(
+      await page.evaluate(() => Object.values(sessionStorage).join('|')),
+    ).not.toContain('FAKEPENDINGONUNBIND')
+    await page.getByRole('button', { name: '返回提醒' }).click()
+    await expect(page).toHaveURL('/settings/reminders')
+    await expect(heading(page, '提醒')).toBeVisible()
+    await page.goBack()
+    await expect(page).not.toHaveURL('/settings/push/clawbot')
+
+    setup.fake.state.clawbot = {
+      state: 'ok',
+      boundAt: BOUND_AT,
+      lastSpokeAt: null,
+      remaining: 10,
+    }
+    setup.fake.state.serverchan = {
+      state: 'ok',
+      boundAt: BOUND_AT,
+      last4: 'x7Kd',
+    }
+    await gotoPush(page, '/settings/push/serverchan', 'Server酱')
+    await page.getByRole('button', { name: '解除绑定' }).click()
+    const scSheet = page.getByRole('dialog', { name: '解除 Server酱？' })
+    await expect(scSheet).toBeVisible()
+    await expect(
+      scSheet.getByText(UNBIND_SC_SPARE, { exact: true }),
+    ).toBeVisible()
+    await page.evaluate(() => {
+      sessionStorage.setItem(
+        'xiaorizi:push:clawbot-pending',
+        'FAKEPENDINGONUNBIND2',
+      )
+    })
+    await scSheet.getByRole('button', { name: '解除', exact: true }).click()
+    await expect(page).toHaveURL('/settings/push')
+    await expect(heading(page, '微信推送')).toBeVisible()
+    const rowsAfterSc = mainRows(page)
+    await expect(rowsAfterSc.nth(0).locator('.hd-row__end')).toHaveText(
+      '在用',
+    )
+    await expect(rowsAfterSc.nth(1).locator('.hd-row__end')).toHaveText(
+      '没绑',
+    )
+    await expect(page.getByText(TEN_NORMAL, { exact: true })).toBeVisible()
+    expect(
+      await page.evaluate(() => Object.values(sessionStorage).join('|')),
+    ).not.toContain('FAKEPENDINGONUNBIND2')
+    await page.goBack()
+    await expect(page).not.toHaveURL('/settings/push/serverchan')
+  })
+})
+
+test.describe('微信推送：加载、失败、断网、复制链接', () => {
+  test('还没配好：出错样式写服务器还没配好；加载中骨架屏、失败重试', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, {
+      ready: false,
+      clawbot: {
+        state: 'none',
+        boundAt: null,
+        lastSpokeAt: null,
+        remaining: 0,
+      },
+      serverchan: { state: 'none', boundAt: null, last4: null },
+    })
+    await gotoPush(page)
+    const alert = page.locator('.hd-alert').filter({
+      hasText: '服务器还没配好微信推送',
+    })
+    await expect(alert).toHaveCount(1)
+    await expect(alert).not.toHaveAttribute('data-tone', /.*/)
+    await expect(page.locator('.hd-card--list .hd-row')).toHaveCount(0)
+    await expect(
+      page.getByText('先绑一种，提醒会发到你的微信'),
+    ).toHaveCount(0)
+    await gotoPush(page, '/settings/push/clawbot/bind', '绑定微信')
+    await expect(
+      page.getByText('服务器还没配好微信推送', { exact: true }),
+    ).toBeVisible()
+    await expect(page.locator('.hd-field')).toHaveCount(0)
+
+    setup.fake.state.ready = true
+    let release: (value: unknown) => void = () => undefined
+    setup.fake.handlers.get = () =>
+      new Promise((resolve) => {
+        release = resolve
+      })
+    await page.goto('/settings/push')
+    await expect(heading(page, '微信推送')).toBeVisible({
+      timeout: 15000,
+    })
+    await page.waitForTimeout(400)
+    await expect(page.locator('.hd-skeleton').first()).toBeVisible()
+    release(
+      fakePushHttp(500, {
+        error: { code: 'ERROR', message: '服务器开小差了' },
+      }),
+    )
+    await expect(
+      page.getByText('加载失败，请稍后重试', { exact: true }),
+    ).toBeVisible()
+    setup.fake.handlers.get = () => setup.fake.state
+    await page.getByRole('button', { name: '重试', exact: true }).click()
+    await expect(
+      page.getByText('先绑一种，提醒会发到你的微信', { exact: true }),
+    ).toBeVisible()
+  })
+
+  test('断网：行收起箭头点不开、按钮输入框禁用、预览照看、扫码停', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    await gotoPush(page)
+    await page.context().setOffline(true)
+    await expect(page.locator('.hd-offline')).toContainText(
+      '网络已断开，暂时不能修改',
+    )
+    const rows = mainRows(page)
+    await expect(rows.nth(0).locator('.hd-row__end svg')).toHaveCount(0)
+    await expect(rows.nth(1).locator('.hd-row__end svg')).toHaveCount(0)
+    await rows.nth(0).click()
+    await expect(page).toHaveURL('/settings/push')
+    await rowByTitle(page, '在微信里长什么样').click()
+    const preview = page.getByRole('dialog', { name: '在微信里长这样' })
+    await expect(preview).toBeVisible()
+    await preview.getByRole('button', { name: '看好了' }).click()
+    await expect(preview).toHaveCount(0)
+    await page.context().setOffline(false)
+    await expect(page.locator('.hd-offline')).toHaveCount(0)
+
+    // 扫码页断网就停，回来马上接着问。
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBeGreaterThanOrEqual(1)
+    await page.context().setOffline(true)
+    await expect(page.locator('.hd-offline')).toBeVisible()
+    await expect(
+      page.getByRole('radiogroup', { name: '微信在哪' }),
+    ).toHaveAttribute('aria-disabled', 'true')
+    await expect(
+      page.getByRole('button', { name: '复制链接' }),
+    ).toBeDisabled()
+    const checksBefore = requestCount(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    await page.clock.fastForward(3000)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(checksBefore)
+    await page.context().setOffline(false)
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'), {
+        timeout: 800,
+      })
+      .toBeGreaterThan(checksBefore)
+    await expect(
+      page.getByRole('button', { name: '复制链接' }),
+    ).toBeEnabled()
+
+    // 填 SendKey 的输入框和按钮也禁用，教程照样能看。
+    await page.goto('/settings/push/serverchan/bind')
+    await expect(heading(page, 'Server酱')).toBeVisible({
+      timeout: 15000,
+    })
+    await page.context().setOffline(true)
+    await expect(
+      page.getByLabel('SendKey', { exact: true }),
+    ).toBeDisabled()
+    await expect(
+      page.getByRole('button', { name: '绑定，发一条试试' }),
+    ).toBeDisabled()
+    await rowByTitle(page, '微信里搜「方糖」，点进去').click()
+    await expect(
+      page.getByRole('dialog', { name: '第 1 步，共 7 步' }),
+    ).toBeVisible()
+    await page.context().setOffline(false)
+  })
+
+  test('复制链接：成功 2.5 秒变回；失败露出可选中链接，不写复制好了', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    await page.addInitScript(() => {
+      const win = window as unknown as {
+        __copyMode: 'ok' | 'fail'
+        __copied: string
+      }
+      win.__copyMode = 'ok'
+      win.__copied = ''
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            if (win.__copyMode === 'fail') throw new Error('copy failed')
+            win.__copied = text
+          },
+        },
+      })
+    })
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    const copyButton = page.getByRole('button', { name: '复制链接' })
+    await expect(copyButton).toBeVisible()
+    await copyButton.click()
+    await expect(
+      page.getByRole('button', { name: '复制好了，去微信吧' }),
+    ).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __copied: string }).__copied,
+      ),
+    ).toBe(FAKE_QR_URL)
+    await page.clock.fastForward(2500)
+    await expect(
+      page.getByRole('button', { name: '复制链接' }),
+    ).toBeVisible()
+
+    await page.evaluate(() => {
+      ;(
+        window as unknown as { __copyMode: 'ok' | 'fail' }
+      ).__copyMode = 'fail'
+    })
+    await page.getByRole('button', { name: '复制链接' }).click()
+    await expect(
+      page.getByText('复制好了，去微信吧', { exact: true }),
+    ).toHaveCount(0)
+    const fallback = page.locator('[data-copy-fallback]')
+    await expect(fallback).toHaveText(FAKE_QR_URL)
+    const selectable = await fallback.evaluate((element) => {
+      const style = getComputedStyle(element)
+      return {
+        userSelect: style.userSelect,
+        webkitUserSelect: style.webkitUserSelect,
+      }
+    })
+    expect(
+      selectable.userSelect === 'text' ||
+        selectable.webkitUserSelect === 'text',
+    ).toBe(true)
+  })
+})
+
+test.describe('微信推送：按需加载、二维码、适配和换人', () => {
+  test('首页不加载这块；二维码代码只在选「在另一台」时加载', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    const scripts: string[] = []
+    page.on('request', (request) => {
+      if (request.resourceType() === 'script') scripts.push(request.url())
+    })
+    await page.goto('/me')
+    await expect(heading(page, '我的')).toBeVisible({ timeout: 15000 })
+    expect(
+      scripts.filter((url) => url.includes('/modules/push/')),
+    ).toHaveLength(0)
+    await gotoPush(page)
+    expect(
+      scripts.filter((url) => url.includes('/modules/push/')).length,
+    ).toBeGreaterThan(0)
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(page.getByRole('button', { name: '复制链接' })).toBeVisible({
+      timeout: 15000,
+    })
+    expect(
+      scripts.filter(
+        (url) =>
+          url.includes('QrCode.tsx') ||
+          url.includes('qrcode-generator'),
+      ),
+    ).toHaveLength(0)
+    await page.getByRole('radio', { name: '在另一台' }).click()
+    await expect(page.locator('.hd-qr svg')).toBeVisible()
+    expect(
+      scripts.filter(
+        (url) =>
+          url.includes('QrCode.tsx') ||
+          url.includes('qrcode-generator'),
+      ).length,
+    ).toBeGreaterThan(0)
+  })
+
+  test('二维码一格一格对得上，四周 4 格空白；夜间还是浅底', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    await page.getByRole('radio', { name: '在另一台' }).click()
+    const svg = page.locator('.hd-qr svg')
+    await expect(svg).toBeVisible()
+    const geometry = await svg.evaluate((element) => ({
+      viewBox: element.getAttribute('viewBox'),
+      path: element.querySelector('path')?.getAttribute('d') ?? '',
+    }))
+    const qr = qrcode(0, 'M')
+    qr.addData(FAKE_QR_URL)
+    qr.make()
+    const count = qr.getModuleCount()
+    const expected: string[] = []
+    for (let row = 0; row < count; row += 1) {
+      for (let col = 0; col < count; col += 1) {
+        if (qr.isDark(row, col)) expected.push(`${col + 4},${row + 4}`)
+      }
+    }
+    const actual: string[] = []
+    for (const match of geometry.path.matchAll(/M(\d+) (\d+)h1v1h-1z/g)) {
+      actual.push(`${Number(match[1])},${Number(match[2])}`)
+    }
+    const sortKey = (value: string): string => {
+      const [x, y] = value.split(',').map(Number)
+      return `${String(y).padStart(4, '0')}:${String(x).padStart(4, '0')}`
+    }
+    expect(actual.sort((a, b) => sortKey(a).localeCompare(sortKey(b)))).toEqual(
+      expected.sort((a, b) => sortKey(a).localeCompare(sortKey(b))),
+    )
+    expect(geometry.viewBox).toBe(`0 0 ${count + 8} ${count + 8}`)
+    const coords = actual.map((value) => value.split(',').map(Number))
+    expect(Math.min(...coords.map(([x]) => x ?? 0))).toBeGreaterThanOrEqual(4)
+    expect(Math.min(...coords.map(([, y]) => y ?? 0))).toBeGreaterThanOrEqual(
+      4,
+    )
+    expect(Math.max(...coords.map(([x]) => x ?? 0))).toBeLessThanOrEqual(
+      count + 3,
+    )
+    expect(Math.max(...coords.map(([, y]) => y ?? 0))).toBeLessThanOrEqual(
+      count + 3,
+    )
+
+    await page.evaluate(() => {
+      document.documentElement.dataset.paper = 'dark'
+    })
+    const colors = await page.evaluate(() => {
+      const card = document.querySelector<HTMLElement>('.hd-qr')
+      const path = document.querySelector<SVGPathElement>('.hd-qr svg path')
+      if (!card || !path) return null
+      const cardStyle = getComputedStyle(card)
+      return {
+        paper: card.dataset.paper,
+        background: cardStyle.backgroundColor,
+        color: getComputedStyle(path).fill,
+        cardColor: cardStyle.color,
+      }
+    })
+    expect(colors).not.toBeNull()
+    expect(colors?.paper).toBe('light')
+    expect(colors?.background).toBe('rgb(251, 248, 241)')
+    expect(colors?.cardColor).toBe('rgb(31, 29, 26)')
+  })
+
+  test('320 宽 125% 字号不横向滚动；弹窗里截图一屏放得下', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.setViewportSize({ width: 320, height: 720 })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '125%'
+    })
+    await expectNoOverflow(page)
+    await page.getByRole('radio', { name: '在另一台' }).click()
+    await expect(page.locator('.hd-qr svg')).toBeVisible()
+    await expectNoOverflow(page)
+
+    await page.goto('/settings/push/serverchan/bind')
+    await expect(heading(page, 'Server酱')).toBeVisible({
+      timeout: 15000,
+    })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '125%'
+    })
+    await expectNoOverflow(page)
+    await rowByTitle(page, '微信里搜「方糖」，点进去').click()
+    const guide = page.getByRole('dialog', { name: '第 1 步，共 7 步' })
+    await expect(guide).toBeVisible()
+    await expectNoOverflow(page)
+
+    await guide.evaluate(async (element) => {
+      await Promise.all(
+        element
+          .getAnimations()
+          .map((animation) => animation.finished.catch(() => undefined)),
+      )
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+    const fit = await guide.evaluate((element) => {
+      const img = element.querySelector<HTMLImageElement>(
+        '.hd-shot__pic[data-fit] img',
+      )
+      const sheet = element.querySelector<HTMLElement>('.hd-sheet__body')
+      const footer = element.querySelector<HTMLElement>('.hd-sheet__foot')
+      if (!img || !sheet || !footer) return null
+      const imgRect = img.getBoundingClientRect()
+      const sheetRect = element.getBoundingClientRect()
+      const footerRect = footer.getBoundingClientRect()
+      return {
+        imgTop: imgRect.top,
+        imgBottom: imgRect.bottom,
+        sheetTop: sheetRect.top,
+        footerTop: footerRect.top,
+        viewportHeight: window.innerHeight,
+        overflow: sheet.scrollWidth - sheet.clientWidth,
+      }
+    })
+    expect(fit).not.toBeNull()
+    expect(fit?.imgTop).toBeGreaterThanOrEqual(fit?.sheetTop ?? 0)
+    expect(fit?.imgBottom).toBeLessThanOrEqual(fit?.footerTop ?? 0)
+    expect(fit?.imgBottom).toBeLessThanOrEqual(fit?.viewportHeight ?? 0)
+    expect(fit?.overflow ?? 0).toBeLessThanOrEqual(1)
+  })
+
+  test('换用户登录看不到前一个人的 pending', async ({ page }) => {
+    const setup = await setupPush(page, notBoundState())
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    setup.fake.handlers.check = (body) => ({
+      status: 'waiting',
+      pending: (body as { pending: string }).pending,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    await expect
+      .poll(async () =>
+        page.evaluate(() => Object.values(sessionStorage).join('|')),
+      )
+      .toContain(FAKE_PENDING)
+
+    await page.goto('/settings/account')
+    await expect(heading(page, '账号与安全')).toBeVisible({
+      timeout: 15000,
+    })
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await expect(page).toHaveURL('/login')
+    expect(
+      await page.evaluate(() => Object.values(sessionStorage).join('|')),
+    ).not.toContain(FAKE_PENDING)
+
+    setup.fake.requests.length = 0
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: 'FAKEPENDINGTOKENFORTEST0000000009',
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    setup.setUser({ username: 'xiaobo', nickname: '小波', role: 'user' })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({
+      timeout: 15000,
+    })
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'))
+      .toBeGreaterThanOrEqual(1)
+    const checks = requestsFor(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    for (const check of checks) {
+      expect((check.body as { pending?: string }).pending).not.toBe(
+        FAKE_PENDING,
+      )
+    }
+  })
+})
