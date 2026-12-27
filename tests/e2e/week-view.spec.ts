@@ -473,6 +473,7 @@ test('4. 周视图：点色块打开改日程改标题，不能勾、勾了划�
     date: '2026-12-24',
     startTime: '22:00',
     endTime: '00:30',
+    repeat: { type: 'weekly' },
   })
   await gotoWeek(page)
   await expect(
