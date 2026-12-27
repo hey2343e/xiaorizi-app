@@ -2407,9 +2407,11 @@ describe('429 冷却和发成功时保留错误说明', () => {
     // 先把 ClawBot 设成超时（分不清），ClawBot 退回 Server酱；Server酱 返回 429。
     // 让 ClawBot 发送超时（分不清），ClawBot 退回 Server酱；Server酱 返回 429。
     const baseFetch = fake.fetch
+    const started = deferred()
     fake.fetch = async (input, init) => {
       const url = String(input)
       if (url.includes('/ilink/bot/sendmessage')) {
+        started.resolve()
         return new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener('abort', () => {
             reject(new Error('FAKERAWABORT'))
@@ -2424,6 +2426,7 @@ describe('429 冷却和发成功时保留错误说明', () => {
       dedupeKey: 'k-unconfirmed-limited',
       via: 'auto',
     })
+    await started.promise
     await vi.advanceTimersByTimeAsync(15_000)
     let res = await pending
     vi.useRealTimers()
@@ -3691,11 +3694,17 @@ describe('微信助理代发', () => {
       return { ok: true }
     }
     const longLine = '长'.repeat(2000)
-    const sent = await deliverForAdmin(
-      'k-assistant-long',
-      'auto',
-      undefined,
-      'admin6',
+    const sent = await deliver(
+      db(),
+      {
+        userId: 'admin6',
+        title: '标题',
+        lines: [longLine],
+        kind: 'summary',
+        dedupeKey: 'k-assistant-long',
+        via: 'auto',
+      },
+      adminDeps(),
     )
     expect(sent.status).toBe('sent')
     expect(captured.length).toBeLessThanOrEqual(1500)
