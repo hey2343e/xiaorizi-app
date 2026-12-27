@@ -1211,6 +1211,7 @@ async function runSimulation(seed: number, groups: number) {
         date: config.date,
         today: TODAY,
         now: NOW,
+        timeZone: 'Asia/Shanghai',
         categoryId: config.categoryId,
       })
       let currentMonthSerial = monthOf(config.date)
@@ -1220,6 +1221,7 @@ async function runSimulation(seed: number, groups: number) {
           date: config.date,
           today: TODAY,
           now: NOW,
+          timeZone: 'Asia/Shanghai',
           categoryId: config.categoryId,
         })
         initial = {
@@ -1514,6 +1516,7 @@ async function runSimulation(seed: number, groups: number) {
             override: localOverride,
             occurrenceDate: clickedDate,
             displayDate,
+            timeZone: 'Asia/Shanghai',
             categories,
             today: TODAY,
             now: NOW,
@@ -1523,6 +1526,7 @@ async function runSimulation(seed: number, groups: number) {
             date: clickedDate,
             today: TODAY,
             now: NOW,
+            timeZone: 'Asia/Shanghai',
             categoryId: config.categoryId,
           })
           initial = {
@@ -1589,6 +1593,7 @@ async function runSimulation(seed: number, groups: number) {
             categories,
             today: TODAY,
             now: NOW,
+            timeZone: 'Asia/Shanghai',
           })
           const decision = decideFetchedEdit({
             localForm: localFormForCheck,
@@ -1622,6 +1627,7 @@ async function runSimulation(seed: number, groups: number) {
                 categories,
                 today: TODAY,
                 now: NOW,
+                timeZone: 'Asia/Shanghai',
               })
               if (
                 serverBase.occurrenceGone ||
@@ -1649,6 +1655,7 @@ async function runSimulation(seed: number, groups: number) {
           categories,
           today: TODAY,
           now: NOW,
+          timeZone: 'Asia/Shanghai',
         })
         if (
           serverBase.occurrenceGone ||

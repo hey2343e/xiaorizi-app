@@ -6,6 +6,7 @@ import {
   blankEventForm,
   changeFormDate,
   defaultEventTimes,
+  editBaselineFromFetched,
   eventFormFromDto,
   formRepeatForSave,
   isEventFormDirty,
@@ -55,6 +56,7 @@ function formFrom(
     event: dto,
     occurrenceDate: options.occurrenceDate ?? displayDate,
     displayDate,
+    timeZone: 'Asia/Shanghai',
     categories: CATS,
     today: TODAY,
     now: NOW,
@@ -62,7 +64,7 @@ function formFrom(
 }
 describe('表单默认值', () => {
   it('今天是下一个整点，长 1 小时', () => {
-    expect(defaultEventTimes(TODAY, TODAY, NOW)).toEqual({
+    expect(defaultEventTimes(TODAY, TODAY, NOW, 'Asia/Shanghai')).toEqual({
       startTime: '10:00',
       endTime: '11:00',
     })
@@ -70,17 +72,42 @@ describe('表单默认值', () => {
 
   it('今天 23 点以后用 23:00，结束到第二天 00:00', () => {
     const late = new Date('2026-12-24T23:10:00+08:00')
-    expect(defaultEventTimes(TODAY, TODAY, late)).toEqual({
+    expect(defaultEventTimes(TODAY, TODAY, late, 'Asia/Shanghai')).toEqual({
       startTime: '23:00',
       endTime: '00:00',
     })
   })
 
   it('其他日子是 09:00 到 10:00', () => {
-    expect(defaultEventTimes('2026-12-25', TODAY, NOW)).toEqual({
+    expect(defaultEventTimes('2026-12-25', TODAY, NOW, 'Asia/Shanghai')).toEqual({
       startTime: '09:00',
       endTime: '10:00',
     })
+  })
+})
+describe('改日程取回来算基准', () => {
+  it('按传进来的时区算起止时间（不再默认北京）', () => {
+    const now = Date.parse('2027-07-15T16:30:00Z')
+    const baseParams = {
+      event: event({ date: '2027-07-15', startTime: null, endTime: null, allDay: true }),
+      overrides: [],
+      originalDate: '2027-07-15',
+      categories: CATS,
+      today: '2027-07-15',
+      now,
+    }
+    expect(
+      editBaselineFromFetched({
+        ...baseParams,
+        timeZone: 'America/Los_Angeles',
+      }).form.eventStart,
+    ).toBe('10:00')
+    expect(
+      editBaselineFromFetched({
+        ...baseParams,
+        timeZone: 'Asia/Shanghai',
+      }).form.eventStart,
+    ).toBe('01:00')
   })
 })
 describe('改开始时间，结束跟着移，长度不变', () => {
@@ -102,6 +129,7 @@ describe('有没有改过', () => {
       date: TODAY,
       today: TODAY,
       now: NOW,
+      timeZone: 'Asia/Shanghai',
       categoryId: 'other',
     })
     expect(isEventFormDirty(initial, { ...initial })).toBe(false)

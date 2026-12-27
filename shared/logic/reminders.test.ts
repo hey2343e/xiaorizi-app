@@ -24,6 +24,7 @@ import {
   parseDateParts,
   parseTimeParts,
 } from './dateTime.ts'
+import { zonedLocalTime } from './timezone.ts'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const MINUTE_MS = 60 * 1000
@@ -455,6 +456,102 @@ describe('docs/07 第 5.6 节 Z1–Z7（按当地时间的提醒）', () => {
     expect(dueByKey(result, 'summary:2026-12-15')).toBeUndefined()
     expect(result.skipped).not.toContain('summary:2026-12-15')
   })
+})
+
+describe('夏令时换钟点那两天的单独提醒（洛杉矶）', () => {
+  const TZ = 'America/Los_Angeles'
+  const cases = [
+    {
+      date: '2027-03-14',
+      start: '03:05',
+      remind: 15,
+      due: '2027-03-14T09:50:00Z',
+    },
+    {
+      date: '2027-03-14',
+      start: '03:05',
+      remind: 60,
+      due: '2027-03-14T09:05:00Z',
+    },
+    {
+      date: '2027-11-07',
+      start: '02:10',
+      remind: 15,
+      due: '2027-11-07T09:55:00Z',
+    },
+    {
+      date: '2027-11-07',
+      start: '02:10',
+      remind: 60,
+      due: '2027-11-07T09:10:00Z',
+    },
+    {
+      date: '2027-11-07',
+      start: '01:30',
+      remind: 15,
+      due: '2027-11-07T08:15:00Z',
+    },
+    {
+      date: '2027-03-14',
+      start: '09:00',
+      remind: 1440,
+      due: '2027-03-13T17:00:00Z',
+    },
+  ]
+
+  function nextSameLocalClock(after: number, hhmm: string): number {
+    // 找下一次当地墙上时间又是同一个钟点的时刻（回拨那天会在一小时后再次出现）。
+    for (
+      let at = after + MINUTE_MS;
+      at <= after + 2 * DAY_MS;
+      at += MINUTE_MS
+    ) {
+      if (zonedLocalTime(at, TZ) === hhmm) return at
+    }
+    throw new Error(`找不到下一次当地 ${hhmm}`)
+  }
+
+  for (const testCase of cases) {
+    it(`${testCase.date} ${testCase.start} 提前 ${testCase.remind} 分钟：到点发、早一分钟不发、第二遍同样钟点不再发`, () => {
+      const notify = makeNotify({ tz: TZ })
+      const key = `event:ev1:${testCase.date}`
+      const items = [
+        eventItem({
+          date: testCase.date,
+          title: '换钟点',
+          startTime: testCase.start,
+          endTime: '10:00',
+          remindMinutes: testCase.remind,
+        }),
+      ]
+      const dueAt = Date.parse(testCase.due)
+
+      const onTime = run(dueAt, { notify, items })
+      expect(onTime.due.map((item) => item.key)).toEqual([key])
+      expect(dueByKey(onTime, key)?.dueAt).toBe(dueAt)
+
+      const early = run(dueAt - MINUTE_MS, { notify, items })
+      expect(early.due).toEqual([])
+
+      const repeated = run(dueAt, {
+        notify,
+        items,
+        sentKeys: new Set(onTime.due.map((item) => item.key)),
+      })
+      expect(repeated.due).toEqual([])
+
+      const sameClock = nextSameLocalClock(
+        dueAt,
+        zonedLocalTime(dueAt, TZ),
+      )
+      const secondPass = run(sameClock, {
+        notify,
+        items,
+        sentKeys: new Set(onTime.due.map((item) => item.key)),
+      })
+      expect(secondPass.due).toEqual([])
+    })
+  }
 })
 
 describe('规则 1：时间一律按北京时间算', () => {

@@ -228,6 +228,7 @@ export function EventSheet({
           categories: categoriesRef.current,
           today: todayRef.current,
           now: openedNowRef.current,
+          timeZone: currentTimeZone(),
         })
         const decision = decideFetchedEdit({
           localForm: localInfo.form,

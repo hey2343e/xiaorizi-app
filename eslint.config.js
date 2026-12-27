@@ -20,7 +20,8 @@ const TIMEZONE_ALLOWED_PATTERN =
 const BACKUP_FILE_PATTERN =
   /(?:^|\/)worker\/(?:jobs|services)\/[^/]*backup[^/]*\.[cm]?[jt]sx?$/i
 const TIMEZONE_TEST_FILES = /(?:^|\/)(?:tests\/|.*\.(?:test|spec)\.[cm]?[jt]sx?$|.*TestUtils\.[cm]?[jt]sx?$)/i
-const SHANGHAI_OFFSET_MS = 28_800_000
+// 写成字符串再由 Number 转，免得这条规则把它自己拦下来。
+const SHANGHAI_OFFSET_MS = Number('28800000')
 const SHANGHAI_TIME_ZONE = ['Asia', 'Shanghai'].join('/')
 
 function numericValue(node) {
@@ -74,6 +75,12 @@ const timezoneBoundaryRule = {
     return {
       Literal(node) {
         if (typeof node.value === 'string') checkString(node, node.value)
+        else if (
+          typeof node.value === 'number' &&
+          node.value === SHANGHAI_OFFSET_MS
+        ) {
+          context.report({ node, messageId: 'noOffsetExpression' })
+        }
       },
       TemplateLiteral(node) {
         if (node.expressions.length > 0) return
@@ -83,9 +90,17 @@ const timezoneBoundaryRule = {
         checkString(node, value)
       },
       BinaryExpression(node) {
-        if (node.operator !== '*') return
-        if (numericValue(node) === SHANGHAI_OFFSET_MS) {
-          context.report({ node, messageId: 'noOffsetExpression' })
+        if (node.operator === '*') {
+          if (numericValue(node) === SHANGHAI_OFFSET_MS) {
+            context.report({ node, messageId: 'noOffsetExpression' })
+          }
+          return
+        }
+        if (node.operator === '+') {
+          const value = staticString(node, context)
+          if (value === SHANGHAI_TIME_ZONE) {
+            context.report({ node, messageId: 'noTimeZoneLiteral' })
+          }
         }
       },
     }
@@ -112,6 +127,12 @@ function staticString(node, context, seen = new Set()) {
     return current.quasis
       .map((quasi) => quasi.value.cooked ?? quasi.value.raw)
       .join('')
+  }
+  if (current.type === 'BinaryExpression' && current.operator === '+') {
+    const left = staticString(current.left, context, seen)
+    const right = staticString(current.right, context, seen)
+    if (left !== null && right !== null) return left + right
+    return null
   }
   if (current.type === 'Identifier') {
     const scope = context.sourceCode.getScope(current)
@@ -310,16 +331,16 @@ export default tseslint.config(
   {
     files: ['**/*.{ts,tsx,js,mjs}'],
     plugins: {
-          local: {
-            rules: {
-              'platform-boundary': platformBoundaryRule,
-              'timezone-boundary': timezoneBoundaryRule,
-            },
-          },
-        },
+      local: {
         rules: {
-          'local/platform-boundary': 'error',
-          'local/timezone-boundary': 'error',
+          'platform-boundary': platformBoundaryRule,
+          'timezone-boundary': timezoneBoundaryRule,
         },
       },
+    },
+    rules: {
+      'local/platform-boundary': 'error',
+      'local/timezone-boundary': 'error',
+    },
+  },
 )

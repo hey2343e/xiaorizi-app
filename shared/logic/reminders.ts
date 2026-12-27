@@ -664,12 +664,19 @@ export function computeReminders(input: ReminderInput): ReminderResult {
           if (remind < 0) continue
           const startMinutes = parseMinutes(item.startTime)
           if (startMinutes === null) continue
-          dueAt = epochAtWithOffset(
-            itemDay,
-            startMinutes,
-            -remind,
-            timeZone,
-          )
+          if (remind === 1440) {
+            // 「1 天前」是前一天同一个钟点，按墙上时间减。
+            dueAt = epochAtWithOffset(
+              itemDay,
+              startMinutes,
+              -remind,
+              timeZone,
+            )
+          } else {
+            // 其余提前量从开始那一刻按真实经过的秒数往前减（夏令时换钟点也对）。
+            const startAt = epochAt(itemDay, startMinutes, timeZone)
+            dueAt = startAt - remind * MINUTE_MS
+          }
           if (remind === 0) {
             labelBase = '现在'
             labelAfter = '现在'

@@ -7,7 +7,6 @@ import {
   formatTime,
   parseTimeParts,
 } from '../../../shared/logic/dateTime.ts'
-import { DEFAULT_TIME_ZONE } from '../../../shared/logic/timezone.ts'
 import {
   ALL_DAY_REMINDER_MAX,
   ALL_DAY_REMINDER_MIN,
@@ -86,7 +85,7 @@ export function defaultEventTimes(
   date: string,
   today: string,
   now: number | Date,
-  timeZone: string = DEFAULT_TIME_ZONE,
+  timeZone: string,
 ): { startTime: string; endTime: string } {
   const hour = Number(currentHourTime(now, timeZone).slice(0, 2))
   const startHour = date === today ? Math.min(23, hour + 1) : 9
@@ -109,7 +108,7 @@ export function blankEventForm(params: {
   date: string
   today: string
   now: number | Date
-  timeZone?: string
+  timeZone: string
   categoryId: string | null
   kind?: EventKind
 }): EventFormState {
@@ -140,7 +139,7 @@ export interface EventFormFromDtoParams {
   override?: EventOverrideDto
   occurrenceDate: string
   displayDate: string
-  timeZone?: string
+  timeZone: string
   categories: readonly CategoryDto[]
   today: string
   now: number | Date
@@ -456,6 +455,7 @@ export function editBaselineFromFetched(params: {
   categories: readonly CategoryDto[]
   today: string
   now: number | Date
+  timeZone: string
 }): FetchedEditBaseline {
   const { event, overrides, originalDate, categories } = params
   const override = overrides.find(
@@ -489,6 +489,7 @@ export function editBaselineFromFetched(params: {
     categories,
     today: params.today,
     now: params.now,
+    timeZone: params.timeZone,
   })
   return {
     form,
