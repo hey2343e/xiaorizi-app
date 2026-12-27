@@ -539,6 +539,7 @@ export interface FakePushApi {
       boundAt: string | null
       last4: string | null
     }
+    assistant?: { state: 'ok' | 'paused' | 'failed' }
   }
   handlers: FakePushHandlers
   requests: FakePushRequest[]
@@ -573,21 +574,23 @@ export async function mockPushApi(
   page: Page,
   initial: Partial<FakePushApi['state']> = {},
 ): Promise<FakePushApi> {
-  const api: FakePushApi = {
-    state: {
-      ready: initial.ready ?? true,
-      clawbot: {
-        state: initial.clawbot?.state ?? 'none',
-        boundAt: initial.clawbot?.boundAt ?? null,
-        lastSpokeAt: initial.clawbot?.lastSpokeAt ?? null,
-        remaining: initial.clawbot?.remaining ?? 0,
-      },
-      serverchan: {
-        state: initial.serverchan?.state ?? 'none',
-        boundAt: initial.serverchan?.boundAt ?? null,
-        last4: initial.serverchan?.last4 ?? null,
-      },
+  const state: FakePushApi['state'] = {
+    ready: initial.ready ?? true,
+    clawbot: {
+      state: initial.clawbot?.state ?? 'none',
+      boundAt: initial.clawbot?.boundAt ?? null,
+      lastSpokeAt: initial.clawbot?.lastSpokeAt ?? null,
+      remaining: initial.clawbot?.remaining ?? 0,
     },
+    serverchan: {
+      state: initial.serverchan?.state ?? 'none',
+      boundAt: initial.serverchan?.boundAt ?? null,
+      last4: initial.serverchan?.last4 ?? null,
+    },
+  }
+  if (initial.assistant) state.assistant = { state: initial.assistant.state }
+  const api: FakePushApi = {
+    state,
     handlers: {},
     requests: [],
     inflight: 0,

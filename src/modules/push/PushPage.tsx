@@ -156,9 +156,12 @@ export function PushPage() {
     return <Navigate to="/settings/push" replace />
   }
 
+  const assistantAccount = status?.assistant !== undefined
   const title =
     kind === 'clawbot'
-      ? '微信ClawBot'
+      ? assistantAccount
+        ? '微信助理'
+        : '微信ClawBot'
       : kind === 'serverchan' || kind === 'serverchanBind'
         ? 'Server酱'
         : kind === 'clawbotBind'
@@ -174,7 +177,7 @@ export function PushPage() {
         <PushBackButton
           key="back"
           targetPath={CLAWBOT_PATH}
-          targetTitle="微信ClawBot"
+          targetTitle={assistantAccount ? '微信助理' : '微信ClawBot'}
         />
       )
     } else if (fromPath === SERVERCHAN_PATH) {
@@ -232,8 +235,13 @@ export function PushPage() {
     )
   }
 
+  if (kind === 'clawbotBind' && assistantAccount) {
+    // 微信助理不用扫码，直接去「点进去」那一页，不去要二维码。
+    return <Navigate to={CLAWBOT_PATH} replace />
+  }
   if (
     kind === 'clawbot' &&
+    !assistantAccount &&
     status.clawbot.state === 'none' &&
     !leavingDetailRef.current
   ) {

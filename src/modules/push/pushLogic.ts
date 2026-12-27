@@ -1,6 +1,7 @@
 // 微信推送页面的纯逻辑：把 ClawBot 四种状态 × Server酱 三种状态拼成
 // docs/02 第 8.5 节表格里的文字、按钮和提示。组件只负责摆放和发请求。
 import type {
+  AssistantStatusState,
   ClawbotStatusState,
   PushStatus,
   ServerchanStatusState,
@@ -10,6 +11,7 @@ export const TEN_NORMAL =
   '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下'
 export const TEN_SPARE =
   '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就先改用 Server酱 发，再回一句就换回来。记得每天随手回一下'
+export const TEN_NORMAL_ALONE = `${TEN_NORMAL}，建议两种都绑上`
 
 export type PushAlertTone = 'info' | 'warning' | 'error'
 
@@ -22,7 +24,7 @@ export type PushRowTarget = 'bind' | 'claw' | 'key' | 'serverchan'
 
 export interface PushRowView {
   icon: 'send' | 'key'
-  title: '微信ClawBot' | 'Server酱'
+  title: '微信ClawBot' | '微信助理' | 'Server酱'
   subtitle: string
   /** 副文字用数字样式（绑定日期、SendKey 末 4 位） */
   subtitleNumeric: boolean
@@ -39,17 +41,19 @@ export interface PushMainView {
   unbound: boolean
   intro: string | null
   alert: PushAlertView | null
-  speak: { spare: boolean } | null
+  speak: { spare: boolean; assistant: boolean } | null
   rows: { clawbot: PushRowView; serverchan: PushRowView }
   action: PushActionView
   actionNote: string | null
   ten: 'normal' | 'spare' | null
+  tenAlone: boolean
+  testNote: string | null
   showPreview: boolean
 }
 
 export interface PushClawbotDetailView {
   alert: PushAlertView | null
-  speak: { spare: boolean } | null
+  speak: { spare: boolean; assistant: boolean } | null
   primaryAction: string | null
   boundTitle: string
   boundSubtitle: string
@@ -59,6 +63,8 @@ export interface PushClawbotDetailView {
   swapSubtitle: string
   showTest: boolean
   ten: 'normal' | 'spare' | null
+  tenAlone: boolean
+  showUnbind: boolean
   unbindText: string
 }
 
@@ -96,6 +102,8 @@ export const CLAWBOT_BOUND_SUBTITLE = '扫码就行。绑上以后平时用它�
 export const SERVERCHAN_UNBOUND_SUBTITLE = '免费每天 5 条，想多发要付费'
 export const SERVERCHAN_BOUND_SUBTITLE =
   '绑上它当备用，ClawBot 发不出去时自动改用它。免费每天 5 条'
+export const SERVERCHAN_BOUND_SUBTITLE_ASSISTANT =
+  '绑上它当备用，微信助理发不出去时自动改用它。免费每天 5 条'
 
 export const UNBIND_ALL_TEXT =
   '提醒就发不到微信了。设好的提醒都还在，重新绑上就能接着发。'
@@ -103,6 +111,10 @@ export const UNBIND_CLAWBOT_SPARE_TEXT =
   '以后提醒只用 Server酱 发，免费的每天只有 5 条。设好的提醒都还在。'
 export const UNBIND_SERVERCHAN_SPARE_TEXT =
   '以后就没有备用了，ClawBot 发不出去时，会收不到提醒。设好的提醒都还在。'
+export const UNBIND_SERVERCHAN_ASSISTANT_SPARE_TEXT =
+  '以后就没有备用了，微信助理发不出去时，会收不到提醒。设好的提醒都还在。'
+export const ASSISTANT_FAILED_NOTE =
+  '去微信助理的设置页，看「最近一次出错」写了什么。'
 
 export function mainUnboundNote(): string {
   return MAIN_UNBOUND_NOTE
@@ -144,10 +156,21 @@ export function sendKeyMaskText(last4: string | null | undefined): string {
 
 /** 「提醒」页里「微信推送」那一行右边写什么。 */
 export function reminderTag(
-  status: Pick<PushStatus, 'clawbot' | 'serverchan'>,
+  status: Pick<PushStatus, 'clawbot' | 'serverchan' | 'assistant'>,
 ): string {
-  const claw = status.clawbot.state
+  const assistant = status.assistant
   const sc = status.serverchan.state
+  if (assistant) {
+    if (assistant.state === 'failed') {
+      return sc === 'ok' ? '先用 Server酱' : '发不出去'
+    }
+    if (assistant.state === 'ok') {
+      return sc === 'broken' ? '备用的要重新填' : '已绑定'
+    }
+    if (sc === 'ok') return '先用 Server酱'
+    return '要说句话'
+  }
+  const claw = status.clawbot.state
   if (claw === 'none' && sc === 'none') return '还没绑定'
   if (claw === 'ok') {
     return sc === 'broken' ? '备用的要重新填' : '已绑定'
@@ -163,13 +186,46 @@ export function reminderTag(
 function mainAlert(
   claw: ClawbotStatusState,
   sc: ServerchanStatusState,
+  assistant: AssistantStatusState | null,
 ): PushAlertView | null {
   const spare = sc === 'ok'
+  if (assistant !== null) {
+    if (assistant === 'paused') {
+      return spare
+        ? {
+            tone: 'info',
+            text: '微信助理发不出去，先改用 Server酱 发。它收到你的消息，恢复以后会换回来',
+          }
+        : { tone: 'warning', text: '提醒停了，去跟微信助理说一句就好' }
+    }
+    if (assistant === 'failed') {
+      if (spare) {
+        return {
+          tone: 'info',
+          text: '微信助理出错了，先改用 Server酱 发。它恢复以后会换回来',
+        }
+      }
+      return {
+        tone: 'error',
+        text:
+          sc === 'broken'
+            ? '两种都用不了了，提醒发不出去'
+            : '微信助理出错了，提醒发不出去',
+      }
+    }
+    if (sc === 'broken') {
+      return {
+        tone: 'warning',
+        text: '提醒照常发，但备用的 Server酱 用不了了',
+      }
+    }
+    return null
+  }
   if (claw === 'paused') {
     return spare
       ? {
           tone: 'info',
-          text: 'ClawBot 停了，提醒先用 Server酱 发，免费的每天只有 5 条。去跟 ClawBot 说一句，就会换回来',
+          text: 'ClawBot 发不出去，先改用 Server酱 发。它收到你的消息，恢复以后会换回来',
         }
       : { tone: 'warning', text: '提醒停了，去微信里说一句就好' }
   }
@@ -177,7 +233,7 @@ function mainAlert(
     if (spare) {
       return {
         tone: 'info',
-        text: 'ClawBot 断开了，提醒先用 Server酱 发，免费的每天只有 5 条。重新绑好，就会换回来',
+        text: 'ClawBot 断开了，先改用 Server酱 发。重新绑好以后会换回来',
       }
     }
     return {
@@ -202,7 +258,33 @@ function clawbotRow(
   unboundBoth: boolean,
   boundAt: string | null | undefined,
   now: Date,
+  assistant: AssistantStatusState | null,
 ): PushRowView {
+  if (assistant !== null) {
+    const both = sc !== 'none'
+    const subtitle =
+      assistant === 'paused'
+        ? '跟它说一句就好'
+        : assistant === 'failed'
+          ? '去它的设置页看看'
+          : both
+            ? '平时用它发'
+            : '由它代发，不用扫码'
+    const end =
+      assistant === 'paused'
+        ? '停了'
+        : assistant === 'failed'
+          ? '出错了'
+          : '在用'
+    return {
+      icon: 'send',
+      title: '微信助理',
+      subtitle,
+      subtitleNumeric: false,
+      end,
+      target: 'claw',
+    }
+  }
   if (unboundBoth) {
     return {
       icon: 'send',
@@ -248,6 +330,7 @@ function serverchanRow(
   sc: ServerchanStatusState,
   unboundBoth: boolean,
   last4: string | null | undefined,
+  assistant: AssistantStatusState | null,
 ): PushRowView {
   if (unboundBoth) {
     return {
@@ -263,13 +346,15 @@ function serverchanRow(
     return {
       icon: 'key',
       title: 'Server酱',
-      subtitle: SERVERCHAN_BOUND_SUBTITLE,
+      subtitle: assistant
+        ? SERVERCHAN_BOUND_SUBTITLE_ASSISTANT
+        : SERVERCHAN_BOUND_SUBTITLE,
       subtitleNumeric: false,
       end: '没绑',
       target: 'key',
     }
   }
-  const both = claw !== 'none'
+  const both = assistant !== null || claw !== 'none'
   if (sc === 'broken') {
     return {
       icon: 'key',
@@ -284,29 +369,44 @@ function serverchanRow(
     icon: 'key',
     title: 'Server酱',
     subtitle: both
-      ? 'ClawBot 发不出去时，自动改用它'
+      ? assistant
+        ? '微信助理发不出去时，自动改用它'
+        : 'ClawBot 发不出去时，自动改用它'
       : sendKeyMaskText(last4),
     subtitleNumeric: !both,
-    end: claw === 'ok' ? '备用' : '在用',
+    end: (assistant !== null ? assistant === 'ok' : claw === 'ok')
+      ? '备用'
+      : '在用',
     target: 'serverchan',
   }
 }
 
-/** 一个纯函数拼出 4 × 3 所有组合的文字、按钮、提示和解除说明。 */
+/** 一个纯函数拼出 4 × 3（朋友）或 3 × 3（微信助理）所有组合的文字、按钮、提示和解除说明。 */
 export function buildPushCombo(
-  status: Pick<PushStatus, 'clawbot' | 'serverchan'>,
+  status: Pick<PushStatus, 'clawbot' | 'serverchan' | 'assistant'>,
   now: Date = new Date(),
 ): PushComboView {
   const claw = status.clawbot.state
   const sc = status.serverchan.state
-  const bothNone = claw === 'none' && sc === 'none'
-  const bothBound = claw !== 'none' && sc !== 'none'
+  const assistant = status.assistant?.state ?? null
+  const isAssistant = assistant !== null
+  const bothNone = !isAssistant && claw === 'none' && sc === 'none'
+  const bothBound = isAssistant
+    ? sc !== 'none'
+    : claw !== 'none' && sc !== 'none'
   const spare = sc === 'ok'
   const boundAt = status.clawbot.boundAt
   const last4 = status.serverchan.last4
 
   let action: PushActionView = { kind: 'none', label: null }
-  if (claw === 'paused') {
+  if (isAssistant) {
+    if (assistant === 'ok' && sc === 'broken') {
+      action = { kind: 'refill', label: '重新填 SendKey' }
+    } else {
+      // 微信助理没有查状态的办法，停了、出错了也一直留着「发一条测试」。
+      action = { kind: 'test', label: '发一条测试' }
+    }
+  } else if (claw === 'paused') {
     action = { kind: 'none', label: null }
   } else if (claw === 'broken') {
     action = { kind: 'rebind', label: '重新绑定' }
@@ -317,7 +417,11 @@ export function buildPushCombo(
   }
 
   let mainTen: 'normal' | 'spare' | null = null
-  if (claw === 'paused') {
+  if (isAssistant) {
+    // 出错了不放 10 条的提示；其它情况（正常、停了）都放。
+    mainTen =
+      assistant === 'failed' ? null : spare ? 'spare' : 'normal'
+  } else if (claw === 'paused') {
     mainTen = spare ? 'spare' : 'normal'
   } else if (claw === 'ok' && sc !== 'broken') {
     mainTen = spare ? 'spare' : 'normal'
@@ -326,11 +430,14 @@ export function buildPushCombo(
   const main: PushMainView = {
     unbound: bothNone,
     intro: bothNone ? MAIN_UNBOUND_INTRO : null,
-    alert: bothNone ? null : mainAlert(claw, sc),
-    speak: claw === 'paused' ? { spare } : null,
+    alert: bothNone ? null : mainAlert(claw, sc, assistant),
+    speak:
+      (isAssistant ? assistant === 'paused' : claw === 'paused')
+        ? { spare, assistant: isAssistant }
+        : null,
     rows: {
-      clawbot: clawbotRow(claw, sc, bothNone, boundAt, now),
-      serverchan: serverchanRow(claw, sc, bothNone, last4),
+      clawbot: clawbotRow(claw, sc, bothNone, boundAt, now, assistant),
+      serverchan: serverchanRow(claw, sc, bothNone, last4, assistant),
     },
     action,
     actionNote:
@@ -338,34 +445,71 @@ export function buildPushCombo(
         ? ACTION_NOTE
         : null,
     ten: mainTen,
+    tenAlone: sc === 'none',
+    testNote:
+      isAssistant && assistant === 'failed' ? ASSISTANT_FAILED_NOTE : null,
     showPreview: bothNone,
   }
 
   const clawUnbindText = spare ? UNBIND_CLAWBOT_SPARE_TEXT : UNBIND_ALL_TEXT
-  const clawbotDetail: PushClawbotDetailView = {
-    alert:
-      claw === 'paused'
-        ? { tone: 'warning', text: '它停了，去微信里说一句就好' }
-        : claw === 'broken'
-          ? { tone: 'error', text: '微信断开了，要重新绑一次' }
-          : null,
-    speak: claw === 'paused' ? { spare } : null,
-    primaryAction: claw === 'broken' ? '重新绑定' : null,
-    boundTitle: '已经绑好微信ClawBot',
-    boundSubtitle: formatBoundDate(boundAt, now),
-    boundSubtitleNumeric: true,
-    showSwap: claw !== 'none' && claw !== 'broken',
-    swapTitle: '换一个微信',
-    swapSubtitle: '新的绑好了，才会换掉原来的',
-    showTest: claw === 'ok',
-    ten:
-      claw !== 'none' && claw !== 'broken'
-        ? spare
-          ? 'spare'
-          : 'normal'
-        : null,
-    unbindText: clawUnbindText,
-  }
+  const clawbotDetail: PushClawbotDetailView = isAssistant
+    ? {
+        alert:
+          assistant === 'paused'
+            ? { tone: 'warning', text: '它停了，去微信里说一句就好' }
+            : assistant === 'failed'
+              ? {
+                  tone: 'error',
+                  text: '它自己出错了，去它的设置页看「最近一次出错」',
+                }
+              : null,
+        speak:
+          assistant === 'paused' ? { spare, assistant: true } : null,
+        primaryAction: null,
+        boundTitle: '你的提醒由微信助理代发',
+        boundSubtitle: '不用扫码。是部署时填好的，在这里改不了',
+        boundSubtitleNumeric: false,
+        showSwap: false,
+        swapTitle: '',
+        swapSubtitle: '',
+        showTest: true,
+        ten:
+          assistant === 'failed'
+            ? null
+            : spare
+              ? 'spare'
+              : 'normal',
+        tenAlone: sc === 'none',
+        showUnbind: false,
+        unbindText: '',
+      }
+    : {
+        alert:
+          claw === 'paused'
+            ? { tone: 'warning', text: '它停了，去微信里说一句就好' }
+            : claw === 'broken'
+              ? { tone: 'error', text: '微信断开了，要重新绑一次' }
+              : null,
+        speak:
+          claw === 'paused' ? { spare, assistant: false } : null,
+        primaryAction: claw === 'broken' ? '重新绑定' : null,
+        boundTitle: '已经绑好微信ClawBot',
+        boundSubtitle: formatBoundDate(boundAt, now),
+        boundSubtitleNumeric: true,
+        showSwap: claw !== 'none' && claw !== 'broken',
+        swapTitle: '换一个微信',
+        swapSubtitle: '新的绑好了，才会换掉原来的',
+        showTest: claw === 'ok',
+        ten:
+          claw !== 'none' && claw !== 'broken'
+            ? spare
+              ? 'spare'
+              : 'normal'
+            : null,
+        tenAlone: sc === 'none',
+        showUnbind: true,
+        unbindText: clawUnbindText,
+      }
 
   const serverchanDetail: PushServerchanDetailView = {
     alert:
@@ -380,14 +524,23 @@ export function buildPushCombo(
     swapTitle: '换一个 SendKey',
     swapSubtitle: '新的绑好了，才会换掉原来的',
     showTest: sc === 'ok',
-    unbindText:
-      claw === 'ok' || claw === 'paused'
+    unbindText: isAssistant
+      ? assistant === 'failed'
+        ? UNBIND_ALL_TEXT
+        : UNBIND_SERVERCHAN_ASSISTANT_SPARE_TEXT
+      : claw === 'ok' || claw === 'paused'
         ? UNBIND_SERVERCHAN_SPARE_TEXT
         : UNBIND_ALL_TEXT,
   }
 
   return {
-    clawbot: claw,
+    clawbot: isAssistant
+      ? assistant === 'ok'
+        ? 'ok'
+        : assistant === 'paused'
+          ? 'paused'
+          : 'broken'
+      : claw,
     serverchan: sc,
     bothBound,
     spare,

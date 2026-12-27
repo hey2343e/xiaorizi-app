@@ -7,7 +7,7 @@ import { List, ListRow } from '../../components/ui/List'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { ClawbotStoppedWait } from './ClawbotStoppedWait'
 import { WhereSheet } from './PushSheets'
-import { PushRowItem, TenAlert } from './PushShared'
+import { PushRowItem, SpeakSteps, TenAlert } from './PushShared'
 import { usePushTest } from './PushTest'
 import {
   buildPushCombo,
@@ -27,10 +27,12 @@ export function PushHomePage({
   const online = useBrowserOnline()
   const combo = buildPushCombo(status)
   const main = combo.main
+  const assistant = status.assistant !== undefined
   const { notice, sending, send } = usePushTest({
     onStatus,
     via: 'auto',
     bothBound: combo.bothBound,
+    assistant,
   })
   const [showWhere, setShowWhere] = useState(false)
 
@@ -75,15 +77,20 @@ export function PushHomePage({
 
   return (
     <>
-      {notice ? <AlertBar tone={notice.tone}>{notice.text}</AlertBar> : null}
-      {main.alert ? (
+      {notice ? (
+        <AlertBar tone={notice.tone}>{notice.text}</AlertBar>
+      ) : main.alert ? (
         <AlertBar tone={main.alert.tone}>{main.alert.text}</AlertBar>
       ) : null}
       {main.speak ? (
-        <ClawbotStoppedWait
-          spare={main.speak.spare}
-          onStatus={onStatus}
-        />
+        main.speak.assistant ? (
+          <SpeakSteps me />
+        ) : (
+          <ClawbotStoppedWait
+            spare={main.speak.spare}
+            onStatus={onStatus}
+          />
+        )
       ) : null}
       {rows}
       {main.action.kind === 'test' ? (
@@ -99,6 +106,9 @@ export function PushHomePage({
             发一条测试
           </Button>
           <p className="hd-text-sub text-center">测试也算一条</p>
+          {main.testNote ? (
+            <p className="hd-text-sub text-center">{main.testNote}</p>
+          ) : null}
         </>
       ) : main.action.kind === 'rebind' ||
         main.action.kind === 'refill' ? (
@@ -116,7 +126,12 @@ export function PushHomePage({
           <p className="hd-text-sub text-center">{main.actionNote}</p>
         </>
       ) : null}
-      {main.ten ? <TenAlert spare={main.ten === 'spare'} /> : null}
+      {main.ten ? (
+        <TenAlert
+          spare={main.ten === 'spare'}
+          alone={main.tenAlone}
+        />
+      ) : null}
     </>
   )
 }

@@ -5,7 +5,7 @@ import { AlertBar } from '../../components/ui/AlertBar'
 import { Button } from '../../components/ui/Button'
 import { Icon } from '../../components/ui/Icon'
 import { List, ListRow } from '../../components/ui/List'
-import { TEN_NORMAL, TEN_SPARE } from './pushLogic'
+import { TEN_NORMAL, TEN_NORMAL_ALONE, TEN_SPARE } from './pushLogic'
 import type { PushRowView } from './pushLogic'
 
 export function NumberBadge({ n }: { n: number }) {
@@ -27,8 +27,18 @@ export function Waiting({ children }: { children: ReactNode }) {
   )
 }
 
-export function TenAlert({ spare }: { spare?: boolean }) {
-  return <AlertBar tone="info">{spare ? TEN_SPARE : TEN_NORMAL}</AlertBar>
+export function TenAlert({
+  spare,
+  alone,
+}: {
+  spare?: boolean
+  alone?: boolean
+}) {
+  return (
+    <AlertBar tone="info">
+      {spare ? TEN_SPARE : alone ? TEN_NORMAL_ALONE : TEN_NORMAL}
+    </AlertBar>
+  )
 }
 
 export function CostSection() {
@@ -65,27 +75,31 @@ export function CostSection() {
 export function SpeakSteps({
   hello = false,
   spare = false,
+  me = false,
 }: {
   hello?: boolean
   spare?: boolean
+  me?: boolean
 }) {
   return (
     <List>
       <ListRow
         setting
         icon={<NumberBadge n={1} />}
-        title="打开微信里的「微信ClawBot」"
+        title={me ? '打开微信里跟微信助理的聊天' : '打开微信里的「微信ClawBot」'}
       />
       <ListRow
         setting
         icon={<NumberBadge n={2} />}
         title={hello ? '跟它说一句「你好」' : '随便说一句'}
         subtitle={
-          hello
-            ? '它收到了，才能给你发提醒'
-            : spare
-              ? '就会换回来，不用重新绑'
-              : '就能继续收到提醒，不用重新绑'
+          me
+            ? '说完点「发一条测试」，看好了没有'
+            : hello
+              ? '它收到了，才能给你发提醒'
+              : spare
+                ? '就会换回来，不用重新绑'
+                : '就能继续收到提醒，不用重新绑'
         }
       />
     </List>

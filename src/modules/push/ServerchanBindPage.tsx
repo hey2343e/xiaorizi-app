@@ -93,9 +93,11 @@ export function ServerchanBindPage({
 
   return (
     <>
-      {status.clawbot.state !== 'none' ? (
+      {status.assistant !== undefined || status.clawbot.state !== 'none' ? (
         <p className="hd-text-body">
-          绑上它当备用。平时还是用 ClawBot，发不出去时自动改用它
+          {status.assistant !== undefined
+            ? '绑上它当备用。平时还是用微信助理，发不出去时自动改用它'
+            : '绑上它当备用。平时还是用 ClawBot，发不出去时自动改用它'}
         </p>
       ) : null}
       {banner ? <AlertBar>{banner}</AlertBar> : null}

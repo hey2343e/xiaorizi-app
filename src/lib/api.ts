@@ -275,8 +275,8 @@ export interface ServerchanBindResponse {
 }
 
 export interface PushTestResponse {
-  result: 'sent' | 'failed' | 'quota'
-  via: 'clawbot' | 'serverchan' | null
+  result: 'sent' | 'failed' | 'quota' | 'paused'
+  via: 'clawbot' | 'serverchan' | 'assistant' | null
   fellBack: boolean
   push: PushStatus
 }

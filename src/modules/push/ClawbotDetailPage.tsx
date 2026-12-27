@@ -8,7 +8,7 @@ import { api, ApiError } from '../../lib/api'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { ClawbotStoppedWait } from './ClawbotStoppedWait'
 import { clearClawbotPending } from './pending'
-import { TenAlert } from './PushShared'
+import { SpeakSteps, TenAlert } from './PushShared'
 import { usePushTest } from './PushTest'
 import { buildPushCombo } from './pushLogic'
 import { UnbindSheet } from './UnbindSheet'
@@ -25,12 +25,14 @@ export function ClawbotDetailPage({
   onUnbound: (push: PushStatus) => void
 }) {
   const online = useBrowserOnline()
+  const assistant = status.assistant !== undefined
   const combo = buildPushCombo(status)
   const detail = combo.clawbotDetail
   const { notice, sending, send } = usePushTest({
     onStatus,
-    via: 'clawbot',
+    via: assistant ? 'assistant' : 'clawbot',
     bothBound: false,
+    assistant,
   })
   const [dropOpen, setDropOpen] = useState(false)
   const [dropBusy, setDropBusy] = useState(false)
@@ -77,10 +79,20 @@ export function ClawbotDetailPage({
 
   return (
     <>
-      {notice ? <AlertBar tone={notice.tone}>{notice.text}</AlertBar> : null}
-      {detail.alert ? (
-        <AlertBar tone={detail.alert.tone}>{detail.alert.text}</AlertBar>
-      ) : null}
+      {assistant ? (
+        notice ? (
+          <AlertBar tone={notice.tone}>{notice.text}</AlertBar>
+        ) : detail.alert ? (
+          <AlertBar tone={detail.alert.tone}>{detail.alert.text}</AlertBar>
+        ) : null
+      ) : (
+        <>
+          {notice ? <AlertBar tone={notice.tone}>{notice.text}</AlertBar> : null}
+          {detail.alert ? (
+            <AlertBar tone={detail.alert.tone}>{detail.alert.text}</AlertBar>
+          ) : null}
+        </>
+      )}
       {detail.primaryAction ? (
         <Button
           variant="primary"
@@ -92,10 +104,14 @@ export function ClawbotDetailPage({
         </Button>
       ) : null}
       {detail.speak ? (
-        <ClawbotStoppedWait
-          spare={detail.speak.spare}
-          onStatus={onStatus}
-        />
+        detail.speak.assistant ? (
+          <SpeakSteps me />
+        ) : (
+          <ClawbotStoppedWait
+            spare={detail.speak.spare}
+            onStatus={onStatus}
+          />
+        )
       ) : null}
       <List>
         <ListRow
@@ -136,30 +152,39 @@ export function ClawbotDetailPage({
           <p className="hd-text-sub text-center">测试也算一条</p>
         </>
       ) : null}
-      {detail.ten ? <TenAlert spare={detail.ten === 'spare'} /> : null}
-      <Button
-        variant="danger"
-        block
-        disabled={!online}
-        onClick={() => {
-          setDropError(null)
-          setDropOpen(true)
-        }}
-      >
-        解除绑定
-      </Button>
-      <UnbindSheet
-        open={dropOpen}
-        title="解除微信ClawBot？"
-        text={detail.unbindText}
-        online={online}
-        busy={dropBusy}
-        error={dropError}
-        onCancel={cancelDrop}
-        onConfirm={() => {
-          void confirmDrop()
-        }}
-      />
+      {detail.ten ? (
+        <TenAlert
+          spare={detail.ten === 'spare'}
+          alone={detail.tenAlone}
+        />
+      ) : null}
+      {detail.showUnbind ? (
+        <>
+          <Button
+            variant="danger"
+            block
+            disabled={!online}
+            onClick={() => {
+              setDropError(null)
+              setDropOpen(true)
+            }}
+          >
+            解除绑定
+          </Button>
+          <UnbindSheet
+            open={dropOpen}
+            title="解除微信ClawBot？"
+            text={detail.unbindText}
+            online={online}
+            busy={dropBusy}
+            error={dropError}
+            onCancel={cancelDrop}
+            onConfirm={() => {
+              void confirmDrop()
+            }}
+          />
+        </>
+      ) : null}
     </>
   )
 }

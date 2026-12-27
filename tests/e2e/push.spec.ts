@@ -20,6 +20,7 @@ const FAKE_PENDING = 'FAKEPENDINGTOKENFORTEST0000000001'
 const FAKE_QR_URL = 'https://weixin.qq.com/qr/fake-scan-check'
 const TEN_NORMAL =
   '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就可能收不到提醒，再回一句才能接着发。记得每天随手回一下'
+const TEN_NORMAL_ALONE = `${TEN_NORMAL}，建议两种都绑上`
 const TEN_SPARE =
   '你回一句，它最多发你约 10 条。发完了，或大约一天没跟它说话，就先改用 Server酱 发，再回一句就换回来。记得每天随手回一下'
 const UNBIND_CLAW_SPARE =
@@ -420,7 +421,7 @@ test.describe('微信推送：组合文案与页面进出', () => {
         scEnd: '没绑',
         action: '发一条测试',
         note: false,
-        ten: TEN_NORMAL,
+        ten: TEN_NORMAL_ALONE,
         unbound: false,
       },
       {
@@ -462,7 +463,7 @@ test.describe('微信推送：组合文案与页面进出', () => {
         scEnd: '没绑',
         action: null,
         note: false,
-        ten: TEN_NORMAL,
+        ten: TEN_NORMAL_ALONE,
         unbound: false,
       },
       {
@@ -470,7 +471,7 @@ test.describe('微信推送：组合文案与页面进出', () => {
         sc: 'ok',
         alert: {
           tone: 'info',
-          text: 'ClawBot 停了，提醒先用 Server酱 发，免费的每天只有 5 条。去跟 ClawBot 说一句，就会换回来',
+          text: 'ClawBot 发不出去，先改用 Server酱 发。它收到你的消息，恢复以后会换回来',
         },
         clawSub: '跟它说一句就好',
         clawEnd: '停了',
@@ -512,7 +513,7 @@ test.describe('微信推送：组合文案与页面进出', () => {
         sc: 'ok',
         alert: {
           tone: 'info',
-          text: 'ClawBot 断开了，提醒先用 Server酱 发，免费的每天只有 5 条。重新绑好，就会换回来',
+          text: 'ClawBot 断开了，先改用 Server酱 发。重新绑好以后会换回来',
         },
         clawSub: '要重新绑一次',
         clawEnd: '断开了',
@@ -846,7 +847,7 @@ test.describe('微信推送：扫码绑定', () => {
       page.getByText('它收到了，才能给你发提醒', { exact: true }),
     ).toBeVisible()
     await expect(
-      page.getByText(TEN_NORMAL, { exact: true }),
+      page.getByText(TEN_NORMAL_ALONE, { exact: true }),
     ).toBeVisible()
     await expect(
       page.getByText('说完以后，这里会自己变', { exact: true }),
@@ -867,7 +868,7 @@ test.describe('微信推送：扫码绑定', () => {
     await expect(
       page.getByRole('button', { name: '发一条测试' }),
     ).toBeVisible()
-    await expect(page.getByText(TEN_NORMAL, { exact: true })).toBeVisible()
+    await expect(page.getByText(TEN_NORMAL_ALONE, { exact: true })).toBeVisible()
     await expect(heading(page, '绑定微信')).toHaveCount(0)
 
     // pending 删掉了；网址、localStorage、console 里没有假令牌。
@@ -2300,7 +2301,7 @@ test.describe('微信推送：两种都绑、停了、断开和解除', () => {
     await gotoPush(page)
     await expect(
       page.getByText(
-        'ClawBot 停了，提醒先用 Server酱 发，免费的每天只有 5 条。去跟 ClawBot 说一句，就会换回来',
+        'ClawBot 发不出去，先改用 Server酱 发。它收到你的消息，恢复以后会换回来',
         { exact: true },
       ),
     ).toBeVisible()
@@ -2336,7 +2337,7 @@ test.describe('微信推送：两种都绑、停了、断开和解除', () => {
     ).toHaveCount(0)
     await expect(
       page.getByText(
-        'ClawBot 停了，提醒先用 Server酱 发，免费的每天只有 5 条。去跟 ClawBot 说一句，就会换回来',
+        'ClawBot 发不出去，先改用 Server酱 发。它收到你的消息，恢复以后会换回来',
         { exact: true },
       ),
     ).toHaveCount(0)
@@ -2374,7 +2375,7 @@ test.describe('微信推送：两种都绑、停了、断开和解除', () => {
     await expect(
       page.getByText('换一个微信', { exact: true }),
     ).toBeVisible()
-    await expect(page.getByText(TEN_NORMAL, { exact: true })).toBeVisible()
+    await expect(page.getByText(TEN_NORMAL_ALONE, { exact: true })).toBeVisible()
     await expect(
       page.getByRole('button', { name: '发一条测试' }),
     ).toHaveCount(0)
@@ -2539,7 +2540,7 @@ test.describe('微信推送：两种都绑、停了、断开和解除', () => {
     await expect(rowsAfterSc.nth(1).locator('.hd-row__end')).toHaveText(
       '没绑',
     )
-    await expect(page.getByText(TEN_NORMAL, { exact: true })).toBeVisible()
+    await expect(page.getByText(TEN_NORMAL_ALONE, { exact: true })).toBeVisible()
     expect(
       await page.evaluate(() => Object.values(sessionStorage).join('|')),
     ).not.toContain('FAKEPENDINGONUNBIND2')
@@ -3206,5 +3207,516 @@ test.describe('微信推送：按需加载、二维码、适配和换人', () =>
         FAKE_PENDING,
       )
     }
+  })
+})
+
+
+test.describe('微信推送：由微信助理代发', () => {
+  const ASSISTANT_NOTE =
+    '去微信助理的设置页，看「最近一次出错」写了什么。'
+  const ASSISTANT_ROW_SUB_UNBOUND =
+    '绑上它当备用，微信助理发不出去时自动改用它。免费每天 5 条'
+
+  function assistantState(
+    state: 'ok' | 'paused' | 'failed',
+    sc: 'none' | 'ok' | 'broken' = 'none',
+  ): FakePushApi['state'] {
+    return {
+      ready: true,
+      clawbot: {
+        state: 'none',
+        boundAt: null,
+        lastSpokeAt: null,
+        remaining: 0,
+      },
+      serverchan: {
+        state: sc,
+        boundAt: sc === 'none' ? null : '2026-12-24T02:00:00.000Z',
+        last4: sc === 'none' ? null : 'x7Kd',
+      },
+      assistant: { state },
+    }
+  }
+
+  test('微信助理 9 格：外面、点进去、提醒页，320/390 宽和浅色/夜间都不溢出', async ({
+    page,
+  }) => {
+    test.setTimeout(90000)
+    const setup = await setupPush(page, assistantState('ok', 'none'))
+    type AState = 'ok' | 'paused' | 'failed'
+    type ScState = 'none' | 'ok' | 'broken'
+    const cases: Array<{
+      a: AState
+      sc: ScState
+      alert: string | null
+      alertTone: string
+      clawSub: string
+      clawEnd: string
+      scSub: string
+      scEnd: string
+      action: string | null
+      ten: string | null
+      testNote: boolean
+      tag: string
+      detailAlert: string | null
+      detailSteps: boolean
+    }> = [
+      {
+        a: 'ok',
+        sc: 'none',
+        alert: null,
+        alertTone: '',
+        clawSub: '由它代发，不用扫码',
+        clawEnd: '在用',
+        scSub: ASSISTANT_ROW_SUB_UNBOUND,
+        scEnd: '没绑',
+        action: '发一条测试',
+        ten: TEN_NORMAL_ALONE,
+        testNote: false,
+        tag: '已绑定',
+        detailAlert: null,
+        detailSteps: false,
+      },
+      {
+        a: 'ok',
+        sc: 'ok',
+        alert: null,
+        alertTone: '',
+        clawSub: '平时用它发',
+        clawEnd: '在用',
+        scSub: '微信助理发不出去时，自动改用它',
+        scEnd: '备用',
+        action: '发一条测试',
+        ten: TEN_SPARE,
+        testNote: false,
+        tag: '已绑定',
+        detailAlert: null,
+        detailSteps: false,
+      },
+      {
+        a: 'ok',
+        sc: 'broken',
+        alert: '提醒照常发，但备用的 Server酱 用不了了',
+        alertTone: 'warning',
+        clawSub: '平时用它发',
+        clawEnd: '在用',
+        scSub: '要重新填一次 SendKey',
+        scEnd: '用不了了',
+        action: '重新填 SendKey',
+        ten: TEN_NORMAL,
+        testNote: false,
+        tag: '备用的要重新填',
+        detailAlert: null,
+        detailSteps: false,
+      },
+      {
+        a: 'paused',
+        sc: 'none',
+        alert: '提醒停了，去跟微信助理说一句就好',
+        alertTone: 'warning',
+        clawSub: '跟它说一句就好',
+        clawEnd: '停了',
+        scSub: ASSISTANT_ROW_SUB_UNBOUND,
+        scEnd: '没绑',
+        action: '发一条测试',
+        ten: TEN_NORMAL_ALONE,
+        testNote: false,
+        tag: '要说句话',
+        detailAlert: '它停了，去微信里说一句就好',
+        detailSteps: true,
+      },
+      {
+        a: 'paused',
+        sc: 'ok',
+        alert:
+          '微信助理发不出去，先改用 Server酱 发。它收到你的消息，恢复以后会换回来',
+        alertTone: 'info',
+        clawSub: '跟它说一句就好',
+        clawEnd: '停了',
+        scSub: '微信助理发不出去时，自动改用它',
+        scEnd: '在用',
+        action: '发一条测试',
+        ten: TEN_SPARE,
+        testNote: false,
+        tag: '先用 Server酱',
+        detailAlert: '它停了，去微信里说一句就好',
+        detailSteps: true,
+      },
+      {
+        a: 'paused',
+        sc: 'broken',
+        alert: '提醒停了，去跟微信助理说一句就好',
+        alertTone: 'warning',
+        clawSub: '跟它说一句就好',
+        clawEnd: '停了',
+        scSub: '要重新填一次 SendKey',
+        scEnd: '用不了了',
+        action: '发一条测试',
+        ten: TEN_NORMAL,
+        testNote: false,
+        tag: '要说句话',
+        detailAlert: '它停了，去微信里说一句就好',
+        detailSteps: true,
+      },
+      {
+        a: 'failed',
+        sc: 'none',
+        alert: '微信助理出错了，提醒发不出去',
+        alertTone: '',
+        clawSub: '去它的设置页看看',
+        clawEnd: '出错了',
+        scSub: ASSISTANT_ROW_SUB_UNBOUND,
+        scEnd: '没绑',
+        action: '发一条测试',
+        ten: null,
+        testNote: true,
+        tag: '发不出去',
+        detailAlert: '它自己出错了，去它的设置页看「最近一次出错」',
+        detailSteps: false,
+      },
+      {
+        a: 'failed',
+        sc: 'ok',
+        alert:
+          '微信助理出错了，先改用 Server酱 发。它恢复以后会换回来',
+        alertTone: 'info',
+        clawSub: '去它的设置页看看',
+        clawEnd: '出错了',
+        scSub: '微信助理发不出去时，自动改用它',
+        scEnd: '在用',
+        action: '发一条测试',
+        ten: null,
+        testNote: true,
+        tag: '先用 Server酱',
+        detailAlert: '它自己出错了，去它的设置页看「最近一次出错」',
+        detailSteps: false,
+      },
+      {
+        a: 'failed',
+        sc: 'broken',
+        alert: '两种都用不了了，提醒发不出去',
+        alertTone: '',
+        clawSub: '去它的设置页看看',
+        clawEnd: '出错了',
+        scSub: '要重新填一次 SendKey',
+        scEnd: '用不了了',
+        action: '发一条测试',
+        ten: null,
+        testNote: true,
+        tag: '发不出去',
+        detailAlert: '它自己出错了，去它的设置页看「最近一次出错」',
+        detailSteps: false,
+      },
+    ]
+
+    for (const item of cases) {
+      setup.fake.state.assistant = { state: item.a }
+      setup.fake.state.serverchan = {
+        state: item.sc,
+        boundAt: item.sc === 'none' ? null : BOUND_AT,
+        last4: item.sc === 'none' ? null : 'x7Kd',
+      }
+      await gotoPush(page)
+      const clawRow = rowByTitle(page, '微信助理')
+      const scRow = rowByTitle(page, 'Server酱')
+      await expect(clawRow.locator('.hd-row__sub')).toHaveText(item.clawSub)
+      await expect(clawRow.locator('.hd-row__end')).toHaveText(item.clawEnd)
+      await expect(scRow.locator('.hd-row__sub')).toHaveText(item.scSub)
+      await expect(scRow.locator('.hd-row__end')).toHaveText(item.scEnd)
+      if (item.alert) {
+        const alert = page.locator('.hd-alert').filter({ hasText: item.alert })
+        await expect(alert).toHaveCount(1)
+        if (item.alertTone) {
+          await expect(alert).toHaveAttribute('data-tone', item.alertTone)
+        }
+      } else {
+        await expect(
+          page.locator('.hd-alert').filter({
+            hasText: /微信助理出错|提醒停了|提醒照常发|两种都用不了/,
+          }),
+        ).toHaveCount(0)
+      }
+      if (item.action) {
+        await expect(
+          page.getByRole('button', { name: item.action, exact: true }),
+        ).toBeVisible()
+      } else {
+        for (const name of ['发一条测试', '重新绑定', '重新填 SendKey']) {
+          await expect(
+            page.getByRole('button', { name, exact: true }),
+          ).toHaveCount(0)
+        }
+      }
+      if (item.ten) {
+        await expect(
+          page.locator('.hd-alert').filter({ hasText: item.ten }),
+        ).toHaveCount(1)
+      } else {
+        await expect(
+          page.locator('.hd-alert').filter({ hasText: TEN_NORMAL }),
+        ).toHaveCount(0)
+        await expect(
+          page.locator('.hd-alert').filter({ hasText: TEN_SPARE }),
+        ).toHaveCount(0)
+      }
+      if (item.testNote) {
+        await expect(page.getByText(ASSISTANT_NOTE, { exact: true })).toBeVisible()
+      } else {
+        await expect(page.getByText(ASSISTANT_NOTE, { exact: true })).toHaveCount(0)
+      }
+      await expect(page.getByText('先绑一种，提醒会发到你的微信')).toHaveCount(0)
+
+      // 320/390 宽 × 浅色/夜间都不横向滚动。
+      for (const width of [390, 320]) {
+        await page.setViewportSize({ width, height: 800 })
+        for (const paper of ['light', 'dark']) {
+          await page.evaluate((value) => {
+            document.documentElement.dataset.paper = value
+          }, paper)
+          await expectNoOverflow(page)
+          await expect(clawRow).toBeVisible()
+          if (item.alert) {
+            await expect(
+              page.locator('.hd-alert').filter({ hasText: item.alert }),
+            ).toBeVisible()
+          }
+        }
+      }
+      await page.setViewportSize({ width: 390, height: 844 })
+
+      // 点进去：标题、第一行、提示、两步、测试按钮，没有换一个/解除绑定。
+      setup.fake.state.assistant = { state: item.a }
+      await gotoPush(page, '/settings/push/clawbot', '微信助理')
+      await expect(
+        page.getByText('你的提醒由微信助理代发', { exact: true }),
+      ).toBeVisible()
+      await expect(
+        page.getByText('不用扫码。是部署时填好的，在这里改不了', {
+          exact: true,
+        }),
+      ).toBeVisible()
+      if (item.detailAlert) {
+        await expect(
+          page.locator('.hd-alert').filter({ hasText: item.detailAlert }),
+        ).toHaveCount(1)
+      }
+      if (item.detailSteps) {
+        await expect(
+          page.getByText('打开微信里跟微信助理的聊天', { exact: true }),
+        ).toBeVisible()
+        await expect(
+          page.getByText('说完点「发一条测试」，看好了没有', { exact: true }),
+        ).toBeVisible()
+        await expect(
+          page.getByText('说完以后，这里会自己变', { exact: true }),
+        ).toHaveCount(0)
+      }
+      await expect(
+        page.getByRole('button', { name: '发一条测试', exact: true }),
+      ).toBeVisible()
+      await expect(page.getByText('换一个微信', { exact: true })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: '解除绑定' })).toHaveCount(0)
+      if (item.a === 'failed') {
+        await expect(page.getByText(ASSISTANT_NOTE, { exact: true })).toHaveCount(0)
+        await expect(page.getByText(TEN_NORMAL, { exact: true })).toHaveCount(0)
+        await expect(page.getByText(TEN_NORMAL_ALONE, { exact: true })).toHaveCount(0)
+        await expect(page.getByText(TEN_SPARE, { exact: true })).toHaveCount(0)
+      } else if (item.sc === 'none') {
+        await expect(page.getByText(TEN_NORMAL_ALONE, { exact: true })).toBeVisible()
+      } else if (item.sc === 'ok') {
+        await expect(page.getByText(TEN_SPARE, { exact: true })).toBeVisible()
+      } else {
+        await expect(page.getByText(TEN_NORMAL, { exact: true })).toBeVisible()
+      }
+
+      // 提醒页那一行。
+      setup.fake.state.assistant = { state: item.a }
+      setup.fake.state.serverchan = {
+        state: item.sc,
+        boundAt: item.sc === 'none' ? null : BOUND_AT,
+        last4: item.sc === 'none' ? null : 'x7Kd',
+      }
+      await page.goto('/settings/reminders')
+      await expect(heading(page, '提醒')).toBeVisible({ timeout: 15000 })
+      await expect(rowByTitle(page, '微信推送').locator('.hd-row__end')).toHaveText(
+        item.tag,
+      )
+    }
+  })
+
+  test('直接打开扫码地址转到点进去那一页，不去要二维码；停了出错了不自动问', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, assistantState('paused', 'none'))
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(page).toHaveURL('/settings/push/clawbot')
+    await expect(heading(page, '微信助理')).toBeVisible({ timeout: 15000 })
+    expect(requestCount(setup.fake, '/api/push/clawbot/qr', 'POST')).toBe(0)
+    await expect(
+      page.getByText('打开微信里跟微信助理的聊天', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('说完以后，这里会自己变', { exact: true }),
+    ).toHaveCount(0)
+    await page.clock.fastForward(15000)
+    expect(requestCount(setup.fake, '/api/push/clawbot/poll', 'POST')).toBe(0)
+
+    // 出错了也不自动问。
+    setup.fake.state.assistant = { state: 'failed' }
+    await gotoPush(page, '/settings/push/clawbot', '微信助理')
+    await page.clock.fastForward(15000)
+    expect(requestCount(setup.fake, '/api/push/clawbot/poll', 'POST')).toBe(0)
+    await expect(
+      page.locator('.hd-alert').filter({
+        hasText: '它自己出错了，去它的设置页看「最近一次出错」',
+      }),
+    ).toHaveCount(1)
+  })
+
+  test('停了、出错了也留着发一条测试；结果顶替最上面提示；发出去了马上变回正常', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, assistantState('paused', 'none'))
+    await gotoPush(page)
+    await expect(
+      page.locator('.hd-alert').filter({
+        hasText: '提醒停了，去跟微信助理说一句就好',
+      }),
+    ).toHaveCount(1)
+
+    // 停了点测试，返回 paused：写「先去跟微信助理说一句」，顶替原来的提示。
+    setup.fake.handlers.test = () => ({
+      result: 'paused' as const,
+      via: 'assistant' as const,
+      fellBack: false,
+      push: assistantState('paused', 'none'),
+    })
+    await page.getByRole('button', { name: '发一条测试' }).click()
+    await expect(
+      page.getByText('没发出去，先去跟微信助理说一句，再试一次', {
+        exact: true,
+      }),
+    ).toBeVisible()
+    await expect(
+      page.locator('.hd-alert').filter({
+        hasText: '提醒停了，去跟微信助理说一句就好',
+      }),
+    ).toHaveCount(0)
+
+    // 出错了点测试，返回 failed：写「没发出去，过一会儿再试」，顶替原来的提示。
+    setup.fake.state.assistant = { state: 'failed' }
+    await gotoPush(page)
+    await expect(
+      page.locator('.hd-alert').filter({
+        hasText: '微信助理出错了，提醒发不出去',
+      }),
+    ).toHaveCount(1)
+    await expect(page.getByText(ASSISTANT_NOTE, { exact: true })).toBeVisible()
+    setup.fake.handlers.test = () => ({
+      result: 'failed' as const,
+      via: 'assistant' as const,
+      fellBack: false,
+      push: assistantState('failed', 'none'),
+    })
+    await page.getByRole('button', { name: '发一条测试' }).click()
+    await expect(
+      page.getByText('没发出去，过一会儿再试', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.locator('.hd-alert').filter({
+        hasText: '微信助理出错了，提醒发不出去',
+      }),
+    ).toHaveCount(0)
+
+    // 发出去了：马上变回正常，提示写「用微信助理发出去了」。
+    setup.fake.state.assistant = { state: 'ok' }
+    setup.fake.state.serverchan = {
+      state: 'ok',
+      boundAt: BOUND_AT,
+      last4: 'x7Kd',
+    }
+    await gotoPush(page)
+    setup.fake.handlers.test = () => {
+      const push = assistantState('ok', 'ok')
+      setup.fake.state.assistant = { state: 'ok' }
+      return {
+        result: 'sent' as const,
+        via: 'assistant' as const,
+        fellBack: false,
+        push,
+      }
+    }
+    await page.getByRole('button', { name: '发一条测试' }).click()
+    await expect(
+      page.getByText('用微信助理发出去了，去微信看看', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      page.getByText('微信助理出错了，提醒发不出去', { exact: true }),
+    ).toHaveCount(0)
+
+    // 两种都绑，没发出去改用 Server酱。
+    setup.fake.handlers.test = () => ({
+      result: 'sent' as const,
+      via: 'serverchan' as const,
+      fellBack: true,
+      push: assistantState('paused', 'ok'),
+    })
+    await page.getByRole('button', { name: '发一条测试' }).click()
+    await expect(
+      page.getByText('微信助理没发出去，改用 Server酱 发了，去微信看看', {
+        exact: true,
+      }),
+    ).toBeVisible()
+  })
+
+  test('点进去带 via=assistant；Server酱 备用说明和解除说明换成微信助理', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, assistantState('ok', 'none'))
+    await gotoPush(page, '/settings/push/clawbot', '微信助理')
+    let testVia: unknown = null
+    setup.fake.handlers.test = (body) => {
+      testVia = (body as { via?: string } | undefined)?.via
+      return {
+        result: 'sent' as const,
+        via: 'assistant' as const,
+        fellBack: false,
+        push: assistantState('ok', 'none'),
+      }
+    }
+    await page.getByRole('button', { name: '发一条测试' }).click()
+    await expect(
+      page.getByText('发出去了，去微信看看', { exact: true }),
+    ).toBeVisible()
+    expect(testVia).toBe('assistant')
+
+    setup.fake.state.serverchan = {
+      state: 'none',
+      boundAt: null,
+      last4: null,
+    }
+    await page.goto('/settings/push/serverchan/bind')
+    await expect(heading(page, 'Server酱')).toBeVisible({ timeout: 15000 })
+    await expect(
+      page.getByText(
+        '绑上它当备用。平时还是用微信助理，发不出去时自动改用它',
+        { exact: true },
+      ),
+    ).toBeVisible()
+
+    setup.fake.state.serverchan = {
+      state: 'ok',
+      boundAt: BOUND_AT,
+      last4: 'x7Kd',
+    }
+    await gotoPush(page, '/settings/push/serverchan', 'Server酱')
+    await page.getByRole('button', { name: '解除绑定' }).click()
+    const sheet = page.getByRole('dialog', { name: '解除 Server酱？' })
+    await expect(
+      sheet.getByText(
+        '以后就没有备用了，微信助理发不出去时，会收不到提醒。设好的提醒都还在。',
+        { exact: true },
+      ),
+    ).toBeVisible()
   })
 })

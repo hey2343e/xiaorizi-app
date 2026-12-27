@@ -13,6 +13,7 @@ export function noticeForTestResult(
   response: Pick<PushTestResponse, 'result' | 'via' | 'fellBack'>,
   via: PushVia,
   bothBound: boolean,
+  assistant = false,
 ): PushNotice {
   if (response.result === 'quota') {
     return {
@@ -20,17 +21,40 @@ export function noticeForTestResult(
       text: '没发出去，今天的条数用完了，明天再试',
     }
   }
+  if (response.result === 'paused') {
+    return {
+      tone: 'error',
+      text: assistant
+        ? '没发出去，先去跟微信助理说一句，再试一次'
+        : '没发出去，过一会儿再试',
+    }
+  }
   if (response.result === 'failed') {
     return { tone: 'error', text: '没发出去，过一会儿再试' }
   }
   if (via === 'auto' && bothBound) {
-    if (response.via === 'clawbot' && !response.fellBack) {
-      return { tone: 'success', text: '用 ClawBot 发出去了，去微信看看' }
-    }
-    if (response.via === 'serverchan' || response.fellBack) {
-      return {
-        tone: 'success',
-        text: 'ClawBot 没发出去，改用 Server酱 发了，去微信看看',
+    if (assistant) {
+      if (response.via === 'assistant' && !response.fellBack) {
+        return {
+          tone: 'success',
+          text: '用微信助理发出去了，去微信看看',
+        }
+      }
+      if (response.via === 'serverchan' || response.fellBack) {
+        return {
+          tone: 'success',
+          text: '微信助理没发出去，改用 Server酱 发了，去微信看看',
+        }
+      }
+    } else {
+      if (response.via === 'clawbot' && !response.fellBack) {
+        return { tone: 'success', text: '用 ClawBot 发出去了，去微信看看' }
+      }
+      if (response.via === 'serverchan' || response.fellBack) {
+        return {
+          tone: 'success',
+          text: 'ClawBot 没发出去，改用 Server酱 发了，去微信看看',
+        }
       }
     }
   }
@@ -56,11 +80,13 @@ export function usePushTest({
   onStatus,
   via,
   bothBound,
+  assistant = false,
   onStart,
 }: {
   onStatus: (push: PushStatus) => void
   via: PushVia
   bothBound: boolean
+  assistant?: boolean
   onStart?: () => void
 }) {
   const [notice, setNotice] = useState<PushNotice | null>(null)
@@ -96,7 +122,7 @@ export function usePushTest({
       })
       if (!mountedRef.current || controller.signal.aborted) return
       onStatusRef.current(response.push)
-      setNotice(noticeForTestResult(response, via, bothBound))
+      setNotice(noticeForTestResult(response, via, bothBound, assistant))
     } catch (error) {
       if (
         !mountedRef.current ||
