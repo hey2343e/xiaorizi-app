@@ -1775,7 +1775,7 @@ test('17. 刚切到月视图就拖着翻月：翻之前先补上前后两个月�
   })
   await page.getByRole('radio', { name: '月', exact: true }).click()
   await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
-  await expect(page.locator('.hd-cal .hd-page')).toHaveCount(1)
+  await expect(page.locator('.hd-cal .hd-page[data-at]')).toHaveCount(1)
 
   await openDay(page, '2026-12-24')
   await beginDrag(page, '马上翻月')
@@ -1789,7 +1789,7 @@ test('17. 刚切到月视图就拖着翻月：翻之前先补上前后两个月�
     /.+/,
     { timeout: 4000 },
   )
-  await expect(page.locator('.hd-cal .hd-page')).toHaveCount(3)
+  await expect(page.locator('.hd-cal .hd-page[data-at]')).toHaveCount(3)
   await expect(page.locator('.hd-cal .hd-page[data-at="next"]')).toBeVisible()
   // 移开边缘，等停稳以后回到 12 月。
   await page.mouse.move(5, 5, { steps: 2 })
