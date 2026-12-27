@@ -173,6 +173,8 @@ export interface CalendarStoreContext {
   refresh: () => Promise<boolean>
   verifyRanges: (extraRanges?: readonly CalendarDateRange[]) => Promise<VerifiedData>
   replaceCategories: (categories: readonly CategoryDto[]) => void
+  /** 退出登录、换人登录时马上叫醒在等定时器的任务；返回取消登记的函数。 */
+  onSessionEnd: (cleanup: () => void) => () => void
 }
 
 export interface SavedMutationParams {

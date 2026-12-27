@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   planEventSeriesChange,
   type SeriesEvent,
@@ -9,6 +9,7 @@ import type {
   EventDto,
   EventMutationResult,
   EventOverrideDto,
+  GetEventResult,
   UpdateEventRequest,
 } from './calendarApi.ts'
 import { buildMoveInput } from './calendarMove.ts'
@@ -145,6 +146,10 @@ function moveHarness(
       body: UpdateEventRequest,
       server: FakeServer,
     ) => Promise<EventMutationResult>
+    getEvent?: (
+      eventId: string,
+      server: FakeServer,
+    ) => Promise<GetEventResult>
   } = {},
 ) {
   const h = createHarness({
@@ -163,6 +168,7 @@ function moveHarness(
       ),
     }),
     getEvent: async (eventId) => {
+      if (options.getEvent) return options.getEvent(eventId, server)
       const current = server.events.get(eventId)
       if (!current) {
         throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
@@ -1083,5 +1089,198 @@ describe('失败提示不顶掉别的操作的撤销', () => {
       message: '已挪到 12月20日',
       action: 'undo',
     })
+  })
+})
+
+
+describe('回应丢了、核对也连不上：再核对两次，最后说不知道', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('核对失败隔 1 秒、3 秒再核对，三次都连不上才挪回并提示不知道；不重发挪动', async () => {
+    vi.useFakeTimers()
+    const server = createFakeServer([
+      event({ id: 'e1', date: '2026-12-24' }),
+    ])
+    let patched = false
+    const h = moveHarness(server, {
+      update: async (eventId, body, state) => {
+        applyUpdate(state, eventId, body)
+        patched = true
+        throw new NetworkError()
+      },
+      getEvent: async (eventId, state) => {
+        if (patched) throw new NetworkError()
+        const current = state.events.get(eventId)!
+        return {
+          event: structuredClone(current),
+          overrides: overridesOf(state, eventId),
+          deleted: false,
+        }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')!
+    h.store.moveItem(item, '2026-12-19')
+    await flush()
+    await flush()
+    // 回应丢了，核对也连不上：先留在新日子，不提示、不重发。
+    expect(server.updateCalls).toHaveLength(1)
+    expect(findItem(h.store, 'e1', '2026-12-19')).toBeDefined()
+    expect(findItem(h.store, 'e1', '2026-12-24')).toBeUndefined()
+    expect(h.store.getSnapshot().toast?.message).toBe('已挪到 12月19日')
+    expect(h.calls.getEvent).toHaveLength(2)
+
+    await vi.advanceTimersByTimeAsync(999)
+    await flush()
+    expect(h.calls.getEvent).toHaveLength(2)
+    expect(findItem(h.store, 'e1', '2026-12-19')).toBeDefined()
+
+    await vi.advanceTimersByTimeAsync(1)
+    await flush()
+    expect(h.calls.getEvent).toHaveLength(3)
+    expect(findItem(h.store, 'e1', '2026-12-19')).toBeDefined()
+
+    await vi.advanceTimersByTimeAsync(2999)
+    await flush()
+    expect(h.calls.getEvent).toHaveLength(3)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await flush()
+    await flush()
+    expect(h.calls.getEvent).toHaveLength(4)
+    expect(server.updateCalls).toHaveLength(1)
+    expect(findItem(h.store, 'e1', '2026-12-24')).toBeDefined()
+    expect(findItem(h.store, 'e1', '2026-12-19')).toBeUndefined()
+    expect(h.store.getSnapshot().toast).toMatchObject({
+      message: '网断了，不知道挪过去没有',
+      actionLabel: '知道了',
+      action: 'none',
+    })
+  })
+
+  it('第 1 秒或第 3 秒核对出来已经存上：算成功，不弹不知道，不重发挪动', async () => {
+    vi.useFakeTimers()
+    const server = createFakeServer([
+      event({ id: 'e1', date: '2026-12-24' }),
+    ])
+    let patched = false
+    let verifyAttempts = 0
+    const h = moveHarness(server, {
+      update: async (eventId, body, state) => {
+        applyUpdate(state, eventId, body)
+        patched = true
+        throw new NetworkError()
+      },
+      getEvent: async (eventId, state) => {
+        if (patched) {
+          verifyAttempts += 1
+          if (verifyAttempts < 3) throw new NetworkError()
+        }
+        const current = state.events.get(eventId)!
+        return {
+          event: structuredClone(current),
+          overrides: overridesOf(state, eventId),
+          deleted: false,
+        }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')!
+    h.store.moveItem(item, '2026-12-19')
+    await flush()
+    await flush()
+    expect(verifyAttempts).toBe(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+    expect(verifyAttempts).toBe(2)
+    await vi.advanceTimersByTimeAsync(3000)
+    await flush()
+    await flush()
+    expect(verifyAttempts).toBe(3)
+    expect(server.updateCalls).toHaveLength(1)
+    expect(findItem(h.store, 'e1', '2026-12-19')).toBeDefined()
+    expect(findItem(h.store, 'e1', '2026-12-24')).toBeUndefined()
+    expect(h.store.getSnapshot().toast?.message).toBe('已挪到 12月19日')
+  })
+
+  it('退出登录或换人登录后马上停：不再核对，也不提示', async () => {
+    vi.useFakeTimers()
+    const server = createFakeServer([
+      event({ id: 'e1', date: '2026-12-24' }),
+    ])
+    let patched = false
+    const h = moveHarness(server, {
+      update: async (eventId, body, state) => {
+        applyUpdate(state, eventId, body)
+        patched = true
+        throw new NetworkError()
+      },
+      getEvent: async (eventId, state) => {
+        if (patched) throw new NetworkError()
+        const current = state.events.get(eventId)!
+        return {
+          event: structuredClone(current),
+          overrides: overridesOf(state, eventId),
+          deleted: false,
+        }
+      },
+    })
+    h.store.setAuth('alice')
+    h.store.setRanges(RANGE_DEC)
+    await flush()
+    const item = findItem(h.store, 'e1', '2026-12-24')!
+    h.store.moveItem(item, '2026-12-19')
+    await flush()
+    await flush()
+    expect(h.calls.getEvent).toHaveLength(2)
+    h.store.signOut()
+    await vi.advanceTimersByTimeAsync(5000)
+    await flush()
+    expect(h.calls.getEvent).toHaveLength(2)
+    expect(server.updateCalls).toHaveLength(1)
+    expect(h.store.getSnapshot().toast).toBeNull()
+
+    vi.useRealTimers()
+    vi.useFakeTimers()
+    const server2 = createFakeServer([
+      event({ id: 'e1', date: '2026-12-24' }),
+    ])
+    let patched2 = false
+    const h2 = moveHarness(server2, {
+      update: async (eventId, body, state) => {
+        applyUpdate(state, eventId, body)
+        patched2 = true
+        throw new NetworkError()
+      },
+      getEvent: async (eventId, state) => {
+        if (patched2) throw new NetworkError()
+        const current = state.events.get(eventId)!
+        return {
+          event: structuredClone(current),
+          overrides: overridesOf(state, eventId),
+          deleted: false,
+        }
+      },
+    })
+    h2.store.setAuth('alice')
+    h2.store.setRanges(RANGE_DEC)
+    await flush()
+    const item2 = findItem(h2.store, 'e1', '2026-12-24')!
+    h2.store.moveItem(item2, '2026-12-19')
+    await flush()
+    await flush()
+    expect(h2.calls.getEvent).toHaveLength(2)
+    h2.store.setAuth('bob')
+    await vi.advanceTimersByTimeAsync(5000)
+    await flush()
+    expect(h2.calls.getEvent).toHaveLength(2)
+    expect(server2.updateCalls).toHaveLength(1)
+    expect(h2.store.getSnapshot().toast).toBeNull()
   })
 })

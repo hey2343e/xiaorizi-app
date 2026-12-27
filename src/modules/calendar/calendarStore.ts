@@ -115,6 +115,13 @@ export function createCalendarStore(
     actionLabel: string
     action: ToastAction
   } | null = null
+  const sessionCleanups = new Set<() => void>()
+  const onSessionEnd = (cleanup: () => void): (() => void) => {
+    sessionCleanups.add(cleanup)
+    return () => {
+      sessionCleanups.delete(cleanup)
+    }
+  }
   let everLoaded = false
   let requestSeq = 0
   let lastAppliedSeq = 0
@@ -400,6 +407,8 @@ export function createCalendarStore(
 
   const clearAll = (): void => {
     session += 1
+    for (const cleanup of [...sessionCleanups]) cleanup()
+    sessionCleanups.clear()
     if (currentBatch && !currentBatch.done) currentBatch.resolve(false)
     currentBatch = null
     events.clear()
@@ -633,7 +642,7 @@ export function createCalendarStore(
     applyEvent, applyLocalCompletion, restoreDeleteSnapshot, enqueueEvent,
     applyServerEvent,
     startBatch, scheduleConfirmRefresh, refresh, verifyRanges,
-    replaceCategories,
+    replaceCategories, onSessionEnd,
     getToast: () => snapshot.toast,
     nextOpId: () => {
       opSeq += 1

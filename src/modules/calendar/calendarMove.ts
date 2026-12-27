@@ -409,28 +409,56 @@ export function createMoveActions(
         }
         if (kind === 'network') {
           // 回应丢了：用这次发出去的保存编号核对服务器上的那一条。
-          let verified: 'saved' | 'deleted' | 'failed' | 'aborted'
-          try {
-            const data = await deps.getEvent(op.eventId)
-            if (!active(startedSession)) {
-              verified = 'aborted'
-            } else if (data.deleted) {
-              verified = 'deleted'
-            } else if (findAttemptBySaveId(attempts, data.event.saveId)) {
+          // 核对连不上时隔 1 秒、3 秒再核对两次，期间留在新日子；不重发挪动。
+          const verifyOnce = async (): Promise<
+            'saved' | 'notSaved' | 'deleted' | 'checkFailed' | 'aborted'
+          > => {
+            try {
+              const data = await deps.getEvent(op.eventId)
+              if (!active(startedSession)) return 'aborted'
+              if (data.deleted) return 'deleted'
+              if (findAttemptBySaveId(attempts, data.event.saveId)) {
+                ctx.applyServerEvent(data.event, data.overrides)
+                return 'saved'
+              }
               ctx.applyServerEvent(data.event, data.overrides)
-              verified = 'saved'
-            } else {
-              ctx.applyServerEvent(data.event, data.overrides)
-              verified = 'failed'
+              return 'notSaved'
+            } catch (verifyError) {
+              if (!active(startedSession)) return 'aborted'
+              const verifyKind = classifySaveError(verifyError)
+              if (verifyKind === 'deleted') return 'deleted'
+              if (verifyKind === 'aborted') return 'aborted'
+              return 'checkFailed'
             }
-          } catch (verifyError) {
-            if (!active(startedSession)) {
-              verified = 'aborted'
-            } else if (classifySaveError(verifyError) === 'deleted') {
-              verified = 'deleted'
-            } else {
-              verified = 'failed'
+          }
+          const waitRetry = (ms: number): Promise<boolean> =>
+            new Promise((resolve) => {
+              if (!active(startedSession)) {
+                resolve(false)
+                return
+              }
+              let done = false
+              let timer: ReturnType<typeof setTimeout> | null = null
+              const finish = (ok: boolean): void => {
+                if (done) return
+                done = true
+                if (timer !== null) clearTimeout(timer)
+                stopListening()
+                resolve(ok)
+              }
+              const stopListening = ctx.onSessionEnd(() => finish(false))
+              timer = setTimeout(() => finish(active(startedSession)), ms)
+            })
+
+          let verified = await verifyOnce()
+          for (const delay of [1000, 3000] as const) {
+            if (verified !== 'checkFailed') break
+            if (!(await waitRetry(delay))) {
+              removeOverlay(op.id)
+              op.status = op.isUndo ? 'undoFailed' : 'failed'
+              return
             }
+            verified = await verifyOnce()
           }
           if (verified === 'saved') {
             if (op.isUndo && op.sourceId !== undefined) {
@@ -452,8 +480,15 @@ export function createMoveActions(
             })
             return
           }
+          if (verified === 'notSaved') {
+            stop(op.isUndo ? 'undoFailed' : 'failed', {
+              message: failMessage,
+              removeEvent: false,
+            })
+            return
+          }
           stop(op.isUndo ? 'undoFailed' : 'failed', {
-            message: failMessage,
+            message: '网断了，不知道挪过去没有',
             removeEvent: false,
           })
           return
