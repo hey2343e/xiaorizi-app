@@ -1,7 +1,9 @@
-import { useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { useLocation } from 'react-router'
 import { DEFAULT_NAV } from '../../../shared/schemas/nav.ts'
+import { deviceTimeZone } from '../../../shared/logic/timezone.ts'
+import { useAuth } from '../account/auth-context.ts'
 import { UndoToast } from '../../components/ui/UndoToast.tsx'
 import { pageByPath, pageHasBottomNav } from '../../app/nav.ts'
 import { PrefsContext } from './prefs-context.ts'
@@ -14,6 +16,38 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
     prefsStore.getSnapshot,
   )
   const location = useLocation()
+  const { state: authState } = useAuth()
+  const authKey =
+    authState.status === 'authenticated' ? authState.user.username : null
+
+  useEffect(() => {
+    if (authKey === null) return
+    let cancelled = false
+    const sync = (): void => {
+      if (cancelled) return
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return
+      }
+      const tz = deviceTimeZone()
+      if (tz) void prefsStore.syncTimezone(tz)
+    }
+    sync()
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') sync()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', sync)
+    window.addEventListener('pageshow', sync)
+    return () => {
+      cancelled = true
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('pageshow', sync)
+    }
+  }, [authKey])
   const page = pageByPath(location.pathname)
   const hasNav = page ? pageHasBottomNav(page, DEFAULT_NAV) : false
 

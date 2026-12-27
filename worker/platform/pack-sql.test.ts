@@ -142,7 +142,17 @@ describe('升级.sql（只含 0000 以后的迁移）', () => {
       const trimmed = query
         .replace(/--> statement-breakpoint/g, '')
         .trim()
-      if (trimmed.length > 0) expect(sql).not.toContain(trimmed)
+      if (trimmed.length === 0) continue
+      // 0002 重建 push_channels 表时必须重新建它的两个索引，名字和 0000 相同；
+      // 其余 0000 语句都不得出现在升级 SQL 里。
+      if (
+        trimmed.includes('push_channels_user_id_idx') ||
+        trimmed.includes('push_channels_user_provider_unique')
+      ) {
+        expect(sql).not.toContain(`CREATE TABLE \`push_channels\``)
+        continue
+      }
+      expect(sql).not.toContain(trimmed)
     }
     for (const migration of testMigrations.slice(1)) {
       expect(sql).toContain(`'${migration.name}'`)
@@ -189,6 +199,14 @@ describe('升级.sql（只含 0000 以后的迁移）', () => {
         `INSERT INTO push_log (id, user_id, kind, dedupe_key)
          VALUES ('p1', 'u1', 'summary', 'summary:2026-12-15')`,
       ),
+      env.DB.prepare(
+        `INSERT INTO push_channels (
+          id, user_id, provider, secret_encrypted, enabled,
+          last_success_at, last_error, created_at
+        ) VALUES ('pc-old', 'u1', 'serverchan', 'old-encrypted', 1,
+          '2026-12-01T00:00:00.000Z', 'old-error',
+          '2026-11-01T00:00:00.000Z')`,
+      ),
     ])
     const oldUsers = await queryAll<Record<string, unknown>>(
       `SELECT id, username, nickname FROM users ORDER BY id`,
@@ -201,6 +219,11 @@ describe('升级.sql（只含 0000 以后的迁移）', () => {
     )
     const oldPush = await queryAll<Record<string, unknown>>(
       `SELECT id, user_id, dedupe_key FROM push_log ORDER BY id`,
+    )
+    const oldChannels = await queryAll<Record<string, unknown>>(
+      `SELECT id, user_id, provider, secret_encrypted, enabled,
+              last_success_at, last_error, created_at
+         FROM push_channels ORDER BY id`,
     )
 
     const sql = buildUpgradeSql(migrationContents())
@@ -229,6 +252,26 @@ describe('升级.sql（只含 0000 以后的迁移）', () => {
     expect(
       await queryAll(`SELECT id, user_id, dedupe_key FROM push_log ORDER BY id`),
     ).toEqual(oldPush)
+    expect(
+      await queryAll(
+        `SELECT id, user_id, provider, secret_encrypted, enabled,
+                last_success_at, last_error, created_at
+           FROM push_channels ORDER BY id`,
+      ),
+    ).toEqual(oldChannels)
+    expect(
+      await queryAll(
+        `SELECT session_encrypted, updates_cursor, last_spoke_at, state
+           FROM push_channels WHERE id = 'pc-old'`,
+      ),
+    ).toEqual([
+      {
+        session_encrypted: null,
+        updates_cursor: null,
+        last_spoke_at: null,
+        state: 'ok',
+      },
+    ])
 
     await dropAllTables()
     await applyMigrations()

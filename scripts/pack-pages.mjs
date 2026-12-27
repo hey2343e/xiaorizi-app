@@ -1,4 +1,4 @@
-/* global console, process */
+/* global console, process, Request */
 // 生成 dist-pages/：Cloudflare Pages 的 site/（前端 + _worker.js + _routes.json
 // + _headers）和一份可粘贴到空数据库的 建表.sql。
 import { execSync } from 'node:child_process'
@@ -12,8 +12,8 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { delimiter, dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildSchemaSql, buildUpgradeSql } from './merge-migrations.mjs'
 import {
   findLeakedSecretFiles,
@@ -23,14 +23,25 @@ import {
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const distPages = join(root, 'dist-pages')
 const site = join(distPages, 'site')
+const cronBundle = join(distPages, '定时.js')
+const cronOutdir = join(root, '.wrangler', 'cron-pack')
 
 function fail(message) {
   console.error(`pack:pages 失败：${message}`)
   process.exit(1)
 }
 
-function run(command, cwd) {
-  execSync(command, { cwd, stdio: 'inherit' })
+function run(command, cwd, extraEnv = {}) {
+  const bin = join(root, 'node_modules', '.bin')
+  execSync(command, {
+    cwd,
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+      ...extraEnv,
+    },
+  })
 }
 
 function copyFile(from, to) {
@@ -61,8 +72,8 @@ function walkFiles(dir) {
 }
 
 function assertNoSecrets() {
-  const files = walkFiles(site)
-  const secretFiles = files.filter((file) => {
+  const siteFiles = walkFiles(site)
+  const secretFiles = siteFiles.filter((file) => {
     const name = file.slice(site.length + 1)
     return /(?:^|\/)(?:\.dev\.vars|\.env)/.test(name)
   })
@@ -73,6 +84,8 @@ function assertNoSecrets() {
   const devVars = join(root, '.dev.vars')
   if (existsSync(devVars)) {
     const values = parseDevVarsValues(readFileSync(devVars, 'utf8'))
+    const files = [...siteFiles]
+    if (existsSync(cronBundle)) files.push(cronBundle)
     const textFiles = files.filter((file) => {
       try {
         return !statSync(file).isDirectory()
@@ -88,7 +101,7 @@ function assertNoSecrets() {
       })),
     )
     if (leaked.length > 0) {
-      fail(`site/ 里出现了密钥值：${leaked.join(', ')}`)
+      fail(`打包产物里出现了密钥值：${leaked.join(', ')}`)
     }
   }
 }
@@ -97,6 +110,61 @@ function assertNoMap() {
   const maps = walkFiles(site).filter((file) => file.endsWith('.map'))
   if (maps.length > 0) {
     fail(`site/ 里出现了 source map：${maps.join(', ')}`)
+  }
+  if (existsSync(cronBundle)) {
+    const code = readFileSync(cronBundle, 'utf8')
+    if (/(?:\/\/[#@]|\/\*[#@])\s*sourceMappingURL=/.test(code)) {
+      fail('定时.js 里出现了 source map 引用')
+    }
+  }
+}
+
+async function buildCronBundle() {
+  rmSync(cronOutdir, { recursive: true, force: true })
+  mkdirSync(cronOutdir, { recursive: true })
+  run(
+    `wrangler deploy --dry-run --outdir "${cronOutdir}" --config wrangler.cron.jsonc --upload-source-maps=false --minify`,
+    root,
+    {
+      TEMP: join(root, '.wrangler', 'tmp'),
+      TMP: join(root, '.wrangler', 'tmp'),
+      WRANGLER_SEND_METRICS: 'false',
+    },
+  )
+  const outputs = readdirSync(cronOutdir).filter((name) => name.endsWith('.js'))
+  if (outputs.length !== 1) {
+    fail(`定时 Worker 打包后应当只有 1 个 js 文件，实际是：${outputs.join(', ')}`)
+  }
+  const built = join(cronOutdir, outputs[0])
+  const mapFiles = walkFiles(cronOutdir).filter((file) => file.endsWith('.map'))
+  if (mapFiles.length > 0) {
+    fail(`定时 Worker 打包产物里出现了 source map：${mapFiles.join(', ')}`)
+  }
+  const code = readFileSync(built, 'utf8')
+  for (const forbidden of ['lunar-javascript', 'rrule']) {
+    if (code.includes(forbidden)) {
+      fail(`定时.js 里不应包含 ${forbidden}`)
+    }
+  }
+  writeFileSync(cronBundle, code)
+
+  // 真的载入一次，确认能贴进网页代码框使用。
+  const loaded = await import(`${pathToFileURL(cronBundle).href}?t=${Date.now()}`)
+  const handler = loaded.default
+  if (
+    !handler ||
+    typeof handler.scheduled !== 'function' ||
+    typeof handler.fetch !== 'function'
+  ) {
+    fail('定时.js 的默认导出缺少 scheduled 或 fetch')
+  }
+  const response = await handler.fetch(
+    new Request('https://example.test/anything'),
+    {},
+    {},
+  )
+  if (!response || response.status !== 404) {
+    fail(`定时.js 的 fetch 应当回 404，实际是 ${response?.status}`)
   }
 }
 
@@ -133,7 +201,10 @@ const migrations = readMigrations(join(root, 'migrations'))
 writeFileSync(join(distPages, '建表.sql'), buildSchemaSql(migrations))
 writeFileSync(join(distPages, '升级.sql'), buildUpgradeSql(migrations))
 
-// 6. 最后检查。
+// 6. 定时 Worker：浏览器里直接贴的 定时.js。
+await buildCronBundle()
+
+// 7. 最后检查。
 assertNoSecrets()
 assertNoMap()
 

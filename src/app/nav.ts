@@ -147,7 +147,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '微信推送',
     parent: 'reminders',
     icon: 'send',
-    soon: true,
   },
   notifications: {
     id: 'notifications',

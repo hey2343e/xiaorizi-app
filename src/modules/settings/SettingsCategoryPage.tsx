@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router'
 import type { Base } from '../../../shared/logic/theme'
 import { isMarker } from '../../../shared/logic/theme'
@@ -17,6 +17,7 @@ import { RadioOptions } from '../../components/ui/RadioOptions'
 import type { RadioOption } from '../../components/ui/RadioOptions'
 import { Switch } from '../../components/ui/Switch'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
+import { api } from '../../lib/api'
 import { usePrefs } from '../prefs/prefs-context'
 import { MonthSample } from './MonthSample'
 
@@ -98,7 +99,29 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
   const online = useBrowserOnline()
   const { theme, effects, setTheme, updateEffects } = usePrefs()
   const [preview, setPreview] = useState<'strike' | 'turn' | null>(null)
+  const [pushTag, setPushTag] = useState<string | null>(null)
   const from = { from: location.pathname }
+
+  useEffect(() => {
+    if (category !== 'reminders') return
+    let cancelled = false
+    Promise.all([
+      api.getPush({ handleUnauthorized: false }),
+      import('../push/pushLogic'),
+    ])
+      .then(([status, pushLogic]) => {
+        if (cancelled) return
+        setPushTag(
+          status.ready ? pushLogic.reminderTag(status) : null,
+        )
+      })
+      .catch(() => {
+        // 没取到就空着，不挡住别的行，也不写「还没绑定」。
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [category])
 
   const updateTheme = (patch: { base?: Base; marker?: typeof theme.marker }): void => {
     setTheme({
@@ -200,6 +223,7 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
 
         {def.items.map((pageId) => {
           const page = PAGES[pageId]
+          const offlineBlocked = pageId === 'push' && !online
           return (
             <ListRow
               key={pageId}
@@ -207,13 +231,17 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
               icon={page.icon}
               title={page.title}
               end={
-                page.soon ? (
+                pageId === 'push' ? (
+                  pushTag ? (
+                    <span className="hd-text-sub">{pushTag}</span>
+                  ) : undefined
+                ) : page.soon ? (
                   <span className="hd-text-sub">即将推出</span>
                 ) : undefined
               }
-              arrow
-              href={page.path}
-              state={from}
+              arrow={!offlineBlocked}
+              href={offlineBlocked ? undefined : page.path}
+              state={offlineBlocked ? undefined : from}
             />
           )
         })}

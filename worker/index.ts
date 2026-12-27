@@ -30,6 +30,17 @@ import {
   setEventCompletionHandler,
   updateEventHandler,
 } from './routes/events.ts'
+import {
+  bindServerchanHandler,
+  checkClawbotHandler,
+  deleteClawbotHandler,
+  deleteServerchanHandler,
+  getPushHandler,
+  helloClawbotHandler,
+  pollClawbotHandler,
+  sendTestHandler,
+  startClawbotQrHandler,
+} from './routes/push.ts'
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>()
 
@@ -69,6 +80,15 @@ app.patch('/api/events/:id', updateEventHandler)
 app.delete('/api/events/:id', deleteEventHandler)
 app.post('/api/events/:id/restore', restoreEventHandler)
 app.put('/api/events/:id/completion', setEventCompletionHandler)
+app.get('/api/push', getPushHandler)
+app.post('/api/push/clawbot/qr', startClawbotQrHandler)
+app.post('/api/push/clawbot/check', checkClawbotHandler)
+app.post('/api/push/clawbot/hello', helloClawbotHandler)
+app.post('/api/push/clawbot/poll', pollClawbotHandler)
+app.put('/api/push/serverchan', bindServerchanHandler)
+app.delete('/api/push/clawbot', deleteClawbotHandler)
+app.delete('/api/push/serverchan', deleteServerchanHandler)
+app.post('/api/push/test', sendTestHandler)
 
 // 未匹配的路径：/api/ 走 404（鉴权中间件已跑过）；其余交给 ASSETS 或 404。
 app.notFound((c) => {
