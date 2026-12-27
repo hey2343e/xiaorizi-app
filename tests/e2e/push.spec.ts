@@ -859,6 +859,11 @@ test.describe('微信推送：扫码绑定', () => {
       expect(message).not.toContain('FAKEPENDINGTOKEN')
       expect(message).not.toContain(FAKE_SENDKEY)
     }
+    await page.getByRole('button', { name: '返回提醒' }).click()
+    await expect(page).toHaveURL('/settings/reminders')
+    await expect(heading(page, '提醒')).toBeVisible()
+    await page.goBack()
+    await expect(page).not.toHaveURL('/settings/push/clawbot/bind')
   })
 
   test('过期自动换新最多 3 次，换满才写过期；手动换一张重新开始', async ({
@@ -1274,6 +1279,9 @@ test.describe('微信推送：扫码绑定', () => {
     await expect
       .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
       .toBeGreaterThanOrEqual(1)
+    await expect(
+      page.getByText('连好以后，这里会自己变', { exact: true }),
+    ).toBeVisible()
     await page.getByRole('button', { name: '返回微信推送' }).click()
     await expect(page).toHaveURL('/settings/push')
     await expect(
@@ -1287,6 +1295,7 @@ test.describe('微信推送：扫码绑定', () => {
     )
     const qrs = requestCount(setup.fake, '/api/push/clawbot/qr', 'POST')
     await page.clock.fastForward(5000)
+    await page.waitForTimeout(100)
     expect(
       requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
     ).toBe(checks)
@@ -1560,6 +1569,8 @@ test.describe('微信推送：填 SendKey', () => {
       if (index === 0) {
         await page.getByRole('button', { name: '返回微信推送' }).click()
         await expect(page).toHaveURL('/settings/push')
+        await expect(page).not.toHaveURL('/settings/push/serverchan/bind')
+        await page.goBack()
         await expect(page).not.toHaveURL('/settings/push/serverchan/bind')
       }
     }
