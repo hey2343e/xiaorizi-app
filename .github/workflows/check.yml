@@ -37,7 +37,7 @@ jobs:
       - run: npm run test:worker
       - run: npm run pack:pages
 
-  # 两个浏览器分开跑，省一半时间
+  # 两个浏览器、每个再分三份，同时跑：一份约 10 分钟，碰到慢机器也不会跑满 30 分钟
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -45,6 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         project: [android-chromium, iphone-webkit]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,4 +56,4 @@ jobs:
       - run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
       - run: npx playwright install-deps chromium webkit
       - run: npm run e2e:install
-      - run: npm run e2e -- --project=${{ matrix.project }}
+      - run: npm run e2e -- --project=${{ matrix.project }} --shard=${{ matrix.shard }}/3
