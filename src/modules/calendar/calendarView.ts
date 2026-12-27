@@ -5,6 +5,7 @@ import { addDays } from '../../../shared/logic/dateTime'
 import { dateMonthSerial, monthRangeGroups } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
 import type { RangeLoadState } from './calendarStoreTypes'
+import type { CategoryDto } from './calendarApi'
 import type { CalendarItem } from './types'
 
 export const CALENDAR_VIEW_OPTIONS = [
@@ -95,6 +96,8 @@ export interface MonthCalendarProps {
   today: string
   monthTurn: PagerKind
   strike: StrikeKind
+  /** 现有的分类，用来在日视图色块里写分类名 */
+  categories?: readonly CategoryDto[]
   /** 外观 → 列表样子 */
   listStyle?: ListStyle
   /** 外观 → 日视图换天；不传按按钮 */

@@ -94,6 +94,7 @@ export function MonthCalendar({
   monthTurn,
   dayTurn = 'button',
   strike,
+  categories = [],
   listStyle = 'card',
   sessionKey,
 }: MonthCalendarProps) {
@@ -1131,6 +1132,7 @@ export function MonthCalendar({
             which={which}
             online={online}
             strike={strike}
+            categories={categories}
             monthTurn={monthTurn}
             dayTurn={dayTurn}
             status={status}

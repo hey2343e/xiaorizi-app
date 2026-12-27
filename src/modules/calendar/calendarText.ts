@@ -19,6 +19,7 @@ import {
 } from '../../../shared/logic/lunar'
 import type { CalendarCellNote } from '../../../shared/logic/lunar'
 import type { CalendarItem } from './types'
+import type { CategoryDto } from './calendarApi'
 
 export {
   WEEKDAY_LABELS,
@@ -251,4 +252,35 @@ export function agendaDayHeading(
     subtitle: [near ? dateText : '', note].filter(Boolean).join(' · '),
     ariaLabel: [near, dateText, note].filter(Boolean).join('，'),
   }
+}
+
+
+/** 一条安排的分类名：按 categoryId 找，找不到或没选就用默认分类（「其他」）。 */
+export function categoryNameFor(
+  categories: readonly Pick<CategoryDto, 'id' | 'name' | 'isDefault'>[],
+  categoryId: string | null | undefined,
+): string {
+  const found =
+    (categoryId !== null && categoryId !== undefined
+      ? categories.find((category) => category.id === categoryId)
+      : undefined) ??
+    categories.find((category) => category.isDefault) ??
+    categories[0]
+  return found?.name ?? ''
+}
+
+/** 色块第三行最多写多少个字，再多就截断（换行先变成空格）。 */
+export const BLOCK_DETAIL_MAX = 30
+
+/**
+ * 色块第三行「分类 · 备注」：没备注时只写分类，备注里的换行变成空格，
+ * 太长截断。分类名是空的时候只写备注。
+ */
+export function buildBlockDetail(categoryName: string, note: string): string {
+  const flat = note.replace(/\r\n|\r|\n/g, ' ').trim()
+  const clipped =
+    flat.length > BLOCK_DETAIL_MAX
+      ? `${flat.slice(0, BLOCK_DETAIL_MAX)}…`
+      : flat
+  return [categoryName, clipped].filter((part) => part !== '').join(' · ')
 }

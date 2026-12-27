@@ -33,6 +33,7 @@ import {
   isMonthSerialInRange,
 } from './calendarMath'
 import type { CalendarItem } from './types'
+import type { CategoryDto } from './calendarApi'
 import { buildDayViewTitle } from './calendarText'
 import { entriesOf, mondayOf } from './timeline'
 import type { TimelineEntry } from './timeline'
@@ -54,6 +55,7 @@ export interface TimeViewProps {
   which: number
   online: boolean
   strike: StrikeKind
+  categories?: readonly CategoryDto[]
   monthTurn: PagerKind
   dayTurn: DayTurn
   status: 'loading' | 'ready' | 'error'
@@ -151,6 +153,7 @@ export function TimeView({
   which,
   online,
   strike,
+  categories,
   monthTurn,
   dayTurn,
   status,
@@ -488,6 +491,7 @@ export function TimeView({
             pending={status !== 'ready' || pendingFor(date)}
             failed={failed}
             strike={strike}
+            categories={categories}
             slot={at === 'now' ? slot : null}
             onEdit={onEdit}
             onToggle={onToggle}

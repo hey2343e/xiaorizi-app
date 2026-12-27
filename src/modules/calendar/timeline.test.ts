@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildBlockDetail,
   buildDayViewSubtitle,
   buildDayViewTitle,
+  categoryNameFor,
 } from './calendarText'
 import {
   dayRangeForDate,
@@ -59,6 +61,39 @@ function at(
     top: false,
   }
 }
+
+describe('色块第三行：分类 · 备注', () => {
+  const categories = [
+    { id: 'other', name: '其他', isDefault: true },
+    { id: 'study', name: '学习', isDefault: false },
+  ]
+
+  it('按 categoryId 找分类名；没选或找不到用默认分类', () => {
+    expect(categoryNameFor(categories, 'study')).toBe('学习')
+    expect(categoryNameFor(categories, 'other')).toBe('其他')
+    expect(categoryNameFor(categories, null)).toBe('其他')
+    expect(categoryNameFor(categories, 'deleted')).toBe('其他')
+    expect(categoryNameFor([], 'study')).toBe('')
+  })
+
+  it('没备注只写分类；换行变空格；太长截断', () => {
+    expect(buildBlockDetail('学习', '')).toBe('学习')
+    expect(buildBlockDetail('学习', '第一行\n第二行')).toBe(
+      '学习 · 第一行 第二行',
+    )
+    expect(buildBlockDetail('学习', '第一行\r\n第二行')).toBe(
+      '学习 · 第一行 第二行',
+    )
+    expect(buildBlockDetail('学习', '带垫子')).toBe('学习 · 带垫子')
+    const long = '一二三四五六七八九十'.repeat(4)
+    expect(buildBlockDetail('学习', long)).toBe(
+      `学习 · ${'一二三四五六七八九十'.repeat(3)}…`,
+    )
+    expect(buildBlockDetail('学习', `  ${'甲'.repeat(30)}  `)).toBe(
+      `学习 · ${'甲'.repeat(30)}`,
+    )
+  })
+})
 
 describe('钟点换算', () => {
   it('HH:mm 和从 0 点起第几分钟来回换算', () => {

@@ -19,6 +19,8 @@ import {
 } from './timeline'
 import type { LaidEntry, TimelineEntry } from './timeline'
 import type { CalendarItem } from './types'
+import type { CategoryDto } from './calendarApi'
+import { buildBlockDetail, categoryNameFor } from './calendarText'
 
 export interface TimeSlot {
   date: string
@@ -42,6 +44,8 @@ export interface TimePageProps {
   /** 没取到过：和月视图一样显示提示条，不写空状态 */
   failed: boolean
   strike: StrikeKind
+  /** 分类列表：色块第三行写分类名 */
+  categories?: readonly CategoryDto[]
   slot: TimeSlot | null
   onEdit?: (item: CalendarItem) => void
   onToggle: (item: CalendarItem) => void
@@ -55,6 +59,7 @@ function Block({
   nowMin,
   online,
   strike,
+  categories,
   style,
   onEdit,
   onToggle,
@@ -64,6 +69,7 @@ function Block({
   nowMin: number
   online: boolean
   strike: StrikeKind
+  categories?: readonly CategoryDto[]
   style?: CSSProperties
   onEdit?: (item: CalendarItem) => void
   onToggle: (item: CalendarItem) => void
@@ -80,10 +86,16 @@ function Block({
     part === 'whole' && !dead && !item.allDay && item.startTime && item.endTime
       ? howLong(minutesBetween(item.startTime, item.endTime))
       : ''
+  const categoryName = categoryNameFor(
+    categories ?? [],
+    item.categoryId,
+  )
+  const detail = buildBlockDetail(categoryName, item.note ?? '')
   const aria = [
     item.title,
     when || '全天',
     long,
+    detail,
     late ? '过期了' : done ? '完成了' : '',
     canEdit ? '点开修改' : '',
   ]
@@ -132,6 +144,11 @@ function Block({
             ) : null}
           </span>
         )}
+        {!entry.top && detail ? (
+          <span className="hd-block__sub hd-block__note">
+            <span>{detail}</span>
+          </span>
+        ) : null}
       </button>
       <Checkbox
         aria-label={`完成：${item.title}`}
@@ -153,6 +170,7 @@ function DayTops({
   today,
   nowMin,
   strike,
+  categories,
   onEdit,
   onToggle,
 }: {
@@ -162,6 +180,7 @@ function DayTops({
   today: string
   nowMin: number
   strike: StrikeKind
+  categories?: readonly CategoryDto[]
   onEdit?: (item: CalendarItem) => void
   onToggle: (item: CalendarItem) => void
 }) {
@@ -193,6 +212,7 @@ function DayTops({
             nowMin={nowMin}
             online={online}
             strike={strike}
+            categories={categories}
             onEdit={onEdit}
             onToggle={onToggle}
           />
@@ -223,6 +243,7 @@ export const TimePage = memo(function TimePage({
   pending,
   failed,
   strike,
+  categories,
   slot,
   onEdit,
   onToggle,
@@ -295,6 +316,7 @@ export const TimePage = memo(function TimePage({
         today={today}
         nowMin={nowMin}
         strike={strike}
+        categories={categories}
         onEdit={onEdit}
         onToggle={onToggle}
       />
@@ -348,6 +370,7 @@ export const TimePage = memo(function TimePage({
                     nowMin={nowMin}
                     online={online}
                     strike={strike}
+                    categories={categories}
                     style={
                       {
                         '--hd-from': entry.from,

@@ -10,6 +10,10 @@ export interface CalendarItem {
   kind: 'event' | 'deadline'
   title: string
   color: CategoryColor
+  /** 备注；没有是空字符串 */
+  note?: string
+  /** 分类编号；没选或分类已删是 null */
+  categoryId?: string | null
   allDay: boolean
   /** HH:mm；全天是 null */
   startTime: string | null

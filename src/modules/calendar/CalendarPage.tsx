@@ -178,6 +178,7 @@ export function CalendarPage() {
         monthTurn={effects.monthTurn}
         dayTurn={effects.dayTurn}
         strike={effects.strike}
+        categories={snapshot.categories}
         listStyle={effects.listStyle}
         sessionKey={
           authState.status === 'authenticated'

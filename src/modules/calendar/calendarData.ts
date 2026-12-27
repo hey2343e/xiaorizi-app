@@ -171,6 +171,8 @@ function toViewItem(
     kind: item.kind,
     title: item.title,
     color: categoryColorFor(input.categories, item.categoryId),
+    note: item.note,
+    categoryId: item.categoryId,
     allDay: item.allDay,
     startTime: item.startTime,
     endTime: item.endTime,
@@ -246,6 +248,8 @@ export function sameCalendarItem(a: CalendarItem, b: CalendarItem): boolean {
     a.kind === b.kind &&
     a.title === b.title &&
     a.color === b.color &&
+    (a.note ?? '') === (b.note ?? '') &&
+    (a.categoryId ?? null) === (b.categoryId ?? null) &&
     a.allDay === b.allDay &&
     a.startTime === b.startTime &&
     a.endTime === b.endTime &&
