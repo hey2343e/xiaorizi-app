@@ -300,23 +300,6 @@ async function loadChannelRows(
   return map
 }
 
-async function markChannelBroken(
-  db: Database,
-  channelId: string,
-  userId: string,
-  provider: Provider,
-  error: string,
-): Promise<void> {
-  await batchRaw(db, [
-    {
-      sql: `UPDATE push_channels
-               SET state = 'broken', last_error = ?
-             WHERE id = ? AND user_id = ? AND provider = ?`,
-      params: [error, channelId, userId, provider],
-    },
-  ])
-}
-
 async function markChannelState(
   db: Database,
   channelId: string,
@@ -555,13 +538,7 @@ async function describeClawbotChannel(
   const key = requireKey(deps)
   const decrypted = await decryptClawbot(key, userId, row)
   if (!decrypted) {
-    await markChannelBroken(
-      db,
-      row.id,
-      userId,
-      'clawbot',
-      PUSH_ERROR_WORDS.decrypt,
-    )
+    // 解不开只是这一次用不了，不改数据库；换回对的钥匙就能恢复。
     return {
       id: row.id,
       state: 'broken',
@@ -631,7 +608,6 @@ async function describeClawbotChannel(
 }
 
 async function describeServerchanChannel(
-  db: Database,
   userId: string,
   row: ChannelRow | undefined,
   deps: PushServiceDeps,
@@ -650,13 +626,7 @@ async function describeServerchanChannel(
     PURPOSE_SERVERCHAN,
   )
   if (secret === null || checkSendKey(secret) !== null) {
-    await markChannelBroken(
-      db,
-      row.id,
-      userId,
-      'serverchan',
-      PUSH_ERROR_WORDS.decrypt,
-    )
+    // 解不开只是这一次用不了，不改数据库；换回对的钥匙就能恢复。
     return {
       id: row.id,
       state: 'broken',
@@ -700,7 +670,6 @@ export async function getPushStatus(
     now,
   )
   const serverInfo = await describeServerchanChannel(
-    db,
     userId,
     rows.get('serverchan'),
     deps,
@@ -1043,13 +1012,6 @@ export async function pollClawbot(
   if (!row) return getPushStatus(db, userId, deps)
   const decrypted = await decryptClawbot(key, userId, row)
   if (!decrypted) {
-    await markChannelBroken(
-      db,
-      row.id,
-      userId,
-      'clawbot',
-      PUSH_ERROR_WORDS.decrypt,
-    )
     return getPushStatus(db, userId, deps)
   }
   const oldCursor = row.updates_cursor ?? ''
@@ -1276,13 +1238,7 @@ async function attemptClawbotSend(
   nowIso: string,
 ): Promise<AttemptOutcome> {
   if (!info.session) {
-    await markChannelBroken(
-      db,
-      info.id,
-      userId,
-      'clawbot',
-      PUSH_ERROR_WORDS.broken,
-    )
+    // 没有会话标识只是这一次不能发，不改数据库。
     return { token: 'broken', attemptedVia: null }
   }
   let hint: string | null = null
@@ -1399,19 +1355,15 @@ export async function deliver(
   const rows = await loadChannelRows(db, input.userId)
   const clawRow = rows.get('clawbot')
   const serverRow = rows.get('serverchan')
-  const clawInfo = await describeClawbotChannel(
-    db,
-    input.userId,
-    clawRow,
-    deps,
-    now,
-  )
-  const serverInfo = await describeServerchanChannel(
-    db,
-    input.userId,
-    serverRow,
-    deps,
-  )
+  // 只发一种时不去解另一种的密文，免得钥匙或密文有问题时互相牵连。
+  const clawInfo =
+    input.via === 'serverchan'
+      ? null
+      : await describeClawbotChannel(db, input.userId, clawRow, deps, now)
+  const serverInfo =
+    input.via === 'clawbot'
+      ? null
+      : await describeServerchanChannel(input.userId, serverRow, deps)
   const clawUsable =
     clawInfo !== null &&
     clawInfo.state === 'ok' &&
@@ -1428,13 +1380,7 @@ export async function deliver(
         PURPOSE_SERVERCHAN,
       )) ?? ''
     if (serverKey === '' || checkSendKey(serverKey) !== null) {
-      await markChannelBroken(
-        db,
-        serverRow.id,
-        input.userId,
-        'serverchan',
-        PUSH_ERROR_WORDS.decrypt,
-      )
+      // 解不开或格式不对只是这一次用不了，不改数据库。
     }
   }
   const serverReallyUsable =
@@ -1447,7 +1393,7 @@ export async function deliver(
     return attemptClawbotSend(db, input.userId, input, clawInfo, deps, nowIso)
   }
   const attemptServerchan = async (): Promise<AttemptOutcome> => {
-    if (!serverReallyUsable) {
+    if (!serverReallyUsable || !serverInfo) {
       return { token: 'broken', attemptedVia: null }
     }
     return attemptServerchanSend(
@@ -1455,7 +1401,7 @@ export async function deliver(
       input.userId,
       input,
       serverKey,
-      serverInfo?.id ?? serverRow?.id ?? '',
+      serverInfo.id,
       deps,
       nowIso,
     )

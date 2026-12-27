@@ -323,6 +323,12 @@ async function channelRows(userId: string) {
   )
 }
 
+async function allChannelRows() {
+  return queryAll<Record<string, unknown>>(
+    `SELECT * FROM push_channels ORDER BY id`,
+  )
+}
+
 async function pushLogRows(userId: string) {
   return queryAll<Record<string, unknown>>(
     `SELECT * FROM push_log WHERE user_id = ? ORDER BY created_at, id`,
@@ -1683,10 +1689,11 @@ describe('deliver 发送、去重、自动改用 Server酱、写回状态', () =
     expect(row.state).toBe('broken')
   })
 
-  it('解密失败（钥匙换过）当作 broken，不泄露密文或原文', async () => {
+  it('解密失败（钥匙换过）只这一次失败，不写坏数据库，不泄露密文或原文', async () => {
     const token = await login('u1')
     await bindClawbot(token)
     await bindServerchan(token)
+    const before = await channelRows('u1')
     const otherKey = 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='
     const key2 = getEncryptionKey({ ENCRYPTION_KEY: otherKey })
     const res = await deliver(
@@ -1702,12 +1709,130 @@ describe('deliver 发送、去重、自动改用 Server酱、写回状态', () =
       serviceDeps({ key: key2 }),
     )
     expect(res.status).toBe('failed')
-    const rows = await channelRows('u1')
-    for (const row of rows) {
-      expect(row.state).toBe('broken')
-    }
+    expect(await channelRows('u1')).toEqual(before)
     expect(JSON.stringify(res)).not.toContain(FAKE_TOKEN)
     expect(JSON.stringify(res)).not.toContain(FAKE_SENDKEY)
+  })
+
+  it('用另一把合格的钥匙调 GET、发送、收消息、测试，整张 push_channels 逐字不变；换回来还能发', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    await bindServerchan(token)
+    const beforeText = JSON.stringify(await allChannelRows())
+    const beforeRows = await channelRows('u1')
+    const otherKey = 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='
+    const key2 = getEncryptionKey({ ENCRYPTION_KEY: otherKey })
+    const unchanged = async (label: string) => {
+      expect(JSON.stringify(await allChannelRows()), label).toBe(beforeText)
+    }
+
+    const getRes = await request('GET', '/api/push', token, undefined, {
+      ENCRYPTION_KEY: otherKey,
+    })
+    expect(getRes.status).toBe(200)
+    const wrong = await json<LooseBody>(getRes)
+    expect(wrong.clawbot).toMatchObject({
+      state: 'broken',
+      remaining: 0,
+      lastSpokeAt: new Date(NOW - 1000).toISOString(),
+    })
+    expect(wrong.serverchan).toMatchObject({ state: 'broken', last4: null })
+    await unchanged('GET')
+
+    const sendRes = await deliver(
+      db(),
+      {
+        userId: 'u1',
+        title: '标题',
+        lines: ['正文'],
+        kind: 'summary',
+        dedupeKey: 'k-wrong-key-all',
+        via: 'auto',
+      },
+      serviceDeps({ key: key2 }),
+    )
+    expect(sendRes.status).toBe('failed')
+    await unchanged('发送')
+
+    const polled = await pollClawbot(db(), 'u1', serviceDeps({ key: key2 }), {
+      timeoutMs: 500,
+    })
+    expect(polled.clawbot.state).toBe('broken')
+    await unchanged('收消息')
+
+    const testRes = await request(
+      'POST',
+      '/api/push/test',
+      token,
+      { via: 'auto' },
+      { ENCRYPTION_KEY: otherKey },
+    )
+    expect(testRes.status).toBe(200)
+    expect((await json(testRes)).result).toBe('failed')
+    await unchanged('测试')
+
+    // 换回对的钥匙马上恢复，还能发
+    const restored = await json<LooseBody>(
+      await request('GET', '/api/push', token),
+    )
+    expect(restored.clawbot.state).toBe('ok')
+    expect(restored.serverchan).toMatchObject({ state: 'ok', last4: '0000' })
+    expect(await channelRows('u1')).toEqual(beforeRows)
+    setClock(() => NOW + 12_000)
+    fake.sendClawbot = () => ({ ret: 0, message_id: 'ok-msg' })
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    const okRes = await request('POST', '/api/push/test', token, {
+      via: 'auto',
+    })
+    expect(okRes.status).toBe(200)
+    expect((await json(okRes)).result).toBe('sent')
+  })
+
+  it('只发 Server酱 时不解 ClawBot 的；只发 ClawBot 时不解 Server酱，坏密文也不写库', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    await bindServerchan(token)
+    await execSql(
+      `UPDATE push_channels SET secret_encrypted = 'v1.bad.bad'
+        WHERE user_id = 'u1' AND provider = 'clawbot'`,
+    )
+    const clawBefore = (await channelRows('u1')).find(
+      (r) => r.provider === 'clawbot',
+    )
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    const onlyServer = await deliverOne({
+      userId: 'u1',
+      via: 'serverchan',
+      dedupeKey: 'k-only-server-lazy',
+    })
+    expect(onlyServer).toMatchObject({
+      status: 'sent',
+      via: 'serverchan',
+    })
+    expect(
+      (await channelRows('u1')).find((r) => r.provider === 'clawbot'),
+    ).toEqual(clawBefore)
+
+    const token2 = await login('u2')
+    await bindClawbot(token2)
+    await bindServerchan(token2)
+    await execSql(
+      `UPDATE push_channels SET secret_encrypted = 'v1.bad.bad'
+        WHERE user_id = 'u2' AND provider = 'serverchan'`,
+    )
+    const serverBefore = (await channelRows('u2')).find(
+      (r) => r.provider === 'serverchan',
+    )
+    fake.sendClawbot = () => ({ ret: 0, message_id: 'ok-msg' })
+    const onlyClaw = await deliverOne({
+      userId: 'u2',
+      via: 'clawbot',
+      dedupeKey: 'k-only-claw-lazy',
+    })
+    expect(onlyClaw).toMatchObject({ status: 'sent', via: 'clawbot' })
+    expect(
+      (await channelRows('u2')).find((r) => r.provider === 'serverchan'),
+    ).toEqual(serverBefore)
   })
 
   it('有拦词：不发，记 failed、error=banned', async () => {
