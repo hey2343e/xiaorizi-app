@@ -719,8 +719,17 @@ test('4. 停在边上翻两个月再放下', async ({ page }, testInfo) => {
   await beginDrag(page, '翻月')
   const cal = await page.locator('.hd-cal').boundingBox()
   if (!cal) throw new Error('找不到月历')
+  // 把页面时钟暂停，自己推着翻月：每翻一次要等 700ms，翻完动画 460ms，
+  // 下一轮在 950ms 后；推到正好停在 2 月，不靠手快。
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100)
+  // 先让拿起来后的 380ms 稳定计时走完，再移到边上，下面每一步才对得上。
+  await page.clock.runFor(400)
   await page.mouse.move(cal.x + cal.width - 6, cal.y + cal.height / 2)
+  await page.clock.runFor(700)
+  await page.clock.runFor(600)
   await expect(heading(page, '1月')).toBeVisible({ timeout: 4000 })
+  await page.clock.runFor(400)
+  await page.clock.runFor(550)
   await expect(
     page.getByRole('heading', { name: '2月', level: 1, exact: true }),
   ).toBeVisible({ timeout: 5000 })
@@ -737,6 +746,7 @@ test('4. 停在边上翻两个月再放下', async ({ page }, testInfo) => {
   ).toBeVisible({ timeout: 2000 })
   await moveToCell(page, '2027-02-10')
   await page.mouse.up()
+  await page.clock.resume()
   await expect.poll(() => patches(requests).length).toBe(1)
   expect(bodyInput(patches(requests)[0]!).date).toBe('2027-02-10')
   await expect(bar(page, '2027-02-10', '翻月')).toBeVisible()
