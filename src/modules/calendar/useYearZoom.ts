@@ -346,6 +346,8 @@ export function useYearZoom({
       if (event.key !== 'Escape' || event.defaultPrevented) return
       if (document.querySelector('.hd-sheet')) return
       if (document.querySelector('.hd-days[data-open]')) return
+      // 长按拖着的时候 Esc 只取消拖动（由 dayDrag 处理），不要进年历。
+      if (document.querySelector('.hd-cal[data-dragging]')) return
       zoomRef.current?.toYear()
     }
     window.addEventListener('keydown', onKeyDown, true)

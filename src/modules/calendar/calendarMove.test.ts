@@ -12,7 +12,7 @@ import type {
   UpdateEventRequest,
 } from './calendarApi.ts'
 import { buildMoveInput } from './calendarMove.ts'
-import { createHarness, DEC, JAN, RANGE_DEC, event, findItem, flush, weekly } from './calendarStoreTestUtils.ts'
+import { createHarness, JAN, RANGE_DEC, event, findItem, flush, weekly } from './calendarStoreTestUtils.ts'
 
 function toSeriesEvent(item: EventDto): SeriesEvent {
   return {
@@ -592,7 +592,7 @@ describe('断线、失败、核对和撤销', () => {
     ])
     let mode: 'network' | '500' | '404' = 'network'
     const h = moveHarness(server, {
-      update: async (eventId, _body, _state) => {
+      update: async (eventId) => {
         if (mode === 'network') throw new NetworkError()
         if (mode === '500') {
           throw new ApiError(500, 'INTERNAL', '坏了')
