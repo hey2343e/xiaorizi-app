@@ -1,33 +1,42 @@
-# 任务 0-12 第 6 份返工 2：三处小漏洞
+# 任务 0-15 第 1 份：网页只许加载自己网站的东西
 
 你是执行工程师，一次做完这一个任务。计划已经批准，不用再等确认。全程用中文写注释和报告。
 
+为什么做：用的人在国内，网页只要去连一次国外的网站（字体、脚本、统计），就可能卡住打不开；被人塞进别的脚本也很危险。所以两道防线：测试里发现一次对外请求就红；正式网站的响应头告诉浏览器，不是自己网站的一律不加载。**页面的样子和用法一点都不变。** 0-15 的提示条、断网提示、切回前台刷新这次都不做。
+
 ## 一、环境
 
-- 你在一次性的云端机器上，依赖和浏览器已经装好。不要部署，不要推送，不要连微信、Server酱、线上环境。
-- 在当前分支上直接提交，提交说明写 `[0-12] …`，不要写「[派发DSH]」「[派发检查]」。每修好一条就提交一次。
-- 总时间 40 分钟，33 分钟时停手写报告。不要跑全套 e2e，只跑最后列出的。
+- 你在一次性的云端机器上，依赖和浏览器（Chromium、WebKit）已经装好。不要部署，不要推送，不要连线上环境。
+- 在当前分支上直接提交，提交说明写 `[0-15] …`，不要写「[派发DSH]」「[派发检查]」。每做完一块就提交一次。
+- 总时间 60 分钟，50 分钟时停手写报告。不要跑全套 e2e。
 - 仓库是公开的：不写任何真实姓名、网址、密钥。工具要直接调用，不要把调用写成文字。
 
 ## 二、先读
 
-`AGENTS.md`（第 2、3 节这次不适用）；`worker/services/push/service.ts` 的 `pollClawbotOnce`、`dispatchNearDayNudges`；`worker/services/push/clawbot.ts` 的 `getUpdates`、`messageDedupeKey`；`worker/jobs/pollClawbot.ts`；`src/modules/prefs/prefsStore.ts`；以及它们的测试。
+`AGENTS.md`（第 2、3 节这次不适用）；`scripts/pack-pages.mjs`；`index.html`；`src/main.tsx`、`src/App.tsx` 里的路由；`scripts/e2e-server.mjs`；`tests/e2e/helpers.ts`、`tests/e2e/layout.spec.ts`、`tests/e2e/push.spec.ts`（怎么模拟接口）；`.github/workflows/check.yml`。
 
 ## 三、只能改
 
-上面几个文件和 `worker/pushCare.test.ts`、`src/modules/prefs/prefsStore.test.ts`、`tests/e2e/auth-states.spec.ts`。不加依赖，不改表，不删文件。非动不可就停下，写进报告。
+`scripts/pack-pages.mjs`；新建 `scripts/csp.mjs` 和它的单元测试（放在现有测试能跑到的地方，照 `pack-secrets.test.ts` 的做法）；新建 `tests/e2e/self-only.spec.ts`、`tests/e2e/csp.spec.ts`；测试要用的小服务器可以新建在 `tests/e2e/fixtures/`。
+`src/`、`worker/services/`、`shared/`、`docs/`、`.github/`、`index.html`、`playwright.config.ts` 都不能改。不加依赖，不删文件。发现产品代码里真的在连外面，或非改不可，就停下写进报告，不要自己改。
 
-## 四、要修的
+## 四、要做的
 
-每一条都先写出会失败的测试，看到它失败，再修，再看到它通过。
-
-1. **收消息的进度没动，自动回一句会每分钟回一次。** 一句刷新用的话既没有编号也没有 `create_time_ms`，微信那边又没给新的进度（`get_updates_buf` 没带，或和原来一样）。现在重新读库再收 5 次，就回 5 次。原因：没有时间时用「现在」去更新 `last_spoke_at`，那一行总会被改到，`progressAdvanced` 就总是真。改成：**编号和时间都没有时，只有进度真的变成了新的值、而且是这一路写进去的，才回**；进度没变就不回（宁可不回，不要反复回）。有编号或有时间的不受影响，照旧只回一次，进度没变时也要回那一次。没有时间、进度也没变时，也不要每次都把「最后一次说话」改成现在，不然「快满一天」永远到不了、条数也一直清零；有时间的照旧。
-2. **等着提醒的人满 100 个，整批都发不出去。** `dispatchNearDayNudges` 查 `push_log` 时把所有人放进一个 `IN (...)`，D1 一条语句最多 100 个绑定值，超了就报错，被外面吞掉，每分钟都失败。改成分批查（每批 90 个以内），或别的不会超的写法；一次运行的查询总数留足余量（免费版一次最多 1000 次）。本机的 D1 也有这个限制，测试放 120 个人，第一次运行就要发出 10 个，一直跑到 12 次以内发完。一次最多发 10 个照旧。顺便看 `runPollClawbot` 这条路上还有没有别的 `IN (...)` 会超，有就一起改，写进报告。
-3. **旧主题搬到服务器那一次请求，遇到 401 会把恢复码页换走。** `prefsStore.ts` 里排 `__migration` 的地方没带 `silentRequest`，浏览器留着 `xiaorizi.theme`、服务器上主题是空的时，刚建好账号的恢复码页遇到 401 就没了。改成和存时区一样悄悄来：401 不触发整页「登录已过期」。用户自己点的保存照旧会触发。看一下还有没有别的不是用户点的请求也这样，有就一起改。
+1. **`scripts/csp.mjs`**：一个函数，给它打包后的 `index.html` 的内容，返回 `Content-Security-Policy` 的值：
+   - `default-src 'none'`；`script-src 'self'` 加上每一段写在 `index.html` 里的脚本的 `'sha256-…'`；`style-src 'self' 'unsafe-inline'`；`img-src 'self' data:`；`font-src 'self'`；`connect-src 'self'`；`manifest-src 'self'`；`worker-src 'self'`；`base-uri 'none'`；`form-action 'self'`；`frame-ancestors 'none'`。
+   - 脚本里**不许**有 `'unsafe-inline'`、`'unsafe-eval'`、`*`。如果现在的页面真的还要用到 `blob:` 或 `data:` 字体，先找出是哪个文件用的，只加那一样，写进报告。
+   - 脚本的哈希从打包后的文件现算，不写死。哈希按浏览器的算法：`<script>` 和 `</script>` 之间的每个字，包括换行和空格。带 `src` 的不算。找不到开头那段换主题的脚本就报错停下。
+2. **`scripts/pack-pages.mjs`**：`_headers` 的 `/*` 下面多写这一行，别的行不动。Cloudflare 的 `_headers` 一行最多 2000 个字，超了就报错停下。
+3. **`tests/e2e/self-only.spec.ts`**：打开每一个页面（没登录的和登录后的，路由从代码里数，一个不漏；日历的月、列表、年，设置里的每一页，微信推送的绑定页和看图教程的图都点开），记下浏览器发出的每个请求。不是测试网站自己的（协议、主机、端口都一样才算自己；`data:`、`blob:` 不算请求），就红，并写出是哪个页面、连了谁。以后加了新路由忘了测，测试也要红。节日装扮开着的那几天也测一次（时间固定）。
+4. **`tests/e2e/csp.spec.ts`**：测真正打包出来的文件。先打包（放进临时文件夹，不动 `dist/`），起一个只给这个测试用的小服务器，响应头和 `_headers` 里的一模一样（用同一个函数算），接口照现有做法模拟。Chromium 和 WebKit 都跑：
+   - 第一次设置、登录、今天、日历（月、列表、年）、设置的外观和消息提醒、微信推送（二维码、教程的图）、节日装扮、花朵模式：都正常显示，图片真的加载出来了（`naturalWidth > 0`），开头那段换主题的脚本真的跑了（深色时 `data-paper` 是 `dark`）。
+   - 从头到尾没有一次 `securitypolicyviolation`，控制台没有报错。
+   - 反过来：往页面里塞一段写在页面里的脚本、一张外面网址的图、一次对外面网址的 `fetch`，三样都被挡住（外面的网址用 `https://example.invalid`，不真的连出去）。
+   - 打包别超时：`beforeAll` 单独给够时间，同一个浏览器只打包一次。
 
 ## 五、自己先查
 
-- 改坏试验：三条各改坏一次，看测试红，再还原。
+- 改坏试验：在 `index.html` 里临时加一个外面的字体网址，第 3 条要红；把 CSP 里的哈希改掉一个字，第 4 条要红。都还原。
 - 旧测试的断言、时间、`skip` 不放宽。
 
 ## 六、最后跑
@@ -36,9 +45,10 @@
 npm run check
 npm run test:worker
 npm run pack:pages
-npm run e2e -- tests/e2e/auth-states.spec.ts tests/e2e/prefs.spec.ts --trace off
+npm run e2e -- tests/e2e/self-only.spec.ts tests/e2e/csp.spec.ts --trace off
 ```
+跑完 `pack:pages` 把 `dist-pages/site/_headers` 的内容原样贴进报告。
 
-## 七、报告（不超过 600 字）
+## 七、报告（不超过 700 字）
 
-每条：原因、改了哪、哪条测试管着；改坏试验的结果；每条命令过几个、不过几个；没做完的、没把握的、自己定的。
+每条：做了什么、哪条测试管着；CSP 多加了什么、为什么；测了哪些页面；改坏试验的结果；每条命令过几个、不过几个、跑了多久；没做完的、没把握的、自己定的。
