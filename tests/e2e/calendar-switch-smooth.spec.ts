@@ -93,7 +93,7 @@ function allRows(page: Page): Locator {
 }
 
 function monthPages(page: Page): Locator {
-  return page.locator('.hd-cal .hd-page')
+  return page.locator('.hd-cal .hd-page[data-at]')
 }
 
 async function switchView(page: Page, name: string): Promise<void> {
@@ -249,7 +249,7 @@ async function armMotionProbe(page: Page, label: string): Promise<void> {
     const rowCount = (): number =>
       document.querySelectorAll('.hd-agenda__scroll .hd-row').length
     const pageCount = (): number =>
-      document.querySelectorAll('.hd-cal .hd-page').length
+      document.querySelectorAll('.hd-cal .hd-page[data-at]').length
     const snap = () => ({
       rows: rowCount(),
       pages: pageCount(),
@@ -504,7 +504,11 @@ test.describe('刚切过来马上操作', () => {
 
     // 把时钟停住，并让选项墨块停在原处：切到月视图后的重活一直等不到 600 毫秒
     await page.evaluate(() => {
+      const w = window as unknown as {
+        __nativeAnimate?: typeof Element.prototype.animate
+      }
       const original = Element.prototype.animate
+      w.__nativeAnimate = original
       Element.prototype.animate = function (
         this: Element,
         ...args: Parameters<Element['animate']>
@@ -564,7 +568,7 @@ test.describe('刚切过来马上操作', () => {
       } as NonNullable<typeof state.__goToProbe>
       state.__goToProbe = probe
       const snap = () => ({
-        pages: document.querySelectorAll('.hd-cal .hd-page').length,
+        pages: document.querySelectorAll('.hd-cal .hd-page[data-at]').length,
         now:
           document.querySelector(
             '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
@@ -598,23 +602,34 @@ test.describe('刚切过来马上操作', () => {
           this.matches('.hd-days') &&
           name === 'data-shown'
         ) {
-          probe.syncPages = document.querySelectorAll('.hd-cal .hd-page').length
+          probe.syncPages = document.querySelectorAll(
+            '.hd-cal .hd-page[data-at]',
+          ).length
         }
         return result
       }
-      // 翻页一开始（同一段同步代码里）就记下 DOM，不等 React 下一轮渲染
-      window.requestAnimationFrame = (callback: FrameRequestCallback) => {
-        if (probe.start === null && snap().moving) {
+      // 新翻页松手后用 element.animate 播放：第一次调用时（同一段同步代码里）
+      // 就记下 DOM，不等下一帧，也不等 React 下一轮渲染
+      const previousAnimate = Element.prototype.animate
+      Element.prototype.animate = function (
+        this: Element,
+        ...args: Parameters<Element['animate']>
+      ) {
+        const animation = previousAnimate.apply(this, args)
+        if (probe.start === null) {
           probe.start = snap()
           originalRaf(sample)
         }
-        return originalRaf(callback)
-      }
+        return animation
+      } as typeof Element.prototype.animate
       ;(window as unknown as { __stopGoToProbe?: () => void }).__stopGoToProbe =
         () => {
           probe.done = true
-          window.requestAnimationFrame = originalRaf
           Element.prototype.toggleAttribute = originalToggle
+          const w = window as unknown as {
+            __nativeAnimate?: typeof Element.prototype.animate
+          }
+          Element.prototype.animate = w.__nativeAnimate ?? previousAnimate
         }
     })
 
