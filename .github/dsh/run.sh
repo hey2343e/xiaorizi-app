@@ -25,7 +25,7 @@ cat "$part" >> "$report"
 # 最早建的那个会话就是这次的（子代理的会话后建）
 session=$(find "$DSH_HOME/sessions" -mindepth 2 -maxdepth 2 -name 'session-*' -printf '%B@ %f\n' | sort -n | head -n 1 | cut -d' ' -f2)
 
-for n in 1 2 3 4 5 6 7 8; do
+for n in $(seq 1 40); do
   unfinished || exit 0
   echo "::notice::没写完就停了，第 $n 次让它接着做"
   {
@@ -36,5 +36,5 @@ for n in 1 2 3 4 5 6 7 8; do
   } | "$dsh" --profile headless "$@" --session-id "$session" --approval-policy never - | tee "$part" || { cat "$part" >> "$report"; exit 1; }
   { echo; cat "$part"; } >> "$report"
 done
-unfinished && echo "::warning::接着做了 8 次还是没写完"
+unfinished && echo "::warning::接着做了 40 次还是没写完"
 exit 0
