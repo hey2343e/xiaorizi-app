@@ -35,6 +35,8 @@ const FAKE_RAW_TEXT = 'FAKERAWWEIXINRESPONSEONLYFORTEST'
 
 const PREFIX = '【小日子】'
 const TEST_TEXT = `${PREFIX}这是一条测试，看到就说明能收到提醒`
+const FALLBACK_RECOVER = '微信 ClawBot 发不出去了，去跟它说一句话就能恢复。'
+const FALLBACK_REBIND = '微信 ClawBot 断开了，去小日子「消息提醒」里重新绑一下。'
 
 interface LooseBody {
   [key: string]: unknown
@@ -2053,6 +2055,261 @@ describe('deliver 发送、去重、自动改用 Server酱、写回状态', () =
   })
 })
 
+describe('改用 Server酱 时正文最后多带一句', () => {
+  it('停了、没发成、分不清送到没有、没有会话标识都带第一句', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    await bindServerchan(token)
+    const cases: Array<{
+      name: string
+      prepare: () => Promise<void>
+      clawResponse?: unknown
+    }> = [
+      {
+        name: '状态是停了',
+        prepare: async () => {
+          await execSql(
+            `UPDATE push_channels SET state = 'paused', last_error = 'paused'
+              WHERE user_id = 'u1' AND provider = 'clawbot'`,
+          )
+        },
+      },
+      {
+        name: '发的时候返回停了',
+        prepare: async () => {
+          await execSql(
+            `UPDATE push_channels SET state = 'ok', last_error = NULL
+              WHERE user_id = 'u1' AND provider = 'clawbot'`,
+          )
+        },
+        clawResponse: { ret: -2 },
+      },
+      {
+        name: '没发成',
+        prepare: async () => {
+          await execSql(
+            `UPDATE push_channels SET state = 'ok', last_error = NULL
+              WHERE user_id = 'u1' AND provider = 'clawbot'`,
+          )
+        },
+        clawResponse: { ret: -1 },
+      },
+      {
+        name: '分不清送到没有',
+        prepare: async () => {
+          await execSql(
+            `UPDATE push_channels SET state = 'ok', last_error = NULL
+              WHERE user_id = 'u1' AND provider = 'clawbot'`,
+          )
+        },
+        clawResponse: {},
+      },
+      {
+        name: '没有会话标识',
+        prepare: async () => {
+          await execSql(
+            `UPDATE push_channels
+                SET state = 'ok', last_error = NULL, session_encrypted = NULL
+              WHERE user_id = 'u1' AND provider = 'clawbot'`,
+          )
+        },
+      },
+    ]
+    let index = 0
+    for (const item of cases) {
+      await item.prepare()
+      fake.serverchan = () => ({ code: 0, message: 'ok' })
+      const clawSendsBefore = fake.clawbotSends().length
+      if (item.clawResponse !== undefined) {
+        fake.sendClawbot = () =>
+          item.clawResponse as Record<string, unknown>
+      }
+      const res = await deliverOne({
+        title: '标题',
+        lines: ['第一行'],
+        dedupeKey: `k-fallback-recover-${index}`,
+        via: 'auto',
+      })
+      index += 1
+      expect(res.status, item.name).toBe('sent')
+      expect(res.via, item.name).toBe('serverchan')
+      expect(res.fellBack, item.name).toBe(true)
+      const calls = fake.serverchanCalls()
+      const last = calls[calls.length - 1]
+      expect(last.get('title'), item.name).toBe('标题')
+      expect(last.get('desp'), item.name).toBe(
+        `${PREFIX}第一行\n${FALLBACK_RECOVER}`,
+      )
+      if (item.name === '没有会话标识') {
+        expect(fake.clawbotSends().length, item.name).toBe(clawSendsBefore)
+      }
+    }
+  })
+
+  it('发的时候断开、本来就是断开、解不开都带第二句', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    await bindServerchan(token)
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+
+    // 发的时候返回 -14
+    fake.sendClawbot = () => ({ ret: -14 })
+    let res = await deliverOne({
+      title: '标题',
+      lines: ['第一行'],
+      dedupeKey: 'k-fallback-rebind-send',
+      via: 'auto',
+    })
+    expect(res).toMatchObject({
+      status: 'sent',
+      via: 'serverchan',
+      fellBack: true,
+    })
+    let calls = fake.serverchanCalls()
+    let last = calls[calls.length - 1]
+    expect(last.get('desp')).toBe(`${PREFIX}第一行\n${FALLBACK_REBIND}`)
+    const sendsAfterFirst = fake.clawbotSends().length
+    expect(sendsAfterFirst).toBe(1)
+
+    // 本来就是断开
+    await execSql(
+      `UPDATE push_channels SET state = 'broken', last_error = 'needRebind'
+        WHERE user_id = 'u1' AND provider = 'clawbot'`,
+    )
+    res = await deliverOne({
+      title: '标题',
+      lines: ['第一行'],
+      dedupeKey: 'k-fallback-rebind-state',
+      via: 'auto',
+    })
+    expect(res).toMatchObject({
+      status: 'sent',
+      via: 'serverchan',
+      fellBack: true,
+    })
+    calls = fake.serverchanCalls()
+    last = calls[calls.length - 1]
+    expect(last.get('desp')).toBe(`${PREFIX}第一行\n${FALLBACK_REBIND}`)
+    expect(fake.clawbotSends().length).toBe(sendsAfterFirst)
+
+    // 解不开
+    await execSql(
+      `UPDATE push_channels
+          SET state = 'ok', last_error = NULL, secret_encrypted = 'v1.bad.bad'
+        WHERE user_id = 'u1' AND provider = 'clawbot'`,
+    )
+    res = await deliverOne({
+      title: '标题',
+      lines: ['第一行'],
+      dedupeKey: 'k-fallback-rebind-decrypt',
+      via: 'auto',
+    })
+    expect(res).toMatchObject({
+      status: 'sent',
+      via: 'serverchan',
+      fellBack: true,
+    })
+    calls = fake.serverchanCalls()
+    last = calls[calls.length - 1]
+    expect(last.get('desp')).toBe(`${PREFIX}第一行\n${FALLBACK_REBIND}`)
+    const row = (await channelRows('u1')).find(
+      (r) => r.provider === 'clawbot',
+    )
+    expect(row?.secret_encrypted).toBe('v1.bad.bad')
+  })
+
+  it('改用时标题太长：标题照旧截短，原文挪进正文，提醒仍完整在最后', async () => {
+    const token = await login('u1')
+    await bindClawbot(token)
+    await bindServerchan(token)
+    fake.sendClawbot = () => ({ ret: -2 })
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    const rawTitle = `【小日子】${'很长的标题'.repeat(10)}`
+    const res = await deliverOne({
+      title: rawTitle,
+      lines: ['原提醒'],
+      dedupeKey: 'k-fallback-long-title',
+      via: 'auto',
+    })
+    expect(res).toMatchObject({
+      status: 'sent',
+      via: 'serverchan',
+      fellBack: true,
+    })
+    const calls = fake.serverchanCalls()
+    const form = calls[calls.length - 1]
+    expect(form.get('title')).toBe(`${rawTitle.slice(0, 31)}…`)
+    const desp = form.get('desp') ?? ''
+    expect(desp.startsWith(`${PREFIX}${rawTitle.slice(PREFIX.length)}\n原提醒`)).toBe(
+      true,
+    )
+    expect(desp.endsWith(`\n${FALLBACK_RECOVER}`)).toBe(true)
+    expect(desp.length).toBeLessThanOrEqual(1500)
+  })
+
+  it('不带的三种情况：只绑 Server酱、点进 Server酱 单独测试、正常 ClawBot 发送', async () => {
+    const token = await login('u1')
+    await bindServerchan(token)
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    let res = await deliverOne({
+      title: '标题',
+      lines: ['第一行'],
+      dedupeKey: 'k-no-hint-only-server',
+      via: 'auto',
+    })
+    expect(res).toMatchObject({
+      status: 'sent',
+      via: 'serverchan',
+      fellBack: false,
+    })
+    let calls = fake.serverchanCalls()
+    let last = calls[calls.length - 1]
+    expect(last.get('desp')).toBe(`${PREFIX}第一行`)
+    expect(last.get('desp')).not.toContain('ClawBot')
+
+    await bindClawbot(token)
+    calls = fake.serverchanCalls()
+    const serverCallsBefore = calls.length
+    fake.clawbotSends()
+    fake.sendClawbot = () => ({ ret: -2 })
+    res = await deliverOne({
+      title: '标题',
+      lines: ['第一行'],
+      dedupeKey: 'k-no-hint-direct-server',
+      via: 'serverchan',
+    })
+    expect(res).toMatchObject({
+      status: 'sent',
+      via: 'serverchan',
+      fellBack: false,
+    })
+    calls = fake.serverchanCalls()
+    last = calls[calls.length - 1]
+    expect(calls.length).toBe(serverCallsBefore + 1)
+    expect(last.get('desp')).toBe(`${PREFIX}第一行`)
+    expect(last.get('desp')).not.toContain('ClawBot')
+
+    const serverBeforeClaw = fake.serverchanCalls().length
+    fake.sendClawbot = () => ({ ret: 0, message_id: 'ok-no-hint' })
+    res = await deliverOne({
+      title: '标题',
+      lines: ['第一行'],
+      dedupeKey: 'k-no-hint-clawbot',
+      via: 'auto',
+    })
+    expect(res).toMatchObject({
+      status: 'sent',
+      via: 'clawbot',
+      fellBack: false,
+    })
+    const clawText = fake.clawbotSends()[fake.clawbotSends().length - 1]
+    expect(clawText).toBe(`${PREFIX}标题\n第一行`)
+    expect(clawText).not.toContain('ClawBot 发不出去')
+    expect(clawText).not.toContain('ClawBot 断开')
+    expect(fake.serverchanCalls().length).toBe(serverBeforeClaw)
+  })
+})
+
 describe('发一条测试 POST /api/push/test', () => {
   it('内容固定；两种都绑时外面的先用 ClawBot，失败改用 Server酱；via/fellBack/push 都对', async () => {
     const token = await login('u1')
@@ -2084,7 +2341,7 @@ describe('发一条测试 POST /api/push/test', () => {
     const forms = fake.serverchanCalls()
     const last = forms[forms.length - 1]
     expect(last.get('title')).toBe(TEST_TEXT)
-    expect(last.get('desp')).toBe(TEST_TEXT)
+    expect(last.get('desp')).toBe(`${TEST_TEXT}\n${FALLBACK_RECOVER}`)
     expect(res.push.clawbot.state).toBe('paused')
 
     // 点在 Server酱 里面只试 Server酱，不改用 ClawBot

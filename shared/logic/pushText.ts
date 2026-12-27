@@ -12,6 +12,12 @@ export const PUSH_TITLE_MAX_LENGTH = 32
 export const PUSH_TEXT_MAX_LENGTH = 1500
 export const PUSH_BANNED_ERROR = '不能发'
 
+/** 改用 Server酱 时正文最后多带的一行：按为什么改用分两种。 */
+export const CLAWBOT_FALLBACK_HINTS = {
+  recover: '微信 ClawBot 发不出去了，去跟它说一句话就能恢复。',
+  rebind: '微信 ClawBot 断开了，去小日子「消息提醒」里重新绑一下。',
+} as const
+
 const graphemeSegmenter = new Intl.Segmenter('zh', {
   granularity: 'grapheme',
 })
@@ -232,6 +238,34 @@ export function buildPushPayload(input: {
     ? [fitted.overflow, ...rawLines]
     : rawLines
   const composed = composePushText(lines, {
+    escapeMarkdown: input.escapeMarkdown !== false,
+  })
+  if (!composed.ok) return composed
+  return { ok: true, title: fitted.title, desp: composed.text }
+}
+/**
+ * 和 buildPushPayload 一样生成 Server酱 的标题和正文，但先在正文最后留出一行
+ * 完整的提示（改用 Server酱 时提醒用户去跟 ClawBot 说话或重新绑）。
+ * 标题截短、完整标题挪进正文、正文 1500 字封顶的规则都和原来一样；
+ * 提示一定在最后一行、一定完整，不参与「还有 N 条」的计数。
+ */
+export function buildPushPayloadWithHint(input: {
+  title: string
+  lines: readonly string[]
+  hint: string
+  escapeMarkdown?: boolean
+}): PushPayloadResult {
+  const rawTitle = typeof input.title === 'string' ? input.title : ''
+  const rawLines = input.lines.filter((line) => typeof line === 'string')
+  const hint = typeof input.hint === 'string' ? input.hint : ''
+  if (hasBannedOutgoingText([rawTitle, ...rawLines, hint])) {
+    return { ok: false, error: PUSH_BANNED_ERROR }
+  }
+  const fitted = fitPushTitle(rawTitle)
+  const lines = fitted.overflow
+    ? [fitted.overflow, ...rawLines]
+    : rawLines
+  const composed = composePushTextWithHint(lines, hint, {
     escapeMarkdown: input.escapeMarkdown !== false,
   })
   if (!composed.ok) return composed

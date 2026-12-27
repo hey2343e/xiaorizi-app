@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CLAWBOT_FALLBACK_HINTS,
   PUSH_BANNED_ERROR,
   PUSH_TEXT_MAX_LENGTH,
   PUSH_TITLE_MAX_LENGTH,
   buildPushPayload,
+  buildPushPayloadWithHint,
   composePushText,
   composePushTextWithHint,
   escapePushMarkdown,
@@ -381,5 +383,140 @@ describe('buildPushPayload 生成 Server酱 标题和正文', () => {
     if (!over.ok) return
     expect(over.text.length).toBeLessThanOrEqual(1500)
     expect(isValidUtf16(over.text)).toBe(true)
+  })
+})
+
+describe('改用 Server酱 时多带一句提示', () => {
+  const recover = '微信 ClawBot 发不出去了，去跟它说一句话就能恢复。'
+  const rebind = '微信 ClawBot 断开了，去小日子「消息提醒」里重新绑一下。'
+  const hint = recover
+
+  it('提示的两种固定文字和设计表一致', () => {
+    expect(CLAWBOT_FALLBACK_HINTS.recover).toBe(recover)
+    expect(CLAWBOT_FALLBACK_HINTS.rebind).toBe(rebind)
+  })
+
+  it('放得下时标题不变，提示完整在正文最后一行', () => {
+    expect(
+      buildPushPayloadWithHint({
+        title: '标题',
+        lines: ['第一行', '第二行'],
+        hint,
+      }),
+    ).toEqual({
+      ok: true,
+      title: '标题',
+      desp: `${PREFIX}第一行\n第二行\n${hint}`,
+    })
+  })
+
+  it('正文连提示刚好 1500 字时原样放下，提示在最后', () => {
+    const bodyLength =
+      PUSH_TEXT_MAX_LENGTH - PREFIX.length - 1 - hint.length
+    const body = 'a'.repeat(bodyLength)
+    const result = buildPushPayloadWithHint({
+      title: '标题',
+      lines: [body],
+      hint,
+    })
+    expect(result).toEqual({
+      ok: true,
+      title: '标题',
+      desp: `${PREFIX}${body}\n${hint}`,
+    })
+    if (result.ok) {
+      expect(result.desp.length).toBe(PUSH_TEXT_MAX_LENGTH)
+      expect(result.desp.endsWith(`\n${hint}`)).toBe(true)
+    }
+  })
+
+  it('差一个字放不下时，提示仍完整在最后，整条不超过 1500 字', () => {
+    const bodyLength =
+      PUSH_TEXT_MAX_LENGTH - PREFIX.length - 1 - hint.length + 1
+    const body = 'a'.repeat(bodyLength)
+    const result = buildPushPayloadWithHint({
+      title: '标题',
+      lines: [body],
+      hint,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.desp.length).toBeLessThanOrEqual(PUSH_TEXT_MAX_LENGTH)
+    expect(result.desp.endsWith(`\n${hint}`)).toBe(true)
+    expect(result.desp).toContain('\n还有 1 条，打开小日子看\n')
+    expect(result.desp).not.toContain(body)
+  })
+
+  it('正文很长时保留前面完整条数，提示仍完整在最后', () => {
+    const lines = Array.from(
+      { length: 20 },
+      (_, index) => `${String(index + 1).padStart(2, '0')}-${'字'.repeat(98)}`,
+    )
+    const result = buildPushPayloadWithHint({
+      title: '标题',
+      lines,
+      hint: rebind,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.desp.length).toBeLessThanOrEqual(PUSH_TEXT_MAX_LENGTH)
+    expect(result.desp.endsWith(`\n${rebind}`)).toBe(true)
+    expect(result.desp).toContain('还有')
+    expect(result.desp).not.toContain(lines[19])
+  })
+
+  it('标题太长、完整原文挪进正文时，标题照旧截短，提示仍在最后', () => {
+    const rawTitle = `【小日子】${'很长的标题'.repeat(10)}`
+    const result = buildPushPayloadWithHint({
+      title: rawTitle,
+      lines: ['原提醒'],
+      hint,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.title).toBe(`${rawTitle.slice(0, 31)}…`)
+    expect(result.desp.startsWith(`${PREFIX}${rawTitle.slice(PREFIX.length)}\n原提醒`)).toBe(
+      true,
+    )
+    expect(result.desp.endsWith(`\n${hint}`)).toBe(true)
+    expect(result.desp.length).toBeLessThanOrEqual(PUSH_TEXT_MAX_LENGTH)
+  })
+
+  it('Server酱 转义照旧，提示这一行也完整显示', () => {
+    const result = buildPushPayloadWithHint({
+      title: '标题',
+      lines: ['<img src=1>', '[点我](网址)'],
+      hint,
+      escapeMarkdown: true,
+    })
+    expect(result).toEqual({
+      ok: true,
+      title: '标题',
+      desp: `${PREFIX}&lt;img src=1&gt;\n\\[点我\\]\\(网址\\)\n${hint}`,
+    })
+  })
+
+  it('标题、正文或提示有拦词都整条不能发', () => {
+    expect(
+      buildPushPayloadWithHint({
+        title: '今天：月经提醒',
+        lines: ['正常内容'],
+        hint,
+      }),
+    ).toEqual({ ok: false, error: PUSH_BANNED_ERROR })
+    expect(
+      buildPushPayloadWithHint({
+        title: '标题',
+        lines: ['今天 排卵'],
+        hint,
+      }),
+    ).toEqual({ ok: false, error: PUSH_BANNED_ERROR })
+    expect(
+      buildPushPayloadWithHint({
+        title: '标题',
+        lines: ['正常内容'],
+        hint: '今天 姨妈',
+      }),
+    ).toEqual({ ok: false, error: PUSH_BANNED_ERROR })
   })
 })

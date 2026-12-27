@@ -17,7 +17,9 @@ import {
   type ServerchanPushStatus,
 } from '../../../shared/schemas/push.ts'
 import {
+  CLAWBOT_FALLBACK_HINTS,
   buildPushPayload,
+  buildPushPayloadWithHint,
   composePushText,
   composePushTextWithHint,
 } from '../../../shared/logic/pushText.ts'
@@ -1319,15 +1321,24 @@ async function attemptServerchanSend(
   input: DeliverInput,
   sendKey: string,
   channelId: string,
+  hint: string | null,
   deps: PushServiceDeps,
   nowIso: string,
 ): Promise<AttemptOutcome> {
   const bodyLines = input.lines.length > 0 ? input.lines : [input.title]
-  const payload = buildPushPayload({
-    title: input.title,
-    lines: bodyLines,
-    escapeMarkdown: true,
-  })
+  const payload =
+    hint === null
+      ? buildPushPayload({
+          title: input.title,
+          lines: bodyLines,
+          escapeMarkdown: true,
+        })
+      : buildPushPayloadWithHint({
+          title: input.title,
+          lines: bodyLines,
+          hint,
+          escapeMarkdown: true,
+        })
   if (!payload.ok) {
     return { token: 'banned', attemptedVia: null }
   }
@@ -1426,7 +1437,9 @@ export async function deliver(
     }
     return attemptClawbotSend(db, input.userId, input, clawInfo, deps, nowIso)
   }
-  const attemptServerchan = async (): Promise<AttemptOutcome> => {
+  const attemptServerchan = async (
+    hint: string | null = null,
+  ): Promise<AttemptOutcome> => {
     if (!serverReallyUsable || !serverInfo) {
       return { token: 'broken', attemptedVia: null }
     }
@@ -1436,6 +1449,7 @@ export async function deliver(
       input,
       serverKey,
       serverInfo.id,
+      hint,
       deps,
       nowIso,
     )
@@ -1523,7 +1537,11 @@ export async function deliver(
       return finish('failed', null, false, PUSH_ERROR_WORDS.banned)
     }
     if (serverReallyUsable) {
-      const fallback = await attemptServerchan()
+      const hint =
+        outcome.token === 'needRebind'
+          ? CLAWBOT_FALLBACK_HINTS.rebind
+          : CLAWBOT_FALLBACK_HINTS.recover
+      const fallback = await attemptServerchan(hint)
       recordTried(fallback)
       return finishFromServer(fallback, true)
     }
@@ -1534,14 +1552,19 @@ export async function deliver(
       shortErrorForResult(outcome.token),
     )
   }
-  if (clawRow && (clawInfo?.state === 'paused' || clawInfo?.state === 'broken')) {
-    // ClawBot 绑着但暂时用不了：直接改用 Server酱。
+  if (clawRow && !clawUsable) {
+    // ClawBot 绑着但这次用不了：停了、断了、解不开，或状态正常却没有会话标识。
+    // 有 Server酱 时算「改用」，正文最后带上对应的提醒；没有就照旧报错。
+    const reason = clawInfo?.state === 'paused' ? 'paused' : 'broken'
     if (serverReallyUsable) {
-      const outcome = await attemptServerchan()
+      const hint =
+        clawInfo?.state === 'broken'
+          ? CLAWBOT_FALLBACK_HINTS.rebind
+          : CLAWBOT_FALLBACK_HINTS.recover
+      const outcome = await attemptServerchan(hint)
       recordTried(outcome)
       return finishFromServer(outcome, true)
     }
-    const reason = clawInfo.state === 'paused' ? 'paused' : 'broken'
     return finish('failed', null, false, shortErrorForResult(reason))
   }
   if (serverReallyUsable) {
