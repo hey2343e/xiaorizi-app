@@ -2264,13 +2264,10 @@ test('时区悄悄存：登录后和切回来时只改时区、别的设置不�
   })
   const pageB = await contextB.newPage()
   const patchBodies: string[] = []
-  const allPrefsRequests: string[] = []
   await pageB.route('**/api/prefs', async (route) => {
-    const method = route.request().method()
-    if (method === 'PATCH') {
+    if (route.request().method() === 'PATCH') {
       patchBodies.push(route.request().postData() ?? '')
     }
-    allPrefsRequests.push(method)
     await route.continue()
   })
   await loginWith(pageB, user)
