@@ -1,34 +1,29 @@
-# 检查任务：0-12 第 5 份（先修的四处 + 微信助理代发）
+# 检查任务：0-12 第 6 份（省条数三项）
 
 你是检查的人，没有参与写这段代码。**只看、只试、只报告，不修产品代码。** 临时改坏的、临时脚本，做完都会被丢掉，不用提交。全程用中文。
 
 - 总时间 60 分钟，48 分钟时开始写报告，没查完的写「没查」，不要编。没有实际跑过的，写明「只看了代码」。
-- 不要部署，不要推送，不要连微信、Server酱、微信助理、线上环境。报告会公开：不写真实姓名、网址、密钥。
+- 不要部署，不要推送，不要连微信、Server酱、线上环境。报告会公开：不写真实姓名、网址、密钥。
 
 ## 看什么
 
-只看 `git diff af54b19 5e574b4`，任务书是 `git show af54b19:.github/dsh/task.md`，写代码的人的报告在本文件最后。别的上几轮查过、都对，**不用重查**。
+只看 `git diff d9b2f42 163da64`，任务书是 `git show d9b2f42:.github/dsh/task.md`，写代码的人的报告在本文件最后。别的上几轮查过、都对，**不用重查**。
 
 ## 按这个顺序查
 
-1. **先修的四处**：
-   - 网页和定时同时收：两边谁先回来、哪边是空的、进度各种先后，说过的话都不丢；旧的回应不盖更晚的时间和会话标识；换绑过、断开的不变；日志报的数和真写进去的一样。
-   - 算力：10 个人、假 `fetch` 秒回、预热后跑 20 次，`process.cpuUsage()` 平均和最大各多少，要低于 10 毫秒；40 个人时每个人多久轮到一次。
-   - 绑定页：`push.spec.ts` 在 iphone-webkit 上 `--repeat-each=20` 跑「存的 pending 坏了…」和「五种步骤」两条；换新码以后同一时间只有一个请求。
-   - 分不清加 429：3 分钟内不重发，过后重发；单独分不清的不重发。
-2. **微信助理代发**：
-   - 任务书第四节那张表每种返回都试一次，再加跳转、超大、坏 JSON、慢。改用 Server酱 时多带的那句对不对，不会既算发出去又改用。
-   - 不是管理员、缺一个密钥、网址不合格：走原来的路，接口返回和页面看不出有这回事。
-   - 这个账号的 ClawBot 接口一次都不往外发；以前绑过留下的那一行不删、不收、不用。
-   - **不漏**：日志、接口返回、`push_log`、页面、打包出来的 `site/`，搜不到网址、密钥、对方返回的原文。
-   - 停了、出错了，下一次照样先试；成功马上变回正常。
-3. **页面**：9 格和 `docs/02-设计规范.md` 第 8.5 节逐字对（写的人在报告第 6 节第 2、3 条说有两处照原型、和 8.5 节的文字可能不一样，请说清哪边对）；朋友那边只变了那三句。直接打开扫码地址不去要码。
-4. **打包**：`npm run pack:pages` 以后 `定时.js` 用 Miniflare 本地真的跑一次；写压小到多大。
-5. **改坏试验**：同时收的补写、普通账号也走微信助理，两条自己做一遍，再还原。旧测试的断言、时间、`skip` 有没有动。
+1. **会不会多发、吵人（最要紧）**：网页和定时同时收、定时两个同时跑、上一次没跑完、写库失败后重来，「回一句」「快满一天」「几条没回」各自是不是最多一次。他连发三句刷新用的话、隔很久才收到、换绑以后又收到旧消息，会不会乱回。
+2. **条数**：假装连发 12 条，中间夹着测试、自动回、快满一天、改用 Server酱、分不清的，每一条后面剩几条、第几条带上那句、`{几条}` 是多少，列成表。中途把 10 改成 8、关掉再打开、说一句话重新数。
+3. **时间**：洛杉矶、北京、`Asia/Kolkata`、夏令时换表那两天；说话在当地 02:30、03:10、12:00、23:30、00:10 五种，各自几点提醒，和任务书第五节 3 对。中途换时区。
+4. **不漏**：他发的话，在日志、报错、接口返回、`push_log`、数据库里都搜不到。
+5. **时区悄悄存**：和用户同时改别的提醒设置时不互相盖；断网、失败、换人登录；没有多余的请求和提示。
+6. **页面**：和 `docs/02-设计规范.md` 第 8.5 节「省条数」逐字对；拦词、空着、满字数、插入后光标；没存上、断网；微信助理那一套没有这一节。
+7. **算力和请求数**：10 个人（5 个要回、2 个要提醒）一次运行的 CPU 平均、最大，对外请求和查库次数。上限 10 毫秒、50 个。
+8. **先修的三处**：iphone-webkit `--repeat-each=20` 自己跑一遍那两条。
+9. **改坏试验**：「回一句」不占位、夜里按北京时间算，两条自己做一遍，再还原。旧测试的断言、时间、`skip` 有没有动。
 
 不用跑：全套 e2e、`npm run check`。
 
-## 报告（不超过 1000 字）
+## 报告（不超过 1200 字）
 
 第一行写：通过 / 不通过。然后：必须修（怎么做会出错 → 看到什么 → 应该是什么 → 哪一行 → 怎么确认的）；可以以后修，一句一条；上面每条各查了什么、结果；跑过的命令和结果。
 
@@ -38,116 +33,146 @@
 
 DSH 报告
 
-## 任务 0-12 第 5 份：一个账号的提醒由「微信助理」代发——完成报告
+## 报告
 
 ### 1. 改了哪些文件
 
-- `.dev.vars.example`：只加了 `ASSISTANT_SEND_URL`、`ASSISTANT_SEND_KEY` 的名字和说明，没有写值。
-- `eslint.config.js`：把两个新密钥加进「只能从 `secrets.ts` 读」的名单和报错文字。
-- `scripts/pack-pages.mjs`：定时 Worker 打包命令加上 `--minify`，别的检查没动。
-- `shared/schemas/push.ts`：`PushVia` 增加 `assistant`，`PushStatus` 增加可选的 `assistant: { state }` 和类型。
-- `src/lib/api.ts`：测试接口响应类型增加 `paused` 和 `assistant`。
-- `src/modules/push/ClawbotBindPage.tsx`：每拿到一张新码轮次编号加一，轮询 effect 跟着重跑；差一句话页十句提示补上「，建议两种都绑上」。
-- `src/modules/push/ClawbotDetailPage.tsx`：微信助理账号显示助理详情、步骤和测试按钮，不显示换微信/解除绑定，也不自动等。
-- `src/modules/push/PushHomePage.tsx`：支持微信助理的提示、两步、测试按钮、出错说明、测试结果顶替最上面提示和十句后缀。
-- `src/modules/push/PushPage.tsx`：微信助理账号点进去标题写「微信助理」，直接打开扫码地址转到点进去那一页，不请求二维码。
-- `src/modules/push/PushShared.tsx`：`SpeakSteps` 增加微信助理的两步文字，`TenAlert` 增加未绑 Server酱 时的后半句。
-- `src/modules/push/PushTest.tsx`：测试结果区分停了、出错了、发出去了、改用 Server酱，以及微信助理专用文字。
-- `src/modules/push/ServerchanBindPage.tsx`：微信助理账号绑 Server酱 时第一句写「平时还是用微信助理」。
-- `src/modules/push/pushLogic.ts`：组合函数支持微信助理 3 种 × Server酱 3 种，并改了朋友那三句和十句后缀。
-- `src/modules/push/pushLogic.test.ts`：同步更新朋友三句的旧断言，新增微信助理 9 格完整纯函数测试。
-- `tests/e2e/helpers.ts`：假推送接口状态增加可选的 `assistant`，朋友默认状态保持不变。
-- `tests/e2e/push.spec.ts`：更新朋友三句和十句提示预期；五种步骤改为全新打开；新增新码同拍回来和微信助理页面测试。
-- `worker/cron.ts`：定时入口把「两个助手密钥是否都配好」传给定时收消息任务。
-- `worker/env.d.ts`：声明两个新环境变量。
-- `worker/jobs/pollClawbot.ts`：每次最多收 10 人、一次运行只预导入一次钥匙、配好助手时跳过管理员旧 ClawBot 行。
-- `worker/jobs/pollClawbot.test.ts`：更新 20→10、轮换、并发、量测测试；新增公平轮换、importKey 一次、不解会话标识、不写空进度、跳过管理员等测试。
-- `worker/platform/crypto.ts`：新增一次导入密钥后多次加解密的能力，原有函数对外行为不变。
-- `worker/platform/secrets.ts`：新增两个助手密钥的读取与校验，缺一个/非 https/带账号密码/太短都返回没配。
-- `worker/push.test.ts`：新增微信助理服务器接口、返回表、回退、文案是否分得清停了还是出错、409、跳过、状态查询只取一条、防泄漏和文案上限/拦词测试。
-- `worker/routes/push.ts`：把助手配置和角色传进业务层；微信助理账号的 ClawBot 五个接口一律 409，不碰微信。
-- `worker/services/push/assistant.ts`：新增微信助理代发适配器，POST 完整网址、Bearer 密钥、15 秒超时、64 KB 上限、不跟随跳转。
-- `worker/services/push/assistant.test.ts`：新增密钥校验和适配器返回表、跳转、超大内容、坏 JSON、超时/断线的测试。
-- `worker/services/push/http.ts`：`requestRaw` 增加可配置正文上限和所有状态码都读正文的选项，旧调用默认行为不变。
-- `worker/services/push/service.ts`：修 0A 竞态、修空进度不写库、收消息不解会话标识、调整分不清后接 429 的重发规则、加入微信助理状态查询/发送/回退/权限与展示逻辑。
+**共享层**
+- `shared/logic/timezone.ts`：按时区换算当地日期、钟点、当地某天某点对应的时刻；支持夏令时跳过钟点后移一小时、重复钟点取第一遍，以及半小时时区；并校验 IANA 名称和读取设备时区。
+- `shared/logic/timezone.test.ts`：测试时区换算、夏令时、半小时时区和日期挪动。
+- `shared/logic/clawbotCare.ts`：省条数的默认文字、长度、换行、拦词、大括号替换和整组校验整理。
+- `shared/logic/clawbotCare.test.ts`：测试省条数文字默认值、校验、替换和替换后再拦词。
+- `shared/logic/clawbotNudge.ts`：判断快满一天提醒的纯函数，含 22:50–23:00 提前和早上 8 点补发规则。
+- `shared/logic/clawbotNudge.test.ts`：测试四种说话时间、夜里、洛杉矶夏令时换表和半小时时区。
+- `shared/logic/pushText.ts`：新增可保留多条完整末尾提示的合并函数，供正常提示和几条没回提示同时使用。
+- `shared/schemas/notify.ts`：`notify` 增加 `clawbot`（`word`、`reply`、`ten`、`nudge`）和 `tz`；写入时做严格校验，读取时逐项回退默认，并导出相应类型。
+- `shared/schemas/push.ts`：`push_log.items` 增加可选 `tenSaid`，旧数据仍可读取。
+- `shared/schemas/schemas.test.ts`：默认值和读取容错断言补上 `clawbot`、`tz`。
 
-### 2. 命令结果
+**服务器**
+- `worker/services/prefs.ts`：整理省条数写入内容并拦截拦词、校验 `tz`，错误返回可读的中文提示。
+- `worker/services/push/clawbot.ts`：`getUpdates` 只在内存中比对本人文字消息和刷新用的话，返回一个布尔值，不返回原文。
+- `worker/services/push/service.ts`：实现刷新用的话自动回、`push_log` 占位去重、几条没回提示、快满一天提醒、批量预取设置和发送记录、InClawBot 正常状态判断、微信助理跳过逻辑。
+- `worker/jobs/pollClawbot.ts`：定时查询并入用户偏好设置；新增自动回优先级分组；每轮顺便检查快满一天提醒。
+- `worker/prefs.test.ts`：补省条数、时区、旧数据容错和接口校验测试。
+- `worker/push.test.ts`：整条路旧测试按新定稿补上第 8 条「几条没回」断言。
+- `worker/pushCare.test.ts`：省条数服务器功能总测，含时间、去重、并发、隐私、助理跳过和 10 人测量。
+- `worker/services/push/assistant.ts`：`queued: true` 时即使同时有 `ok: true` 也算停了。
+- `worker/services/push/assistant.test.ts`：同步更新 `ok + queued` 用例，现在期望返回 `paused`。
 
-| 命令 | 通过 | 失败 | 跳过 |
-|---|---:|---:|---:|
-| `npm run build` | 1（构建成功） | 0 | 0 |
-| `npm run check` | 585（39 个文件，含 CDN、Schema 漂移检查通过） | 0 | 0 |
-| `npm run test:worker` | 387（24 个文件） | 0 | 0 |
-| `npm run e2e -- tests/e2e/push.spec.ts --project=iphone-webkit --repeat-each=5 --trace off` | 200 | 0 | 0 |
-| `npm run pack:pages` | 1（打包成功，`定时.js` 573,266 字节，约 560 KB，gzip 124.66 KiB） | 0 | 0 |
-| `npm run e2e -- tests/e2e/push.spec.ts tests/e2e/layout.spec.ts tests/e2e/prefs.spec.ts --trace off` | 164 | 0 | 0 |
+**前端**
+- `src/modules/prefs/prefsStore.ts`：增加 `syncTimezone`：只在需要时发一个 `{notify:{tz}}` 补丁，静默失败且不先改界面。
+- `src/modules/prefs/prefs.tsx`：登录后以及切回前台时（visibility、focus、pageshow）悄悄比较并保存时区。
+- `src/modules/prefs/prefsStore.test.ts`：补时区静默同步、失败重试、断网不发测试。
+- `src/modules/push/pushLogic.ts`：10 条提示按刷新用的话生成，区分微信助理版本，ClawBot 详情增加「是否显示省条数」。
+- `src/modules/push/pushLogic.test.ts`：补 10 条文案和 `showCare` 判断，更新助理解除说明期望。
+- `src/modules/push/PushShared.tsx`：`TenAlert` 接受刷新用的话参数。
+- `src/modules/push/PushHomePage.tsx`：10 条提示传入当前刷新用的话，微信助理不传。
+- `src/modules/push/ClawbotBindPage.tsx`：差一句话页的 10 条提示传入当前刷新用的话。
+- `src/modules/push/ClawbotDetailPage.tsx`：点进 ClawBot 页加入「省条数」三行、两个弹窗和保存逻辑。
+- `src/modules/push/CareSheets.tsx`：刷新用的话、几条没回提醒我、快满一天提醒我三个底部弹窗。
+- `src/modules/settings/NotifyWriteShared.tsx`：抽出「自己写」共用的多行输入框、插入按钮、插入光标逻辑和「微信里会看到」卡片。
+- `src/modules/settings/NotifyEditSheet.tsx`：消息提醒的「自己写」改用共用组件，行为保持不变。
 
-### 3. 第零、四、五节怎么改的、由哪条测试管着
+**测试**
+- `tests/e2e/push.spec.ts`：修测试 A 的清 `sessionStorage` 先后顺序；按定稿更新 10 条提示常量；补省条数页面、弹窗、布局、断网、保存失败测试。
+- `tests/e2e/prefs.spec.ts`：补登录后和切回时悄悄存时区、失败重试、断网不发测试；调整旧测试以只允许一笔仅含 `tz` 的补丁。
 
-#### 第零节
+---
 
-- **A 网页和定时同时收消息**：`pollClawbotOnce` 第一次带进度和「说话时间不倒退」条件写；真正改 0 行时，用第二条条件 SQL 在「同一条绑定 id 且这次说话更晚或库里没有」时补写说话时间、会话标识、状态，进度不动，两条 SQL 都用 `meta.changes` 判断是否真改行，两次 0 行不算 `spoke`。测试：`worker/jobs/pollClawbot.test.ts` 的「网页和定时同时收消息：进度对不上时进度不动，但同一条绑定的新说话补写进去」「旧的回应不能把更晚的说话时间和会话标识盖回去，两次都是 0 行不算 spoke」「换绑后旧回应说话也不写、不算 spoke」，以及原有 broken/换绑测试。
-- **B 定时一次算太多**：
-  - 上限改 10，轮换规则没变；测试「45 个人时每次不超过 10，多跑几轮每个人都收到过」（5 轮共 50 次，人人至少 1 次）、「停了的超过 10 个时也轮得到，并且先占满名额」。
-  - 收消息解 ClawBot 时不传会话标识，不解它；`decryptClawbot` 加 `needSession: false`。测试「一次运行同一把钥匙只 importKey 一次；收消息不解会话标识」（故意放坏会话密文仍能收）。
-  - `crypto.ts` 新增 `importEncryptionKey` 和预处理密钥类型，`runPollClawbot` 每次运行只准备一次并传给 `PushServiceDeps`，不存全局。同一条 importKey 测试断言调用 1 次。
-  - 收到空且进度没变直接返回、不写库。测试「10 个人一次运行：量耗时和查库次数；进度没变不写库」（`batch=0`）。
-  - CPU 用 Node 的 `process.cpuUsage()` 测：10 个频道、假 fetch 秒回、预热 5 次后跑 20 次。改前平均 4.17 ms、最大 7.94 ms；改后平均 2.36 ms、最大 4.65 ms（本地 Node 环境；Miniflare 线程池未实现 `process.cpuUsage`，所以基准用 Node + 内存假库跑）。
-- **C 绑定页偶尔拿到新码以后不再去查**：先证实判断成立并写了必然复现的 e2e 测试「新码在同一拍里回来，轮询也会跟着重跑查新码」——改前失败（只查到旧 pending），改后通过。实现是新增 `pollRound`，每次新码回来加一，轮询 effect 依赖它；旧 effect 清理会清计时器并 abort 请求。已有扫码测试和连跑 5 次都通过。
-- **D 五种步骤测试**：确认 `pending.ts` 同一次打开里优先用内存那份是设计行为；把测试在清掉 sessionStorage 后加 `page.goto('about:blank')` 再从路径全新打开，断言一个字没删没放宽。测试「五种步骤各自刷新都接着走」连跑 3 次及最终连跑 5 次均通过。
-- **新重发规则**：`claimPushLog` 只在 `tried` 最后一条是 `unconfirmed` 时永不重发；最后一条是 Server酱 429 时仍按 3 分钟冷却，前面 ClawBot 分不清、后面 Server酱 429 的 3 分钟后可重发。测试「ClawBot 分不清后 Server酱 又 429：3 分钟后可以重发；最后一次分不清才永不重发」及原 429 测试。
+### 2. 每条命令通过、失败、跳过几个
 
-#### 第四节
+| 命令 | 结果 |
+|---|---|
+| `npm run e2e -- tests/e2e/push.spec.ts --project=iphone-webkit -g "存的 pending 坏了\|五种步骤" --repeat-each=20 --trace off` | 通过 40，失败 0，跳过 0（4.5m） |
+| `npm run build` | 通过 |
+| `npm run check` | 通过：42 个测试文件，608 个测试通过，失败 0，跳过 0；lint、CDN 检查、Schema 漂移检查通过 |
+| `npm run test:worker` | 通过：25 个测试文件，409 个测试通过，失败 0，跳过 0 |
+| `npm run pack:pages` | 通过 |
+| `npm run e2e -- tests/e2e/push.spec.ts tests/e2e/prefs.spec.ts --trace off` | 通过 128，失败 0，跳过 0（4.9m） |
 
-1. 两个密钥：`secrets.ts` 新增 `getAssistantSendUrl/Key/Config`，`env.d.ts`、`eslint.config.js`、`.dev.vars.example` 同步。测试：`worker/services/push/assistant.test.ts` 的「微信助理密钥读取」；`worker/push.test.ts` 的「只对两个密钥都配好的管理员生效…」覆盖缺一个/非 https/带账号密码/太短。
-2. 给谁用：`role === 'admin'` 且两个密钥都有效才生效，路由和业务层都这样判。测试：「只对两个密钥都配好的管理员生效，别的账号看不出…」「管理员缺一个密钥或不是管理员时走原来的路」。
-3. 发：`assistant.ts` 发 `POST`、`Authorization: Bearer`、JSON `{ text, keep: false }`，不跟随跳转，15 秒超时，64 KB 上限；文字复用 ClawBot 的 `composePushText`（不转义、1500 封顶、开头【小日子】、拦词）。测试：适配器「发出去了…」；服务器「文字和 ClawBot 一样拼：不转义、1500 封顶、拦词不发、不加还能再发几条」。
-4. 返回表：2xx+`ok:true` 发出；`queued:true` 任意状态码或 `ret:-2` 停；超时/断线分不清；其余出错。测试：适配器各返回表、服务器「返回表：202 ok / queued / ret=-2 / 超时 / 断线 / 401 / 404 / 5xx / 坏 JSON / 跳转 / 超大内容」。
-5. 改用：没发出去自动改用 Server酱，停了带「微信助理发不出去了，去跟它说一句话就能恢复。」，出错了和分不清带「微信助理出错了，去它的设置页看「最近一次出错」。」；停了、出错了下一次照样先试它。测试：「停了、出错了改用 Server酱 带对应文字；下一次照样先试微信助理，成功就变回正常」「点进去只试微信助理、不改用 Server酱…」。
-6. 状态：`getAssistantState` 用一条带 JSON `EXISTS` 的 SQL 按 `created_at DESC LIMIT 1` 找最近一次带 `assistant` 的尝试，映射 sent→ok、paused→paused、其余→failed。测试：「查微信助理状态只按时间取最近一条，不把发送记录全取出来」（60 条旧记录只取 <=1 行）及 9 格测试。
-7. 409 与定时跳过：`/api/push/clawbot/{qr,check,hello,poll}` 和 `DELETE /api/push/clawbot` 对助手账号 409，不读正文、不建库、不发请求；定时 SQL `JOIN users` 在助手配好时过滤掉管理员旧 ClawBot 行。测试：「只对两个密钥都配好的管理员生效…409 接口不往外发请求」「配好了微信助理时，管理员留下的 ClawBot 行跳过不收；没配好照常收」。
-8. 接口：GET 只对助手账号多返回 `assistant`；测试 `via` 多认 `assistant`，普通账号传 400；`result` 增加 `paused` 区分停了和出错。测试：「点进去只试微信助理、不改用 Server酱；测试返回分得清停了和出错，别人传 assistant 是 400」。
-9. `pack-pages.mjs` 打包加 `--minify`，`定时.js` 现在 573,266 字节（约 560 KB）。
-10. 不漏：适配器结果不带网址/密钥/原文，服务器测试「网址、密钥和返回原文不进日志、接口返回和 push_log」验证日志、接口返回、`push_log`、频道表里都没有假主机名/密钥/假原文。
+算力测量（`worker/pushCare.test.ts` 内 10 人、5 人自动回、2 人快满一天提醒，连跑 3 轮）：
+- 耗时：平均 **27.67ms**，最大 **30ms**（本地测试环境，含 D1 和加解密开销）。
+- 对外请求：3 轮分别 13、13、12 个，均 ≤ 45。
+- 数据库操作：每轮 `prepare=42`、`bind=42`、`exec=23`、`batch=19`（每个实际发出的消息仍走现有 `deliver` 的写库流程；新增的设置读取已并入初始查询，快满一天的发送记录合并成一次查询）。
 
-#### 第五节
+---
 
-- 同一套页面按 `status.assistant` 切换：标题「微信助理」、第一行「你的提醒由微信助理代发」/「不用扫码。是部署时填好的，在这里改不了」、外面提示与两行文字、点进去提示、两步（「打开微信里跟微信助理的聊天」「说完点「发一条测试」，看好了没有」）、测试按钮一直留着且结果顶替最上面提示、没有换一个/解除绑定/差一句话、不自动轮询。测试：`pushLogic.test.ts` 新增「微信助理 3 × 3 = 9 格…」逐字段断言；e2e「微信助理 9 格：外面、点进去、提醒页，320/390 宽和浅色/夜间都不溢出」「直接打开扫码地址转到点进去那一页，不去要二维码；停了出错了不自动问」「停了、出错了也留着发一条测试；结果顶替最上面提示；发出去了马上变回正常」「点进去带 via=assistant；Server酱 备用说明和解除说明换成微信助理」。
-- Server酱 绑定页第一句、解除说明按助手账号替换；「提醒」页右边 9 格状态在纯函数测试和 e2e 提醒页循环里都断言。
-- 朋友那一套只改了三句（停了蓝色提示、断开了蓝色提示、未绑 Server酱 时十句提示后加「，建议两种都绑上」），其余由原 12 格纯函数测试和 e2e 继续逐项守着。
+### 3. 第零、四到六节每条由哪条测试管着
 
-### 4. 改坏试验结果（都确认有测试失败，再已还原）
+**第零节**
+- A 清 `sessionStorage` 顺序：`tests/e2e/push.spec.ts`「五种步骤各自刷新都接着走…」「存的 pending 坏了…」
+- B 微信助理出错解除 Server 酱说明：`src/modules/push/pushLogic.test.ts`「微信助理 3 × 3 = 9 格…」
+- C `queued: true` 优先算停：`worker/services/push/assistant.test.ts`「queued=true 不管状态码…」「同时带 ok=true 和 queued=true…」
 
-- 0A：去掉进度不一致时的补写，回到只返回 `none` →「网页和定时同时收消息…」失败（`none` vs `spoke`）。
-- 0B 四处各自改坏：
-  - 上限改回 20 →「45 个人时每次不超过 10…」失败（第 1 轮 20 vs 10）。
-  - 不传预导入钥匙 → importKey 测试失败（被调 11 次，预期 1 次）。
-  - 收消息改成也解会话标识 → 同测试失败（坏会话导致 fetch 0 次，预期 10 次）。
-  - 去掉「空且进度没变不写库」 → 量测测试失败（`prepare` 11 vs 1）。
-- 0C：改动前的原代码跑新复现测试必失败（`checkPending` 只有 `FAKEPENDINGRACE1`，没有新码 `FAKEPENDINGRACE2`）；修复后通过。
-- 0D：去掉测试里的 `about:blank` 回到旧写法，本机连跑 5 次这次没有重现偶发失败；这是测试写法导致的偶发问题，无法在本机稳定重现，但已按「从空白页全新打开」修正且断言未改。
-- 重发规则：把「只看最后一条分不清」改回「任一条分不清就不重发」→ 新测试失败（3 分钟后 `duplicate`，预期 `sent`）。
-- ① 202 加 queued 当成发出去 → 适配器测试失败（202 queued 返回 `sent`，预期 `paused`）。
-- ② 停了以后不再先试 → 回退测试失败（预期 `via: assistant`，得到 `via: serverchan, fellBack: true`）。
-- ③ 去掉管理员角色限制 → 普通账号测试失败（普通账号返回多了 `assistant`）。
-- ④ 去掉 409 → 409 测试失败（`/api/push/clawbot/qr` 返回 200，预期 409）。
-- ⑤ 错误结果里带上网址 → 适配器测试失败（结果序列化里出现 `assistant.example`）；服务器防泄漏测试仍通过，因为业务层只把结果转成固定短词，不会把适配器结果原样透出。
+**第四节**
+- `word` / `reply` / `ten` / `nudge` / `tz` 默认值、长度、换行、8/9/10、IANA 校验：`worker/pushCare.test.ts`、`worker/prefs.test.ts`「省条数和时区」、`shared/logic/clawbotCare.test.ts`、`shared/schemas/schemas.test.ts`
+- 逐项损坏回退默认：`worker/prefs.test.ts`「旧数据缺 clawbot/tz 给默认…」、`shared/schemas/schemas.test.ts`「notify 缺字段用默认值…」
+- 四处拦词、大括号只认两种、换完再拦：`shared/logic/clawbotCare.test.ts`、`worker/prefs.test.ts`、`tests/e2e/push.spec.ts`「省条数三行和三个弹窗…」
+- 时区换算、夏令时、半小时时区：`shared/logic/timezone.test.ts`
+- 登录后/切回悄悄存时区、只改时区、断网不发、失败下次再试：`src/modules/prefs/prefsStore.test.ts`「悄悄存时区」、`tests/e2e/prefs.spec.ts`「时区悄悄存…」
 
-### 5. 旧测试改了哪里、为什么没有变弱
+**第五节**
+1. 刷新用的话、自动回、去重、多句、图片语音表情、定时优先级：`worker/pushCare.test.ts`「刷新用的话和自动回」「选人：停了的在前…」
+2. 几条没回：`worker/pushCare.test.ts`「几条没回提醒我」（第 8 条、改条数/文字、Server 酱不带也不算、快满一天不接、1500 字完整）
+3. 快满一天：`shared/logic/clawbotNudge.test.ts`、`worker/pushCare.test.ts`「快满一天提醒」（发/不发各边界、不改用 Server 酱不重试、并发去重、夜间时区、夜里才开、时区时刻表）
+4. 微信助理跳过且接口能存：`worker/pushCare.test.ts`「管理员由微信助理代发时，定时跳过；接口照样能存」及原有助理测试
+5. 算力/请求数/日志不泄露：`worker/pushCare.test.ts`「定时 Worker 一次运行里…」及隐私断言
 
-- `worker/jobs/pollClawbot.test.ts`：因为上限 20→10，45 人测试改为 5 轮每轮 10 次共 50 次（仍断言每人至少 1 次、每轮不超过 10）；停了的 >20 改为 >10 仍断言每分钟 10 人、先占满名额、普通人轮不到；并发测试样本 12→10 以匹配一次最多 10 人，但仍断言同时在等不超过 5、全部 10 人都启动；量测测试从 20 人改 10 人并按新优化更新查库次数（仍断言每项精确值）。这些是需求变化后的精确断言，没有放宽。
-- `src/modules/push/pushLogic.test.ts`：只更新了两处朋友蓝色提示文字为 8.5 定稿，以及 Server酱 未绑时十句提示改为带「，建议两种都绑上」的精确文字；其余 12 格字段全保留，并新增微信助理 9 格逐字段断言。
-- `tests/e2e/push.spec.ts`：同步更新朋友那两句蓝色提示及 Server酱 未绑时的十句提示预期（仍是精确文字断言）；「五种步骤」只加了从空白页重新打开的动作，所有断言原样保留；新增复现测试和微信助理测试。没有删断言、没有加 skip、没有加长等待或超时。
-- `worker/push.test.ts`：旧测试未改，只给假服务器加了 assistant 分支并追加新测试。
-- `tests/e2e/helpers.ts`：只给假接口状态加可选 `assistant`，朋友状态默认不出现该字段。
+**第六节**
+- 三行、三个弹窗全部选项、10 条提示跟 `word` 变、取消不存、确定才存、没改存空：`tests/e2e/push.spec.ts`「省条数三行和三个弹窗…」
+- 320/390 宽、浅色/夜间、125% 字号、断网点不开、没存上回升提示：`tests/e2e/push.spec.ts`「省条数：320/390 宽…」
+- 「自己写」共用：`tests/e2e/prefs.spec.ts`「自己写：插入、40 字、拦词…」及新 `NudgeSheet`
+- 停了也能改、断开没有这一节：`src/modules/push/pushLogic.test.ts`「断开或没绑时不放省条数…」及原有详情页 E2E
+- 微信助理那一套另一句：`tests/e2e/push.spec.ts`「微信助理 9 格…」及 `src/modules/push/pushLogic.test.ts`
 
-### 6. 没把握的、自己定的
+---
 
-1. **范围文件**：为完成 4.1「网站和定时 Worker 都认这两个」和 4.7「定时任务跳过他」，改了 `worker/cron.ts`（不在「只能改」列表里）和 `worker/jobs/pollClawbot.ts` 的第 4 节逻辑（列表里只写了第零节可动）。不改 `worker/cron.ts` 定时 Worker 拿不到这两个密钥，无法判断是否跳过管理员，属于非动不可。
-2. **解除 Server酱 说明**：微信助理「出错了」状态下解除 Server酱，按原型 `who=me` 的 `left` 判断用了「提醒就发不到微信了。设好的提醒都还在，重新绑上就能接着发。」；正常/停了状态用 8.5 的「以后就没有备用了，微信助理发不出去时，会收不到提醒。设好的提醒都还在。」如果设计本意是只要用微信助理就永远用后一句，这一处需要调整。
-3. **出错了时测试按钮下面**：按原型同时保留「测试也算一条」和「去微信助理的设置页，看「最近一次出错」写了什么。」，并隐藏 10 条提示；如果只想要后一行，需要再微调。
-4. **状态接口边缘**：没有 `ENCRYPTION_KEY` 时 `GET /api/push` 仍按旧逻辑返回 `ready:false`，不再附加 `assistant`；正常配好时会带。
-5. **CPU 基准环境**：Miniflare/Vitest Worker 环境未实现 `process.cpuUsage()`，改前改后数据是在 Node 26 + 同一套业务代码 + 内存假库、假 fetch 秒回下测的，只能反映相对变化。
-6. **0D 改坏试验**：旧测试写法在本机连跑 5 次未复现原偶发失败，已写明测试写法原因和修改方式，但改坏试验这一项无法在本机稳定重现同样失败。
+### 4. 四种说话时间各自几点提醒的表
+
+以 Store 的时区为准、该地没有夏令时跳变的普通日子（上海/北京、洛杉矶普通日、加尔各答当地钟点结果相同）：
+
+| 最后一次说话（当地） | 20 小时后的当地钟点 | 实际提醒（当地） | 原因 |
+|---|---|---|---|
+| 02:30 | 同日 22:30 | 同日 **22:30** | 不在夜里，到点就发 |
+| 03:10 | 同日 23:10 | 同日 **22:50** | 20 小时落在夜里，提前到 22:50–23:00 |
+| 12:00 | 次日 08:00 | 次日 **08:00** | 08:00 不属于 23:00–8:00 夜间 |
+| 23:30 | 次日 19:30 | 次日 **19:30** | 不在夜里，到点就发 |
+
+补充：洛杉矶 2026-03-08 换夏令时那天，2026-03-07 12:00 说话，20 小时后当地是次日 **09:00**（钟点跳过一小时），测试已覆盖；夜里才打开开关的情况，早上 8 点还不到 24 小时就 8 点发，否则不发。
+
+---
+
+### 5. 改坏试验的结果
+
+每次只改坏一处，跑对应测试确认失败，再用 `git checkout` 还原：
+
+1. **每次收到都回**：把 `result.refreshMatched === true` 改成 `true` → `worker/pushCare.test.ts`「说的不是刷新用的话、或没有文字…都不回」失败（收到 `【小日子】收到`）。
+2. **改用 Server 酱时也带那句**：在 Server 酱正文强制追加几条没回提示 → `worker/pushCare.test.ts`「那一条改用 Server 酱 时不带这句…」失败。
+3. **夜里按北京时间算**：把快满一天判断的时区固定成 `Asia/Shanghai` → `worker/pushCare.test.ts`「存着的时区决定几点提醒…」失败（洛杉矶 03:10 应 22:50 时没有发）。
+4. **提醒每分钟都发**：把快满一天 `dedupe_key` 从带上说话时间改成只带当前分钟 → `worker/pushCare.test.ts`「发不出去不改用 Server 酱，也不再试」失败（下一分钟又发了一次）。
+5. **存时区时把别的设置盖掉**：时区补丁里多带 `master: false` → `src/modules/prefs/prefsStore.test.ts`「悄悄存时区」失败（补丁体不符）。
+
+---
+
+### 6. 旧测试改了哪里，为什么没有变弱
+
+- `tests/e2e/push.spec.ts`：0A 只调整清 `sessionStorage` 与离开页面的先后顺序，断言未动；`TEN_NORMAL`/`TEN_SPARE`/`TEN_NORMAL_ALONE` 改成定稿后含「，不想聊就发「/」」和「。建议两种都绑上」，微信助理区域改用没有这句话的助理版本；都是精确文本断言，没有放宽。
+- `worker/push.test.ts`：整条路测试里第 8 条现在按新定稿带默认「连着 8 条没回了…」，第 9/10 条仍是精确的「还能再发」提示；仍逐条 `toBe` 精确比对，没有删断言。
+- `shared/schemas/schemas.test.ts`：两个精确对象断言补上新增的 `clawbot`、`tz` 默认值，原有字段仍逐字相等。
+- `src/modules/push/pushLogic.test.ts`：微信助理出错时解除 Server 酱的期望改成了 8.5 节新文案；另补了 10 条文案和 `showCare` 测试。
+- `tests/e2e/prefs.spec.ts`：四处 `patchesForB` 改成「只允许最多一笔且只能含 `notify.tz`，任何其他补丁仍算失败」，原来的「旧用户设置不能替新用户保存」仍被严格检查；另外新增时区悄悄存测试。
+- `worker/services/push/assistant.test.ts`：原来 `2xx ok=true + queued=true` 期望 `sent`，按第零 C 条改成期望 `paused`，并补了 202 状态码用例。
+
+没有删除旧断言、没有加 `skip`、没有加等待时间，也没有放宽原有判断。
+
+---
+
+### 7. 没把握的、自己定的
+
+- 存储形状定为 `notify.clawbot = { word, reply, ten: { enabled, at, text? }, nudge: { enabled, text? } }` 和 `notify.tz`；没改过或等于默认的提醒文字按现有 `notify` 文本习惯省略 `text`（读取和服务器都当作空/用默认），没有存默认文字。若验收要求必须存成 `text: ""` 字符串，这里需要再对齐。
+- 时区同步在登录时如果本地还没取过偏好，会先 `GET /api/prefs` 拿到存的时区，再在不一样时发一笔只带 `{notify:{tz}}` 的 `PATCH`。我把「只发一次请求」理解为「保存只发一次 PATCH」；如果要求登录同步总共只能有一次 HTTP 请求，需要把存着的时区随登录响应带回来，旧接口形状会变。
+- 切回前台时比较的是当前页面已取到的偏好；如果期间别的设备改了时区而本页没刷新，本页不会发现，刷新或重新登录后才会同步。
+- 算力在本地测到平均 27.67ms、最大 30ms，高于免费版 10ms 的说法；对外请求满足 ≤45。数据库方面新增的设置读取和快满一天记录查询已合并，但每条实际发出的消息仍沿用原有 `deliver` 的逐人写库路径，10 人 7 条发送量下 `prepare=42`。若 10ms 是硬性上限，还需要进一步合并发送写库。
 
 
