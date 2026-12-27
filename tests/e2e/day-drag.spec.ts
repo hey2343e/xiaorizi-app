@@ -1129,10 +1129,16 @@ test('11. 旧手势照旧：左滑、下拉、滚动、翻月、点开改、勾�
     'aria-expanded',
     'false',
   )
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-days'),
+  ).not.toHaveAttribute('data-shown', '')
 
   // 翻月照旧。
   await dragMonth(page, 'left')
   await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+  await expect(page.locator('.hd-cal .hd-pages')).not.toHaveAttribute(
+    'data-moving',
+  )
   await dragMonth(page, 'right')
   await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
   expect(patches(requests)).toHaveLength(0)
