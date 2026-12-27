@@ -10,7 +10,7 @@ import {
   areCustomDatesAlwaysEqual,
   canAddCustomDate,
   canAddCustomTime,
-  currentHourTimeShanghai,
+  currentHourTime,
   customDateLabel,
   customDateToDate,
   customDateUnitSuffix,
@@ -19,14 +19,15 @@ import {
   formatTodayLabel,
   hasCustomDate,
   isValidDateString,
+  localClock,
+  localToday,
   mergeCommonTimes,
   monthCalendar,
+  nextLocalMidnight,
   normalizeCustomDates,
   removeCustomDate,
   removeCustomTime,
-  shanghaiClock,
   sortCustomDates,
-  todayShanghai,
   weekdayIndexMonday,
 } from './dateTime'
 import type { CustomDate } from './dateTime'
@@ -84,18 +85,22 @@ describe('今天页日期文字（北京时间）', () => {
     const utc = new Date(instant).toISOString().slice(0, 10)
     expect(shanghai).not.toBe(utc)
     expect(shanghai).toBe('2026-12-24')
-    expect(formatTodayLabel(instant)).toBe('12月24日 周四')
+    expect(formatTodayLabel(instant, 'Asia/Shanghai')).toBe('12月24日 周四')
   })
 
   it('北京零点前一分钟仍是前一天', () => {
     // UTC 2026-12-23 15:59 = 北京时间 2026-12-23 23:59
-    expect(formatTodayLabel(Date.parse('2026-12-23T15:59:00Z'))).toBe(
+    expect(
+      formatTodayLabel(Date.parse('2026-12-23T15:59:00Z'), 'Asia/Shanghai'),
+    ).toBe(
       '12月23日 周三',
     )
   })
 
   it('接受 Date 对象', () => {
-    expect(formatTodayLabel(new Date('2026-02-01T04:00:00Z'))).toBe(
+    expect(
+      formatTodayLabel(new Date('2026-02-01T04:00:00Z'), 'Asia/Shanghai'),
+    ).toBe(
       '2月1日 周日',
     )
   })
@@ -326,23 +331,59 @@ describe('上海时区', () => {
   it('手机在洛杉矶时，今天仍按上海算', () => {
     // UTC 2026-12-23 16:30 = 上海 12-24 00:30 = 洛杉矶 12-23 08:30
     const instant = Date.UTC(2026, 11, 23, 16, 30)
-    expect(todayShanghai(instant)).toBe('2026-12-24')
-    expect(shanghaiClock(instant)).toEqual({
+    expect(localToday(instant, 'Asia/Shanghai')).toBe('2026-12-24')
+    expect(localClock(instant, 'Asia/Shanghai')).toEqual({
       date: '2026-12-24',
       time: '00:30',
       hour: 0,
       minute: 30,
     })
-    expect(formatDateLabel('2026-12-24', todayShanghai(instant))).toBe(
-      '12月24日 周四',
-    )
+    expect(
+      formatDateLabel('2026-12-24', localToday(instant, 'Asia/Shanghai')),
+    ).toBe('12月24日 周四')
   })
 
   it('跨年和午夜整点', () => {
     const instant = Date.UTC(2025, 11, 31, 16, 5) // 上海 2026-01-01 00:05
-    expect(todayShanghai(instant)).toBe('2026-01-01')
-    expect(currentHourTimeShanghai(instant)).toBe('00:00')
-    expect(currentHourTimeShanghai(Date.UTC(2026, 0, 1, 9, 45))).toBe('17:00')
+    expect(localToday(instant, 'Asia/Shanghai')).toBe('2026-01-01')
+    expect(currentHourTime(instant, 'Asia/Shanghai')).toBe('00:00')
+    expect(
+      currentHourTime(Date.UTC(2026, 0, 1, 9, 45), 'Asia/Shanghai'),
+    ).toBe('17:00')
+  })
+})
+
+describe('按手机当地时区换算和下一个零点', () => {
+  it('同一刻在洛杉矶比上海晚一天', () => {
+    const instant = Date.UTC(2026, 11, 23, 16, 30)
+    expect(localToday(instant, 'Asia/Shanghai')).toBe('2026-12-24')
+    expect(localToday(instant, 'America/Los_Angeles')).toBe('2026-12-23')
+    expect(localClock(instant, 'America/Los_Angeles')).toEqual({
+      date: '2026-12-23',
+      time: '08:30',
+      hour: 8,
+      minute: 30,
+    })
+  })
+
+  it('夏令时开始那天只有 23 小时，下一个零点不是加 24 小时', () => {
+    const midnight = Date.parse('2027-03-14T08:00:00Z') // 洛杉矶 03-14 00:00
+    expect(
+      nextLocalMidnight(midnight, 'America/Los_Angeles'),
+    ).toBe(Date.parse('2027-03-15T07:00:00Z'))
+    expect(
+      nextLocalMidnight(midnight, 'America/Los_Angeles') - midnight,
+    ).toBe(23 * 60 * 60 * 1000)
+  })
+
+  it('夏令时结束那天有 25 小时，下一个零点不是加 24 小时', () => {
+    const midnight = Date.parse('2027-11-07T07:00:00Z') // 洛杉矶 11-07 00:00
+    expect(
+      nextLocalMidnight(midnight, 'America/Los_Angeles'),
+    ).toBe(Date.parse('2027-11-08T08:00:00Z'))
+    expect(
+      nextLocalMidnight(midnight, 'America/Los_Angeles') - midnight,
+    ).toBe(25 * 60 * 60 * 1000)
   })
 })
 

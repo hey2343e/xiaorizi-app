@@ -2,12 +2,18 @@
  * 「小日子」日期、时间选择用的纯函数。
  *
  * 规则：
- * - 日期一律是 YYYY-MM-DD 字符串，按 Asia/Shanghai 理解；
+ * - 日期一律是 YYYY-MM-DD 字符串，按调用方传入的时区理解；
  * - 时间一律是 HH:mm 字符串；
  * - 「今天」「当前整点」必须由外部传入当前时刻（毫秒时间戳或 Date），
- *   内部显式换算到 Asia/Shanghai，不依赖设备所在时区；
+ *   时区换算统一复用 timezone.ts，不在这里另写一份；
  * - 日期加减只使用 UTC 日历计算，不受夏令时影响。
  */
+import {
+  DEFAULT_TIME_ZONE,
+  deviceTimeZone,
+  zonedDateTimeToInstant,
+  zonedLocalDateTime,
+} from './timezone.ts'
 
 export const DEFAULT_COMMON_TIMES = ['08:00', '12:00', '18:00', '23:59'] as const
 export const MAX_CUSTOM_TIMES = 8
@@ -47,7 +53,7 @@ export interface TimeParts {
   minute: number
 }
 
-export interface ShanghaiClock extends TimeParts {
+export interface LocalClock extends TimeParts {
   date: string
   time: string
 }
@@ -159,49 +165,72 @@ export function formatDateLabel(date: string, today: string): string {
   return `${prefix}${parts.month}月${parts.day}日 周${weekday}`
 }
 
-/** 解析当前时刻在 Asia/Shanghai 的日期、钟点（不看设备时区）。 */
-export function shanghaiClock(instant: number | Date): ShanghaiClock {
+/** 当前设备（手机）的时区；拿不到或不认识时按默认时区。 */
+export function currentTimeZone(): string {
+  return deviceTimeZone() ?? DEFAULT_TIME_ZONE
+}
+
+/** 解析当前时刻在指定时区的当地日期、钟点。 */
+export function localClock(
+  instant: number | Date,
+  timeZone: string,
+): LocalClock {
   const timestamp = instant instanceof Date ? instant.getTime() : instant
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  })
-  const values: Record<string, string> = {}
-  for (const part of formatter.formatToParts(new Date(timestamp))) {
-    if (part.type !== 'literal') values[part.type] = part.value
-  }
-  const year = Number(values.year)
-  const month = Number(values.month)
-  const day = Number(values.day)
-  const hour = Number(values.hour) === 24 ? 0 : Number(values.hour)
-  const minute = Number(values.minute)
+  const clock = zonedLocalDateTime(timestamp, timeZone)
   return {
-    date: formatDate(year, month, day),
-    time: `${pad2(hour)}:${pad2(minute)}`,
-    hour,
-    minute,
+    date: clock.date,
+    time: clock.time,
+    hour: clock.hour,
+    minute: clock.minute,
   }
 }
 
-/** 上海时区的今天（YYYY-MM-DD）。 */
-export function todayShanghai(instant: number | Date): string {
-  return shanghaiClock(instant).date
+/** 指定时区的今天（YYYY-MM-DD）。 */
+export function localToday(
+  instant: number | Date,
+  timeZone: string,
+): string {
+  return localClock(instant, timeZone).date
 }
 
-/** 今天页副标题：按北京时间写成「12月24日 周四」，不看设备时区。 */
-export function formatTodayLabel(instant: number | Date): string {
-  const today = todayShanghai(instant)
+/** 今天页副标题：按指定时区写成「12月24日 周四」。 */
+export function formatTodayLabel(
+  instant: number | Date,
+  timeZone: string = currentTimeZone(),
+): string {
+  const today = localToday(instant, timeZone)
   return formatDateLabel(today, today)
 }
 
-/** 上海时区当前整点（HH:00），用于空的时间输入框打开时的初始值。 */
+/** 指定时区当前整点（HH:00），用于空的时间输入框打开时的初始值。 */
+export function currentHourTime(
+  instant: number | Date,
+  timeZone: string,
+): string {
+  return `${pad2(localClock(instant, timeZone).hour)}:00`
+}
+
+/** 指定时区「下一个零点」的时刻；夏令时当天可能是 23 或 25 小时。 */
+export function nextLocalMidnight(
+  instant: number | Date,
+  timeZone: string,
+): number {
+  const timestamp = instant instanceof Date ? instant.getTime() : instant
+  const today = localToday(timestamp, timeZone)
+  return zonedDateTimeToInstant(addDays(today, 1), '00:00', timeZone)
+}
+
+/**
+ * 兼容不能改的调用方（展示页、通用输入组件）：按设备当前时区取今天。
+ * 服务器和定时任务请直接用 localToday / timezone.ts 并显式传时区。
+ */
+export function todayShanghai(instant: number | Date): string {
+  return localToday(instant, currentTimeZone())
+}
+
+/** 兼容不能改的时间输入组件：按设备当前时区取整点。 */
 export function currentHourTimeShanghai(instant: number | Date): string {
-  return `${pad2(shanghaiClock(instant).hour)}:00`
+  return currentHourTime(instant, currentTimeZone())
 }
 
 export function isValidTimeString(value: string): boolean {

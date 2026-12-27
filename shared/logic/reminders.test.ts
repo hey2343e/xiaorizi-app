@@ -63,6 +63,8 @@ interface NotifyPatch {
   holiday?: Partial<Notify['holiday']>
   system?: Partial<Notify['system']>
   wish?: Partial<Notify['wish']>
+  clawbot?: Partial<Notify['clawbot']>
+  tz?: Notify['tz']
 }
 
 function makeNotify(patch: NotifyPatch = {}): Notify {
@@ -83,6 +85,11 @@ function makeNotify(patch: NotifyPatch = {}): Notify {
         ? [...patch.wish.kinds]
         : [...DEFAULT_NOTIFY.wish.kinds],
     },
+    clawbot: {
+      ...DEFAULT_NOTIFY.clawbot,
+      ...patch.clawbot,
+    },
+    tz: patch.tz ?? DEFAULT_NOTIFY.tz,
   }
 }
 
@@ -365,6 +372,88 @@ describe('docs/07 第 5 节 N1–N17', () => {
     expect(result.message).toBe(
       '【小日子】📅 明年的放假安排该更新了\n💾 本月该导出一次备份了',
     )
+  })
+})
+
+describe('docs/07 第 5.6 节 Z1–Z7（按当地时间的提醒）', () => {
+  it('Z1 洛杉矶 12-15 07:30 发汇总', () => {
+    const result = run(Date.parse('2026-12-15T15:30:00Z'), {
+      notify: makeNotify({ tz: 'America/Los_Angeles' }),
+    })
+    expect(result.due.map((item) => item.key)).toEqual([
+      'summary:2026-12-15',
+    ])
+  })
+
+  it('Z2 洛杉矶 12-14 15:30（北京 07:30）不发', () => {
+    const result = run(Date.parse('2026-12-14T23:30:00Z'), {
+      notify: makeNotify({ tz: 'America/Los_Angeles' }),
+    })
+    expect(result.due).toEqual([])
+    expect(result.message).toBeNull()
+  })
+
+  it('Z3 洛杉矶夏令时 2027-07-15 07:30 发汇总', () => {
+    const result = run(Date.parse('2027-07-15T14:30:00Z'), {
+      notify: makeNotify({ tz: 'America/Los_Angeles' }),
+    })
+    expect(result.due.map((item) => item.key)).toEqual([
+      'summary:2027-07-15',
+    ])
+  })
+
+  it('Z4 洛杉矶 08:45；当天 09:00 的日程提前 15 分钟', () => {
+    const result = run(Date.parse('2026-12-16T16:45:00Z'), {
+      notify: makeNotify({ tz: 'America/Los_Angeles' }),
+      items: [
+        eventItem({
+          date: '2026-12-16',
+          title: '早课',
+          startTime: '09:00',
+          endTime: '10:00',
+          remindMinutes: 15,
+        }),
+      ],
+    })
+    const item = dueByKey(result, 'event:ev1:2026-12-16')
+    expect(item?.kind).toBe('event')
+    expect(item?.text).toBe('⏰ 15 分钟后：早课')
+  })
+
+  it('Z5 洛杉矶汇总设在 02:30（那天没有 02:30），03:30 发', () => {
+    const result = run(Date.parse('2027-03-14T10:30:00Z'), {
+      notify: makeNotify({
+        tz: 'America/Los_Angeles',
+        summary: { time: '02:30' },
+      }),
+    })
+    const item = dueByKey(result, 'summary:2027-03-14')
+    expect(item).toBeDefined()
+    expect(item?.dueAt).toBe(Date.parse('2027-03-14T10:30:00Z'))
+  })
+
+  it('Z6 洛杉矶汇总设在 01:30（那天有两遍）：第一遍发，第二遍不发', () => {
+    const notify = makeNotify({
+      tz: 'America/Los_Angeles',
+      summary: { time: '01:30' },
+    })
+    const first = run(Date.parse('2027-11-07T08:30:00Z'), { notify })
+    expect(dueByKey(first, 'summary:2027-11-07')?.dueAt).toBe(
+      Date.parse('2027-11-07T08:30:00Z'),
+    )
+    const second = run(Date.parse('2027-11-07T09:30:00Z'), { notify })
+    expect(second.due).toEqual([])
+    expect(second.message).toBeNull()
+  })
+
+  it('Z7 发过 12-15 后改成北京时区，到北京 12-16 07:30 只发 12-16', () => {
+    const result = run(Date.parse('2026-12-15T23:30:00Z'), {
+      notify: makeNotify({ tz: 'Asia/Shanghai' }),
+      sentKeys: new Set(['summary:2026-12-15']),
+    })
+    expect(dueByKey(result, 'summary:2026-12-16')).toBeDefined()
+    expect(dueByKey(result, 'summary:2026-12-15')).toBeUndefined()
+    expect(result.skipped).not.toContain('summary:2026-12-15')
   })
 })
 

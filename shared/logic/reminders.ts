@@ -3,7 +3,8 @@
  *
  * 规则见 docs/01 第 0.6 节、docs/02 第 8.3 节、docs/04 的 events / push_log、
  * docs/05 第 7、8 节、docs/07 第 5、5.5 节，以及任务 1a-09 的说明。
- * 时间一律按北京时间（Asia/Shanghai，固定 UTC+8）计算。
+ * 提醒时间按这个人设置里存着的时区算；没有或认不出来时用默认时区。
+ * 日期加减只看日历，具体时刻统一交给 timezone.ts（含夏令时规则）。
  */
 
 import type { CalendarItem } from './calendarItems.ts'
@@ -19,6 +20,12 @@ import {
   ALL_DAY_REMINDER_MAX,
   ALL_DAY_REMINDER_MIN,
 } from '../schemas/event.ts'
+import {
+  DEFAULT_TIME_ZONE,
+  isValidTimeZone,
+  zonedDateTimeToInstant,
+  zonedLocalDate,
+} from './timezone.ts'
 
 export type ReminderKind =
   | 'summary'
@@ -69,8 +76,6 @@ export interface ReminderDateRange {
 
 const MINUTE_MS = 60 * 1000
 const HOUR_MS = 60 * MINUTE_MS
-const DAY_MS = 24 * HOUR_MS
-const BEIJING_OFFSET_MS = 8 * HOUR_MS
 /** 补发窗口：应发时刻到现在正好 10 分钟也发，超过才算晚。 */
 const GRACE_MS = 10 * MINUTE_MS
 /** 只看最近 24 小时，再早的不管。 */
@@ -94,6 +99,8 @@ const BACKUP_TEXT = '💾 本月该导出一次备份了'
 const MAX_CACHE_SIZE = 20000
 const dateToDayCache = new Map<string, number | null>()
 const dayToDateCache = new Map<number, string>()
+const localDayCache = new Map<string, number | null>()
+const wallInstantCache = new Map<string, number>()
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0')
@@ -226,13 +233,65 @@ function formatDay(dayNumber: number): string {
   return text
 }
 
-function beijingDayNumber(instant: number): number {
-  return Math.floor((instant + BEIJING_OFFSET_MS) / DAY_MS)
+function resolveTimeZone(raw: unknown): string {
+  return typeof raw === 'string' && isValidTimeZone(raw)
+    ? raw
+    : DEFAULT_TIME_ZONE
 }
 
-/** 北京时间某天某分钟对应的毫秒时间戳。 */
-function epochAt(dayNumber: number, minutesOfDay: number): number {
-  return dayNumber * DAY_MS + minutesOfDay * MINUTE_MS - BEIJING_OFFSET_MS
+function localDayNumber(instant: number, timeZone: string): number | null {
+  const key = `${timeZone}|${instant}`
+  const cached = localDayCache.get(key)
+  if (cached !== undefined) return cached
+  const result = parseDayNumber(zonedLocalDate(instant, timeZone))
+  if (localDayCache.size < MAX_CACHE_SIZE) {
+    localDayCache.set(key, result)
+  }
+  return result
+}
+
+/**
+ * 当地墙上时间「第几天的第几分钟」对应的 UTC 时刻（毫秒）。
+ * 传进来的总分钟数可以跨天（比如全天提醒往前数 240 分钟）。
+ */
+function epochAtWallMinutes(
+  totalMinutes: number,
+  timeZone: string,
+): number {
+  const key = `${timeZone}|${totalMinutes}`
+  const cached = wallInstantCache.get(key)
+  if (cached !== undefined) return cached
+  const dayNumber = Math.floor(totalMinutes / 1440)
+  const minutesOfDay = totalMinutes - dayNumber * 1440
+  const date = formatDay(dayNumber)
+  const time = `${pad2(Math.floor(minutesOfDay / 60))}:${pad2(minutesOfDay % 60)}`
+  const result = zonedDateTimeToInstant(date, time, timeZone)
+  if (wallInstantCache.size < MAX_CACHE_SIZE) {
+    wallInstantCache.set(key, result)
+  }
+  return result
+}
+
+/** 某种当地日期的某个钟点对应的 UTC 时刻（毫秒）。 */
+function epochAt(
+  dayNumber: number,
+  minutesOfDay: number,
+  timeZone: string,
+): number {
+  return epochAtWallMinutes(dayNumber * 1440 + minutesOfDay, timeZone)
+}
+
+/** 当地某天某个钟点再往前或往后挪几分钟（按墙上时间算，跨天也照算）。 */
+function epochAtWithOffset(
+  dayNumber: number,
+  minutesOfDay: number,
+  deltaMinutes: number,
+  timeZone: string,
+): number {
+  return epochAtWallMinutes(
+    dayNumber * 1440 + minutesOfDay + deltaMinutes,
+    timeZone,
+  )
 }
 
 /** HH:mm → 当天第几分钟；不合格返回 null。 */
@@ -502,7 +561,9 @@ export function computeReminders(input: ReminderInput): ReminderResult {
     ? input.items
     : []
   const sent = toSentSet(input.sentKeys)
-  const todayDay = beijingDayNumber(now)
+  const timeZone = resolveTimeZone(notifyRecord.tz)
+  const todayDay = localDayNumber(now, timeZone)
+  if (todayDay === null) return emptyResult()
   const yesterdayDay = todayDay - 1
   const todayDate = formatDay(todayDay)
   const yesterdayDate = formatDay(yesterdayDay)
@@ -532,7 +593,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
       if (sent !== null && sent.has(key)) continue
       if (emitted !== null && emitted.has(key)) continue
       const dayNumber = todayDay + offset
-      const dueAt = epochAt(dayNumber, minutes)
+      const dueAt = epochAt(dayNumber, minutes, timeZone)
       const lag = now - dueAt
       if (lag < 0 || lag >= LOOKBACK_MS) continue
       if (lag <= GRACE_MS) {
@@ -591,7 +652,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
           if (remind < ALL_DAY_REMINDER_MIN || remind > ALL_DAY_REMINDER_MAX) {
             continue
           }
-          dueAt = epochAt(itemDay, 0) - remind * MINUTE_MS
+          dueAt = epochAtWithOffset(itemDay, 0, -remind, timeZone)
           if (remind > 0) {
             labelBase = '明天'
             labelAfter = '明天'
@@ -603,7 +664,12 @@ export function computeReminders(input: ReminderInput): ReminderResult {
           if (remind < 0) continue
           const startMinutes = parseMinutes(item.startTime)
           if (startMinutes === null) continue
-          dueAt = epochAt(itemDay, startMinutes) - remind * MINUTE_MS
+          dueAt = epochAtWithOffset(
+            itemDay,
+            startMinutes,
+            -remind,
+            timeZone,
+          )
           if (remind === 0) {
             labelBase = '现在'
             labelAfter = '现在'
@@ -663,7 +729,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
         if (emitted !== null && emitted.has(key)) continue
         const itemDay = parseDayNumber(item.date)
         if (itemDay === null) continue
-        const dueAt = epochAt(itemDay - daysBefore, minutes)
+        const dueAt = epochAt(itemDay - daysBefore, minutes, timeZone)
         const lag = now - dueAt
         if (lag < 0 || lag >= LOOKBACK_MS) continue
         if (lag <= GRACE_MS) {
@@ -699,7 +765,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
       if (sent !== null && sent.has(key)) continue
       if (emitted !== null && emitted.has(key)) continue
       const dayNumber = todayDay + offset
-      const dueAt = epochAt(dayNumber, minutes)
+      const dueAt = epochAt(dayNumber, minutes, timeZone)
       const lag = now - dueAt
       if (lag < 0 || lag >= LOOKBACK_MS) continue
       const pendingCount = countPendingHabits(input.habitsPending)
@@ -735,7 +801,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
       if (sent !== null && sent.has(key)) continue
       if (emitted !== null && emitted.has(key)) continue
       const dayNumber = todayDay + offset
-      const dueAt = epochAt(dayNumber, sharedSummaryMinutes)
+      const dueAt = epochAt(dayNumber, sharedSummaryMinutes, timeZone)
       const lag = now - dueAt
       if (lag < 0 || lag >= LOOKBACK_MS) continue
       if (lag <= GRACE_MS) {
@@ -768,7 +834,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
       if (sent !== null && sent.has(key)) continue
       if (emitted !== null && emitted.has(key)) continue
       const dayNumber = todayDay + offset
-      const dueAt = epochAt(dayNumber, sharedSummaryMinutes)
+      const dueAt = epochAt(dayNumber, sharedSummaryMinutes, timeZone)
       const lag = now - dueAt
       if (lag < 0 || lag >= LOOKBACK_MS) continue
       if (lag <= GRACE_MS) {
@@ -838,8 +904,10 @@ export function reminderDateRange(
 ): ReminderDateRange {
   const safeNow =
     typeof now === 'number' && Number.isFinite(now) ? now : 0
-  const todayDay = beijingDayNumber(safeNow)
   const notifyRecord = asRecord(notify)
+  const timeZone = resolveTimeZone(notifyRecord?.tz)
+  const todayDay =
+    localDayNumber(safeNow, timeZone) ?? parseDayNumber('1970-01-01') ?? 0
   if (notifyRecord === null || notifyRecord.master === false) {
     const dateText = formatDay(todayDay)
     return { from: dateText, to: dateText }

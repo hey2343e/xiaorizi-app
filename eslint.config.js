@@ -15,6 +15,82 @@ const SECRET_ENV_NAMES = new Set([
   'ASSISTANT_SEND_URL',
   'ASSISTANT_SEND_KEY',
 ])
+const TIMEZONE_ALLOWED_PATTERN =
+  /(?:^|\/)(?:shared\/logic\/timezone\.ts|worker\/platform\/schema\.ts|worker\/services\/events\.ts)$/
+const BACKUP_FILE_PATTERN =
+  /(?:^|\/)worker\/(?:jobs|services)\/[^/]*backup[^/]*\.[cm]?[jt]sx?$/i
+const TIMEZONE_TEST_FILES = /(?:^|\/)(?:tests\/|.*\.(?:test|spec)\.[cm]?[jt]sx?$|.*TestUtils\.[cm]?[jt]sx?$)/i
+const SHANGHAI_OFFSET_MS = 28_800_000
+const SHANGHAI_TIME_ZONE = ['Asia', 'Shanghai'].join('/')
+
+function numericValue(node) {
+  if (!node) return null
+  if (
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSSatisfiesExpression' ||
+    node.type === 'TSNonNullExpression' ||
+    node.type === 'ParenthesizedExpression'
+  ) {
+    return numericValue(node.expression)
+  }
+  if (node.type === 'Literal' && typeof node.value === 'number') {
+    return node.value
+  }
+  if (node.type === 'BinaryExpression' && node.operator === '*') {
+    const left = numericValue(node.left)
+    const right = numericValue(node.right)
+    if (left === null || right === null) return null
+    return left * right
+  }
+  return null
+}
+
+const timezoneBoundaryRule = {
+  meta: {
+    type: 'problem',
+    docs: { description: '时区换算只能走 shared/logic/timezone.ts，禁止写死时区或偏移' },
+    schema: [],
+    messages: {
+      noTimeZoneLiteral:
+        "不要在别处写死 'Asia/Shanghai'；换算时间请用 shared/logic/timezone.ts 并传进时刻和时区。",
+      noOffsetExpression:
+        '不要在别处用 8 * 60 * 60 * 1000 算时区偏移；换算时间请用 shared/logic/timezone.ts。',
+    },
+  },
+  create(context) {
+    const filename = context.filename.replace(/\\/g, '/')
+    if (
+      TIMEZONE_ALLOWED_PATTERN.test(filename) ||
+      BACKUP_FILE_PATTERN.test(filename) ||
+      TIMEZONE_TEST_FILES.test(filename)
+    ) {
+      return {}
+    }
+    const checkString = (node, value) => {
+      if (value === SHANGHAI_TIME_ZONE) {
+        context.report({ node, messageId: 'noTimeZoneLiteral' })
+      }
+    }
+    return {
+      Literal(node) {
+        if (typeof node.value === 'string') checkString(node, node.value)
+      },
+      TemplateLiteral(node) {
+        if (node.expressions.length > 0) return
+        const value = node.quasis
+          .map((quasi) => quasi.value.cooked ?? quasi.value.raw)
+          .join('')
+        checkString(node, value)
+      },
+      BinaryExpression(node) {
+        if (node.operator !== '*') return
+        if (numericValue(node) === SHANGHAI_OFFSET_MS) {
+          context.report({ node, messageId: 'noOffsetExpression' })
+        }
+      },
+    }
+  },
+}
 
 function staticString(node, context, seen = new Set()) {
   let current = node
@@ -234,14 +310,16 @@ export default tseslint.config(
   {
     files: ['**/*.{ts,tsx,js,mjs}'],
     plugins: {
-      local: {
+          local: {
+            rules: {
+              'platform-boundary': platformBoundaryRule,
+              'timezone-boundary': timezoneBoundaryRule,
+            },
+          },
+        },
         rules: {
-          'platform-boundary': platformBoundaryRule,
+          'local/platform-boundary': 'error',
+          'local/timezone-boundary': 'error',
         },
       },
-    },
-    rules: {
-      'local/platform-boundary': 'error',
-    },
-  },
 )
