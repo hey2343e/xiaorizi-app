@@ -63,8 +63,8 @@ jobs:
           task="$cfg/task.md"
           if [ "$ROLE" = "review" ]; then task="$cfg/review.md"
           elif [ "$USE_PRO" = "true" ]; then extra+=(--patch "$cfg/pro.patch.yml"); fi
-          "$RUNNER_TEMP/dsh/node_modules/.bin/dsh" --profile headless "${extra[@]}" --approval-policy never - \
-            < "$task" | tee "$RUNNER_TEMP/report.md"
+          # 没写完就停的，会接着同一次对话让它继续
+          bash "$cfg/run.sh" "$RUNNER_TEMP/dsh/node_modules/.bin/dsh" "$RUNNER_TEMP/report.md" "$task" "${extra[@]}"
       - name: 打包结果
         if: always()
         run: |
