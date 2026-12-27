@@ -1,36 +1,16 @@
 /// <reference lib="dom" />
-import { readFileSync } from 'node:fs'
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { v7 as uuidv7 } from 'uuid'
+import { accountForTest, type E2eUser } from './accounts.ts'
 
-export interface CalendarUser {
-  username: string
-  nickname: string
-  password: string
-}
+export type CalendarUser = E2eUser
 
-interface TestInfoFile {
-  calendarUsers: CalendarUser[]
-}
-
-export function readInfo(browserName: string): TestInfoFile {
-  const dir = browserName === 'chromium' ? 'chromium' : 'webkit'
-  return JSON.parse(
-    readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
-  ) as TestInfoFile
-}
-
-export function userFor(
-  info: TestInfoFile,
+/** 当前日历测试登记的账号；同一测试需要多个人时按 roleIndex 取。 */
+export function calendarUserFor(
   testInfo: TestInfo,
-  offset = 0,
+  roleIndex = 0,
 ): CalendarUser {
-  const index =
-    (testInfo.workerIndex * 4 + testInfo.repeatEachIndex + offset) %
-    info.calendarUsers.length
-  const user = info.calendarUsers[index]
-  if (!user) throw new Error('没有预置日历用户')
-  return user
+  return accountForTest(testInfo, 'calendarUsers', roleIndex)
 }
 
 export async function installClock(
@@ -81,10 +61,9 @@ export async function resetCalendarData(page: Page): Promise<void> {
 export async function prepareUser(
   page: Page,
   testInfo: TestInfo,
-  offset = 0,
+  roleIndex = 0,
 ): Promise<CalendarUser> {
-  const info = readInfo(testInfo.project.name.includes('webkit') ? 'webkit' : 'chromium')
-  const user = userFor(info, testInfo, offset)
+  const user = calendarUserFor(testInfo, roleIndex)
   await loginWith(page, user)
   await resetCalendarData(page)
   return user

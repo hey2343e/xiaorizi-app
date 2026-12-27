@@ -1,5 +1,4 @@
 /// <reference lib="dom" />
-import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page, TestInfo } from '@playwright/test'
 import { v7 as uuidv7 } from 'uuid'
@@ -18,6 +17,7 @@ import {
   installClock,
   undoToast,
 } from './calendar-data-helpers.ts'
+import { accountAt } from './accounts.ts'
 
 const FIXED_TIME = new Date('2026-12-24T09:00:00+08:00')
 
@@ -27,23 +27,9 @@ interface TodayUser {
   password: string
 }
 
-interface TodayTestInfo {
-  categoryUsers: TodayUser[]
-}
-
-function testInfoFor(testInfo: TestInfo): TodayTestInfo {
-  const dir = testInfo.project.name.includes('webkit') ? 'webkit' : 'chromium'
-  return JSON.parse(
-    readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
-  ) as TodayTestInfo
-}
-
-/** 用分类测试剩下的最后一段预置账号，和现有日历/分类用例错开。 */
+/** 今天页用自己的账号池，不和分类、返回键用例共用。 */
 function userFor(testInfo: TestInfo, slot: number): TodayUser {
-  const info = testInfoFor(testInfo)
-  const user = info.categoryUsers[slot * 3 + testInfo.repeatEachIndex]
-  if (!user) throw new Error('没有预置的今天页测试账号')
-  return user
+  return accountAt(testInfo, 'todayUsers', slot)
 }
 
 async function apiOrigin(page: Page): Promise<string> {

@@ -3230,12 +3230,7 @@ test('42. 第 6 节 6：改回原来的字再存，晚到的上一版会被拒�
 test('43. 第 6 节 7：存全部把日期往前挪一周，没看过月份的备注挪进眼前，重取没回来就点开改标题备注还在', async ({
   page,
 }, testInfo) => {
-  // 第 6 轮以后原来的槽位没有预置用户，改用前面的槽位；单轮时仍用原槽位。
-  await prepareExtraEditUser(
-    page,
-    testInfo,
-    testInfo.repeatEachIndex < 6 ? 12 : 0,
-  )
+  await prepareExtraEditUser(page, testInfo, 12)
   const id = await createEvent(page, {
     title: '跨月备注',
     date: '2026-12-01',

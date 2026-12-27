@@ -1,5 +1,4 @@
 /// <reference lib="dom" />
-import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page, TestInfo } from '@playwright/test'
 import {
@@ -25,35 +24,14 @@ import {
   waitSheetIn,
 } from './calendar-edit-helpers.ts'
 import { clickNav } from './helpers.ts'
-import type { CalendarUser } from './calendar-data-helpers.ts'
+import { accountAt } from './accounts.ts'
 
-interface TestInfoFile {
-  calendarEditUsers: CalendarUser[]
-}
-
-/**
- * 用 calendarEditUsers 里别的用例没占的账号：
- * repeat 0 用下标 %3=1，repeat 1 用下标 %3=0，和改日程用例错开。
- */
 async function prepareDragUser(
   page: Page,
   testInfo: TestInfo,
   slot: number,
 ): Promise<void> {
-  const dir = testInfo.project.name.includes('webkit')
-    ? 'webkit'
-    : 'chromium'
-  const info = JSON.parse(
-    readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
-  ) as TestInfoFile
-  const pool = info.calendarEditUsers
-  const repeat = testInfo.repeatEachIndex
-  // 别的用例用 3 * 槽位 + 重复次数 取账号；这里整体错开一格（模 3 不同），
-  // 再在 60 个账号里循环，重复 20 轮或多个槽位都不会越界、撞上别的用例。
-  const span = Math.min(60, pool.length)
-  const index = 1 + ((slot * 3 + repeat) % span)
-  const user = pool[index]
-  if (!user) throw new Error('没有预置的拖动测试用户')
+  const user = accountAt(testInfo, 'dayDragUsers', slot)
   await installClock(page, new Date('2026-12-24T09:00:00+08:00'))
   await loginWith(page, user)
   await resetCalendarData(page)

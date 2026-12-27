@@ -13,7 +13,7 @@ import {
   dialog,
   fillEventTitle,
   listAllEvents,
-  prepareEditUser,
+  prepareAgendaUser,
   setDateField,
   setThemeBase,
   topAddButton,
@@ -189,7 +189,7 @@ async function mockAccount(
 test('1. 分段切换进出、页头月份跟着滚、点今天回最上面、加长天数位置不跳', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 0)
+  await prepareAgendaUser(page, testInfo, 0)
   await createEvent(page, {
     title: '每天',
     date: '2026-12-24',
@@ -303,7 +303,7 @@ test('1. 分段切换进出、页头月份跟着滚、点今天回最上面、�
 test('2. 换到列表设列表范围，换回月历设回月历范围，不互相盖', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 1)
+  await prepareAgendaUser(page, testInfo, 1)
   await createEvent(page, {
     title: '每天',
     date: '2026-12-24',
@@ -355,7 +355,7 @@ test('2. 换到列表设列表范围，换回月历设回月历范围，不互�
 test('3. 勾、取消、没存上弹回；昨天跨半夜那条勾的是昨天那一次，到点消失', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 2, new Date('2026-12-25T00:29:30+08:00'))
+  await prepareAgendaUser(page, testInfo, 2, new Date('2026-12-25T00:29:30+08:00'))
   const tailId = await createEvent(page, {
     title: '跨年',
     date: '2026-12-24',
@@ -429,7 +429,7 @@ test('3. 勾、取消、没存上弹回；昨天跨半夜那条勾的是昨天�
 test('4. 以前没做完的：顺序、30 天上限、展开收起、勾掉留着、换视图再回来收走', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 3)
+  await prepareAgendaUser(page, testInfo, 3)
   await createEvent(page, { title: '太早', date: '2026-11-23', kind: 'deadline', startTime: '18:00' })
   await createEvent(page, { title: '甲', date: '2026-12-23', kind: 'deadline', startTime: '18:00' })
   await createEvent(page, { title: '乙', date: '2026-12-22', kind: 'deadline', startTime: '18:00' })
@@ -476,7 +476,7 @@ test('4. 以前没做完的：顺序、30 天上限、展开收起、勾掉留�
 test('5.1 存好以后滑到那一天：日期没变不滑、改日期滑过去、90 天后加长再滑', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 12)
+  await prepareAgendaUser(page, testInfo, 12)
   await createEvent(page, {
     title: '每天',
     date: '2026-12-24',
@@ -539,7 +539,7 @@ test('5.1 存好以后滑到那一天：日期没变不滑、改日期滑过去�
 test('5.2 加到以前提示去看看，改日期挪到以前写挪到', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 13)
+  await prepareAgendaUser(page, testInfo, 13)
   await createEvent(page, { title: '今天', date: '2026-12-24' })
   await createEvent(page, { title: '要挪', date: '2026-12-26' })
   await gotoList(page)
@@ -569,7 +569,7 @@ test('5.2 加到以前提示去看看，改日期挪到以前写挪到', async (
 test('5.3 存到一年以后提示去看看，点了去月历选中那天', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 14)
+  await prepareAgendaUser(page, testInfo, 14)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await createEvent(page, { title: '今天', date: '2026-12-24' })
   await gotoList(page)
@@ -590,7 +590,7 @@ test('5.3 存到一年以后提示去看看，点了去月历选中那天', asyn
 test('6. 删除、撤销；重复的先问范围；提示同时只有一条，换掉后不会偷偷撤销', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 5)
+  await prepareAgendaUser(page, testInfo, 5)
   await createEvent(page, { title: '删我', date: '2026-12-25' })
   await createEvent(page, {
     title: '重复',
@@ -643,7 +643,7 @@ test('6. 删除、撤销；重复的先问范围；提示同时只有一条，�
 })
 
 test('7. 没取到、正在取、一条都没有，各自写什么', async ({ page }, testInfo) => {
-  await prepareEditUser(page, testInfo, 6)
+  await prepareAgendaUser(page, testInfo, 6)
   let fail = true
   await page.route(/\/api\/events\?/, async (route) => {
     if (fail) {
@@ -675,7 +675,7 @@ test('7. 没取到、正在取、一条都没有，各自写什么', async ({ pa
 test('8. 正在取时用骨架屏，不写「接下来没有安排」「今天没有安排」', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 7)
+  await prepareAgendaUser(page, testInfo, 7)
   await createEvent(page, { title: '加载后出现', date: '2026-12-24' })
   let release = (): void => undefined
   const gate = new Promise<void>((resolve) => {
@@ -707,7 +707,7 @@ test('8. 正在取时用骨架屏，不写「接下来没有安排」「今天�
 })
 
 test('9. 断网：和月历一样只能看', async ({ page }, testInfo) => {
-  await prepareEditUser(page, testInfo, 8)
+  await prepareAgendaUser(page, testInfo, 8)
   await createEvent(page, { title: '断网时看', date: '2026-12-24' })
   await gotoList(page)
   await page.waitForLoadState('networkidle')
@@ -731,7 +731,7 @@ test('9. 断网：和月历一样只能看', async ({ page }, testInfo) => {
 test('10. 过了北京时间半夜，今天、明天、以前没做完的跟着变，不用刷新', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 9, new Date('2026-12-24T23:59:30+08:00'))
+  await prepareAgendaUser(page, testInfo, 9, new Date('2026-12-24T23:59:30+08:00'))
   await createEvent(page, {
     title: '每天',
     date: '2026-12-24',
@@ -760,7 +760,7 @@ test('10. 过了北京时间半夜，今天、明天、以前没做完的跟着�
 test('11. 点开一天时换到列表收好；按返回键回到上一页，不多不少一条记录', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 10)
+  await prepareAgendaUser(page, testInfo, 10)
   await createEvent(page, { title: '列表里', date: '2026-12-24' })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
@@ -805,7 +805,7 @@ test('11. 点开一天时换到列表收好；按返回键回到上一页，不�
 test('12. 320 宽、125% 字号、浅色和夜间：没有横向滚动，长标题会换行', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 11)
+  await prepareAgendaUser(page, testInfo, 11)
   await createEvent(page, {
     title: '这是一个特别特别长的安排标题用来看看在小屏幕上会不会好好换行而不是撑出屏幕外面去',
     date: '2026-12-24',
@@ -1275,7 +1275,7 @@ test('14.6 后一段慢时勾掉再取消以前没做完的：不提前写没有
 test('14.7 后一段慢时删除再撤销：不提前写没有安排，也不要 365 天', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 15)
+  await prepareAgendaUser(page, testInfo, 15)
   await createEvent(page, { title: '删我再撤销', date: '2026-12-24' })
   await createEvent(page, { title: '二月安排', date: '2027-02-10' })
   const requests = watchListRequests(page)
@@ -1582,7 +1582,7 @@ test('16.5 找到远处安排后页头跟着滚动变，点今天回到最上面
 test('16.6 找到远处安排后在今天加一条、再删掉，今天和远处都还在', async ({
   page,
 }, testInfo) => {
-  await prepareEditUser(page, testInfo, 16)
+  await prepareAgendaUser(page, testInfo, 16)
   await createEvent(page, { title: '七十五天后', date: '2027-03-09' })
   await gotoList(page)
   await expect(day(page, '2027-03-09')).toContainText('七十五天后', {

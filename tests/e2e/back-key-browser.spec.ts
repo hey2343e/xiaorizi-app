@@ -1,17 +1,13 @@
 /// <reference lib="dom" />
-import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { chromium, expect, test } from '@playwright/test'
-import type { BrowserContext, Locator, Page, Worker } from '@playwright/test'
+import type { BrowserContext, Locator, Page, TestInfo, Worker } from '@playwright/test'
+import { accountAt } from './accounts.ts'
 
 interface CategoryUser {
   username: string
   nickname: string
   password: string
-}
-
-interface TestInfoFile {
-  categoryUsers: CategoryUser[]
 }
 
 interface ChromeTabsApi {
@@ -24,21 +20,8 @@ interface ChromeTabsApi {
   }
 }
 
-function readInfo(browserName: string): TestInfoFile {
-  const dir = browserName === 'chromium' ? 'chromium' : 'webkit'
-  return JSON.parse(
-    readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
-  ) as TestInfoFile
-}
-
-function userAt(
-  info: TestInfoFile,
-  repeatIndex: number,
-  slot: number,
-): CategoryUser {
-  const user = info.categoryUsers[slot * 3 + repeatIndex]
-  if (!user) throw new Error('预置的分类测试用户不够用')
-  return user
+function userAt(testInfo: TestInfo, slot: number): CategoryUser {
+  return accountAt(testInfo, 'backKeyBrowserUsers', slot)
 }
 
 function sleep(ms: number): Promise<void> {
@@ -207,13 +190,12 @@ test('完整 Chromium 没写字按 2 次返回回到「我的」', async ({
     '只在安卓 Chromium 的完整浏览器里跑',
   )
   if (!baseURL) throw new Error('缺少 baseURL')
-  const info = readInfo(browserName)
   const { context, page, sw, tabId } = await launchBackContext(baseURL)
   try {
     await gotoNewCategoryRoute(
       page,
       baseURL,
-      userAt(info, testInfo.repeatEachIndex, 40),
+      userAt(testInfo, 40),
     )
     await openNewCategory(page)
 
@@ -240,13 +222,12 @@ for (const presses of [1, 2, 3, 4, 5, 6]) {
       '只在安卓 Chromium 的完整浏览器里跑',
     )
     if (!baseURL) throw new Error('缺少 baseURL')
-    const info = readInfo(browserName)
-    const { context, page, sw, tabId } = await launchBackContext(baseURL)
+      const { context, page, sw, tabId } = await launchBackContext(baseURL)
     try {
       await gotoNewCategoryRoute(
         page,
         baseURL,
-        userAt(info, testInfo.repeatEachIndex, 40 + presses),
+        userAt(testInfo, 40 + presses),
       )
       const dialog = await openNewCategory(page)
       const input = dialog.getByLabel('名字', { exact: true })
@@ -281,13 +262,12 @@ test('完整 Chromium 正在保存时按 3 次返回弹窗还在', async ({
 }, testInfo) => {
   test.skip(browserName !== 'chromium', '只在安卓 Chromium 的完整浏览器里跑')
   if (!baseURL) throw new Error('缺少 baseURL')
-  const info = readInfo(browserName)
   const { context, page, sw, tabId } = await launchBackContext(baseURL)
   try {
     await gotoNewCategoryRoute(
       page,
       baseURL,
-      userAt(info, testInfo.repeatEachIndex, 47),
+      userAt(testInfo, 47),
     )
     const dialog = await openNewCategory(page)
     const input = dialog.getByLabel('名字', { exact: true })
@@ -336,13 +316,12 @@ test('完整 Chromium 按返回关掉弹窗后点一下屏幕再按返回，回�
 }, testInfo) => {
   test.skip(browserName !== 'chromium', '只在安卓 Chromium 的完整浏览器里跑')
   if (!baseURL) throw new Error('缺少 baseURL')
-  const info = readInfo(browserName)
   const { context, page, sw, tabId } = await launchBackContext(baseURL)
   try {
     await gotoNewCategoryRoute(
       page,
       baseURL,
-      userAt(info, testInfo.repeatEachIndex, 48),
+      userAt(testInfo, 48),
     )
     await openNewCategory(page)
 
@@ -370,13 +349,12 @@ test('完整 Chromium 用「取消」关掉弹窗后按 1 次返回，回到「�
 }, testInfo) => {
   test.skip(browserName !== 'chromium', '只在安卓 Chromium 的完整浏览器里跑')
   if (!baseURL) throw new Error('缺少 baseURL')
-  const info = readInfo(browserName)
   const { context, page, sw, tabId } = await launchBackContext(baseURL)
   try {
     await gotoNewCategoryRoute(
       page,
       baseURL,
-      userAt(info, testInfo.repeatEachIndex, 49),
+      userAt(testInfo, 49),
     )
     const dialog = await openNewCategory(page)
     await dialog.getByRole('button', { name: '取消', exact: true }).click()
@@ -399,13 +377,12 @@ test('完整 Chromium 按过返回后碰一下屏幕，记录又补满 6 条', a
 }, testInfo) => {
   test.skip(browserName !== 'chromium', '只在安卓 Chromium 的完整浏览器里跑')
   if (!baseURL) throw new Error('缺少 baseURL')
-  const info = readInfo(browserName)
   const { context, page, sw, tabId } = await launchBackContext(baseURL)
   try {
     await gotoNewCategoryRoute(
       page,
       baseURL,
-      userAt(info, testInfo.repeatEachIndex, 51),
+      userAt(testInfo, 51),
     )
     const dialog = await openNewCategory(page)
     const input = dialog.getByLabel('名字', { exact: true })
@@ -439,10 +416,9 @@ test('完整 Chromium 点开一天再进年历：返回回月历，再返回才�
 }, testInfo) => {
   test.skip(browserName !== 'chromium', '只在安卓 Chromium 的完整浏览器里跑')
   if (!baseURL) throw new Error('缺少 baseURL')
-  const info = readInfo(browserName)
   const { context, page, sw, tabId } = await launchBackContext(baseURL)
   try {
-    await loginApi(page, baseURL, userAt(info, testInfo.repeatEachIndex, 50))
+    await loginApi(page, baseURL, userAt(testInfo, 50))
     await page.goto('/')
     await expect(
       page.getByRole('heading', { name: '今天', level: 1 }),

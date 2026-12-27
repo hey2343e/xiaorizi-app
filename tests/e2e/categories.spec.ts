@@ -1,17 +1,13 @@
 /// <reference lib="dom" />
-import { readFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import type { Locator, Page } from '@playwright/test'
+import type { Locator, Page, TestInfo } from '@playwright/test'
+import { accountAt } from './accounts.ts'
 
 interface CategoryUser {
   username: string
   nickname: string
   password: string
-}
-
-interface TestInfoFile {
-  categoryUsers: CategoryUser[]
 }
 
 interface CategoryItem {
@@ -22,21 +18,8 @@ interface CategoryItem {
   eventCount: number
 }
 
-function readInfo(browserName: string): TestInfoFile {
-  const dir = browserName === 'chromium' ? 'chromium' : 'webkit'
-  return JSON.parse(
-    readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
-  ) as TestInfoFile
-}
-
-function userAt(
-  info: TestInfoFile,
-  repeatIndex: number,
-  slot: number,
-): CategoryUser {
-  const user = info.categoryUsers[slot * 3 + repeatIndex]
-  if (!user) throw new Error('预置的分类测试用户不够用')
-  return user
+function userAt(testInfo: TestInfo, slot: number): CategoryUser {
+  return accountAt(testInfo, 'categoryUsers', slot)
 }
 
 async function loginApi(page: Page, user: CategoryUser): Promise<void> {
@@ -275,10 +258,8 @@ async function colorMetrics(dialog: Locator): Promise<ColorNodeMetrics> {
 
 test('从「我的」功能格子进入：8 个预设顺序、颜色、「其他」最后，右上角返回', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await loginApi(page, userAt(info, testInfo.repeatEachIndex, 0))
+  await loginApi(page, userAt(testInfo, 0))
   await page.goto('/me')
   await expect(
     page.getByRole('heading', { name: '我的', level: 1 }),
@@ -341,12 +322,10 @@ test('从「我的」功能格子进入：8 个预设顺序、颜色、「其他
 
 test('新增分类排在「其他」前面，刷新还在；改名、改颜色刷新还在', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 1),
+    userAt(testInfo, 1),
   )
 
   await page.getByRole('button', { name: '新分类' }).click()
@@ -418,12 +397,10 @@ test('新增分类排在「其他」前面，刷新还在；改名、改颜色�
 
 test('名字校验：空的、只有空格、重名、10 和 11 个字、输入法不吞字不提前报错；颜色重复只提醒', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 2),
+    userAt(testInfo, 2),
   )
 
   let postCount = 0
@@ -495,12 +472,10 @@ test('名字校验：空的、只有空格、重名、10 和 11 个字、输入�
 
 test('删除：确认写清数量和去向；重复日程只算 1 个；没有安排写「里面没有安排。」；先留着不删；删后「其他」变多', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 3),
+    userAt(testInfo, 3),
   )
   await page.setViewportSize({ width: 390, height: 420 })
 
@@ -597,12 +572,10 @@ test('删除：确认写清数量和去向；重复日程只算 1 个；没有�
 
 test('「其他」改过名：没有删除按钮、还在最后、删别的分类时写新名字', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 4),
+    userAt(testInfo, 4),
   )
 
   await categoryRow(page, '其他').click()
@@ -661,12 +634,10 @@ test('「其他」改过名：没有删除按钮、还在最后、删别的分�
 
 test('没存上保留内容并提示，再点保存只多一个', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 5),
+    userAt(testInfo, 5),
   )
 
   let postCount = 0
@@ -725,12 +696,10 @@ test('没存上保留内容并提示，再点保存只多一个', async ({
 
 test('服务器存好了但回应丢了：再存被说重名时先取列表，同名同颜色就是刚才存的', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 6),
+    userAt(testInfo, 6),
   )
 
   let firstPost = true
@@ -777,12 +746,10 @@ test('服务器存好了但回应丢了：再存被说重名时先取列表，�
 
 test('连点两下「保存」只发一个请求，只多一个分类', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 7),
+    userAt(testInfo, 7),
   )
 
   let postCount = 0
@@ -816,12 +783,10 @@ test('连点两下「保存」只发一个请求，只多一个分类', async ({
 
 test('服务器说重名（另一台手机刚加的）时输入框显示一样的提示', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 8),
+    userAt(testInfo, 8),
   )
 
   await page.getByRole('button', { name: '新分类' }).click()
@@ -857,12 +822,10 @@ test('服务器说重名（另一台手机刚加的）时输入框显示一样�
 
 test('有没存的内容就关：取消、下滑、点遮罩、Esc 都先问；改分类问「改的不要了？」', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 9),
+    userAt(testInfo, 9),
   )
 
   await page.getByRole('button', { name: '新分类' }).click()
@@ -920,12 +883,10 @@ test('有没存的内容就关：取消、下滑、点遮罩、Esc 都先问；�
 
 test('没改过直接关：取消、Esc、点遮罩、下滑都不问', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 10),
+    userAt(testInfo, 10),
   )
   const leaveWrite = page.getByRole('dialog', { name: '写的不要了？' })
   const leaveEdit = page.getByRole('dialog', { name: '改的不要了？' })
@@ -965,10 +926,8 @@ test('没改过直接关：取消、Esc、点遮罩、下滑都不问', async ({
 
 test('加载中骨架屏、加载失败提示条加「重试」能恢复', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await loginApi(page, userAt(info, testInfo.repeatEachIndex, 11))
+  await loginApi(page, userAt(testInfo, 11))
 
   let failList = true
   await page.route('**/api/categories', async (route) => {
@@ -1006,12 +965,10 @@ test('加载中骨架屏、加载失败提示条加「重试」能恢复', async
 
 test('断网时提示、不能点「+」也不能点每一行；恢复后又能点', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 12),
+    userAt(testInfo, 12),
   )
 
   await page.context().setOffline(true)
@@ -1037,12 +994,10 @@ test('断网时提示、不能点「+」也不能点每一行；恢复后又能�
 
 test('320、360、390 宽和字号 125% 不横向滚动，浅色和夜间各看一次；键盘方向键选颜色；弹窗内容能滚、底部按钮可见', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 13),
+    userAt(testInfo, 13),
   )
 
   for (const base of ['light', 'dark'] as const) {
@@ -1131,11 +1086,9 @@ test('320、360、390 宽和字号 125% 不横向滚动，浅色和夜间各看�
 
 test('换人登录后看不到前一个人的分类', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const userA = userAt(info, testInfo.repeatEachIndex, 14)
-  const userB = userAt(info, testInfo.repeatEachIndex, 15)
+  const userA = userAt(testInfo, 14)
+  const userB = userAt(testInfo, 15)
   await loginAndGotoCategories(page, userA)
 
   const created = await page.evaluate(async () => {
@@ -1197,12 +1150,10 @@ test('换人登录后看不到前一个人的分类', async ({
 
 test('删除收到 404 也当作删好了：第一次回应丢了，再点「删掉」关弹窗并刷新列表', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 16),
+    userAt(testInfo, 16),
   )
 
   await categoryRow(page, '运动').click()
@@ -1245,12 +1196,10 @@ test('删除收到 404 也当作删好了：第一次回应丢了，再点「删
 
 test('改的分类已在别的手机删掉：提示条、保存不能点，关掉不问「改的不要了？」，列表重新取', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 17),
+    userAt(testInfo, 17),
   )
 
   const categories = await listCategories(page)
@@ -1294,12 +1243,10 @@ test('改的分类已在别的手机删掉：提示条、保存不能点，关�
 
 test('满 30 个：提示条直接写服务器回的「分类最多 30 个」', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 18),
+    userAt(testInfo, 18),
   )
 
   const created = await page.evaluate(async () => {
@@ -1355,12 +1302,10 @@ test('满 30 个：提示条直接写服务器回的「分类最多 30 个」', 
 
 test('新建回应丢了：取消关弹窗后悄悄重新取列表，多出来的不自动删', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 19),
+    userAt(testInfo, 19),
   )
 
   let firstPost = true
@@ -1412,12 +1357,10 @@ test('新建回应丢了：取消关弹窗后悄悄重新取列表，多出来�
 
 test('新建回应丢了换颜色再存：颜色不同的不当成刚才存的，列表悄悄刷新；多出来的不自动删', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 20),
+    userAt(testInfo, 20),
   )
 
   let firstPost = true
@@ -1474,12 +1417,10 @@ test('新建回应丢了换颜色再存：颜色不同的不当成刚才存的�
 
 test('新建回应丢了之后改名再存：两笔都在，列表都显示', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 21),
+    userAt(testInfo, 21),
   )
 
   let firstPost = true
@@ -1527,12 +1468,10 @@ test('新建回应丢了之后改名再存：两笔都在，列表都显示', as
 
 test('「刚才存进去的」不认打开弹窗前就有的：先报错再重名仍不认', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 22),
+    userAt(testInfo, 22),
   )
 
   const created = await page.evaluate(async () => {
@@ -1591,12 +1530,10 @@ test('「刚才存进去的」不认打开弹窗前就有的：先报错再重�
 
 test('第一次就被说重名不算出过错：再点保存还是重名，不认别人的分类', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 23),
+    userAt(testInfo, 23),
   )
 
   const snapshotResponse = page.waitForResponse(
@@ -1656,12 +1593,10 @@ test('第一次就被说重名不算出过错：再点保存还是重名，不�
 
 test('名字有错滚到看不见的地方：点保存滚到红字并把焦点放回输入框', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 24),
+    userAt(testInfo, 24),
   )
   await page.setViewportSize({ width: 390, height: 360 })
   await page.evaluate(() => {
@@ -1713,12 +1648,10 @@ test('名字有错滚到看不见的地方：点保存滚到红字并把焦点�
 
 test('保存失败的提示条在滚下去以后也滚回看得见的地方', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 25),
+    userAt(testInfo, 25),
   )
   await page.setViewportSize({ width: 390, height: 360 })
   await page.evaluate(() => {
@@ -1766,12 +1699,10 @@ test('保存失败的提示条在滚下去以后也滚回看得见的地方', as
 
 test('断网时「保存」「删掉」不能点，写的内容留着，恢复后能接着存', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 26),
+    userAt(testInfo, 26),
   )
 
   await page.getByRole('button', { name: '新分类' }).click()
@@ -1825,12 +1756,10 @@ test('断网时「保存」「删掉」不能点，写的内容留着，恢复�
 
 test('存好以后悄悄重新取数量，别的分类的变化也会显示', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 27),
+    userAt(testInfo, 27),
   )
 
   let postHandled = false
@@ -1874,12 +1803,10 @@ test('存好以后悄悄重新取数量，别的分类的变化也会显示', as
 
 test('保存卡住 20 秒：当作网络断开，提示没存上，内容还在', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 28),
+    userAt(testInfo, 28),
   )
 
   let releaseRoute!: () => void
@@ -1919,12 +1846,10 @@ test('保存卡住 20 秒：当作网络断开，提示没存上，内容还在'
 
 test('改名回应丢了再取消：关掉弹窗时悄悄重取，列表变成服务器上的样子', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 29),
+    userAt(testInfo, 29),
   )
 
   await categoryRow(page, '学习').click()
@@ -1967,12 +1892,10 @@ test('改名回应丢了再取消：关掉弹窗时悄悄重取，列表变成�
 
 test('删除回应丢了再「先留着」：关掉确认时悄悄重取，列表变成服务器上的样子', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 50),
+    userAt(testInfo, 50),
   )
 
   await categoryRow(page, '运动').click()
@@ -2015,12 +1938,10 @@ test('删除回应丢了再「先留着」：关掉确认时悄悄重取，列�
 
 test('打开弹窗先取列表卡 6 秒：点保存后 3 秒内新建请求已经发出，用页面已有的列表', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategories(
     page,
-    userAt(info, testInfo.repeatEachIndex, 37),
+    userAt(testInfo, 37),
   )
 
   let listGetCount = 0
