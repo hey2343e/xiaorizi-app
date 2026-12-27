@@ -38,5 +38,6 @@ export interface LiftedMark {
 /** 刚放下的那一条的标记。 */
 export interface PlacedMark {
   eventId: string
+  originalDate: string
   date: string
 }

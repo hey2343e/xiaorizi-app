@@ -25,6 +25,7 @@ import {
   firstDateOfMonth,
   isMonthSerialInRange,
   itemKey,
+  parseDragEventKey,
   yearMonthOf,
 } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
@@ -134,7 +135,7 @@ export function MonthCalendar({
   const onlineRef = useRef(online)
   const onMoveRef = useRef(onMove)
   const lookupItemRef = useRef<
-    (eventId: string, date: string) => CalendarItem | undefined
+    (dragKey: string, date: string) => CalendarItem | undefined
   >(() => undefined)
   const cancelDragRef = useRef<() => void>(() => undefined)
   ymRef.current = ym
@@ -542,7 +543,7 @@ export function MonthCalendar({
         setPlaced(null)
         setDragAnnounce('')
         setDrag({
-          eventId: id,
+          eventId: item.eventId,
           occurrenceDate: item.originalDate,
           from,
           shown: false,
@@ -571,7 +572,11 @@ export function MonthCalendar({
           setSelected(to)
           accepted = onMoveRef.current?.(item, to) ?? false
           if (accepted) {
-            setPlaced({ eventId: item.eventId, date: to })
+            setPlaced({
+              eventId: item.eventId,
+              originalDate: item.originalDate,
+              date: to,
+            })
             setDragAnnounce(
               `已挪到 ${monthDay(to)} ${weekdayLabel(to)}`,
             )
@@ -820,14 +825,16 @@ export function MonthCalendar({
     () => nowItems.filter((item) => item.date === selected),
     [nowItems, selected],
   )
-  lookupItemRef.current = (eventId, date) => {
-    const direct = dayItems.find(
-      (item) => item.eventId === eventId && item.date === date,
-    )
+  lookupItemRef.current = (dragKey, date) => {
+    const target = parseDragEventKey(dragKey)
+    if (!target) return undefined
+    const same = (item: CalendarItem): boolean =>
+      item.eventId === target.eventId &&
+      item.originalDate === target.originalDate &&
+      item.date === date
+    const direct = dayItems.find(same)
     if (direct) return direct
-    return listFor(dateMonthSerial(date)).find(
-      (item) => item.eventId === eventId && item.date === date,
-    )
+    return listFor(dateMonthSerial(date)).find(same)
   }
   const clockItems = useMemo(() => {
     const unique = new Map<string, CalendarItem>()

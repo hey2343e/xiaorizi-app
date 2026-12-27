@@ -1488,3 +1488,79 @@ test('15. 拖着时按系统返回：展开着也只取消拖动，之后返回�
   await page.goBack()
   await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
 })
+
+test('16. 同一天有两条同一个安排：拖的是按到的那一次，各种标记和落点都只标它', async ({
+  page,
+}, testInfo) => {
+  await prepareDragUser(page, testInfo, 15)
+  const dailyId = await createEvent(page, {
+    title: '喝水',
+    date: '2026-12-20',
+    startTime: '08:00',
+    endTime: '09:00',
+    repeat: { type: 'daily' },
+  })
+  await patchOccurrenceTitle(page, dailyId, '2026-12-24', '喝水（改）')
+  await gotoCalendar(page)
+  const requests = trackRequests(page)
+
+  // 把 24 日改过标题的那次挪到 22 日，22 日就有两条同一个安排了。
+  await openDay(page, '2026-12-24')
+  await dropAtCell(page, '喝水（改）', '2026-12-22', { expand: true })
+  await expect(dayCard(page).locator('.hd-dayview__list > div[data-title]')).toHaveCount(2)
+  await expect(dayCard(page).locator('.hd-dayview__list > div[data-placed]')).toHaveCount(1)
+  await expect(dayCard(page).locator('.hd-dayview__list > div[data-placed]')).toContainText('喝水（改）')
+  await expect(cell(page, '2026-12-22').locator('.hd-bar[data-placed]')).toHaveCount(1)
+  await expect(cell(page, '2026-12-22').locator('.hd-bar[data-placed]')).toContainText('喝水（改）')
+  await expect.poll(() => patches(requests).length).toBe(1)
+
+  // 再把改过标题的那一条拖走：变淡、幽灵、小纸片、实际挪走的都只能是它。
+  const target = row(page, '喝水（改）')
+  await target.scrollIntoViewIfNeeded()
+  await page.waitForTimeout(60)
+  const box = await target.boundingBox()
+  if (!box) throw new Error('找不到改过标题的那一条')
+  await page.mouse.move(box.x + Math.min(70, box.width * 0.25), box.y + box.height / 2)
+  await page.mouse.down()
+  await page.waitForTimeout(520)
+  await expect(page.locator('.hd-cal')).toHaveAttribute('data-dragging', '')
+  await expect(page.locator('.hd-drag')).toContainText('喝水（改）')
+  await expect(dayCard(page).locator('.hd-dayview__list > div[data-lifted]')).toHaveCount(1)
+  await expect(dayCard(page).locator('.hd-dayview__list > div[data-lifted]')).toContainText('喝水（改）')
+  await expect(cell(page, '2026-12-22').locator('.hd-bar[data-lifted]')).toHaveCount(1)
+  await expect(cell(page, '2026-12-22').locator('.hd-bar[data-lifted]')).toContainText('喝水（改）')
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-days'),
+  ).not.toHaveAttribute('data-shown', '')
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-days'),
+  ).not.toHaveAttribute('data-moving', '')
+  await moveToCell(page, '2026-12-19')
+  await expect(cell(page, '2026-12-19')).toHaveAttribute('aria-expanded', 'true', {
+    timeout: 4000,
+  })
+  await expect(dayCard(page).locator('[data-ghost]')).toHaveCount(1)
+  await expect(dayCard(page).locator('[data-ghost]')).toContainText('喝水（改）')
+  await page.mouse.up()
+  await page.waitForTimeout(380)
+  await expect.poll(() => patches(requests).length).toBe(2)
+  expect(patches(requests)[1]!.body).toMatchObject({
+    scope: 'one',
+    occurrenceDate: '2026-12-24',
+  })
+  expect(bodyInput(patches(requests)[1]!)).toMatchObject({
+    title: '喝水（改）',
+    date: '2026-12-19',
+  })
+  const state = await listAllEvents(page)
+  const overrides = state.overrides.filter((item) => item.eventId === dailyId)
+  expect(overrides).toHaveLength(1)
+  expect(overrides[0]!.occurrenceDate).toBe('2026-12-24')
+  expect(overrides[0]!.patch).toEqual({
+    title: '喝水（改）',
+    date: '2026-12-19',
+  })
+  // 变淡的月和落点只在 19 日那一条上。
+  await expect(cell(page, '2026-12-19').locator('.hd-bar[data-placed]')).toHaveCount(1)
+  await expect(cell(page, '2026-12-19').locator('.hd-bar[data-placed]')).toContainText('喝水（改）')
+})

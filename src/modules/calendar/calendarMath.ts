@@ -186,6 +186,21 @@ export function itemKey(item: CalendarItem): string {
   return `${item.eventId}|${item.originalDate}|${item.date}`
 }
 
+/** 长按拖动时写在行上的标识：同一个安排同一天有两条时靠原始日期分清是哪一次。 */
+export function dragEventKey(
+  item: Pick<CalendarItem, 'eventId' | 'originalDate'>,
+): string {
+  return `${item.eventId}|${item.originalDate}`
+}
+
+export function parseDragEventKey(
+  key: string,
+): { eventId: string; originalDate: string } | null {
+  const index = key.lastIndexOf('|')
+  if (index <= 0 || index === key.length - 1) return null
+  return { eventId: key.slice(0, index), originalDate: key.slice(index + 1) }
+}
+
 /** 排序：全天在最前，然后按开始时间；一样时按标题，再按 eventId。 */
 export function sortCalendarItems(
   items: readonly CalendarItem[],

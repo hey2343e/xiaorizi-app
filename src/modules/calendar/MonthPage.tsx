@@ -195,6 +195,7 @@ export const MonthPage = memo(function MonthPage({
                             placed !== null &&
                             placed !== undefined &&
                             item.eventId === placed.eventId &&
+                            item.originalDate === placed.originalDate &&
                             item.date === placed.date
                           return (
                             <span

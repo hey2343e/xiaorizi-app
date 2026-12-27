@@ -6,7 +6,7 @@ import type { StrikeKind } from '../../design/assets/strike'
 import { buildDayNote } from './calendarText'
 import { weekdayLabel } from './calendarPlainText'
 import type { DeadlineClock } from './calendarPlainText'
-import { itemKey } from './calendarMath'
+import { dragEventKey, itemKey } from './calendarMath'
 import { ItemRow } from './ItemRow'
 import type { CalendarItem, DragGhost, PlacedMark } from './types'
 
@@ -128,11 +128,12 @@ export function DayView({
                 placed !== null &&
                 placed !== undefined &&
                 item.eventId === placed.eventId &&
+                item.originalDate === placed.originalDate &&
                 item.date === placed.date
               return (
                 <div
                   key={isGhostEntry ? `ghost-${itemKey(item)}` : itemKey(item)}
-                  data-event={online ? item.eventId : undefined}
+                  data-event={online ? dragEventKey(item) : undefined}
                   data-cat={item.color}
                   data-title={item.title}
                   data-ghost={showGhost ? '' : undefined}
