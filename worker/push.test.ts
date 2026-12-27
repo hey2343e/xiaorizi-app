@@ -246,6 +246,8 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  // 不管测试怎么结束，都把假时钟换回来，免得连累下一条。
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   resetClock()
@@ -1309,9 +1311,11 @@ describe('GET 状态、收一次消息 pollClawbot', () => {
     expect(after?.last_spoke_at).toBe(before?.last_spoke_at)
 
     // 超时（对方不理会取消信号）算没说话，不改状态
+    const fetchStarted = deferred()
     const hangingDeps = serviceDeps({
       fetch: async (input, init) => {
         if (String(input).includes('/ilink/bot/getupdates')) {
+          fetchStarted.resolve()
           return new Promise<Response>(() => {})
         }
         return fake.fetch(input, init)
@@ -1320,6 +1324,7 @@ describe('GET 状态、收一次消息 pollClawbot', () => {
     vi.useFakeTimers()
     try {
       const promise = pollClawbot(db(), 'u1', hangingDeps, { timeoutMs: 500 })
+      await fetchStarted.promise
       await vi.advanceTimersByTimeAsync(500)
       const status = await promise
       expect(status.clawbot.state).toBe('ok')
@@ -2537,10 +2542,15 @@ describe('补充边界', () => {
     )
     vi.useFakeTimers()
     try {
-      fake.check = () => new Promise<Response>(() => {})
+      const checkStarted = deferred()
+      fake.check = () => {
+        checkStarted.resolve()
+        return new Promise<Response>(() => {})
+      }
       const checkPromise = request('POST', '/api/push/clawbot/check', token, {
         pending: qr.pending,
       })
+      await checkStarted.promise
       await vi.advanceTimersByTimeAsync(12_000)
       const checkRes = await checkPromise
       expect(checkRes.status).toBe(200)
@@ -2570,10 +2580,15 @@ describe('补充边界', () => {
     )
     vi.useFakeTimers()
     try {
-      fake.updates = () => new Promise<Response>(() => {})
+      const updatesStarted = deferred()
+      fake.updates = () => {
+        updatesStarted.resolve()
+        return new Promise<Response>(() => {})
+      }
       const helloPromise = request('POST', '/api/push/clawbot/hello', token, {
         pending: checked.pending,
       })
+      await updatesStarted.promise
       await vi.advanceTimersByTimeAsync(12_000)
       const helloRes = await helloPromise
       expect(helloRes.status).toBe(200)
