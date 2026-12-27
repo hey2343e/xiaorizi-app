@@ -241,6 +241,152 @@ function listRow(page: Page, title: string): Locator {
   return row(page, title).locator('.hd-row')
 }
 
+interface DragPointer {
+  down: (x: number, y: number) => Promise<void>
+  move: (x: number, y: number) => Promise<void>
+  up: () => Promise<void>
+  init: () => Promise<void>
+}
+
+/**
+ * 测试用的手指：WebKit 用真鼠标；Chromium 用合成的触摸 PointerEvent，
+ * 松手后按浏览器习惯补一个 click（Playwright 在目标节点被换掉时不一定会发）。
+ */
+function makeDragPointer(page: Page, useMouse: boolean): DragPointer {
+  const pointerId = 41
+  let at = { x: 0, y: 0 }
+  const down = async (x: number, y: number): Promise<void> => {
+    at = { x, y }
+    if (useMouse) {
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      return
+    }
+    await page.evaluate(
+      ({ x: px, y: py, id }) => {
+        const target = document.elementFromPoint(px, py) ?? document.body
+        target.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            pointerId: id,
+            pointerType: 'touch',
+            isPrimary: true,
+            button: 0,
+            buttons: 1,
+            clientX: px,
+            clientY: py,
+          }),
+        )
+      },
+      { x, y, id: pointerId },
+    )
+  }
+  const move = async (x: number, y: number): Promise<void> => {
+    at = { x, y }
+    if (useMouse) {
+      await page.mouse.move(x, y, { steps: 2 })
+      return
+    }
+    await page.evaluate(
+      ({ x: px, y: py, id }) => {
+        const target = document.elementFromPoint(px, py) ?? document.body
+        target.dispatchEvent(
+          new PointerEvent('pointermove', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            pointerId: id,
+            pointerType: 'touch',
+            isPrimary: true,
+            button: 0,
+            buttons: 1,
+            clientX: px,
+            clientY: py,
+          }),
+        )
+      },
+      { x, y, id: pointerId },
+    )
+  }
+  const up = async (): Promise<void> => {
+    const clicksBefore = await page.evaluate(
+      () => (window as unknown as { __dragClicks?: number }).__dragClicks ?? 0,
+    )
+    if (useMouse) {
+      await page.mouse.up()
+    } else {
+      await page.evaluate(
+        ({ x: px, y: py, id }) => {
+          const target = document.elementFromPoint(px, py) ?? document.body
+          target.dispatchEvent(
+            new PointerEvent('pointerup', {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              pointerId: id,
+              pointerType: 'touch',
+              isPrimary: true,
+              button: 0,
+              buttons: 0,
+              clientX: px,
+              clientY: py,
+            }),
+          )
+        },
+        { x: at.x, y: at.y, id: pointerId },
+      )
+    }
+    const clicksAfter = await page.evaluate(
+      () => (window as unknown as { __dragClicks?: number }).__dragClicks ?? 0,
+    )
+    if (clicksAfter === clicksBefore) {
+      await page.evaluate(
+        ({ x: px, y: py }) => {
+          const clickTarget =
+            document.elementFromPoint(px, py) ?? document.body
+          clickTarget.dispatchEvent(
+            new MouseEvent('click', {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              detail: 1,
+              button: 0,
+              clientX: px,
+              clientY: py,
+            }),
+          )
+        },
+        { x: at.x, y: at.y },
+      )
+    }
+  }
+  const init = async (): Promise<void> => {
+    await page.evaluate(() => {
+      ;(window as unknown as { __dragClicks?: number }).__dragClicks = 0
+      document.addEventListener(
+        'click',
+        () => {
+          const w = window as unknown as { __dragClicks?: number }
+          w.__dragClicks = (w.__dragClicks ?? 0) + 1
+        },
+        true,
+      )
+      document.addEventListener(
+        'pointerdown',
+        (event) => {
+          ;(window as unknown as { __dragPid?: number }).__dragPid = (
+            event as PointerEvent
+          ).pointerId
+        },
+        true,
+      )
+    })
+  }
+  return { down, move, up, init }
+}
+
 test('1. 不重复的日程、截止、全天、跨半夜：界面、接口、刷新以后', async ({
   page,
 }, testInfo) => {
@@ -872,6 +1018,17 @@ test('9. 不挪的几种：放回原来、日历外、没动、Esc、打断、�
   await gotoCalendar(page)
   const requests = trackRequests(page)
   await page.evaluate(() => {
+    ;(window as unknown as { __clicks?: string[] }).__clicks = []
+    document.addEventListener(
+      'click',
+      (event) => {
+        const el = event.target as Element
+        ;(window as unknown as { __clicks?: string[] }).__clicks?.push(
+          `${el.tagName}.${el.className}`,
+        )
+      },
+      true,
+    )
     document.addEventListener(
       'pointerdown',
       (event) => {
@@ -1706,4 +1863,288 @@ test('18. 拖着时切到别的视图：先取消拖动，切回月视图没有�
   await expect(page.locator('[data-lifted]')).toHaveCount(0)
   await expect(page.locator('[data-ghost]')).toHaveCount(0)
   expect(patches(requests)).toHaveLength(0)
+})
+
+test('19. 拖起来以后各种取消再松手：不点开改日程、不勾选、不发请求；返回次数照旧', async ({
+  page,
+}, testInfo) => {
+  await prepareDragUser(page, testInfo, 18)
+  await createEvent(page, {
+    title: '拖动取消',
+    date: '2026-12-24',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  await createEvent(page, {
+    title: '勾选取消',
+    date: '2026-12-24',
+    startTime: '11:00',
+    endTime: '12:00',
+  })
+  await page.goto('/')
+  await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
+  await clickNav(page, '日历')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  const requests = trackRequests(page)
+
+  const useMouse = testInfo.project.name.includes('webkit')
+  const pointer = makeDragPointer(page, useMouse)
+  await pointer.init()
+  const pointerDown = pointer.down
+  const pointerMove = pointer.move
+  const pointerUp = pointer.up
+  const moveToCellPoint = async (date: string): Promise<void> => {
+    const box = await cell(page, date).boundingBox()
+    if (!box) throw new Error(`找不到日期格：${date}`)
+    await pointerMove(box.x + box.width / 2, box.y + box.height / 2)
+  }
+  const startDrag = async (title: string): Promise<void> => {
+    const target = row(page, title)
+    await target.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(60)
+    const box = await target.boundingBox()
+    if (!box) throw new Error(`找不到可以拖的日程：${title}`)
+    await pointerDown(
+      box.x + Math.min(70, box.width * 0.25),
+      box.y + box.height / 2,
+    )
+    await page.waitForTimeout(520)
+    await expect(page.locator('.hd-cal')).toHaveAttribute('data-dragging', '')
+    await expect(page.locator('.hd-drag')).toBeVisible()
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-days'),
+    ).not.toHaveAttribute('data-shown', '')
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-days'),
+    ).not.toHaveAttribute('data-moving', '')
+  }
+  const expectBackOpen = async (): Promise<void> => {
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 4000 })
+    await expect(cell(page, '2026-12-24')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+    await waitDaySettled(page)
+    await expect(dayCard(page)).toHaveAttribute('data-date', '2026-12-24')
+  }
+  const expectQuiet = async (): Promise<void> => {
+    await page.waitForTimeout(100)
+    await expect(page.locator('.hd-sheet')).toHaveCount(0)
+    await expect(
+      page.locator('.hd-dayview__list > [data-title="勾选取消"]'),
+    ).not.toHaveAttribute('data-done', '')
+    await expect(page.locator('.hd-drag')).toHaveCount(0)
+    await expect(page.locator('.hd-cal')).not.toHaveAttribute(
+      'data-dragging',
+      '',
+    )
+    expect(patches(requests)).toHaveLength(0)
+  }
+
+  await openDay(page, '2026-12-24')
+
+  // 系统返回：拖到 21 日还没展开就按返回，卡片重新打开以后松手。
+  await startDrag('拖动取消')
+  await moveToCellPoint('2026-12-21')
+  await expect(cell(page, '2026-12-21')).not.toHaveAttribute(
+    'aria-expanded',
+    'true',
+  )
+  await page.goBack()
+  await expect(page).toHaveURL(/\/calendar$/)
+  await expectBackOpen()
+  await pointerUp()
+  await expectQuiet()
+  await expectBackOpen()
+  // 再按两次返回正好离开日历。
+  await page.goBack()
+  await expect(cell(page, '2026-12-24')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  )
+  await waitHistoryBase(page)
+  await page.goBack()
+  await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
+  await clickNav(page, '日历')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await openDay(page, '2026-12-24')
+
+  // Esc。
+  await startDrag('拖动取消')
+  await moveToCellPoint('2026-12-21')
+  await page.keyboard.press('Escape')
+  await expectBackOpen()
+  await pointerUp()
+  await expectQuiet()
+  await expectBackOpen()
+
+  // pointercancel（手势被系统取消）。
+  await startDrag('拖动取消')
+  await moveToCellPoint('2026-12-21')
+  await page.evaluate(() => {
+    const id =
+      (window as unknown as { __dragPid?: number }).__dragPid ?? 1
+    document.dispatchEvent(
+      new PointerEvent('pointercancel', {
+        pointerId: id,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  })
+  await pointerUp()
+  await expectQuiet()
+  await expectBackOpen()
+
+  // 切后台。
+  await startDrag('拖动取消')
+  await moveToCellPoint('2026-12-21')
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expectBackOpen()
+  await pointerUp()
+  await expectQuiet()
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+
+  // 断网。
+  await startDrag('拖动取消')
+  await moveToCellPoint('2026-12-21')
+  await page.context().setOffline(true)
+  await expectBackOpen()
+  await pointerUp()
+  await expectQuiet()
+  await page.context().setOffline(false)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expectBackOpen()
+
+  // 放回原处。
+  await startDrag('拖动取消')
+  await moveToCellPoint('2026-12-24')
+  await pointerUp()
+  await expectQuiet()
+  await expectBackOpen()
+
+  // 翻过月再取消，回到 12 月 24 日。
+  await startDrag('拖动取消')
+  const cal = await page.locator('.hd-cal').boundingBox()
+  if (!cal) throw new Error('找不到月历')
+  await pointerMove(cal.x + cal.width - 6, cal.y + cal.height / 2)
+  await expect(heading(page, '1月')).toBeVisible({ timeout: 4000 })
+  await page.keyboard.press('Escape')
+  await expectBackOpen()
+  await pointerUp()
+  await expectQuiet()
+  await expectBackOpen()
+
+  // 2 秒以后正常点一下照样能点开修改。
+  await page.waitForTimeout(2100)
+  await row(page, '拖动取消')
+    .getByRole('button', { name: '拖动取消，点开修改' })
+    .click()
+  const sheet = page.getByRole('dialog', { name: '改日程' })
+  await waitSheetIn(sheet)
+  await sheet.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+
+})
+
+test('20. 放下和反复开关以后：不冒出改日程、不勾选，小纸片不越积越多', async ({
+  page,
+}, testInfo) => {
+  await prepareDragUser(page, testInfo, 19)
+  await createEvent(page, {
+    title: '勾选取消',
+    date: '2026-12-24',
+    startTime: '11:00',
+    endTime: '12:00',
+  })
+  await createEvent(page, {
+    title: '拖动取消',
+    date: '2026-12-24',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  await gotoCalendar(page)
+  const requests = trackRequests(page)
+  const pointer = makeDragPointer(
+    page,
+    testInfo.project.name.includes('webkit'),
+  )
+  await pointer.init()
+  const startDrag = async (title: string): Promise<void> => {
+    const target = row(page, title)
+    await target.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(60)
+    const box = await target.boundingBox()
+    if (!box) throw new Error(`找不到可以拖的日程：${title}`)
+    await pointer.down(
+      box.x + Math.min(70, box.width * 0.25),
+      box.y + box.height / 2,
+    )
+    await page.waitForTimeout(520)
+    await expect(page.locator('.hd-cal')).toHaveAttribute('data-dragging', '')
+    await expect(page.locator('.hd-drag')).toBeVisible()
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-days'),
+    ).not.toHaveAttribute('data-shown', '')
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-days'),
+    ).not.toHaveAttribute('data-moving', '')
+  }
+  const moveToCellPoint = async (date: string): Promise<void> => {
+    const box = await cell(page, date).boundingBox()
+    if (!box) throw new Error(`找不到日期格：${date}`)
+    await pointer.move(box.x + box.width / 2, box.y + box.height / 2)
+  }
+
+  // 放下（没展开就松手）：照常挪过去，但不冒出改日程、也不勾选。
+  await openDay(page, '2026-12-24')
+  await startDrag('勾选取消')
+  await moveToCellPoint('2026-12-19')
+  await pointer.up()
+  await page.waitForTimeout(100)
+  await expect(page.locator('.hd-sheet')).toHaveCount(0)
+  expect(requests.filter((item) => item.kind === 'completion')).toHaveLength(0)
+  await expect.poll(() => patches(requests).length).toBe(1)
+  expect(bodyInput(patches(requests)[0]!).date).toBe('2026-12-19')
+
+  // 开关 20 次不越积越多：再拖一次只出现一张小纸片，松手就收干净。
+  if (
+    (await cell(page, '2026-12-24').getAttribute('aria-expanded')) === 'true'
+  ) {
+    await closeDay(page, '2026-12-24')
+  }
+  for (let count = 0; count < 20; count += 1) {
+    await cell(page, '2026-12-24').evaluate((element) => {
+      ;(element as HTMLElement).click()
+    })
+    await expect(cell(page, '2026-12-24')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+    await cell(page, '2026-12-24').evaluate((element) => {
+      ;(element as HTMLElement).click()
+    })
+    await expect(cell(page, '2026-12-24')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    )
+  }
+  await openDay(page, '2026-12-24')
+  await startDrag('拖动取消')
+  await expect(page.locator('.hd-drag')).toHaveCount(1)
+  await pointer.up()
+  await page.waitForTimeout(380)
+  await expect(page.locator('.hd-drag')).toHaveCount(0)
 })
