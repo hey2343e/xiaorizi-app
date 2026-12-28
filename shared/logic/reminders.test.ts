@@ -2681,6 +2681,76 @@ describe('提醒里带上备注', () => {
       '📌 明天有一个截止',
     )
   })
+
+  it('原句和备注拼起来碰到拦词，只去掉备注、原句照发', () => {
+    const crossEvent = run(bj('2026-12-15', '09:45'), {
+      notify: onlyItems,
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '已经',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: '期待好消息',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(crossEvent, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
+    ).toBe('⏰ 15 分钟后：已经')
+
+    const crossDeadline = run(bj('2026-12-15', '20:00'), {
+      notify: makeNotify({ summary: { enabled: false } }),
+      items: [
+        deadlineItem({
+          date: '2026-12-16',
+          title: '已经',
+          note: '期待好消息',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(crossDeadline, 'deadline:dl1:2026-12-16')?.text,
+    ).toBe('📌 明天截止：已经')
+
+    const crossCustom = run(bj('2026-12-15', '09:45'), {
+      notify: makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        habit: { enabled: false },
+        itemReminder: { text: '提醒：{多久}后要做{名字}' },
+      }),
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '已经',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: '期待好消息',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(crossCustom, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
+    ).toBe('提醒：15 分钟后要做已经')
+
+    const crossLongNote = run(bj('2026-12-15', '09:45'), {
+      notify: onlyItems,
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '已经',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: `期待${'甲'.repeat(70)}`,
+        }),
+      ],
+    })
+    expect(
+      dueByKey(crossLongNote, 'event:ev1:2026-12-15@2026-12-15T10:00-15')
+        ?.text,
+    ).toBe('⏰ 15 分钟后：已经')
+  })
 })
 
 describe('改了时间按真的时刻比（新旧 key 同一条规矩）', () => {

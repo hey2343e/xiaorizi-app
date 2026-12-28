@@ -4280,6 +4280,126 @@ describe('提醒里带上备注（固定场景，走真的定时程序）', () =
     )
   })
 
+  it('标题「已经」和备注「期待好消息」拼起来碰到拦词：日程照发原句、记 sent、下一分钟不再发', async () => {
+    const userId = 'u-note-cross-event'
+    const fake = await makeClawUser(
+      userId,
+      makeNotify({ summary: { enabled: false }, deadline: { enabled: false } }),
+    )
+    await seedEvent({
+      id: 'ev-note-cross',
+      userId,
+      title: '已经',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '期待好消息',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 15 分钟后：已经'])
+    const logs = await logsFor(userId)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]?.kind).toBe('event')
+    expect(logs[0]?.dedupe_key).toBe(
+      'event:ev-note-cross:2026-12-15@2026-12-15T10:00-15',
+    )
+    expect(logs[0]?.status).toBe('sent')
+
+    await runScheduled(Date.parse('2026-12-15T01:46:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 15 分钟后：已经'])
+    expect(await logsFor(userId)).toHaveLength(1)
+  })
+
+  it('标题「已经」和备注「期待好消息」拼起来碰到拦词：截止和自定义文字照发原句、记 sent、下一分钟不再发', async () => {
+    const deadlineUser = 'u-note-cross-deadline'
+    const deadlineFake = await makeClawUser(
+      deadlineUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: true, daysBefore: 1, time: '20:00' },
+      }),
+    )
+    await seedEvent({
+      id: 'dl-note-cross',
+      userId: deadlineUser,
+      kind: 'deadline',
+      title: '已经',
+      date: '2026-12-16',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      note: '期待好消息',
+    })
+    await runScheduled(Date.parse('2026-12-15T12:00:00Z'), deadlineFake)
+    expect(deadlineFake.texts()).toEqual(['【小日子】📌 明天截止：已经'])
+    const deadlineLogs = await logsFor(deadlineUser)
+    expect(deadlineLogs).toHaveLength(1)
+    expect(deadlineLogs[0]?.kind).toBe('deadline')
+    expect(deadlineLogs[0]?.dedupe_key).toBe(
+      'deadline:dl-note-cross:2026-12-16',
+    )
+    expect(deadlineLogs[0]?.status).toBe('sent')
+
+    await runScheduled(Date.parse('2026-12-15T12:01:00Z'), deadlineFake)
+    expect(deadlineFake.texts()).toEqual(['【小日子】📌 明天截止：已经'])
+    expect(await logsFor(deadlineUser)).toHaveLength(1)
+
+    const customUser = 'u-note-cross-custom'
+    const customFake = await makeClawUser(
+      customUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        itemReminder: { text: '提醒：{多久}后要做{名字}' },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-note-cross-custom',
+      userId: customUser,
+      title: '已经',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '期待好消息',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), customFake)
+    expect(customFake.texts()).toEqual(['【小日子】提醒：15 分钟后要做已经'])
+    const customLogs = await logsFor(customUser)
+    expect(customLogs).toHaveLength(1)
+    expect(customLogs[0]?.dedupe_key).toBe(
+      'event:ev-note-cross-custom:2026-12-15@2026-12-15T10:00-15',
+    )
+    expect(customLogs[0]?.status).toBe('sent')
+
+    await runScheduled(Date.parse('2026-12-15T01:46:00Z'), customFake)
+    expect(customFake.texts()).toEqual(['【小日子】提醒：15 分钟后要做已经'])
+    expect(await logsFor(customUser)).toHaveLength(1)
+  })
+
+  it('标题和备注拼起来没问题时，备注照带，一个字不差', async () => {
+    const userId = 'u-note-cross-ok'
+    const fake = await makeClawUser(
+      userId,
+      makeNotify({ summary: { enabled: false }, deadline: { enabled: false } }),
+    )
+    await seedEvent({
+      id: 'ev-note-cross-ok',
+      userId,
+      title: '已经',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '好消息明天到',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 15 分钟后：已经\n好消息明天到',
+    ])
+  })
+
   it('重复日程单独改过这一次备注的，用这一次的；别的次还是原来的', async () => {
     const userId = 'u-note-override'
     const fake = await makeClawUser(userId)

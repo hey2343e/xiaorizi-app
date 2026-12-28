@@ -669,9 +669,17 @@ function fitNote(note: string): string {
 function appendNoteLine(sentence: string, rawNote: unknown): string {
   const note = normalizeNote(rawNote)
   if (note === null) return sentence
-  // 拦词看完整备注（截短前查），命中就整行不带。
-  if (findBannedWord(note) !== null) return sentence
-  return `${sentence}\n${fitNote(note)}`
+  const fitted = fitNote(note)
+  // 拦词既看完整备注（截短前查），也看和原句拼起来以后
+  // （发送前会去掉换行再查），任一命中都只去掉备注、原句照发。
+  if (
+    findBannedWord(note) !== null ||
+    findBannedWord(`${sentence}\n${note}`) !== null ||
+    findBannedWord(`${sentence}\n${fitted}`) !== null
+  ) {
+    return sentence
+  }
+  return `${sentence}\n${fitted}`
 }
 
 function renderDeadlineText(
