@@ -17,6 +17,7 @@ export type AccountPool =
   | 'dayDragUsers'
   | 'dayViewUsers'
   | 'weekViewUsers'
+  | 'topsPullUsers'
   | 'holidayMarkUsers'
   | 'installUsers'
   | 'categoryUsers'
@@ -43,6 +44,7 @@ const POOL_STRIDE: Record<AccountPool, number> = {
   dayDragUsers: 3,
   dayViewUsers: 3,
   weekViewUsers: 3,
+  topsPullUsers: 3,
   holidayMarkUsers: 3,
   installUsers: 3,
   categoryUsers: 3,
@@ -344,6 +346,15 @@ export const ACCOUNT_ALLOCATIONS = {
   'weekViewUsers:12': { spec: 'week-view.spec.ts', title: '13. 周视图：取数范围是看的那一周前后各一周所在的月份，换视图换范围已有的不闪，换周跟着换，周日月来回切换' },
   'weekViewUsers:13': { spec: 'week-view.spec.ts', title: '14. 周视图：320 宽、125% 字号、浅色和夜间没有页面横向滚动' },
   'weekViewUsers:14': { spec: 'week-view.spec.ts', title: '15. 周视图：放大缩小和翻页时不重新渲染，改一条只重新渲染它所在的那几天' },
+  'topsPullUsers:0': { spec: 'tops-pull.spec.ts', title: '1. 日视图最上面 0、1、3 条：折叠和短横线、右边写的字' },
+  'topsPullUsers:1': { spec: 'tops-pull.spec.ts', title: '2. 日视图 8 条：拖到一半和两头、轻点收放、键盘、拖完不点到底下、放大和滚到现在照旧' },
+  'topsPullUsers:2': { spec: 'tops-pull.spec.ts', title: '3. 周视图：全露、+2 的条数、拖和点、日周分开记、重开还在' },
+  'topsPullUsers:3': { spec: 'tops-pull.spec.ts', title: '4. 记住拉到哪：换天换周都在，坏值当没存过，全露和没存过分开' },
+  'topsPullUsers:4': { spec: 'tops-pull.spec.ts', title: '5. 存不了的时候这次打开期间照样管用' },
+  'topsPullUsers:5': { spec: 'tops-pull.spec.ts', title: '6. 现在的线：别的日子灰线同一钟点没有圆点，翻回今天墨色，读屏不念现在' },
+  'topsPullUsers:6': { spec: 'tops-pull.spec.ts', title: '7. 当地时区换了以后现在的线跟着变' },
+  'topsPullUsers:7': { spec: 'tops-pull.spec.ts', title: '8. 拖短横线不翻页不改日程，勾选、点开和上下还有几个照旧能用' },
+  'topsPullUsers:8': { spec: 'tops-pull.spec.ts', title: '9. 320 宽、125% 字号、浅色和夜间没有横向滚动；翻书的复印件里短横线和线都在，翻完清干净' },
   'holidayMarkUsers:0': { spec: 'holiday-mark.spec.ts', title: '1. 设置页：默认宽笔绿、两行、小样和读屏文字，刚进来没有重涂' },
   'holidayMarkUsers:1': { spec: 'holiday-mark.spec.ts', title: '2. 换画法或颜色：小样重新涂，第二行等第一行涂完' },
   'holidayMarkUsers:2': { spec: 'holiday-mark.spec.ts', title: '3. 连着快点几次：最后停在最后选的那个，服务器也是最后的' },

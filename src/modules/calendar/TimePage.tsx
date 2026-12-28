@@ -2,9 +2,8 @@
  * 日视图里的一页：最上面是全天的和截止的，下面按 0:00 到 24:00 画。
  * 安排的高度和位置由 CSS 按 --hd-hour 算；只有并排和离现在太近的钟点跟着停稳后的档位走。
  */
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef } from 'react'
 import type { CSSProperties, MouseEvent } from 'react'
-import { Button } from '../../components/ui/Button'
 import { Checkbox } from '../../components/ui/Checkbox'
 import { Icon } from '../../components/ui/Icon'
 import { attachStrike } from '../../design/assets/strike'
@@ -34,7 +33,7 @@ export interface TimePageProps {
   date: string
   entries: readonly TimelineEntry[]
   today: string
-  /** 今天的现在第几分钟；不是今天传 0 */
+  /** 现在第几分钟；别的日子也写真的分钟 */
   nowMin: number
   /** 停稳后的钟点高度 */
   hour: number
@@ -227,8 +226,6 @@ function DayTops({
   onEdit?: (item: CalendarItem) => void
   onToggle: (item: CalendarItem) => void
 }) {
-  const [all, setAll] = useState(false)
-  const show = list.length > 3 && !all ? list.slice(0, 2) : list
   if (list.length === 0 && !none) return <div className="hd-tops" />
   return (
     <div className="hd-tops">
@@ -239,7 +236,7 @@ function DayTops({
             : '这一天还没有安排'}
         </p>
       ) : null}
-      {show.map((entry) => (
+      {list.map((entry) => (
         <div
           key={`${entry.item.eventId}|${entry.item.originalDate}|${entry.item.kind}|${entry.at}`}
           className="hd-top"
@@ -261,16 +258,6 @@ function DayTops({
           />
         </div>
       ))}
-      {list.length > 3 ? (
-        <Button
-          variant="text"
-          className="-my-1"
-          aria-expanded={all}
-          onClick={() => setAll(!all)}
-        >
-          {all ? '收起' : `还有 ${list.length - 2} 个`}
-        </Button>
-      ) : null}
     </div>
   )
 }
@@ -331,20 +318,28 @@ export const TimePage = memo(function TimePage({
       inert={at !== 'now'}
       aria-hidden={at !== 'now' || undefined}
     >
-      <DayTops
-        key={date}
-        list={tops}
-        none={none}
-        online={online}
-        today={today}
-        nowMin={nowMin}
-        strike={strike}
-        categories={categories}
-        onEdit={onEdit}
-        onToggle={onToggle}
-      />
+      <div className="hd-fold">
+        <DayTops
+          key={date}
+          list={tops}
+          none={none}
+          online={online}
+          today={today}
+          nowMin={nowMin}
+          strike={strike}
+          categories={categories}
+          onEdit={onEdit}
+          onToggle={onToggle}
+        />
+      </div>
       <div className="hd-frame">
         <hr className="hd-divider" />
+        {tops.length > 0 ? (
+          <button type="button" className="hd-grip">
+            <i />
+            <span />
+          </button>
+        ) : null}
         <div
           className="hd-scroll"
           tabIndex={0}
@@ -358,7 +353,7 @@ export const TimePage = memo(function TimePage({
                 className="hd-hour"
                 aria-hidden="true"
                 data-near-now={
-                  has && Math.abs(hourNumber * 60 - nowMin) < (13 * 60) / hour
+                  Math.abs(hourNumber * 60 - nowMin) < (13 * 60) / hour
                     ? ''
                     : undefined
                 }
@@ -369,11 +364,11 @@ export const TimePage = memo(function TimePage({
             ))}
             <div
               className="hd-cols"
-              data-now={has ? '' : undefined}
+              data-now={has ? '' : 'away'}
               data-busy={timed.length > 0 ? '' : undefined}
               style={
                 {
-                  '--hd-now': has ? nowMin : 0,
+                  '--hd-now': nowMin,
                   '--hd-days': 1,
                   '--hd-lanes': lanes,
                 } as CSSProperties
@@ -433,20 +428,23 @@ export const TimePage = memo(function TimePage({
                     <Icon name="plus" /> {fromMinutes(slot.from)}
                   </button>
                 ) : null}
-                {has ? <i className="hd-now__line" aria-hidden="true" /> : null}
+                <i className="hd-now__line" aria-hidden="true" />
                 {has ? <i className="hd-now__dot" aria-hidden="true" /> : null}
               </div>
             </div>
-            {has ? (
-              <div
-                className="hd-now"
-                style={{ '--hd-from': nowMin } as CSSProperties}
+            <div
+              className="hd-now"
+              data-away={has ? undefined : ''}
+              style={{ '--hd-from': nowMin } as CSSProperties}
+            >
+              <b
+                aria-label={
+                  has ? `现在 ${fromMinutes(nowMin)}` : undefined
+                }
               >
-                <b aria-label={`现在 ${fromMinutes(nowMin)}`}>
-                  {fromMinutes(nowMin).replace(/^0/, '')}
-                </b>
-              </div>
-            ) : null}
+                {fromMinutes(nowMin).replace(/^0/, '')}
+              </b>
+            </div>
           </div>
         </div>
       </div>

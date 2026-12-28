@@ -638,24 +638,30 @@ test('8. 现在的线每分钟更新，过零点换到新的一天', async ({
   await prepareDayUser(page, testInfo, 7, new Date('2026-12-24T23:58:30+08:00'))
   await gotoDay(page)
   await waitHeading(page, '12月24日')
-  await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-now b'),
+  ).toHaveAttribute(
     'aria-label',
     '现在 23:58',
   )
-  await expect(page.locator('.hd-page[data-at] .hd-now__line')).toHaveCount(1)
+  await expect(page.locator('.hd-page[data-at] .hd-now__line')).toHaveCount(3)
   await page.clock.fastForward(60_000)
-  await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-now b'),
+  ).toHaveAttribute(
     'aria-label',
     '现在 23:59',
   )
   await page.clock.fastForward(120_000)
-  await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-now b'),
+  ).toHaveAttribute(
     'aria-label',
     '现在 00:01',
     { timeout: 5000 },
   )
   await waitHeading(page, '12月25日')
-  await expect(page.locator('.hd-page[data-at] .hd-now__line')).toHaveCount(1)
+  await expect(page.locator('.hd-page[data-at] .hd-now__line')).toHaveCount(3)
   await expect(
     page.locator('.hd-strip .hd-page[data-at="now"] .hd-cell[data-date="2026-12-25"]'),
   ).toHaveAttribute('aria-current', 'date')
@@ -1086,7 +1092,9 @@ test.describe('当地时间', () => {
     await expect(
       page.locator('.hd-topbar__titles .hd-text-sub'),
     ).toContainText('周三')
-    await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-now b'),
+    ).toHaveAttribute(
       'aria-label',
       '现在 23:59',
     )
@@ -1095,7 +1103,9 @@ test.describe('当地时间', () => {
     ).toHaveAttribute('aria-current', 'date')
 
     await page.clock.fastForward(60_000)
-    await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-now b'),
+    ).toHaveAttribute(
       'aria-label',
       '现在 00:00',
       { timeout: 5000 },

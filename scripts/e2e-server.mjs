@@ -73,6 +73,11 @@ const WEEK_VIEW_USERNAMES = Array.from(
   { length: 45 },
   (_, index) => `weekview${index}`,
 )
+// 最上面几条能上下拉测试专用。
+const TOPS_PULL_USERNAMES = Array.from(
+  { length: 27 },
+  (_, index) => `topspull${index}`,
+)
 // 放假标记设置页测试专用。
 const HOLIDAY_MARK_USERNAMES = Array.from(
   { length: 33 },
@@ -131,6 +136,7 @@ const PREFS_USERS = [
   ...DAY_DRAG_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...DAY_VIEW_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...WEEK_VIEW_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...TOPS_PULL_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...HOLIDAY_MARK_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...INSTALL_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...EXPIRE_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
@@ -295,6 +301,11 @@ const prefsInfo = {
     password: PREFS_PASSWORD,
   })),
   weekViewUsers: WEEK_VIEW_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  topsPullUsers: TOPS_PULL_USERNAMES.map((username) => ({
     username,
     nickname: '小满',
     password: PREFS_PASSWORD,

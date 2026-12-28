@@ -54,7 +54,6 @@ interface WeekColumnProps {
   hour: number
   online: boolean
   canAdd: boolean
-  hasNow: boolean
   slot: TimeSlot | null
   onSeeDay: (date: string) => void
   onEdit?: (item: CalendarItem) => void
@@ -84,7 +83,6 @@ const WeekColumn = memo(function WeekColumn({
   hour,
   online,
   canAdd,
-  hasNow,
   slot,
   onSeeDay,
   onEdit,
@@ -225,7 +223,7 @@ const WeekColumn = memo(function WeekColumn({
           <Icon name="plus" />
         </button>
       ) : null}
-      {hasNow ? <i className="hd-now__line" aria-hidden="true" /> : null}
+      <i className="hd-now__line" aria-hidden="true" />
       {date === today ? <i className="hd-now__dot" aria-hidden="true" /> : null}
     </div>
   )
@@ -280,65 +278,78 @@ export const WeekPage = memo(function WeekPage({
         onPick={onSeeDay}
         countOf={(date) => entriesFor(date).length}
       />
-      {anyTops ? (
-        <div className="hd-tops" data-week="">
-          {columns.map(({ date, entries }) => {
-            const parts = parseDateParts(date)
-            const tops = entries.filter((entry) => entry.top)
-            const display = weekTopBars(tops.length)
-            if (tops.length === 0) return <span key={date} />
-            const label = [
-              `${parts?.month ?? 0}月${parts?.day ?? 0}日`,
-              ...tops.map(
-                (entry) =>
-                  `${entry.item.title}${
-                    entry.item.allDay ? '，全天' : '，截止'
-                  }`,
-              ),
-              '看这一天',
-            ].join('，')
-            return (
-              <button
-                key={date}
-                type="button"
-                data-date={date}
-                aria-label={label}
-                onClick={() => onSeeDay(date)}
-              >
-                {tops.slice(0, display.shown).map((entry) => (
-                  <span
-                    key={`${entry.item.eventId}|${entry.item.originalDate}|${entry.item.kind}`}
-                    className="hd-bar"
-                    data-cat={entry.item.color}
-                    data-done={entry.item.completed ? '' : undefined}
-                  >
-                    {entry.item.kind === 'deadline' &&
-                    !entry.item.completed ? (
-                      <Icon name="alert" />
-                    ) : null}
-                    {entry.item.title}
-                  </span>
-                ))}
-                {display.more > 0 ? (
-                  <span className="hd-cell__more">+{display.more}</span>
-                ) : null}
-              </button>
-            )
-          })}
-        </div>
-      ) : (
-        <div className="hd-tops">
-          {none ? (
-            <p className="hd-text-sub">
-              {online
-                ? '这一周还没有安排，点一下空白的地方就能加'
-                : '这一周还没有安排'}
-            </p>
-          ) : null}
-        </div>
-      )}
+      <div className="hd-fold">
+        {anyTops ? (
+          <div className="hd-tops" data-week="">
+            {columns.map(({ date, entries }) => {
+              const parts = parseDateParts(date)
+              const tops = entries.filter((entry) => entry.top)
+              const display = weekTopBars(tops.length)
+              if (tops.length === 0) return <span key={date} />
+              const label = [
+                `${parts?.month ?? 0}月${parts?.day ?? 0}日`,
+                ...tops.map(
+                  (entry) =>
+                    `${entry.item.title}${
+                      entry.item.allDay ? '，全天' : '，截止'
+                    }`,
+                ),
+                '看这一天',
+              ].join('，')
+              return (
+                <button
+                  key={date}
+                  type="button"
+                  data-date={date}
+                  aria-label={label}
+                  onClick={() => onSeeDay(date)}
+                >
+                  {tops.slice(0, display.shown).map((entry) => (
+                    <span
+                      key={`${entry.item.eventId}|${entry.item.originalDate}|${entry.item.kind}`}
+                      className="hd-bar"
+                      data-cat={entry.item.color}
+                      data-done={entry.item.completed ? '' : undefined}
+                    >
+                      {entry.item.kind === 'deadline' &&
+                      !entry.item.completed ? (
+                        <Icon name="alert" />
+                      ) : null}
+                      {entry.item.title}
+                    </span>
+                  ))}
+                  {display.more > 0 ? (
+                    <span
+                      className="hd-cell__more"
+                      data-n={display.more}
+                    >
+                      +{display.more}
+                    </span>
+                  ) : null}
+                </button>
+              )
+            })}
+          </div>
+        ) : (
+          <div className="hd-tops">
+            {none ? (
+              <p className="hd-text-sub">
+                {online
+                  ? '这一周还没有安排，点一下空白的地方就能加'
+                  : '这一周还没有安排'}
+              </p>
+            ) : null}
+          </div>
+        )}
+      </div>
       <div className="hd-frame">
         <hr className="hd-divider" />
+        {anyTops ? (
+          <button type="button" className="hd-grip">
+            <i />
+            <span />
+          </button>
+        ) : null}
         <div
           className="hd-scroll"
           tabIndex={0}
@@ -352,7 +363,7 @@ export const WeekPage = memo(function WeekPage({
                 className="hd-hour"
                 aria-hidden="true"
                 data-near-now={
-                  hasNow && Math.abs(hourNumber * 60 - nowMin) < (13 * 60) / hour
+                  Math.abs(hourNumber * 60 - nowMin) < (13 * 60) / hour
                     ? ''
                     : undefined
                 }
@@ -363,10 +374,10 @@ export const WeekPage = memo(function WeekPage({
             ))}
             <div
               className="hd-cols"
-              data-now={hasNow ? '' : undefined}
+              data-now={hasNow ? '' : 'away'}
               style={
                 {
-                  '--hd-now': hasNow ? nowMin : 0,
+                  '--hd-now': nowMin,
                   '--hd-days': days.length,
                 } as CSSProperties
               }
@@ -381,7 +392,6 @@ export const WeekPage = memo(function WeekPage({
                   hour={hour}
                   online={online}
                   canAdd={canAdd}
-                  hasNow={hasNow}
                   slot={
                     at === 'now' && slot?.date === date ? slot : null
                   }
@@ -392,16 +402,19 @@ export const WeekPage = memo(function WeekPage({
                 />
               ))}
             </div>
-            {hasNow ? (
-              <div
-                className="hd-now"
-                style={{ '--hd-from': nowMin } as CSSProperties}
+            <div
+              className="hd-now"
+              data-away={hasNow ? undefined : ''}
+              style={{ '--hd-from': nowMin } as CSSProperties}
+            >
+              <b
+                aria-label={
+                  hasNow ? `现在 ${fromMinutes(nowMin)}` : undefined
+                }
               >
-                <b aria-label={`现在 ${fromMinutes(nowMin)}`}>
-                  {fromMinutes(nowMin).replace(/^0/, '')}
-                </b>
-              </div>
-            ) : null}
+                {fromMinutes(nowMin).replace(/^0/, '')}
+              </b>
+            </div>
           </div>
         </div>
       </div>

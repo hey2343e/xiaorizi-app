@@ -395,9 +395,16 @@ test('2. 周视图：页头、周一开头、日期条色条最多两条和 +2�
   ).toBeLessThanOrEqual(2)
 
   // 点 +2 也去那一天，返回还是同一周
-  await nowPage(page)
-    .locator('.hd-tops[data-week] > button[data-date="2026-12-24"] .hd-cell__more')
-    .click()
+  // 「+2」压在短横线按得到的范围里：用真实坐标点一下，底下那一下要落到「+2」上
+  const more = nowPage(page).locator(
+    '.hd-tops[data-week] > button[data-date="2026-12-24"] .hd-cell__more',
+  )
+  const moreBox = await more.boundingBox()
+  if (!moreBox) throw new Error('找不到 +2')
+  await page.mouse.click(
+    moreBox.x + moreBox.width / 2,
+    moreBox.y + moreBox.height / 2,
+  )
   await expect(title(page)).toHaveText('12月24日')
   await page.goBack()
   await expect(weekRoot(page)).toBeVisible()
@@ -668,11 +675,13 @@ test('6. 周视图：今天的线和别的日子的线，每分钟更新，别�
     endTime: '11:00',
   })
   await gotoWeek(page)
-  await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-now b'),
+  ).toHaveAttribute(
     'aria-label',
     '现在 14:20',
   )
-  await expect(page.locator('.hd-page[data-at] .hd-now__line')).toHaveCount(7)
+  await expect(page.locator('.hd-page[data-at] .hd-now__line')).toHaveCount(21)
   await expect(page.locator('.hd-page[data-at] .hd-now__dot')).toHaveCount(1)
   await expect(
     col(page, '2026-12-24').locator('.hd-now__dot'),
@@ -700,20 +709,36 @@ test('6. 周视图：今天的线和别的日子的线，每分钟更新，别�
   expect(otherOverBlock.mask).not.toContain('repeating-linear-gradient')
 
   await page.clock.fastForward(60_000)
-  await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-now b'),
+  ).toHaveAttribute(
     'aria-label',
     '现在 14:21',
   )
 
-  // 别的周没有今天的线
+  // 别的周也有现在的线，灰色的，没有圆点，读屏不念「现在」
   await dragHorizontal(page, mainPages(page), 'left')
   await waitMainSettled(page)
   await expect(weekSubtitle(page)).toHaveText(
     '2026年12月28日 – 2027年1月3日',
   )
-  await expect(nowPage(page).locator('.hd-now')).toHaveCount(0)
-  await expect(nowPage(page).locator('.hd-now__line')).toHaveCount(0)
+  await expect(nowPage(page).locator('.hd-now')).toHaveAttribute(
+    'data-away',
+    '',
+  )
+  await expect(nowPage(page).locator('.hd-cols')).toHaveAttribute(
+    'data-now',
+    'away',
+  )
+  await expect(nowPage(page).locator('.hd-now__line')).toHaveCount(7)
+  await expect(
+    col(page, '2026-12-28').locator('.hd-now__line'),
+  ).toHaveCSS('opacity', '0.8')
   await expect(nowPage(page).locator('.hd-now__dot')).toHaveCount(0)
+  await expect(nowPage(page).locator('.hd-now b')).not.toHaveAttribute(
+    'aria-label',
+    /现在/,
+  )
 })
 
 test.describe('当地时间', () => {
@@ -736,12 +761,16 @@ test.describe('当地时间', () => {
     )
     await expect(todayCell).toHaveAttribute('aria-current', 'date')
     await expect(todayCell.locator('.hd-cell__circle')).toHaveCount(1)
-    await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-now b'),
+    ).toHaveAttribute(
       'aria-label',
       '现在 23:59',
     )
     await page.clock.fastForward(60_000)
-    await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-now b'),
+    ).toHaveAttribute(
       'aria-label',
       '现在 00:00',
       { timeout: 5000 },
@@ -836,7 +865,9 @@ test('10. 周视图：过周日零点自动换到下一周，今天和现在跟�
   await expect(
     nowPage(page).locator('.hd-cell[data-date="2026-12-27"]'),
   ).toHaveAttribute('aria-current', 'date')
-  await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-now b'),
+  ).toHaveAttribute(
     'aria-label',
     '现在 23:59',
   )
@@ -848,7 +879,9 @@ test('10. 周视图：过周日零点自动换到下一周，今天和现在跟�
   await expect(
     nowPage(page).locator('.hd-cell[data-date="2026-12-28"]'),
   ).toHaveAttribute('aria-current', 'date')
-  await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-now b'),
+  ).toHaveAttribute(
     'aria-label',
     '现在 00:00',
   )

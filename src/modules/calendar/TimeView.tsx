@@ -27,6 +27,8 @@ import { attachMonthPager } from '../../design/assets/monthPager'
 import type { MonthPager, PagerKind } from '../../design/assets/monthPager'
 import { attachTimeline } from '../../design/assets/dayTimeline'
 import type { Timeline } from '../../design/assets/dayTimeline'
+import { attachTopsPull } from '../../design/assets/topsPull'
+import type { TopsPull } from '../../design/assets/topsPull'
 import type { StrikeKind } from '../../design/assets/strike'
 import type { DayTurn } from '../../../shared/schemas/effects'
 import type {
@@ -55,6 +57,10 @@ import type { TimeSlot } from './TimePage'
 import { WeekPage } from './WeekPage'
 import { WeekStrip } from './WeekStrip'
 import { loadHourHeight, saveHourHeight } from './hourHeight'
+import {
+  loadTopsHeight,
+  saveTopsHeight,
+} from './topsHeight'
 
 export interface TimeHandle {
   goTo: (date: string) => void
@@ -198,6 +204,7 @@ export function TimeView({
   const pagesRef = useRef<HTMLDivElement>(null)
   const stripRef = useRef<HTMLDivElement>(null)
   const timelineRef = useRef<Timeline | null>(null)
+  const topsRef = useRef<TopsPull | null>(null)
   const pagerRef = useRef<MonthPager | null>(null)
   const stripPagerRef = useRef<MonthPager | null>(null)
   const entriesCacheRef = useRef(
@@ -454,6 +461,101 @@ export function TimeView({
     pager.go(direction)
   }, [])
 
+  // 最上面那几条能上下拉：日视图、周视图分开记在这台设备上。
+  // 先接它，再挡一下：按在短横线上时，别让后面的时间刻度把这一下当成拖画布。
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    // 短横线按得到的范围比画出来的大，往上多出的那一截可能盖住最下面一条；
+    // 那一截里点下去，转给底下真正的那一条（勾选、点开、周视图「+2」）。
+    let mode: 'spill' | 'grip' | null = null
+    const spill = (event: Event): boolean => {
+      const target = event.target
+      if (!(target instanceof Element)) return false
+      const grip = target.closest<HTMLElement>('.hd-grip')
+      if (!grip) return false
+      const box = grip.getBoundingClientRect()
+      return event instanceof MouseEvent && event.clientY < box.top
+    }
+    const onDown = (event: Event): void => {
+      if (!(event instanceof PointerEvent) || !event.isPrimary) return
+      const target = event.target
+      const grip =
+        target instanceof Element
+          ? target.closest<HTMLElement>('.hd-grip')
+          : null
+      if (!grip) {
+        mode = null
+        return
+      }
+      mode = spill(event) ? 'spill' : 'grip'
+      if (mode === 'spill') event.stopImmediatePropagation()
+    }
+    const onMoveUp = (event: Event): void => {
+      if (mode === 'spill') event.stopImmediatePropagation()
+    }
+    const onClick = (event: MouseEvent): void => {
+      if (mode !== 'spill') return
+      mode = null
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      const hit = document
+        .elementsFromPoint(event.clientX, event.clientY)
+        .find((element) => !element.closest('.hd-grip'))
+      hit?.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          button: 0,
+        }),
+      )
+    }
+    root.addEventListener('pointerdown', onDown, true)
+    root.addEventListener('pointermove', onMoveUp, true)
+    root.addEventListener('pointerup', onMoveUp, true)
+    root.addEventListener('pointercancel', onMoveUp, true)
+    root.addEventListener('click', onClick, true)
+    const tops = attachTopsPull(root, {
+      height: loadTopsHeight(isWeek ? 'week' : 'day'),
+      onHeight: (height) => {
+        saveTopsHeight(isWeek ? 'week' : 'day', height)
+        timelineRef.current?.sync()
+      },
+    })
+    const guard = (event: Event): void => {
+      const target = event.target
+      if (
+        mode !== 'spill' &&
+        target instanceof Element &&
+        target.closest('.hd-grip')
+      ) {
+        event.stopImmediatePropagation()
+      }
+    }
+    root.addEventListener('pointerdown', guard, true)
+    root.addEventListener('pointermove', guard, true)
+    root.addEventListener('pointerup', guard, true)
+    root.addEventListener('pointercancel', guard, true)
+    root.addEventListener('click', guard, true)
+    topsRef.current = tops
+    return () => {
+      root.removeEventListener('pointerdown', onDown, true)
+      root.removeEventListener('pointermove', onMoveUp, true)
+      root.removeEventListener('pointerup', onMoveUp, true)
+      root.removeEventListener('pointercancel', onMoveUp, true)
+      root.removeEventListener('click', onClick, true)
+      root.removeEventListener('pointerdown', guard, true)
+      root.removeEventListener('pointermove', guard, true)
+      root.removeEventListener('pointerup', guard, true)
+      root.removeEventListener('pointercancel', guard, true)
+      root.removeEventListener('click', guard, true)
+      tops.destroy()
+      if (topsRef.current === tops) topsRef.current = null
+    }
+  }, [isWeek])
+
   // 时间刻度：缩放、拖画布、滚到哪、看不见的有几个
   useLayoutEffect(() => {
     const root = rootRef.current
@@ -475,8 +577,9 @@ export function TimeView({
     }
   }, [isWeek])
 
-  // 每次渲染后：新出现的页滚到同一个钟点，重新数看不见的
+  // 每次渲染后：重新数最上面还有几条没露，新出现的页滚到同一个钟点，重新数看不见的
   useLayoutEffect(() => {
+    topsRef.current?.sync()
     timelineRef.current?.sync()
   })
 
@@ -671,7 +774,7 @@ export function TimeView({
                   entriesFor={entriesFor}
                   today={today}
                   which={which}
-                  nowMin={days.includes(today) ? nowMin : 0}
+                  nowMin={nowMin}
                   hour={hour}
                   online={online}
                   pending={status !== 'ready' || pendingFor(date)}
@@ -694,7 +797,7 @@ export function TimeView({
                 date={date}
                 entries={entriesFor(date)}
                 today={today}
-                nowMin={date === today ? nowMin : 0}
+                nowMin={nowMin}
                 hour={hour}
                 online={online}
                 pending={status !== 'ready' || pendingFor(date)}
