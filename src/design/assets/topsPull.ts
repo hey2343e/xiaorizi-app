@@ -24,6 +24,7 @@ const MS = 220;
 export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight; onHeight: (height: TopsHeight) => void }): TopsPull {
   let height = options.height;
   let drag: { id: number; y: number; grip: HTMLElement; fold: HTMLElement; from: number; most: number; moved: boolean } | null = null;
+  let sliding: { fold: HTMLElement; play: Animation } | null = null; // 轻点以后正在自己收、自己放
   let quiet = false; // 刚拖完，跟着来的那一下点击不算
 
   /** 三条现在有多高：一条 2.25rem，中间和上下的空一共 16px */
@@ -68,7 +69,8 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
     watch();
     if (height === null) root.style.removeProperty('--hd-fold');
     else root.style.setProperty('--hd-fold', `${height === DEFAULT_TOPS_HEIGHT ? three() : height}px`);
-    if (!drag) folds().forEach(count);
+    // 正滑着的那一页，这时的高度是半路上的，数出来不对：等它停下来再数
+    if (!drag) for (const fold of folds()) if (fold !== sliding?.fold) count(fold);
   };
   const settle = (next: TopsHeight): void => {
     height = next;
@@ -78,9 +80,20 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
   /** 全收或全露，滑过去 */
   const slide = (fold: HTMLElement, next: TopsHeight): void => {
     const from = fold.offsetHeight;
+    // 还没滑完又点了一下：先停掉上一次的，不然量到的是半路上的高度
+    const last = sliding;
+    sliding = null;
+    last?.play.cancel();
     settle(next);
     const to = fold.offsetHeight;
-    if (from !== to && !still()) fold.animate([{ height: `${from}px`, maxHeight: '50%' }, { height: `${to}px`, maxHeight: '50%' }], { duration: MS, easing: 'cubic-bezier(.3, .7, .3, 1)' });
+    if (from === to || still()) return;
+    const play = fold.animate([{ height: `${from}px`, maxHeight: '50%' }, { height: `${to}px`, maxHeight: '50%' }], { duration: MS, easing: 'cubic-bezier(.3, .7, .3, 1)' });
+    sliding = { fold, play };
+    play.onfinish = play.oncancel = () => {
+      if (sliding?.play !== play) return;
+      sliding = null;
+      count(fold);
+    };
   };
 
   const down = (e: PointerEvent): void => {
@@ -130,7 +143,7 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
     e.stopImmediatePropagation();
     const skip = quiet && e.detail !== 0; // 触摸拖完不会跟来点击，别把后面按键盘的那次吞了
     quiet = false;
-    if (!skip) slide(fold, fold.offsetHeight > 0 ? 0 : null);
+    if (!skip) slide(fold, (sliding?.fold === fold ? height !== 0 : fold.offsetHeight > 0) ? 0 : null);
   };
   const key = (e: KeyboardEvent): void => {
     const fold = (e.target as Element).closest('.hd-grip')?.closest('.hd-page')?.querySelector<HTMLElement>('.hd-fold');
@@ -153,6 +166,7 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
     sync,
     destroy: () => {
       drag = null;
+      sliding = null;
       size?.disconnect();
       root.style.removeProperty('--hd-fold');
       root.removeEventListener('pointerdown', down, true);
