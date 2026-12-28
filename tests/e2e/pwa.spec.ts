@@ -1918,7 +1918,7 @@ test('连着换 B、C 两版：只留上一版，旧版页面还能用上一版�
   expect(aCalendarName).toBeTruthy()
 })
 
-test('备份先写临时缓存：写到一半失败就删掉临时缓存，旧备份原样留着', async ({
+test('备份写到一半失败：重试一次仍失败就删临时缓存，旧备份原样留着，照样换新版', async ({
   context,
 }) => {
   const page = await context.newPage()
@@ -1946,7 +1946,7 @@ test('备份先写临时缓存：写到一半失败就删掉临时缓存，旧�
     )
   })
 
-  // 往临时缓存写第 2 个资源时失败。
+  // 每一轮往临时缓存写第 2 个资源时都失败，两次都没做成。
   await page.evaluate(() => {
     const names = new WeakMap<Cache, string>()
     const originalOpen = CacheStorage.prototype.open
@@ -1961,7 +1961,8 @@ test('备份先写临时缓存：写到一半失败就删掉临时缓存，旧�
     Cache.prototype.put = function (this: Cache, request, response) {
       if (names.get(this) === 'xiaorizi-prev-assets-tmp') {
         tempPuts += 1
-        if (tempPuts === 2) {
+        sessionStorage.setItem('__pwaTempPuts', String(tempPuts))
+        if (tempPuts % 2 === 0) {
           return Promise.reject(new DOMException('满了', 'QuotaExceededError'))
         }
       }
@@ -1997,13 +1998,400 @@ test('备份先写临时缓存：写到一半失败就删掉临时缓存，旧�
       names: await caches.keys(),
       entries,
       hasTemp: await caches.has('xiaorizi-prev-assets-tmp'),
+      tempPuts: Number(sessionStorage.getItem('__pwaTempPuts') ?? '0'),
     }
   })
   expect(state.hasTemp).toBe(false)
   expect(state.names).not.toContain('xiaorizi-prev-assets-tmp')
+  expect(state.tempPuts).toBeGreaterThanOrEqual(4)
   expect(state.entries).toEqual([
     { path: '/assets/old-backup.js', body: 'old-backup-body' },
   ])
+})
+
+test('备份写到一半失败一次：重试一次就成功，旧备份被完整换掉', async ({
+  context,
+}) => {
+  const page = await context.newPage()
+  await page.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(page)
+  await expect(page.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+  const oldCalendarName = assetPath(baseSiteDir, 'CalendarPage-')
+    .split('/')
+    .pop()
+  await page.evaluate(async () => {
+    const backup = await caches.open('xiaorizi-prev-assets')
+    await backup.put(
+      '/assets/old-seed.js',
+      new Response('old-seed-body', {
+        headers: { 'content-type': 'text/javascript' },
+      }),
+    )
+  })
+  await page.evaluate(() => {
+    const names = new WeakMap<Cache, string>()
+    const originalOpen = CacheStorage.prototype.open
+    CacheStorage.prototype.open = function (this: CacheStorage, name: string) {
+      return originalOpen.call(this, name).then((cache) => {
+        names.set(cache, name)
+        return cache
+      })
+    } as typeof CacheStorage.prototype.open
+    const originalPut = Cache.prototype.put
+    let tempPuts = 0
+    Cache.prototype.put = function (this: Cache, request, response) {
+      if (names.get(this) === 'xiaorizi-prev-assets-tmp') {
+        tempPuts += 1
+        sessionStorage.setItem('__pwaRetryPuts', String(tempPuts))
+        if (tempPuts === 1) {
+          return Promise.reject(new DOMException('满了', 'QuotaExceededError'))
+        }
+      }
+      return originalPut.call(this, request, response)
+    } as typeof Cache.prototype.put
+  })
+
+  installSiteVersion(liveSiteDir, '2')
+  await triggerUpdateCheck(page)
+  await waitForWaitingWorker(page)
+  await expect(toast(page)).toContainText('有新版本')
+  await toast(page).getByRole('button', { name: '刷新' }).click()
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('meta[name="pwa-test-version"]')
+        ?.getAttribute('content') === '2',
+    null,
+    { timeout: 15000 },
+  )
+  const state = await page.evaluate(async () => {
+    const backup = await caches.open('xiaorizi-prev-assets')
+    return {
+      backupPaths: (await backup.keys()).map(
+        (request) => new URL(request.url).pathname,
+      ),
+      hasTemp: await caches.has('xiaorizi-prev-assets-tmp'),
+      tempPuts: Number(sessionStorage.getItem('__pwaRetryPuts') ?? '0'),
+    }
+  })
+  expect(state.hasTemp).toBe(false)
+  expect(state.backupPaths).toContain(`/assets/${oldCalendarName}`)
+  expect(state.backupPaths).not.toContain('/assets/old-seed.js')
+  expect(state.tempPuts).toBeGreaterThan(1)
+})
+
+test('两个标签页同时点刷新：只做一份完整备份，另一个等它做完直接用', async ({
+  context,
+}) => {
+  const pageA = await context.newPage()
+  await pageA.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageA)
+  await expect(pageA.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+  const pageB = await context.newPage()
+  await pageB.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageB)
+  await expect(pageB.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+
+  const oldCalendarName = assetPath(baseSiteDir, 'CalendarPage-')
+    .split('/')
+    .pop()
+  const oldHolidayName = assetPath(baseSiteDir, 'HolidayMarkPage-')
+    .split('/')
+    .pop()
+
+  const instrument = async (page: Page, slowFirstPut: boolean): Promise<void> => {
+    await page.evaluate((slow) => {
+      const names = new WeakMap<Cache, string>()
+      const originalOpen = CacheStorage.prototype.open
+      CacheStorage.prototype.open = function (this: CacheStorage, name: string) {
+        return originalOpen.call(this, name).then((cache) => {
+          names.set(cache, name)
+          return cache
+        })
+      } as typeof CacheStorage.prototype.open
+      const log = (event: string): void => {
+        const current = JSON.parse(
+          localStorage.getItem('__pwaConcurrentLog') ?? '[]',
+        ) as string[]
+        current.push(event)
+        localStorage.setItem('__pwaConcurrentLog', JSON.stringify(current))
+      }
+      const originalPut = Cache.prototype.put
+      let delayed = false
+      Cache.prototype.put = async function (
+        this: Cache,
+        request,
+        response,
+      ) {
+        const name = names.get(this) ?? ''
+        if (name === 'xiaorizi-prev-assets-tmp') {
+          log(`put:${name}`)
+          if (slow && !delayed) {
+            delayed = true
+            await new Promise((resolve) => setTimeout(resolve, 600))
+          }
+        }
+        return originalPut.call(this, request, response)
+      } as typeof Cache.prototype.put
+      const originalDelete = CacheStorage.prototype.delete
+      CacheStorage.prototype.delete = function (this: CacheStorage, name: string) {
+        if (name.startsWith('xiaorizi-prev-assets-tmp')) log(`delete:${name}`)
+        return originalDelete.call(this, name)
+      } as typeof CacheStorage.prototype.delete
+    }, slowFirstPut)
+  }
+  await instrument(pageA, true)
+  await instrument(pageB, false)
+
+  installSiteVersion(liveSiteDir, '2')
+  await triggerUpdateCheck(pageA)
+  await waitForWaitingWorker(pageA)
+  await expect(toast(pageA)).toContainText('有新版本')
+  await expect(toast(pageB)).toContainText('有新版本')
+
+  await toast(pageA).getByRole('button', { name: '刷新' }).click()
+  await expect
+    .poll(() =>
+      pageB.evaluate(() =>
+        (localStorage.getItem('__pwaConcurrentLog') ?? '').includes(
+          'put:xiaorizi-prev-assets-tmp',
+        ),
+      ),
+    )
+    .toBe(true)
+  await toast(pageB).getByRole('button', { name: '刷新' }).click()
+  for (const page of [pageA, pageB]) {
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('meta[name="pwa-test-version"]')
+          ?.getAttribute('content') === '2',
+      null,
+      { timeout: 15000 },
+    )
+  }
+
+  const state = await pageA.evaluate(async () => {
+    const backup = await caches.open('xiaorizi-prev-assets')
+    const backupPaths = (await backup.keys()).map(
+      (request) => new URL(request.url).pathname,
+    )
+    return {
+      names: await caches.keys(),
+      backupPaths,
+      log: JSON.parse(localStorage.getItem('__pwaConcurrentLog') ?? '[]') as string[],
+    }
+  })
+  expect(state.names.some((name) => name.startsWith('xiaorizi-prev-assets-tmp'))).toBe(false)
+  expect(state.backupPaths).toContain(`/assets/${oldCalendarName}`)
+  expect(state.backupPaths).toContain(`/assets/${oldHolidayName}`)
+  const tempPuts = state.log.filter(
+    (event) => event === 'put:xiaorizi-prev-assets-tmp',
+  ).length
+  expect(tempPuts).toBe(state.backupPaths.length)
+  expect(
+    state.log.filter(
+      (event) => event === 'delete:xiaorizi-prev-assets-tmp',
+    ),
+  ).toHaveLength(1)
+})
+
+test('两个标签页同时刷新、一个备份写到一半失败：另一个仍备份完整，两边都换成新版', async ({
+  context,
+}) => {
+  const pageA = await context.newPage()
+  await pageA.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageA)
+  await expect(pageA.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+  const pageB = await context.newPage()
+  await pageB.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageB)
+  await expect(pageB.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+  const oldCalendarName = assetPath(baseSiteDir, 'CalendarPage-')
+    .split('/')
+    .pop()
+
+  await pageA.evaluate(() => {
+    const names = new WeakMap<Cache, string>()
+    const originalOpen = CacheStorage.prototype.open
+    CacheStorage.prototype.open = function (this: CacheStorage, name: string) {
+      return originalOpen.call(this, name).then((cache) => {
+        names.set(cache, name)
+        return cache
+      })
+    } as typeof CacheStorage.prototype.open
+    const originalPut = Cache.prototype.put
+    let failures = 0
+    Cache.prototype.put = async function (this: Cache, request, response) {
+      if (names.get(this) === 'xiaorizi-prev-assets-tmp') {
+        failures += 1
+        sessionStorage.setItem('__pwaFailCount', String(failures))
+        if (failures === 1) {
+          localStorage.setItem('__pwaFailStarted', '1')
+          await new Promise((resolve) => setTimeout(resolve, 600))
+        }
+        throw new DOMException('满了', 'QuotaExceededError')
+      }
+      return originalPut.call(this, request, response)
+    } as typeof Cache.prototype.put
+  })
+
+  installSiteVersion(liveSiteDir, '2')
+  await triggerUpdateCheck(pageA)
+  await waitForWaitingWorker(pageA)
+  await expect(toast(pageA)).toContainText('有新版本')
+  await expect(toast(pageB)).toContainText('有新版本')
+
+  await toast(pageA).getByRole('button', { name: '刷新' }).click()
+  await expect
+    .poll(() =>
+      pageB.evaluate(() => localStorage.getItem('__pwaFailStarted')),
+    )
+    .toBe('1')
+  await toast(pageB).getByRole('button', { name: '刷新' }).click()
+  for (const page of [pageA, pageB]) {
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('meta[name="pwa-test-version"]')
+          ?.getAttribute('content') === '2',
+      null,
+      { timeout: 15000 },
+    )
+  }
+  const state = await pageB.evaluate(async () => {
+    const backup = await caches.open('xiaorizi-prev-assets')
+    return {
+      names: await caches.keys(),
+      backupPaths: (await backup.keys()).map(
+        (request) => new URL(request.url).pathname,
+      ),
+    }
+  })
+  expect(
+    state.names.some((name) => name.startsWith('xiaorizi-prev-assets-tmp')),
+  ).toBe(false)
+  expect(state.backupPaths).toContain(`/assets/${oldCalendarName}`)
+  expect(
+    await pageA.evaluate(() =>
+      Number(sessionStorage.getItem('__pwaFailCount') ?? '0'),
+    ),
+  ).toBeGreaterThanOrEqual(2)
+})
+
+test('备份写到一半关掉标签页：旧备份还在，下次刷新先清掉残留临时缓存再完整备份', async ({
+  context,
+}) => {
+  const pageKeep = await context.newPage()
+  await pageKeep.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageKeep)
+  await expect(pageKeep.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+  const pageA = await context.newPage()
+  await pageA.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageA)
+  await expect(pageA.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+  const oldCalendarName = assetPath(baseSiteDir, 'CalendarPage-')
+    .split('/')
+    .pop()
+  await pageA.evaluate(async () => {
+    const backup = await caches.open('xiaorizi-prev-assets')
+    await backup.put(
+      '/assets/old-backup.js',
+      new Response('old-backup-body', {
+        headers: { 'content-type': 'text/javascript' },
+      }),
+    )
+  })
+  await pageA.evaluate(() => {
+    const names = new WeakMap<Cache, string>()
+    const originalOpen = CacheStorage.prototype.open
+    CacheStorage.prototype.open = function (this: CacheStorage, name: string) {
+      return originalOpen.call(this, name).then((cache) => {
+        names.set(cache, name)
+        return cache
+      })
+    } as typeof CacheStorage.prototype.open
+    const originalPut = Cache.prototype.put
+    let tempPuts = 0
+    Cache.prototype.put = function (this: Cache, request, response) {
+      if (names.get(this) === 'xiaorizi-prev-assets-tmp') {
+        tempPuts += 1
+        if (tempPuts === 2) {
+          localStorage.setItem('__pwaMidWrite', '1')
+          return new Promise(() => undefined)
+        }
+      }
+      return originalPut.call(this, request, response)
+    } as typeof Cache.prototype.put
+  })
+
+  installSiteVersion(liveSiteDir, '2')
+  await triggerUpdateCheck(pageA)
+  await waitForWaitingWorker(pageA)
+  await expect(toast(pageA)).toContainText('有新版本')
+  await toast(pageA).getByRole('button', { name: '刷新' }).click()
+  await expect
+    .poll(() =>
+      pageA.evaluate(() => localStorage.getItem('__pwaMidWrite')),
+    )
+    .toBe('1')
+  await pageA.close()
+
+  const pageC = await context.newPage()
+  await pageC.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageC)
+  await expect(pageC.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+  const before = await pageC.evaluate(async () => {
+    const backup = await caches.open('xiaorizi-prev-assets')
+    return {
+      backupPaths: (await backup.keys()).map(
+        (request) => new URL(request.url).pathname,
+      ),
+    }
+  })
+  // 旧备份没有被写到一半的临时缓存动过（WebKit 关页时也可能顺手丢掉临时缓存）。
+  expect(before.backupPaths).toEqual(['/assets/old-backup.js'])
+
+  await expect(toast(pageC)).toContainText('有新版本')
+  await toast(pageC).getByRole('button', { name: '刷新' }).click()
+  await pageC.waitForFunction(
+    () =>
+      document
+        .querySelector('meta[name="pwa-test-version"]')
+        ?.getAttribute('content') === '2',
+    null,
+    { timeout: 15000 },
+  )
+  const after = await pageC.evaluate(async () => {
+    const backup = await caches.open('xiaorizi-prev-assets')
+    return {
+      names: await caches.keys(),
+      backupPaths: (await backup.keys()).map(
+        (request) => new URL(request.url).pathname,
+      ),
+    }
+  })
+  expect(
+    after.names.some((name) => name.startsWith('xiaorizi-prev-assets-tmp')),
+  ).toBe(false)
+  expect(after.backupPaths).toContain(`/assets/${oldCalendarName}`)
+  expect(after.backupPaths).not.toContain('/assets/old-backup.js')
 })
 
 test('换新版：先清掉上次临时缓存，临时缓存不当备份或预存，旧备份被整份换掉', async ({
