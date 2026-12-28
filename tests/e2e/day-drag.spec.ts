@@ -770,101 +770,120 @@ test('4. 停在边上翻两个月再放下', async ({ page }, testInfo) => {
   await expect(bar(page, '2027-02-10', '翻月')).toBeVisible()
 })
 
-test('5. 撤销：日期、勾、单次改动还原；又挪一条提示换新的；撤销没存上留在新日子', async ({
-  page,
-}, testInfo) => {
-  await prepareDragUser(page, testInfo, 4)
-  const recurringId = await createEvent(page, {
-    title: '周会',
-    date: '2026-12-01',
-    startTime: '14:00',
-    endTime: '15:00',
-    repeat: { type: 'weekly' },
-  })
-  await createEvent(page, { title: '甲', date: '2026-12-24' })
-  await createEvent(page, { title: '乙', date: '2026-12-24' })
-  await patchOccurrenceTitle(page, recurringId, '2026-12-15', '单次标题')
-  await completeOccurrence(page, recurringId, '2026-12-15', true)
-  const before = await listAllEvents(page)
-  const overrideBefore = before.overrides.find(
-    (item) => item.eventId === recurringId,
-  )!
-  await gotoCalendar(page)
-  const requests = trackRequests(page)
-
-  await openDay(page, '2026-12-15')
-  await dropAtCell(page, '单次标题', '2026-12-19', { expand: true })
-  await expect(undoToast(page)).toContainText('已挪到 12月19日')
-  await expect.poll(() => patches(requests).length).toBe(1)
-  await undoToast(page).getByRole('button', { name: '撤销' }).click()
-  await expect.poll(() => patches(requests).length).toBe(2)
-  expect(bodyInput(patches(requests)[1]!).date).toBe('2026-12-15')
-  await expect(bar(page, '2026-12-15', '单次标题')).toBeVisible()
-  await expect(bar(page, '2026-12-19', '单次标题')).toHaveCount(0)
-  // 撤销请求发出去后服务器还没写完：等到服务器上的单次改动真的还原了再比。
-  await expect
-    .poll(async () => {
-      const afterUndo = await listAllEvents(page)
-      const overrideAfter = afterUndo.overrides.find(
-        (item) => item.eventId === recurringId,
-      )
-      return {
-        patch: overrideAfter?.patch,
-        completedAt: overrideAfter?.completedAt,
-      }
+test.describe('5. 撤销：日期、勾、单次改动还原；又挪一条提示换新的；撤销没存上', () => {
+  test.describe.configure({ mode: 'serial' })
+  test('5a. 撤销：日期、勾、单次改动还原', async ({ page }, testInfo) => {
+    await prepareDragUser(page, testInfo, 4)
+    const recurringId = await createEvent(page, {
+      title: '周会',
+      date: '2026-12-01',
+      startTime: '14:00',
+      endTime: '15:00',
+      repeat: { type: 'weekly' },
     })
-    .toEqual({
-      patch: overrideBefore.patch,
-      completedAt: overrideBefore.completedAt,
-    })
-  await closeDay(page, '2026-12-19')
-  await openDay(page, '2026-12-15')
-  await expect(listRow(page, '单次标题')).toHaveAttribute('data-done', '')
-  await closeDay(page, '2026-12-15')
+    await patchOccurrenceTitle(page, recurringId, '2026-12-15', '单次标题')
+    await completeOccurrence(page, recurringId, '2026-12-15', true)
+    const before = await listAllEvents(page)
+    const overrideBefore = before.overrides.find(
+      (item) => item.eventId === recurringId,
+    )!
+    await gotoCalendar(page)
+    const requests = trackRequests(page)
 
-  // 又挪了一条，提示换成新的；撤销只撤最近一次。
-  await openDay(page, '2026-12-24')
-  await dropAtCell(page, '甲', '2026-12-19', { expand: true })
-  await expect(undoToast(page)).toContainText('已挪到 12月19日')
-  await closeDay(page, '2026-12-19')
-  await openDay(page, '2026-12-24')
-  await dropAtCell(page, '乙', '2026-12-18', { expand: true })
-  await expect(undoToast(page)).toContainText('已挪到 12月18日')
-  await undoToast(page).getByRole('button', { name: '撤销' }).click()
-  await expect.poll(() => patches(requests).length).toBe(5)
-  await closeDay(page, '2026-12-18')
-  await expect(bar(page, '2026-12-19', '甲')).toBeVisible()
-  await expect(bar(page, '2026-12-18', '甲')).toHaveCount(0)
-  await expect(bar(page, '2026-12-24', '乙')).toBeVisible()
-  await expect(bar(page, '2026-12-18', '乙')).toHaveCount(0)
-
-  // 撤销没存上：留在新日子，提示没存上。
-  await openDay(page, '2026-12-24')
-  await dropAtCell(page, '乙', '2026-12-19', { expand: true })
-  await expect.poll(() => patches(requests).length).toBe(6)
-  await page.route('**/api/events/*', async (route) => {
-    if (route.request().method() === 'PATCH') {
-      await route.fulfill({
-        status: 500,
-        contentType: 'application/json',
-        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+    await openDay(page, '2026-12-15')
+    await dropAtCell(page, '单次标题', '2026-12-19', { expand: true })
+    await expect(undoToast(page)).toContainText('已挪到 12月19日')
+    await expect.poll(() => patches(requests).length).toBe(1)
+    await undoToast(page).getByRole('button', { name: '撤销' }).click()
+    await expect.poll(() => patches(requests).length).toBe(2)
+    expect(bodyInput(patches(requests)[1]!).date).toBe('2026-12-15')
+    await expect(bar(page, '2026-12-15', '单次标题')).toBeVisible()
+    await expect(bar(page, '2026-12-19', '单次标题')).toHaveCount(0)
+    // 撤销请求发出去后服务器还没写完：等到服务器上的单次改动真的还原了再比。
+    await expect
+      .poll(async () => {
+        const afterUndo = await listAllEvents(page)
+        const overrideAfter = afterUndo.overrides.find(
+          (item) => item.eventId === recurringId,
+        )
+        return {
+          patch: overrideAfter?.patch,
+          completedAt: overrideAfter?.completedAt,
+        }
       })
-      return
-    }
-    await route.continue()
+      .toEqual({
+        patch: overrideBefore.patch,
+        completedAt: overrideBefore.completedAt,
+      })
+    await closeDay(page, '2026-12-19')
+    await openDay(page, '2026-12-15')
+    await expect(listRow(page, '单次标题')).toHaveAttribute('data-done', '')
+    await closeDay(page, '2026-12-15')
   })
-  await undoToast(page).getByRole('button', { name: '撤销' }).click()
-  await expect(undoToast(page)).toContainText('没存上')
-  await expect(row(page, '乙')).toBeVisible()
-  await page.unroute('**/api/events/*')
-  const state = await listAllEvents(page)
-  expect(state.events.find((item) => item.title === '乙')?.date).toBe(
-    '2026-12-19',
-  )
-  await page.reload()
-  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
-  await expect(bar(page, '2026-12-19', '乙')).toBeVisible()
-  await expect(bar(page, '2026-12-19', '甲')).toBeVisible()
+
+  test('5b. 又挪一条提示换新的；撤销只撤最近一次', async ({
+    page,
+  }, testInfo) => {
+    await prepareDragUser(page, testInfo, 4)
+    await createEvent(page, { title: '甲', date: '2026-12-24' })
+    await createEvent(page, { title: '乙', date: '2026-12-24' })
+    await gotoCalendar(page)
+    const requests = trackRequests(page)
+
+    // 又挪了一条，提示换成新的；撤销只撤最近一次。
+    await openDay(page, '2026-12-24')
+    await dropAtCell(page, '甲', '2026-12-19', { expand: true })
+    await expect(undoToast(page)).toContainText('已挪到 12月19日')
+    await closeDay(page, '2026-12-19')
+    await openDay(page, '2026-12-24')
+    await dropAtCell(page, '乙', '2026-12-18', { expand: true })
+    await expect(undoToast(page)).toContainText('已挪到 12月18日')
+    await undoToast(page).getByRole('button', { name: '撤销' }).click()
+    await expect.poll(() => patches(requests).length).toBe(3)
+    await closeDay(page, '2026-12-18')
+    await expect(bar(page, '2026-12-19', '甲')).toBeVisible()
+    await expect(bar(page, '2026-12-18', '甲')).toHaveCount(0)
+    await expect(bar(page, '2026-12-24', '乙')).toBeVisible()
+    await expect(bar(page, '2026-12-18', '乙')).toHaveCount(0)
+  })
+
+  test('5c. 撤销没存上留在新日子，刷新后还在', async ({
+    page,
+  }, testInfo) => {
+    await prepareDragUser(page, testInfo, 4)
+    await createEvent(page, { title: '甲', date: '2026-12-24' })
+    await createEvent(page, { title: '乙', date: '2026-12-24' })
+    await gotoCalendar(page)
+    const requests = trackRequests(page)
+
+    // 撤销没存上：留在新日子，提示没存上。
+    await openDay(page, '2026-12-24')
+    await dropAtCell(page, '乙', '2026-12-19', { expand: true })
+    await expect.poll(() => patches(requests).length).toBe(1)
+    await page.route('**/api/events/*', async (route) => {
+      if (route.request().method() === 'PATCH') {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+        })
+        return
+      }
+      await route.continue()
+    })
+    await undoToast(page).getByRole('button', { name: '撤销' }).click()
+    await expect(undoToast(page)).toContainText('没存上')
+    await expect(row(page, '乙')).toBeVisible()
+    await page.unroute('**/api/events/*')
+    const state = await listAllEvents(page)
+    expect(state.events.find((item) => item.title === '乙')?.date).toBe(
+      '2026-12-19',
+    )
+    await page.reload()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await expect(bar(page, '2026-12-19', '乙')).toBeVisible()
+    await expect(bar(page, '2026-12-24', '甲')).toBeVisible()
+  })
 })
 
 test('6. 出错：已经删了、日期在别处改过、只是别的变了', async ({

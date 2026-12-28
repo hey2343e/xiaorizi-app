@@ -1360,7 +1360,8 @@ test('部分月份取到、部分失败：成功的月份算取到，墨块期�
   // 切到月：成功的一段（11 月到 1 月）应该已经算取到，
   // 墨块还没滑完时不发请求；日程照常显示。
   const requests = spyEventRequests(page)
-  await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+  // 取时间到 pauseAt 之间时钟还会往前走，往后放一点；同一文件里其他用例也这么做
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
   await switchView(page, '月')
   await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
   await expect(monthPages(page)).toHaveCount(1)

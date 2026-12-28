@@ -1847,9 +1847,10 @@ test.describe('年视图（日历页）', () => {
     await waitZoomSettled(page, 'month')
     const active = await readCounters()
     expect(active.stage! - baseline.stage!).toBe(6)
-    // monthPager 在 .hd-pages 上新挂了一份 touchmove（passive: false），它也算在 .hd-zoom 里面
+    // 多出来的两份都在 .hd-zoom 里面：monthPager 在 .hd-pages 上新挂的 touchmove，
+    // 和 dayOpen 在 .hd-days 上新挂的 touchmove（都算 pages 或 zoom）
     expect(active.pages! - baseline.pages!).toBe(6)
-    expect(active.zoom! - baseline.zoom!).toBe(18)
+    expect(active.zoom! - baseline.zoom!).toBe(19)
 
     await clickNav(page, '今天')
     await expect(page).toHaveURL('/')

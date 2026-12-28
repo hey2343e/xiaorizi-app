@@ -175,7 +175,7 @@ export const ACCOUNT_ALLOCATIONS = {
   'dayDragUsers:1': { spec: 'day-drag.spec.ts', title: '2a. 重复的每天和每周多选：挪到本来就有同一条的那天' },
   'dayDragUsers:2': { spec: 'day-drag.spec.ts', title: '3. 挪到以前的日子、没展开就松手、展开时幽灵按时间插进去' },
   'dayDragUsers:3': { spec: 'day-drag.spec.ts', title: '4. 停在边上翻两个月再放下' },
-  'dayDragUsers:4': { spec: 'day-drag.spec.ts', title: '5. 撤销：日期、勾、单次改动还原；又挪一条提示换新的；撤销没存上留在新日子' },
+  'dayDragUsers:4': { spec: 'day-drag.spec.ts', title: '5a. 撤销：日期、勾、单次改动还原' },
   'dayDragUsers:5': { spec: 'day-drag.spec.ts', title: '6. 出错：已经删了、日期在别处改过、只是别的变了' },
   'dayDragUsers:6': { spec: 'day-drag.spec.ts', title: '7. 回应丢了核对算成功；真的没存上挪回原来那天；不重复挪' },
   'dayDragUsers:7': { spec: 'day-drag.spec.ts', title: '8. 还在存的时候点撤销：等存完再撤，按顺序来' },
@@ -399,6 +399,16 @@ const SERIAL_SHARED_OWNERS: Record<string, AllocationOwner[]> = {
     {
       spec: 'day-drag.spec.ts',
       title: '14b. 拖完马上点开改；同一条连着拖两次按顺序来',
+    },
+  ],
+  'dayDragUsers:4': [
+    {
+      spec: 'day-drag.spec.ts',
+      title: '5b. 又挪一条提示换新的；撤销只撤最近一次',
+    },
+    {
+      spec: 'day-drag.spec.ts',
+      title: '5c. 撤销没存上留在新日子，刷新后还在',
     },
   ],
 };
