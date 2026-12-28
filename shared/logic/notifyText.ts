@@ -66,7 +66,87 @@ const LINE_BREAKS = /[\r\n]+/g
 // 比对拦词前去掉所有空白、默认可忽略字符和格式字符（含零宽、方向控制等）；
 // NFKC 会把全角字符、全角空格转成普通形式。保存的文字不做这个处理。
 const INVISIBLE_PATTERN = /[\s\p{Default_Ignorable_Code_Point}\p{Cf}]/gu
-const noteSegmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
+
+interface GraphemeSegmenter {
+  segment(input: string): Iterable<{ segment: string }>
+}
+
+type GraphemeSegmenterCtor = new (
+  locales?: string | readonly string[],
+  options?: { granularity?: 'grapheme' },
+) => GraphemeSegmenter
+
+let noteSegmenter: GraphemeSegmenter | null | undefined
+
+/**
+ * 用到时才建分段器：旧手机浏览器没有 Intl.Segmenter，不能在文件最外层就抛错，
+ * 否则整个首屏都打不开。
+ */
+function getNoteSegmenter(): GraphemeSegmenter | null {
+  if (noteSegmenter !== undefined) return noteSegmenter
+  const intl =
+    typeof Intl === 'object' && Intl !== null
+      ? (Intl as unknown as { Segmenter?: unknown })
+      : null
+  if (typeof intl?.Segmenter !== 'function') {
+    noteSegmenter = null
+    return null
+  }
+  try {
+    noteSegmenter = new (intl.Segmenter as GraphemeSegmenterCtor)('zh', {
+      granularity: 'grapheme',
+    })
+  } catch {
+    noteSegmenter = null
+  }
+  return noteSegmenter
+}
+
+/** 没有 Intl.Segmenter 时的退路：按码点分，连接符、变体符、组合符不另算。 */
+function splitGraphemesFallback(text: string): string[] {
+  const clusters: string[] = []
+  let current = ''
+  let joinNext = false
+  let regionalRun = 0
+  for (const cp of Array.from(text)) {
+    const code = cp.codePointAt(0) ?? 0
+    const isZwj = code === 0x200d
+    const isExtend =
+      code === 0xfe0e ||
+      code === 0xfe0f ||
+      (code >= 0x1f3fb && code <= 0x1f3ff) ||
+      (code >= 0xe0020 && code <= 0xe007f) ||
+      /\p{M}/u.test(cp)
+    const isRegional = code >= 0x1f1e6 && code <= 0x1f1ff
+    if (current !== '' && (joinNext || isExtend || isZwj)) {
+      current += cp
+      joinNext = isZwj
+      if (isZwj) regionalRun = 0
+      else if (isRegional) regionalRun = 1
+      continue
+    }
+    if (current !== '' && isRegional && regionalRun % 2 === 1) {
+      current += cp
+      regionalRun += 1
+      continue
+    }
+    if (current !== '') clusters.push(current)
+    current = cp
+    joinNext = isZwj
+    regionalRun = isRegional ? 1 : 0
+  }
+  if (current !== '') clusters.push(current)
+  return clusters
+}
+
+function* noteGraphemes(text: string): Generator<string> {
+  const segmenter = getNoteSegmenter()
+  if (segmenter !== null) {
+    for (const part of segmenter.segment(text)) yield part.segment
+    return
+  }
+  yield* splitGraphemesFallback(text)
+}
 
 /** 只有日程和截止这两条文字里有 {备注}。 */
 export function supportsNotifyNote(key: NotifyTextKey): boolean {
@@ -267,9 +347,9 @@ export function normalizeNote(raw: unknown): string | null {
 export function fitNote(note: string): string {
   let count = 0
   let kept = ''
-  for (const part of noteSegmenter.segment(note)) {
+  for (const part of noteGraphemes(note)) {
     if (count >= NOTIFY_NOTE_MAX_LENGTH) return `${kept}…`
-    kept += part.segment
+    kept += part
     count += 1
   }
   return kept

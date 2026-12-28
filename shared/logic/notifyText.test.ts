@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   NOTIFY_BANNED_MESSAGE,
   NOTIFY_BANNED_WORDS,
@@ -392,6 +392,40 @@ describe('备注 {备注}', () => {
         40,
       ),
     ).toBe('a'.repeat(40))
+  })
+})
+
+describe('旧浏览器没有 Intl.Segmenter', () => {
+  it('删掉 Segmenter 后再载入也能用，表情按一个算、不切成半个', async () => {
+    const intl = Intl as unknown as { Segmenter?: unknown }
+    const original = intl.Segmenter
+    delete intl.Segmenter
+    vi.resetModules()
+    try {
+      const mod = await import('./notifyText.ts')
+      expect(mod.NOTIFY_TEXT_MAX_LENGTH).toBe(40)
+      expect(mod.notifyTextLength('你好')).toBe(2)
+      expect(mod.validateNotifyText('你好')).toBeNull()
+      expect(mod.resolveNotifyText('summary', ' 新文字 ')).toBe('新文字')
+      // 旧手机没有分段器时，备用的分段也不能把表情拆开。
+      const family = '👨‍👩‍👧‍👦'
+      const heart = '❤️'
+      const flag = '🇨🇳'
+      const skin = '👍🏽'
+      expect(mod.fitNote(`${'甲'.repeat(60)}乙`)).toBe(
+        `${'甲'.repeat(60)}…`,
+      )
+      expect(mod.fitNote(family.repeat(61))).toBe(`${family.repeat(60)}…`)
+      expect(mod.fitNote(heart.repeat(61))).toBe(`${heart.repeat(60)}…`)
+      expect(mod.fitNote(flag.repeat(61))).toBe(`${flag.repeat(60)}…`)
+      expect(mod.fitNote(skin.repeat(61))).toBe(`${skin.repeat(60)}…`)
+      expect(mod.fitNote(`${family.repeat(59)}${'甲'.repeat(10)}`)).toBe(
+        `${family.repeat(59)}甲…`,
+      )
+    } finally {
+      intl.Segmenter = original
+      vi.resetModules()
+    }
   })
 })
 

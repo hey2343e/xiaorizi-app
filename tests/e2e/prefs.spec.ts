@@ -1769,6 +1769,44 @@ test('存失败：颜色、开关、文字都弹回来并提示；断网时禁�
   await page.context().setOffline(false)
 })
 
+test('旧浏览器没有 Intl.Segmenter：首页照常打开，「自己写」能写能存', async ({
+  page,
+}, testInfo) => {
+  await page.addInitScript(() => {
+    const intl = Intl as unknown as { Segmenter?: unknown }
+    delete intl.Segmenter
+  })
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 14))
+  expect(
+    await page.evaluate(
+      () => typeof (Intl as unknown as { Segmenter?: unknown }).Segmenter,
+    ),
+  ).toBe('undefined')
+  await page.goto('/settings/notifications')
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const dialog = await openNotificationRow(page, '每日汇总')
+  await dialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const write = page.getByRole('dialog', { name: '自己写' })
+  const textarea = write.locator('textarea')
+  await textarea.fill('没有分段器也能保存')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expectServerPrefs(page, {
+    notify: { summary: { text: '没有分段器也能保存' } },
+  })
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const reopened = await openNotificationRow(page, '每日汇总')
+  await expect(reopened.locator('.hd-card')).toContainText(
+    '【小日子】没有分段器也能保存',
+  )
+})
+
 test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向溢出', async ({
   page,
 }, testInfo) => {
