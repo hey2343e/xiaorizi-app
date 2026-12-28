@@ -34,7 +34,7 @@ const SLANT = (24 * Math.PI) / 180; // 捏着最上面或最下面翻时，纸�
 const LAG = 0.5; // 靠书脊的地方比右边慢多少，越大纸越软
 const FLAT = 0.07; // 弯得比这还少（约 4°）看不出来，当作平的，先不用拿复印件
 const GRIDS = '.hd-week, .hd-weekhead, .hd-month, .hd-tops[data-week]'; // 复印时，每条只留自己看得见的那几格，省得一下子画太多
-const ROLLS = '.hd-scroll, .hd-time[data-kind="day"] .hd-cols'; // 里面能滚动的
+const ROLLS = '.hd-fold, .hd-scroll, .hd-time[data-kind="day"] .hd-cols'; // 里面能滚动的
 const SEEN_FROM = 2200; // 从多远看这张纸，和 handdrawn.css 里的 perspective 一样
 const QUIET = 350; // 页面停下来多久（毫秒）以后，趁闲着先把下一次要翻的纸做好
 const FRAME = 1000 / 60;
@@ -550,6 +550,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
   const down = (e: PointerEvent): void => {
     pressedWhileMoving = root.dataset.moving !== undefined;
     if (drag?.on || !e.isPrimary || e.button !== 0) return;
+    quietUntil = 0; // 新按下来的一下，照常能点
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, on: false, from: 0, box: root.getBoundingClientRect(), track: [[e.timeStamp, e.clientX]] };
     // 快翻完了又按下来，多半要接着翻：趁手指还没动先换好，滑起来才不顿
     if (flight && flight.to !== 0 && Math.abs(flight.at() - flight.to) < 0.3) finish();

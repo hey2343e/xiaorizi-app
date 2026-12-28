@@ -175,6 +175,7 @@ export function attachDayDrag(root: HTMLElement, options: DayDragOptions): () =>
     if (!still()) drag.paper.animate([{ opacity: 0, scale: 1.15 }, { opacity: 1, scale: 1 }], { duration: 160, easing: 'cubic-bezier(.2, 0, 0, 1)' });
     buzz(12);
     root.dataset.dragging = '';
+    document.documentElement.dataset.picking = ''; // 底部的提示条先不挡手指，它下面的日子也挑得到
     root.toggleAttribute('data-turns', options.canTurn?.() ?? true);
     spot = { key: '' };
     opened = null;
@@ -190,6 +191,7 @@ export function attachDayDrag(root: HTMLElement, options: DayDragOptions): () =>
     drag = null;
     opened = null;
     delete root.dataset.dragging;
+    delete document.documentElement.dataset.picking;
     root.removeAttribute('data-turns');
     return paper;
   };
@@ -220,6 +222,7 @@ export function attachDayDrag(root: HTMLElement, options: DayDragOptions): () =>
   const down = (e: PointerEvent): void => {
     if (drag) return e.stopPropagation(); // 拖着的时候，另一根手指不管用
     drop();
+    if (e.isPrimary) quietUntil = 0; // 新按下来的一下，照常能点；只吞拖完松手带出来的那次
     if (!e.isPrimary || e.button !== 0) return;
     const target = e.target as Element;
     const row = target.closest<HTMLElement>('.hd-dayview__list > [data-event]');

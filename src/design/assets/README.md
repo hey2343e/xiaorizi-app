@@ -354,7 +354,7 @@ useLayoutEffect(() => attachDayDrag(calRef.current!, {     // .hd-cal，只在�
 - `backTo(from)`：先 `pager.settle()`、`day.snap(false)`，再用 `flushSync` 换回原来的月份和日子，最后 `day.open(那一周)`。照原型的 `back()`。
 - `move` 只改日期：不重复的改 `date`；重复的只改这一次。先在界面上挪，存不上再挪回来。
 - `wait`、`canTurn`、`quick` 是预览里换着试用的，不用传。
-- 小纸片、`data-dragging`、`data-turns`、`data-edge`、`data-over`、`data-holding` 都由它写，组件不要碰。
+- 小纸片、`data-dragging`、`data-turns`、`data-edge`、`data-over`、`data-holding`，和 `<html>` 上的 `data-picking`（拖着时让底部的提示条不挡手指）都由它写，组件不要碰。
 - 左滑、下拉、滚动、翻月都不受影响，已处理。前提是 `SwipeRow` 用 `onPointerDownCapture`（日历分支里已经是）。
 - 长按以后松手不会触发「改日程」；拖着时按 Esc 只取消拖动，不会收起或关掉别的。
 
@@ -462,6 +462,7 @@ tops.sync()                 // 每次渲染后都调一次，放在 time.sync() 
 tops.destroy()
 ```
 
+- `DEFAULT_TOPS_HEIGHT` 的意思是「三条」：字调大了，它自己按三条算高度。字号、屏幕大小变了会自己重算。
 - 要在 `attachTimeline` 之前接上。按在短横线上的手势都由它接走，组件里不用再拦，也不用转交点击。
 - 短横线里的字、`aria-label`、`aria-expanded` 和 `--hd-fold` 都由它写，组件不要碰；`.hd-grip` 不要加 `onClick`。
 - 找「现在的线」和小标签时，前后两页也有。只要正在看的那一页，从 `.hd-page[data-at="now"]` 往下找。
