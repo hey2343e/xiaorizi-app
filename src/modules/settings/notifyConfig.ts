@@ -7,6 +7,7 @@ export type EditableKey =
   | 'habit'
   | 'deadline'
   | 'itemReminder'
+  | 'course'
   | 'period'
   | 'wish'
 
@@ -44,8 +45,15 @@ export const EDIT_DEFS: Record<EditableKey, EditDef> = {
   },
   itemReminder: {
     key: 'itemReminder',
-    title: '日程和课程',
+    title: '日程',
     textKey: 'itemReminder',
+    hasTime: false,
+    quickTimes: false,
+  },
+  course: {
+    key: 'course',
+    title: '课程',
+    textKey: 'course',
     hasTime: false,
     quickTimes: false,
   },
@@ -123,6 +131,14 @@ export function draftFromNotify(key: EditableKey, notify: Notify): NotifyDraft {
         time: defaultNotifyTime(key),
         daysBefore: defaultNotifyDays(key),
         text: notify.itemReminder.text,
+        kinds: [],
+      }
+    case 'course':
+      return {
+        enabled: notify.course.enabled,
+        time: defaultNotifyTime(key),
+        daysBefore: defaultNotifyDays(key),
+        text: notify.course.text,
         kinds: [],
       }
     case 'period':

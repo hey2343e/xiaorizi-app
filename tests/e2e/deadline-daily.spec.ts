@@ -862,3 +862,44 @@ test('8. 今天页：过零点换天，到了截止那天和平常的截止一�
     page.locator('.hd-topbar__titles .hd-text-sub'),
   ).toContainText('12月29日')
 })
+
+test('每天提醒里「微信里会看到」照用户写的文字显示，不再多加开头', async ({
+  page,
+}, testInfo) => {
+  await prepareEditUser(page, testInfo, 50, FIXED)
+  const patchStatus = await page.evaluate(async () => {
+    const res = await fetch('/api/prefs', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        notify: {
+          deadline: {
+            enabled: true,
+            daysBefore: 1,
+            time: '20:00',
+            text: '记得{几天后}：{名字}',
+            full: true,
+          },
+        },
+      }),
+    })
+    return res.status
+  })
+  expect(patchStatus).toBe(200)
+  await page.reload()
+  await gotoCalendar(page)
+  const sheet = await openAdd(page)
+  await chooseRadio(sheet, '类型', '截止')
+  await fillEventTitle(sheet, '交论文')
+  await setDateField(page, sheet, '哪天截止', '2026-12-31')
+  await sheet.getByRole('switch', { name: '每天提醒，直到截止' }).click()
+  await sheet
+    .locator('button.hd-row')
+    .filter({ hasText: '每天 20:00' })
+    .click()
+  const daily = dialog(page, '每天提醒')
+  await waitSheetIn(daily)
+  const preview = daily.locator('.hd-card p.hd-text-body')
+  await expect(preview).toHaveText('记得3 天后：交论文')
+  await expect(preview).not.toContainText('【小日子】')
+})

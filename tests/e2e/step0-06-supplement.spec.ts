@@ -527,8 +527,8 @@ test.describe('选日期翻页', () => {
       ).toBe('0px')
     }
 
-    // 没滑够：放回去，月份不变。
-    await swipe(0.62, 0.52)
+    // 没滑够（不到 24px）：放回去，月份不变。
+    await swipe(0.60, 0.55)
     await waitPagerSettled(dialog)
     await expect(nowTitle(dialog)).toHaveText('2026年12月')
     await expectStillOpen()

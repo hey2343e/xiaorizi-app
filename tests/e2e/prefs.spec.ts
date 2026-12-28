@@ -1215,7 +1215,10 @@ test('消息提醒：右边文字、改时间、截止 3 天、取消与下滑�
   await expect(notificationRow(page, '截止日期')).toContainText(
     '提前 1 天 20:00',
   )
-  await expect(notificationRow(page, '日程和课程')).toContainText('开')
+  await expect(notificationRow(page, '日程')).toContainText('提前多久，添加时再选')
+  await expect(notificationRow(page, '日程')).toContainText('开')
+  await expect(notificationRow(page, '课程')).toContainText('课表做好以后才会发')
+  await expect(notificationRow(page, '课程')).toContainText('开')
   await expect(notificationRow(page, '特殊日子')).toContainText('提前 2 天')
   await expect(notificationRow(page, '节日祝福')).toContainText('关')
   await expect(page.getByRole('switch', { name: '备份数据' })).toBeChecked()
@@ -1656,7 +1659,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     .click()
 
   // 日程也有 ＋ 备注，示例写「交材料」加备注。
-  const eventDialog = await openNotificationRow(page, '日程和课程')
+  const eventDialog = await openNotificationRow(page, '日程')
   expect(
     (
       await eventDialog.locator('.hd-card p.hd-text-body').innerText()
@@ -2937,4 +2940,461 @@ test('时区悄悄存：登录后和切回来时只改时区、别的设置不�
   ])
   await pageB.unroute('**/api/prefs')
   await contextB.close()
+})
+
+test('开头写在框里：日程课程各改各的、删掉改成别的清空、旧文字自动补、插入按钮各自对', async ({
+  page,
+}, testInfo) => {
+  await resetPrefs(page, accountAt(testInfo, 'migrateUsers', 8))
+  await page.goto('/settings/notifications')
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+
+  // 日程小节：截止日期、日程、课程三行，副文字和右边文字照规范。
+  await expect(notificationRow(page, '截止日期')).toContainText(
+    '提前 1 天 20:00',
+  )
+  await expect(notificationRow(page, '日程').locator('.hd-row__sub')).toHaveText(
+    '提前多久，添加时再选',
+  )
+  await expect(notificationRow(page, '日程')).toContainText('开')
+  await expect(
+    notificationRow(page, '课程').locator('.hd-row__sub'),
+  ).toHaveText('课表做好以后才会发')
+  await expect(notificationRow(page, '课程')).toContainText('开')
+  await expect(page.getByText('日程和课程', { exact: true })).toHaveCount(0)
+
+  // 截止日期照旧：提醒我、提前几天、自己写，默认文字带开头。
+  const deadlineDialog = await openNotificationRow(page, '截止日期')
+  await expect(
+    deadlineDialog.getByRole('switch', { name: '提醒我' }),
+  ).toBeChecked()
+  await expect(
+    deadlineDialog
+      .getByRole('radiogroup', { name: '提前几天' })
+      .getByRole('radio', { name: /天$/ }),
+  ).toHaveCount(4)
+  await deadlineDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  const deadlineWrite = page.getByRole('dialog', { name: '自己写' })
+  await expect(deadlineWrite.locator('textarea')).toHaveValue(
+    '【小日子】📌 {几天后}截止：{名字}{备注}',
+  )
+  await deadlineWrite
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+  await deadlineDialog
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+
+  // 日程：打开就看得到开头，框、预览和示例一致；插入按钮是多久、名字、备注。
+  const eventDialog = await openNotificationRow(page, '日程')
+  expect(
+    (
+      await eventDialog.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】⏰ 15 分钟后：交材料', '带身份证和两张照片'])
+  await eventDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  let write = page.getByRole('dialog', { name: '自己写' })
+  let area = write.locator('textarea')
+  const preview = write.locator('.hd-card p.hd-text-body')
+  await expect(area).toHaveValue('【小日子】⏰ {多久}后：{名字}{备注}')
+  expect((await preview.innerText()).split('\n')).toEqual([
+    '【小日子】⏰ 15 分钟后：交材料',
+    '带身份证和两张照片',
+  ])
+  const eventChips = write.getByRole('group', { name: '插入会变的内容' })
+  await expect(eventChips.getByRole('button')).toHaveCount(3)
+  for (const field of ['多久', '名字', '备注']) {
+    await expect(
+      eventChips.getByRole('button', { name: `＋ ${field}`, exact: true }),
+    ).toBeVisible()
+  }
+  await expect(
+    eventChips.getByRole('button', { name: '＋ 地点', exact: true }),
+  ).toHaveCount(0)
+
+  // 开头只是普通文字：只删一半不会整块删掉。
+  await area.evaluate((element) => {
+    const textarea = element as HTMLTextAreaElement
+    textarea.focus()
+    textarea.setSelectionRange(4, 4)
+  })
+  await page.keyboard.press('Backspace')
+  await expect(area).toHaveValue('【小日】⏰ {多久}后：{名字}{备注}')
+  expect((await preview.innerText()).split('\n')).toEqual([
+    '【小日】⏰ 15 分钟后：交材料',
+    '带身份证和两张照片',
+  ])
+
+  // 删掉开头、存好再打开还是没有；插入按钮仍各自正确。
+  await area.fill('⏰ {多久}后：{名字}{备注}')
+  expect((await preview.innerText()).split('\n')).toEqual([
+    '⏰ 15 分钟后：交材料',
+    '带身份证和两张照片',
+  ])
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(write).toHaveCount(0)
+  expect(
+    (
+      await eventDialog.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['⏰ 15 分钟后：交材料', '带身份证和两张照片'])
+  await eventDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expect(eventDialog).toHaveCount(0)
+  await expectServerPrefs(page, {
+    notify: {
+      itemReminder: {
+        enabled: true,
+        text: '⏰ {多久}后：{名字}{备注}',
+        full: true,
+      },
+      course: { enabled: true },
+    },
+  })
+
+  // 刷新再打开，日程还是没有开头；课程还是默认带开头。
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const reopenedEvent = await openNotificationRow(page, '日程')
+  expect(
+    (
+      await reopenedEvent.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['⏰ 15 分钟后：交材料', '带身份证和两张照片'])
+  await reopenedEvent
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await expect(write.locator('textarea')).toHaveValue(
+    '⏰ {多久}后：{名字}{备注}',
+  )
+  // 换成别的开头，预览跟着改。
+  await write.locator('textarea').fill('小本本 ⏰ {多久}后：{名字}{备注}')
+  expect(
+    (
+      await write.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['小本本 ⏰ 15 分钟后：交材料', '带身份证和两张照片'])
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await reopenedEvent
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expectServerPrefs(page, {
+    notify: {
+      itemReminder: {
+        enabled: true,
+        text: '小本本 ⏰ {多久}后：{名字}{备注}',
+        full: true,
+      },
+      course: { enabled: true },
+    },
+  })
+
+  // 课程：插入按钮是多久、名字、地点，没有备注；改课程不动日程。
+  const courseDialog = await openNotificationRow(page, '课程')
+  await expect(
+    courseDialog.locator('.hd-card p.hd-text-body'),
+  ).toHaveText('【小日子】⏰ 15 分钟后：大学英语 @B205')
+  await courseDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  area = write.locator('textarea')
+  await expect(area).toHaveValue('【小日子】⏰ {多久}后：{名字} {地点}')
+  const courseChips = write.getByRole('group', { name: '插入会变的内容' })
+  await expect(courseChips.getByRole('button')).toHaveCount(3)
+  for (const field of ['多久', '名字', '地点']) {
+    await expect(
+      courseChips.getByRole('button', { name: `＋ ${field}`, exact: true }),
+    ).toBeVisible()
+  }
+  await expect(
+    courseChips.getByRole('button', { name: '＋ 备注', exact: true }),
+  ).toHaveCount(0)
+  await area.fill('📚 {名字} {地点}')
+  await expect(write.locator('.hd-card p.hd-text-body')).toHaveText(
+    '📚 大学英语 @B205',
+  )
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(courseDialog.locator('.hd-card p.hd-text-body')).toHaveText(
+    '📚 大学英语 @B205',
+  )
+  await courseDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expectServerPrefs(page, {
+    notify: {
+      course: { enabled: true, text: '📚 {名字} {地点}', full: true },
+      itemReminder: {
+        enabled: true,
+        text: '小本本 ⏰ {多久}后：{名字}{备注}',
+        full: true,
+      },
+    },
+  })
+
+  // 刷新后两行各是各的。
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const eventAfter = await openNotificationRow(page, '日程')
+  expect(
+    (
+      await eventAfter.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['小本本 ⏰ 15 分钟后：交材料', '带身份证和两张照片'])
+  await eventAfter.getByRole('button', { name: '取消', exact: true }).click()
+  const courseAfter = await openNotificationRow(page, '课程')
+  await expect(courseAfter.locator('.hd-card p.hd-text-body')).toHaveText(
+    '📚 大学英语 @B205',
+  )
+
+  // 整框清空等于用回原来的（带开头），日程不受影响。
+  await courseAfter
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('')
+  await expect(write.locator('.hd-card p.hd-text-body')).toHaveText(
+    '【小日子】⏰ 15 分钟后：大学英语 @B205',
+  )
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(courseAfter.locator('.hd-card p.hd-text-body')).toHaveText(
+    '【小日子】⏰ 15 分钟后：大学英语 @B205',
+  )
+  await courseAfter
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expect
+    .poll(async () => {
+      const prefs = (await readServerPrefs(page)) as {
+        notify: { course: unknown; itemReminder: unknown }
+      }
+      return {
+        course: prefs.notify.course,
+        event: prefs.notify.itemReminder,
+      }
+    })
+    .toEqual({
+      course: { enabled: true },
+      event: {
+        enabled: true,
+        text: '小本本 ⏰ {多久}后：{名字}{备注}',
+        full: true,
+      },
+    })
+
+  // 以前存的文字没有开头：打开时自动带上开头。
+  const legacyStatus = await page.evaluate(async () => {
+    const res = await fetch('/api/prefs', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        notify: {
+          habit: {
+            enabled: true,
+            time: '21:00',
+            text: '以前写的 {几个} 个：{习惯}',
+          },
+        },
+      }),
+    })
+    return res.status
+  })
+  expect(legacyStatus).toBe(200)
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const legacyDialog = await openNotificationRow(page, '打卡')
+  await legacyDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await expect(write.locator('textarea')).toHaveValue(
+    '【小日子】以前写的 {几个} 个：{习惯}',
+  )
+  await expect(write.locator('.hd-card p.hd-text-body')).toHaveText(
+    '【小日子】以前写的 2 个：背单词、刷题',
+  )
+  await write.getByRole('button', { name: '取消', exact: true }).click()
+  await legacyDialog
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+
+  // 有开头时换行照框里显示。
+  const summaryDialog = await openNotificationRow(page, '每日汇总')
+  await summaryDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('【小日子】第一行\n第二行')
+  expect(
+    (
+      await write.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】第一行', '第二行'])
+  await write.getByRole('button', { name: '取消', exact: true }).click()
+  await summaryDialog
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+})
+
+test('日程和课程分开存：改一个不动另一个；存到一半断网再打开都不丢', async ({
+  page,
+}, testInfo) => {
+  await resetPrefs(page, accountAt(testInfo, 'migrateUsers', 9))
+  await page.goto('/settings/notifications')
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+
+  // 先改日程存好。
+  let eventDialog = await openNotificationRow(page, '日程')
+  await eventDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  let write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('日程新字 {名字}{备注}')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await eventDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expectServerPrefs(page, {
+    notify: {
+      itemReminder: {
+        enabled: true,
+        text: '日程新字 {名字}{备注}',
+        full: true,
+      },
+      course: { enabled: true },
+    },
+  })
+
+  // 再改课程时断网：课程弹回原来的，日程没丢。
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() === 'PATCH') {
+      await route.abort('failed')
+      return
+    }
+    await route.continue()
+  })
+  let courseDialog = await openNotificationRow(page, '课程')
+  await courseDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('课程新字 {名字} {地点}')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await courseDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expect(page.locator('.hd-toast')).toContainText('没存上，已经改回来了')
+  await page
+    .locator('.hd-toast')
+    .getByRole('button', { name: '知道了' })
+    .click()
+  await page.unroute('**/api/prefs')
+  await expectServerPrefs(page, {
+    notify: {
+      itemReminder: {
+        enabled: true,
+        text: '日程新字 {名字}{备注}',
+        full: true,
+      },
+      course: { enabled: true },
+    },
+  })
+
+  // 重新打开：日程是新的，课程还是原来的默认。
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  eventDialog = await openNotificationRow(page, '日程')
+  expect(
+    (
+      await eventDialog.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['日程新字 交材料', '带身份证和两张照片'])
+  await eventDialog.getByRole('button', { name: '取消', exact: true }).click()
+  courseDialog = await openNotificationRow(page, '课程')
+  await expect(courseDialog.locator('.hd-card p.hd-text-body')).toHaveText(
+    '【小日子】⏰ 15 分钟后：大学英语 @B205',
+  )
+  await courseDialog.getByRole('button', { name: '取消', exact: true }).click()
+
+  // 课程存好后再断网改日程：课程没丢，日程还是上一次存好的。
+  courseDialog = await openNotificationRow(page, '课程')
+  await courseDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('课程新字 {名字} {地点}')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await courseDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expectServerPrefs(page, {
+    notify: {
+      itemReminder: {
+        enabled: true,
+        text: '日程新字 {名字}{备注}',
+        full: true,
+      },
+      course: { enabled: true, text: '课程新字 {名字} {地点}', full: true },
+    },
+  })
+
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() === 'PATCH') {
+      await route.abort('failed')
+      return
+    }
+    await route.continue()
+  })
+  eventDialog = await openNotificationRow(page, '日程')
+  await eventDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('日程又改 {名字}{备注}')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await eventDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expect(page.locator('.hd-toast')).toContainText('没存上，已经改回来了')
+  await page
+    .locator('.hd-toast')
+    .getByRole('button', { name: '知道了' })
+    .click()
+  await page.unroute('**/api/prefs')
+
+  // 再打开两条都还是最后存好的，谁也没盖掉谁。
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  eventDialog = await openNotificationRow(page, '日程')
+  expect(
+    (
+      await eventDialog.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['日程新字 交材料', '带身份证和两张照片'])
+  await eventDialog.getByRole('button', { name: '取消', exact: true }).click()
+  courseDialog = await openNotificationRow(page, '课程')
+  await expect(courseDialog.locator('.hd-card p.hd-text-body')).toHaveText(
+    '课程新字 大学英语 @B205',
+  )
+  await courseDialog.getByRole('button', { name: '取消', exact: true }).click()
 })

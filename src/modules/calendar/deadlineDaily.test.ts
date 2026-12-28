@@ -219,6 +219,55 @@ describe('每天提醒弹窗里的小字和微信里会看到', () => {
     ).toBe('【小日子】📌 4 天后截止：高数作业\n写在第 3 页')
   })
 
+  it('用户删掉开头、只剩 {备注}、换行时都照用户写的显示，不多加开头', () => {
+    const form = deadlineForm({
+      note: '写在第 3 页',
+      deadlineRemindMinutes: 366 * 1440 + 1200,
+    })
+    const schedule = scheduleFor(form)
+    const notifyText = (text: string) =>
+      notifyWith({
+        deadline: {
+          enabled: true,
+          daysBefore: 1,
+          time: '20:00',
+          text,
+          full: true,
+        },
+      })
+    expect(
+      dailyWechatPreview({
+        form,
+        notify: notifyText('记得{几天后}：{名字}'),
+        schedule,
+      }),
+    ).toBe('记得4 天后：高数作业')
+    expect(
+      dailyWechatPreview({
+        form,
+        notify: notifyText('{备注}'),
+        schedule,
+      }),
+    ).toBe('写在第 3 页')
+    expect(
+      dailyWechatPreview({
+        form,
+        notify: notifyText('第一行\n第二行'),
+        schedule,
+      }),
+    ).toBe('第一行\n第二行')
+    const noNote = deadlineForm({
+      deadlineRemindMinutes: 366 * 1440 + 1200,
+    })
+    expect(
+      dailyWechatPreview({
+        form: noNote,
+        notify: notifyText('{备注}'),
+        schedule: scheduleFor(noNote),
+      }),
+    ).toBe('【小日子】📌 4 天后截止：高数作业')
+  })
+
   it('自己写过的截止文字也用上；没标题写「这件事」；一条都发不了不显示卡片', () => {
     const form = deadlineForm({
       title: '  ',

@@ -83,6 +83,8 @@ function valueFromDraft(def: EditDef, draft: NotifyDraft): EditableValue {
       }
     case 'itemReminder':
       return { enabled: draft.enabled, ...text }
+    case 'course':
+      return { enabled: draft.enabled, ...text }
     case 'period':
       return { enabled: draft.enabled, daysBefore: draft.daysBefore, ...text }
     case 'wish':
