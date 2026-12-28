@@ -10,6 +10,7 @@ export type PageId =
   | 'me'
   | 'categories'
   | 'appearance'
+  | 'install'
   | 'festival'
   | 'reminders'
   | 'schedule'
@@ -96,6 +97,13 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '外观',
     parent: 'me',
     icon: 'palette',
+  },
+  install: {
+    id: 'install',
+    path: '/settings/install',
+    title: '添加到桌面',
+    parent: 'appearance',
+    icon: 'to-desktop',
   },
   festival: {
     id: 'festival',

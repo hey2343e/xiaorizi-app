@@ -80,4 +80,12 @@ describe('导航清单与「功能」计算', () => {
       if (page.parent) expect(PAGES[page.parent]).toBeDefined()
     }
   })
+
+  it('添加到桌面页挂在外观下面，没有底部导航', () => {
+    expect(PAGES.install.path).toBe('/settings/install')
+    expect(PAGES.install.title).toBe('添加到桌面')
+    expect(PAGES.install.parent).toBe('appearance')
+    expect(PAGES.install.icon).toBe('to-desktop')
+    expect(pageHasBottomNav(PAGES.install, DEFAULT_NAV)).toBe(false)
+  })
 })

@@ -57,6 +57,12 @@ const HolidayMarkPage = lazy(() =>
   })),
 )
 
+const InstallPage = lazy(() =>
+  import('./modules/settings/InstallPage').then((module) => ({
+    default: module.InstallPage,
+  })),
+)
+
 function AccountPaper({ children }: { children: ReactNode }) {
   return <div className="hd-paper min-h-dvh">{children}</div>
 }
@@ -266,6 +272,14 @@ function AppRoutes() {
               element={
                 <Suspense fallback={<PushLoading />}>
                   <HolidayMarkPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path={PAGES.install.path}
+              element={
+                <Suspense fallback={<PushLoading />}>
+                  <InstallPage />
                 </Suspense>
               }
             />

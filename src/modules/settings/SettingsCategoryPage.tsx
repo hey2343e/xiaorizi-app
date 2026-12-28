@@ -19,6 +19,7 @@ import { Switch } from '../../components/ui/Switch'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { api } from '../../lib/api'
 import { usePrefs } from '../prefs/prefs-context'
+import { useInstallState } from '../install/useInstallState'
 import { MonthSample } from './MonthSample'
 import { ListSample } from './ListSample'
 import type { DayTurn, ListStyle } from '../../../shared/schemas/effects'
@@ -121,6 +122,7 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
   const def = getSettingsCategory(category)
   const online = useBrowserOnline()
   const { theme, effects, setTheme, updateEffects } = usePrefs()
+  const standalone = useInstallState().standalone
   const [preview, setPreview] = useState<
     'strike' | 'turn' | 'list' | null
   >(null)
@@ -328,6 +330,17 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
                 }
               />
             }
+          />
+        ) : null}
+
+        {category === 'appearance' && !standalone ? (
+          <ListRow
+            setting
+            icon="to-desktop"
+            title="添加到桌面"
+            arrow
+            href={PAGES.install.path}
+            state={from}
           />
         ) : null}
       </List>
