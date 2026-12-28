@@ -1055,6 +1055,14 @@
   /* 涂色上的农历：只有压在涂色上时才换深一点的字（02 §2.7） */
   .hd-cell[data-holiday="wide"] .hd-cell__lunar { color: var(--hd-on-holiday); }
   .hd-cell[data-period="recorded"] .hd-cell__lunar { color: var(--ink); }
+  /* 「放假标记」设置页的小样：两周日历，周数和笔迹同月视图 */
+  .hd-hl-sample { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .hd-hl-sample .hd-weekhead { padding: 0 0 0 32px; }
+  .hd-hl-sample__row { display: flex; gap: 10px; min-width: 0; }
+  .hd-hl-sample__row > .hd-week { flex: 1; min-width: 0; }
+  .hd-hl-sample .hd-cell { min-height: 0; cursor: default; }
+  /* 换了画法或颜色：从左往右重新涂一遍。--hd-wait：前面几行一共涂了几天，涂完才轮到这一行 */
+  .hd-hl[data-draw] { animation: hd-hl-draw calc(var(--hd-days) * 95ms) cubic-bezier(.35, .1, .45, 1) calc(var(--hd-wait, 0) * 95ms) backwards; }
 
   /* 花期模式的其他标记 */
   .hd-cell[data-fertile] .hd-cell__top { border-bottom: 2px dotted var(--fertile); }
@@ -1612,6 +1620,7 @@
 
   /* ========== 减少动态效果 ========== */
   @media (prefers-reduced-motion: reduce) {
+    .hd-hl[data-draw] { animation: none; }
     .hd-note__under, .hd-note .hd-note__tape,
     .hd-press, .hd-btn, .hd-icon-btn, .hd-chip, .hd-switch, .hd-switch__thumb,
     .hd-check > svg path:last-child, .hd-row .hd-row__title, .hd-row .hd-strike > svg, .hd-row[data-done] .hd-row__title, .hd-row[data-done] .hd-strike > svg, .hd-block .hd-strike > svg, .hd-block[data-done] .hd-strike > svg, .hd-swipe__content, .hd-sheet, .hd-topbar-mini, .hd-topbar-mini[data-visible] { transition: none; }
@@ -1623,6 +1632,7 @@
   }
 }
 
+@keyframes hd-hl-draw { from { clip-path: inset(-8px 102% -8px -12px); } to { clip-path: inset(-8px -14px -8px -12px); } }
 @keyframes hd-dot { 0%, 60%, 100% { transform: none; } 30% { transform: translateY(-4px); } }
 @keyframes hd-stick { from { opacity: 0; transform: translateY(-34px) rotate(-5deg) scale(1.05); } 60% { opacity: 1; } }
 @keyframes hd-pop { from { opacity: 0; transform: scale(.5); } }

@@ -81,6 +81,20 @@ const p = highlight({ days: 4, seed: 20261001, toNext: true }, 'wide')
 - 预计经期：用 `dashedBox()`，里面放一个 `path.hd-hl__dash`，加 `vectorEffect="non-scaling-stroke"`。
 - 上个月、下个月的日期留空，所以月初和月末按当月截断；但假期或经期在上个月就开始时，`fromPrevious` 仍写 `true`。
 
+### 「放假标记」设置页
+
+规范 02 第 9.1 节，原型 `docs/原型/放假标记/`。画法、颜色两行用 `.hd-row--pick` + `RadioOptions`，和「外观」一样；下面是小样：
+
+```
+.hd-hl-sample（role="img"，aria-label 写日期、画法、颜色）
+  .hd-weekhead.hd-text-small > 7 个 span
+  .hd-hl-sample__row × 2 > .hd-weekno + .hd-week（svg.hd-hl + 7 个 span.hd-cell，空的日子放空 span）
+```
+
+- 内容固定用 2026 年国庆（10月1日到11日，两行），不跟着日期变；格子是 `span`，不能点。
+- 换画法或颜色时，给 `svg.hd-hl` 加 `data-draw`，并用「画法 + 颜色」做 `key`，动画才会重放。第二行写 `--hd-wait: 4`（第一行涂了 4 天）。刚进页面不加 `data-draw`。没存上变回来时也重新涂。
+- 只有这一页用 `data-draw`，日历里不用。减少动态效果时直接变，样式里已处理。
+
 ## 状态
 
 - **禁用**：用原生 `disabled` 或 Radix 的 `disabled`。
