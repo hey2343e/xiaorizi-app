@@ -1572,6 +1572,52 @@
     line-height: 1;
   }
 
+  /* ========== 添加到桌面（02 第 8.6 节） ==========
+     .hd-app-icon 是桌面图标的图（app-icon/icon-192.png），自带底色。
+     .hd-step__pic 是照手机的样子简画的示意图，不是能点的按钮 */
+  .hd-app-icon {
+    display: block;
+    flex: none;
+    width: 56px;
+    height: 56px;
+    border-radius: 22%;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 14%, transparent);
+  }
+  .hd-steps { display: grid; gap: 20px; margin: 0; padding: 0; list-style: none; }
+  .hd-step { display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px; row-gap: 2px; }
+  .hd-step > * { grid-column: 2; }
+  .hd-step > .hd-step__n { grid-column: 1; grid-row: 1; text-align: center; }
+  .hd-step__pic {
+    --hd-pic-gray: color-mix(in srgb, var(--ink-2) 28%, transparent);
+    margin-top: 8px;
+    overflow: hidden;
+    border: 1.5px solid color-mix(in srgb, var(--ink-2) 45%, transparent);
+    border-radius: 4px;
+    background: var(--card);
+    color: var(--ink);
+    font-size: var(--text-sub);
+    font-weight: 600;
+  }
+  .hd-step__pic svg { flex: none; width: 22px; height: 22px; }
+  .hd-step__line { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 18px; }
+  .hd-step__line + .hd-step__line { border-top: 1px solid color-mix(in srgb, var(--ink-2) 22%, transparent); }
+  .hd-step__line--bar { justify-content: space-between; min-height: 48px; }
+  .hd-step__line > i { height: 8px; border-radius: 4px; background: var(--hd-pic-gray); } /* 灰条代替别的字，宽度写在 style */
+  .hd-step__line > i[data-kind="icon"] { width: 18px; height: 18px; }
+  .hd-step__line > i[data-kind="url"] { flex: 1; height: 28px; margin: 0 4px; border-radius: 14px; }
+  .hd-step__line > i[data-kind="on"] { position: relative; width: 40px; height: 24px; margin-left: auto; border-radius: 12px; background: var(--ink); }
+  .hd-step__line > i[data-kind="on"]::after { content: ""; position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--card); }
+  /* 要点的那一个：手绘圈圈住，字下面涂马克笔 */
+  .hd-step__hit { position: relative; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .hd-step__hit::before {
+    content: "";
+    position: absolute;
+    inset: -6px -12px -5px;
+    border: 2px solid var(--ink);
+    border-radius: 55% 45% 52% 48% / 60% 48% 56% 44%;
+    transform: rotate(-2deg);
+  }
+
   /* ========== 减少动态效果 ========== */
   @media (prefers-reduced-motion: reduce) {
     .hd-hl[data-draw] { animation: none; }
