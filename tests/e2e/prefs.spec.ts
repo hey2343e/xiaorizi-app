@@ -1367,7 +1367,9 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   const writeDialog = page.getByRole('dialog', { name: '自己写' })
   await expect(writeDialog).toBeVisible()
   const textarea = writeDialog.locator('textarea')
-  await expect(textarea).toHaveAttribute('maxlength', '40')
+  await expect(textarea).not.toHaveAttribute('maxlength')
+  await textarea.fill('a'.repeat(41))
+  await expect(textarea).toHaveValue('a'.repeat(40))
   await textarea.fill('')
   await writeDialog.getByRole('button', { name: '＋ 今天的安排' }).click()
   await expect(textarea).toHaveValue('{今天的安排}')
@@ -1948,6 +1950,164 @@ test('自己写输入：组字不吞字、粘贴不切表情、{备注} 不被�
       return { start: ta.selectionStart, end: ta.selectionEnd }
     }),
   ).toEqual({ start: 30, end: 30 })
+})
+
+test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 行、输入法回车、保存刷新、320 宽键盘', async ({
+  page,
+}, testInfo) => {
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 16))
+  await page.goto('/settings/notifications')
+  const dialog = await openNotificationRow(page, '每日汇总')
+  await dialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const write = page.getByRole('dialog', { name: '自己写' })
+  const textarea = write.locator('textarea')
+  const preview = write.locator('.hd-card p.hd-text-body')
+
+  // 按回车就换行；示例跟着分行显示，开头和第一行在一起。
+  await textarea.fill('')
+  await textarea.focus()
+  await page.keyboard.insertText('第一行')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('第二行')
+  await expect(textarea).toHaveValue('第一行\n第二行')
+  expect((await preview.innerText()).split('\n')).toEqual([
+    '【小日子】第一行',
+    '第二行',
+  ])
+
+  // 用户自己打的空行也看得到，连续空行整理成一行。
+  await textarea.fill('第一行\n\n\n第二行')
+  await expect(textarea).toHaveValue('第一行\n\n\n第二行')
+  expect((await preview.innerText()).split('\n')).toEqual([
+    '【小日子】第一行',
+    '',
+    '第二行',
+  ])
+
+  // 第 5 行再按回车没有反应。
+  await textarea.fill('一\n二\n三\n四\n五')
+  await textarea.focus()
+  await textarea.evaluate((element) => {
+    const ta = element as HTMLTextAreaElement
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+  })
+  await page.keyboard.press('Enter')
+  await expect(textarea).toHaveValue('一\n二\n三\n四\n五')
+
+  // 粘贴 6 行只留前 5 行。
+  await textarea.fill('')
+  await textarea.focus()
+  await page.keyboard.insertText('1\n2\n3\n4\n5\n6')
+  await expect(textarea).toHaveValue('1\n2\n3\n4\n5')
+
+  // 输入法选字时按回车：交给输入法，不多出一行。
+  await textarea.fill('第一行')
+  await textarea.focus()
+  const prevented = await textarea.evaluate((element) => {
+    const ta = element as HTMLTextAreaElement
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+    ta.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set
+    setter?.call(ta, '第一行ni')
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+    ta.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        data: 'ni',
+        inputType: 'insertCompositionText',
+        isComposing: true,
+      }),
+    )
+    const enter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(enter, 'isComposing', { value: true })
+    Object.defineProperty(enter, 'keyCode', { value: 229 })
+    ta.dispatchEvent(enter)
+    return enter.defaultPrevented
+  })
+  expect(prevented).toBe(false)
+  await textarea.evaluate((element) => {
+    const ta = element as HTMLTextAreaElement
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set
+    setter?.call(ta, '第一行你')
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+    ta.dispatchEvent(
+      new CompositionEvent('compositionend', { bubbles: true, data: '你' }),
+    )
+    ta.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        data: '你',
+        inputType: 'insertText',
+        isComposing: false,
+      }),
+    )
+  })
+  await expect(textarea).toHaveValue('第一行你')
+
+  // 存好、刷新、再打开：文字和空行都还在。
+  await textarea.fill('第一行\n\n第二行')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(write).toHaveCount(0)
+  expect(
+    (await dialog.locator('.hd-card p.hd-text-body').innerText()).split('\n'),
+  ).toEqual(['【小日子】第一行', '', '第二行'])
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expectServerPrefs(page, {
+    notify: { summary: { text: '第一行\n\n第二行' } },
+  })
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const reopened = await openNotificationRow(page, '每日汇总')
+  expect(
+    (
+      await reopened.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】第一行', '', '第二行'])
+  await reopened.getByRole('button', { name: '自己写', exact: true }).click()
+  const reopenedWrite = page.getByRole('dialog', { name: '自己写' })
+  await expect(reopenedWrite.locator('textarea')).toHaveValue(
+    '第一行\n\n第二行',
+  )
+
+  // 320 宽、125% 字号、键盘弹出时「写好了」够得到。
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '125%'
+  })
+  await page.setViewportSize({ width: 320, height: 340 })
+  const done = reopenedWrite.getByRole('button', {
+    name: '写好了',
+    exact: true,
+  })
+  await done.scrollIntoViewIfNeeded()
+  const box = await done.boundingBox()
+  const viewport = page.viewportSize()
+  expect(box).not.toBeNull()
+  expect(viewport).not.toBeNull()
+  expect(box!.y).toBeGreaterThanOrEqual(-1)
+  expect(box!.y + box!.height).toBeLessThanOrEqual(viewport!.height + 1)
+  expect(box!.x).toBeGreaterThanOrEqual(-1)
+  expect(box!.x + box!.width).toBeLessThanOrEqual(viewport!.width + 1)
+  const overflow = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }))
+  expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth)
+  await done.click()
+  await expect(reopenedWrite).toHaveCount(0)
 })
 
 test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向溢出', async ({

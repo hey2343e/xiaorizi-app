@@ -37,7 +37,7 @@ const WEBKIT_PASSWORD = 'e2e-password-123'
 const RECOVERY_USERNAME = 'recoveryuser'
 const RECOVERY_PASSWORD = 'recovery-password-123'
 const PREFS_USERNAMES = Array.from(
-  { length: 48 },
+  { length: 51 },
   (_, index) => `prefs${index}`,
 )
 const REGEN_USERNAMES = ['regen0', 'regen1', 'regen2', 'regen3', 'regen4']

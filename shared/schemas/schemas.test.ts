@@ -468,7 +468,10 @@ describe('读取容错', () => {
       daysBefore: 1,
       time: '20:00',
     })
-    expect(parsed.itemReminder).toEqual({ enabled: true })
+    expect(parsed.itemReminder).toEqual({
+      enabled: true,
+      text: '先{名字}\n后{备注}',
+    })
     expect(parsed.period).toEqual({ enabled: true, daysBefore: 2 })
   })
 
@@ -639,10 +642,16 @@ describe('写入严格校验', () => {
         summary: { ...DEFAULT_NOTIFY.summary, text: 'a'.repeat(41) },
       }),
     ).toThrow()
-    expect(() =>
+    expect(
       notifySchema.parse({
         ...DEFAULT_NOTIFY,
         summary: { ...DEFAULT_NOTIFY.summary, text: 'a\nb' },
+      }).summary.text,
+    ).toBe('a\nb')
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        summary: { ...DEFAULT_NOTIFY.summary, text: 'a\nb\nc\nd\ne\nf' },
       }),
     ).toThrow()
     expect(() =>

@@ -5,6 +5,7 @@
 
 export const NOTIFY_TEXT_PREFIX = '【小日子】'
 export const NOTIFY_TEXT_MAX_LENGTH = 40
+export const NOTIFY_TEXT_MAX_LINES = 5
 export const NOTIFY_NOTE_TOKEN = '{备注}'
 export const NOTIFY_NOTE_MAX_LENGTH = 60
 
@@ -61,8 +62,7 @@ export const NOTIFY_BANNED_WORDS = [
 export const NOTIFY_BANNED_MESSAGE =
   '微信通知别人也看得到，换个说法吧，比如「特殊日子」'
 
-const LINE_BREAK_PATTERN = /[\r\n]/
-const LINE_BREAKS = /[\r\n]+/g
+const LINE_BREAK_PATTERN = /[\r\n\u2028\u2029]/
 // 比对拦词前去掉所有空白、默认可忽略字符和格式字符（含零宽、方向控制等）；
 // NFKC 会把全角字符、全角空格转成普通形式。保存的文字不做这个处理。
 const INVISIBLE_PATTERN = /[\s\p{Default_Ignorable_Code_Point}\p{Cf}]/gu
@@ -157,9 +157,12 @@ export function hasNotifyNoteToken(raw: string): boolean {
   return raw.includes(NOTIFY_NOTE_TOKEN)
 }
 
-/** 40 字上限的算法：{备注} 这四个字（算一个可插入项）不算在里面。 */
+/** 40 字上限的算法：换行和 {备注} 这四个字（算一个可插入项）都不算在里面。 */
 export function notifyTextLength(raw: string): number {
-  return raw.split(NOTIFY_NOTE_TOKEN).join('').length
+  return raw
+    .split(NOTIFY_NOTE_TOKEN)
+    .join('')
+    .replace(/[\r\n\u2028\u2029]/g, '').length
 }
 
 /** 把一个字符串分成不切开的单元：表情算一个，`{…}` 记号也算一个。 */
@@ -294,9 +297,29 @@ export function normalizeNewlines(raw: string): string {
     : ''
 }
 
-/** 整理用户写的文字：去掉换行和首尾空白。 */
+/**
+ * 整理用户写的文字：
+ * 换行统一成 \n；每一行去掉头尾空白；中间连着的空行最多留一行；
+ * 最前、最后的空行去掉；全是空白就当作没写。
+ */
 export function normalizeNotifyText(raw: string): string {
-  return raw.replace(LINE_BREAKS, '').trim()
+  if (typeof raw !== 'string') return ''
+  const lines = normalizeNewlines(raw).split('\n')
+  const result: string[] = []
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (trimmed === '') {
+      if (result.length > 0 && result[result.length - 1] !== '') {
+        result.push('')
+      }
+    } else {
+      result.push(trimmed)
+    }
+  }
+  while (result.length > 0 && result[result.length - 1] === '') {
+    result.pop()
+  }
+  return result.join('\n')
 }
 
 /** 把文字去掉空白和零宽字符、做 NFKC 规范化，用来查拦词。 */
@@ -318,7 +341,9 @@ export function findBannedWord(raw: string): string | null {
  * 返回中文错误提示；合法返回 null。
  */
 export function validateNotifyText(raw: string): string | null {
-  if (hasLineBreak(raw)) return '提醒文字不能换行'
+  if (notifyTextLineCount(raw) > NOTIFY_TEXT_MAX_LINES) {
+    return `最多 ${NOTIFY_TEXT_MAX_LINES} 行`
+  }
   if (notifyTextLength(raw) > NOTIFY_TEXT_MAX_LENGTH) {
     return `提醒文字最多 ${NOTIFY_TEXT_MAX_LENGTH} 个字`
   }
@@ -443,15 +468,63 @@ export function parseNotifyTextValue(
 /**
  * 把 {名字} 换成真的内容；不认识的大括号原样留着；
  * 换进去的内容里即使又带大括号，也不再换第二次。
+ * 换进去的内容（日程标题、习惯名等）里的换行照旧变成一个空格。
  */
+function renderTemplateLine(
+  line: string,
+  vars: Readonly<Record<string, string>>,
+): string {
+  return line.replace(/\{([^{}]+)\}/g, (match, key: string) => {
+    if (!Object.prototype.hasOwnProperty.call(vars, key)) return match
+    const value = vars[key]
+    if (typeof value !== 'string') return match
+    return value.replace(/[\r\n\u2028\u2029]+/g, ' ')
+  })
+}
+
+interface RenderedLine {
+  text: string
+  /** 模板里这一行本来就只有空白（用户自己打的空行）。 */
+  originallyBlank: boolean
+}
+
+function cleanRenderedLines(lines: readonly RenderedLine[]): string {
+  const result: string[] = []
+  for (const line of lines) {
+    if (line.text.trim() === '') {
+      if (!line.originallyBlank) continue
+      if (result.length === 0 || result[result.length - 1] === '') continue
+      result.push('')
+    } else {
+      result.push(line.text)
+    }
+  }
+  while (result.length > 0 && result[result.length - 1] === '') {
+    result.pop()
+  }
+  return result.join('\n')
+}
+
+function renderLineState(
+  line: string,
+  vars: Readonly<Record<string, string>>,
+): RenderedLine {
+  const originallyBlank = line.trim() === ''
+  return {
+    text: originallyBlank ? '' : renderTemplateLine(line, vars),
+    originallyBlank,
+  }
+}
+
 export function renderNotifyText(
   template: string,
   vars: Readonly<Record<string, string>>,
 ): string {
-  return template.replace(/\{([^{}]+)\}/g, (match, key: string) => {
-    if (!Object.prototype.hasOwnProperty.call(vars, key)) return match
-    return vars[key] ?? match
-  })
+  return cleanRenderedLines(
+    normalizeNewlines(template)
+      .split('\n')
+      .map((line) => renderLineState(line, vars)),
+  )
 }
 
 /** 备注整理：换行和连着的空白换成一个空格，去掉头尾空白；全空白的当作没填。 */
@@ -504,23 +577,65 @@ export function renderNotifyTextWithNote(
   vars: Readonly<Record<string, string>>,
   rawNote: unknown,
 ): RenderedNotifyTextWithNote {
-  const first = template.indexOf(NOTIFY_NOTE_TOKEN)
+  const normalizedTemplate = normalizeNewlines(template)
+  const first = normalizedTemplate.indexOf(NOTIFY_NOTE_TOKEN)
   if (first < 0) {
     const base = renderNotifyText(template, vars)
     return { base, text: base, noteApplied: false }
   }
-  const before = renderNotifyText(template.slice(0, first), vars)
-  const after = renderNotifyText(
-    removeExtraNoteTokens(template.slice(first + NOTIFY_NOTE_TOKEN.length)),
-    vars,
+  const beforeRaw = normalizedTemplate.slice(0, first)
+  const afterRaw = removeExtraNoteTokens(
+    normalizedTemplate.slice(first + NOTIFY_NOTE_TOKEN.length),
   )
-  const base = combineAroundRemovedNote(before, after)
+  const beforeParts = beforeRaw.split('\n')
+  const leftPiece = beforeParts.pop() ?? ''
+  const afterParts = afterRaw.split('\n')
+  const rightPiece = afterParts.shift() ?? ''
+  const beforeLines = beforeParts.map((line) => renderLineState(line, vars))
+  const afterLines = afterParts.map((line) => renderLineState(line, vars))
+  const leftRendered = renderTemplateLine(leftPiece, vars)
+  const rightRendered = renderTemplateLine(rightPiece, vars)
+  const ownLine =
+    leftRendered.trim() === '' && rightRendered.trim() === ''
+
+  const build = (note: string | null): string => {
+    const lines: RenderedLine[] = [...beforeLines]
+    if (ownLine) {
+      if (note !== null) {
+        lines.push({ text: note, originallyBlank: false })
+      }
+    } else if (note === null) {
+      const combined = combineAroundRemovedNote(
+        leftRendered,
+        rightRendered,
+      )
+      if (combined !== '') {
+        lines.push({ text: combined, originallyBlank: false })
+      }
+    } else {
+      const leftLine = leftRendered.replace(/[ \t]+$/, '')
+      const rightLine = rightRendered.replace(/^[ \t]+/, '')
+      if (leftLine !== '') {
+        lines.push({ text: leftLine, originallyBlank: false })
+      }
+      lines.push({ text: note, originallyBlank: false })
+      if (rightLine !== '') {
+        lines.push({ text: rightLine, originallyBlank: false })
+      }
+    }
+    lines.push(...afterLines)
+    return cleanRenderedLines(lines)
+  }
+
+  const base = build(null)
   const note = normalizeNote(rawNote)
   if (note === null) return { base, text: base, noteApplied: false }
   const fitted = fitNote(note)
   // 拦词按备注真正放的位置拼起来查：放前面就和后面的内容拼，放中间和两边拼。
-  const combined = `${before}\n${note}\n${after}`
-  const combinedFitted = `${before}\n${fitted}\n${after}`
+  const beforeCheck = renderNotifyText(beforeRaw, vars)
+  const afterCheck = renderNotifyText(afterRaw, vars)
+  const combined = `${beforeCheck}\n${note}\n${afterCheck}`
+  const combinedFitted = `${beforeCheck}\n${fitted}\n${afterCheck}`
   if (
     findBannedWord(note) !== null ||
     findBannedWord(combined) !== null ||
@@ -528,18 +643,7 @@ export function renderNotifyTextWithNote(
   ) {
     return { base, text: base, noteApplied: false }
   }
-  const beforeLine = before.replace(/[ \t]+$/, '')
-  const afterLine = after.replace(/^[ \t]+/, '')
-  let text: string
-  if (beforeLine && afterLine) {
-    text = `${beforeLine}\n${fitted}\n${afterLine}`
-  } else if (beforeLine) {
-    text = `${beforeLine}\n${fitted}`
-  } else if (afterLine) {
-    text = `${fitted}\n${afterLine}`
-  } else {
-    text = fitted
-  }
+  const text = build(fitted)
   return { base, text, noteApplied: true }
 }
 

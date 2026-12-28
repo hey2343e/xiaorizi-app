@@ -64,11 +64,19 @@ describe('提醒文字的默认值和说明', () => {
 })
 
 describe('整理文字', () => {
-  it('去掉换行和首尾空白，内部空格保留', () => {
+  it('保留换行，每一行去掉头尾空白，内部空格保留', () => {
     expect(normalizeNotifyText('  你好 世界  ')).toBe('你好 世界')
     expect(normalizeNotifyText('第一行\n第二行\r\n第三行')).toBe(
-      '第一行第二行第三行',
+      '第一行\n第二行\n第三行',
     )
+    expect(normalizeNotifyText(' 甲 \n\n\n 乙 \n \n丙\n\n')).toBe(
+      '甲\n\n乙\n\n丙',
+    )
+    expect(normalizeNotifyText('甲\r乙\u2028丙\u2029丁')).toBe(
+      '甲\n乙\n丙\n丁',
+    )
+    expect(normalizeNotifyText('甲\n\n\n\n乙')).toBe('甲\n\n乙')
+    expect(normalizeNotifyText('\n\n甲\n\n')).toBe('甲')
     expect(normalizeNotifyText('  \n \t ')).toBe('')
   })
 
@@ -146,7 +154,7 @@ describe('拦词', () => {
   })
 })
 
-describe('校验长度和换行', () => {
+describe('校验长度和行数', () => {
   it('刚好 40 可以，41 不行；固定开头不算在内', () => {
     expect('a'.repeat(40).length).toBe(40)
     expect(validateNotifyText('a'.repeat(40))).toBeNull()
@@ -154,10 +162,38 @@ describe('校验长度和换行', () => {
     expect(NOTIFY_TEXT_PREFIX).toBe('【小日子】')
   })
 
-  it('含换行不行', () => {
-    expect(validateNotifyText('第一行\n第二行')).toBe('提醒文字不能换行')
-    expect(validateNotifyText('第一行\r第二行')).toBe('提醒文字不能换行')
-    expect(parseNotifyTextValue('summary', '第一行\n第二行')).toBeUndefined()
+  it('五条提醒都可以换行；最多 5 行，空行也算；换行和 {备注} 不算字数', () => {
+    for (const key of NOTIFY_TEXT_KEYS) {
+      expect(validateNotifyText('第一行\n第二行'), key).toBeNull()
+      expect(validateNotifyText('一\n二\n三\n四\n五'), key).toBeNull()
+      expect(validateNotifyText('一\n二\n三\n四\n五\n六'), key).toBe(
+        '最多 5 行',
+      )
+      expect(validateNotifyText('一\n二\n三\n四\n'), key).toBeNull()
+      expect(validateNotifyText('一\n\n二\n\n三'), key).toBeNull()
+      expect(validateNotifyText('一\n二\n三\n四\n\n'), key).toBe('最多 5 行')
+      expect(validateNotifyText('第一行\r第二行\u2028第三行\u2029第四行'), key).toBeNull()
+      expect(
+        resolveNotifyText(key, ' 第一行 \n\n\n第二行 \n '),
+        key,
+      ).toBe('第一行\n\n第二行')
+    }
+    expect(
+      validateNotifyText(`${'a'.repeat(40)}\n\n\n\n${NOTIFY_NOTE_TOKEN}`),
+    ).toBeNull()
+    expect(
+      validateNotifyText(`${'a'.repeat(40)}\n\n\n\n\n${NOTIFY_NOTE_TOKEN}`),
+    ).toBe('最多 5 行')
+    expect(validateNotifyText(`a\n${'b'.repeat(40)}`)).toBe(
+      '提醒文字最多 40 个字',
+    )
+    expect(validateNotifyText('a'.repeat(41))).toMatch(/40/)
+    expect(validateNotifyText('a\nb\nc\nd\ne\n'.slice(0, -1))).toBeNull()
+    expect(validateNotifyText('第一行\n第二行')).toBeNull()
+    expect(parseNotifyTextValue('summary', '第一行\n第二行')).toBe(
+      '第一行\n第二行',
+    )
+    expect(resolveNotifyText('summary', '\n \n')).toBeUndefined()
   })
 
   it('读取时超长、拦词都当没写过', () => {
@@ -165,6 +201,14 @@ describe('校验长度和换行', () => {
     expect(parseNotifyTextValue('habit', 123)).toBeUndefined()
     expect(parseNotifyTextValue('habit', '  新文字  ')).toBe('新文字')
     expect(parseNotifyTextValue('habit', ' x ')).toBe('x')
+  })
+
+  it('拦词拆在两行、夹空行、夹零宽字符也能拦住', () => {
+    expect(findBannedWord('月\n经')).toBe('月经')
+    expect(findBannedWord('月\n\n经')).toBe('月经')
+    expect(findBannedWord('月\u200b\n经')).toBe('月经')
+    expect(validateNotifyText('今\n天\n月\n经')).toBe(NOTIFY_BANNED_MESSAGE)
+    expect(parseNotifyTextValue('summary', '月\n\n经')).toBeUndefined()
   })
 })
 
@@ -629,5 +673,142 @@ describe('以前改过的文字和 noNote 记号', () => {
     expect(
       notifyTextSample('itemReminder', { text: '{名字} {地点}{备注}' }),
     ).toBe('大学英语 @B205\n带听力耳机')
+  })
+
+  it('多行文字里的 {备注}：在最前、中间、最后，前后有没有换行和空行，逐项对照', () => {
+    const vars = { 名字: '高数作业' }
+    const note = '带草稿纸'
+    const cases: Array<{
+      template: string
+      withNote: string
+      withoutNote: string
+    }> = [
+      {
+        template: '{备注}{名字}',
+        withNote: `${note}\n高数作业`,
+        withoutNote: '高数作业',
+      },
+      {
+        template: '{备注}\n{名字}',
+        withNote: `${note}\n高数作业`,
+        withoutNote: '高数作业',
+      },
+      {
+        template: '{备注}\n\n{名字}',
+        withNote: `${note}\n\n高数作业`,
+        withoutNote: '高数作业',
+      },
+      {
+        template: '记得{备注}交{名字}',
+        withNote: `记得\n${note}\n交高数作业`,
+        withoutNote: '记得交高数作业',
+      },
+      {
+        template: '记得 {备注} 交{名字}',
+        withNote: `记得\n${note}\n交高数作业`,
+        withoutNote: '记得 交高数作业',
+      },
+      {
+        template: '记得\n{备注}交{名字}',
+        withNote: `记得\n${note}\n交高数作业`,
+        withoutNote: '记得\n交高数作业',
+      },
+      {
+        template: '记得{备注}\n交{名字}',
+        withNote: `记得\n${note}\n交高数作业`,
+        withoutNote: '记得\n交高数作业',
+      },
+      {
+        template: '记得\n{备注}\n交{名字}',
+        withNote: `记得\n${note}\n交高数作业`,
+        withoutNote: '记得\n交高数作业',
+      },
+      {
+        template: '记得\n\n{备注}交{名字}',
+        withNote: `记得\n\n${note}\n交高数作业`,
+        withoutNote: '记得\n\n交高数作业',
+      },
+      {
+        template: '记得\n\n{备注}\n\n交{名字}',
+        withNote: `记得\n\n${note}\n\n交高数作业`,
+        withoutNote: '记得\n\n交高数作业',
+      },
+      {
+        template: '记得交{名字}{备注}',
+        withNote: `记得交高数作业\n${note}`,
+        withoutNote: '记得交高数作业',
+      },
+      {
+        template: '记得交{名字}\n{备注}',
+        withNote: `记得交高数作业\n${note}`,
+        withoutNote: '记得交高数作业',
+      },
+      {
+        template: '记得交{名字}\n\n{备注}',
+        withNote: `记得交高数作业\n\n${note}`,
+        withoutNote: '记得交高数作业',
+      },
+      {
+        template: '{备注}',
+        withNote: note,
+        withoutNote: '',
+      },
+    ]
+    for (const item of cases) {
+      const rendered = renderNotifyTextWithNote(
+        item.template,
+        vars,
+        note,
+      )
+      expect(rendered.text, item.template).toBe(item.withNote)
+      expect(rendered.noteApplied, item.template).toBe(true)
+      const removed = renderNotifyTextWithNote(item.template, vars, '')
+      expect(removed.text, item.template).toBe(item.withoutNote)
+      expect(removed.noteApplied, item.template).toBe(false)
+    }
+  })
+
+  it('变量换成空内容、只剩空白的行整行去掉；用户自己打的空行照留', () => {
+    const template = '{名字}\n{地点}\n{备注}'
+    expect(
+      renderNotifyTextWithNote(template, { 名字: '高数作业', 地点: '' }, '写在第 3 页')
+        .text,
+    ).toBe('高数作业\n写在第 3 页')
+    expect(
+      renderNotifyTextWithNote(template, { 名字: '高数作业', 地点: '' }, '')
+        .text,
+    ).toBe('高数作业')
+    expect(
+      renderNotifyText('甲\n\n{地点}\n\n乙', { 地点: '' }),
+    ).toBe('甲\n\n乙')
+    expect(
+      renderNotifyTextWithNote(
+        '甲\n\n{备注}\n\n乙',
+        {},
+        '',
+      ).text,
+    ).toBe('甲\n\n乙')
+  })
+
+  it('日程标题、习惯名里的换行照旧变成空格，不多出行', () => {
+    expect(
+      renderNotifyTextWithNote(
+        '{名字}\n{备注}',
+        { 名字: '第一行\n第二行\r\n第三行' },
+        '备注\n也变空格',
+      ).text,
+    ).toBe('第一行 第二行 第三行\n备注 也变空格')
+    expect(renderNotifyText('{习惯}', { 习惯: '背\n单词' })).toBe('背 单词')
+  })
+
+  it('示例里自己写的多行文字照流行显示', () => {
+    expect(
+      notifyTextSample('period', { text: '🌸 第一行\n第二行\n\n第三行' }),
+    ).toBe('🌸 第一行\n第二行\n\n第三行')
+    expect(
+      notifyTextSample('deadline', {
+        text: '{几天后}交{名字}\n\n{备注}',
+      }),
+    ).toBe('明天交高数作业\n\n写完第三章习题')
   })
 })

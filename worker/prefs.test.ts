@@ -500,7 +500,7 @@ describe('提醒文字', () => {
     }
   })
 
-  it('五条各自都拦超长和换行', async () => {
+  it('五条各自都拦超长和超过 5 行；两行和 5 行能存', async () => {
     const token = await createSession('u1')
     const ck = { cookie: cookieHeader(token) }
     for (const [key, value] of keys) {
@@ -520,11 +520,75 @@ describe('提醒文字', () => {
         { notify: { [key]: { ...value, text: '第一行\n第二行' } } },
         ck,
       )
-      expect(newline.status, key).toBe(400)
+      expect(newline.status, key).toBe(200)
+      const expectedTwo = '第一行\n第二行'
+      const expectedTwoWithNote =
+        key === 'deadline' || key === 'itemReminder'
+          ? `${expectedTwo}{备注}`
+          : expectedTwo
       expect(
-        (await json<{ error: { message: string } }>(newline)).error.message,
-      ).toContain('换行')
+        (await json<typeof DEFAULT_CLIENT_PREFS>(newline)).notify[key],
+      ).toMatchObject({ text: expectedTwoWithNote })
+      const fiveLines = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { [key]: { ...value, text: '一\n二\n三\n四\n五' } } },
+        ck,
+      )
+      expect(fiveLines.status, key).toBe(200)
+      const expectedFive = '一\n二\n三\n四\n五'
+      const expectedFiveWithNote =
+        key === 'deadline' || key === 'itemReminder'
+          ? `${expectedFive}{备注}`
+          : expectedFive
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(fiveLines)).notify[key],
+      ).toMatchObject({ text: expectedFiveWithNote })
+      const sixLines = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { [key]: { ...value, text: '一\n二\n三\n四\n五\n六' } } },
+        ck,
+      )
+      expect(sixLines.status, key).toBe(400)
+      expect(
+        (await json<{ error: { message: string } }>(sixLines)).error.message,
+      ).toBe('最多 5 行')
+      const blankLines = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { [key]: { ...value, text: '一\n\n\n二\n ' } } },
+        ck,
+      )
+      expect(blankLines.status, key).toBe(200)
+      const expectedBlank = '一\n\n二'
+      const expectedBlankWithNote =
+        key === 'deadline' || key === 'itemReminder'
+          ? `${expectedBlank}{备注}`
+          : expectedBlank
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(blankLines)).notify[key],
+      ).toMatchObject({ text: expectedBlankWithNote })
     }
+    const fortyWithBreaks = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          deadline: {
+            enabled: true,
+            daysBefore: 1,
+            time: '20:00',
+            text: `${'a'.repeat(40)}\n\n\n\n{备注}`,
+          },
+        },
+      },
+      ck,
+    )
+    expect(fortyWithBreaks.status).toBe(200)
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(fortyWithBreaks)).notify.deadline,
+    ).toMatchObject({ text: `${'a'.repeat(40)}\n\n{备注}` })
   })
 
   it('刚好 40 字可以；空、空白和默认文字都当作没写过；不带 text 就是清掉', async () => {

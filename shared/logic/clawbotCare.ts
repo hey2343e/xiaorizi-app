@@ -4,7 +4,6 @@ import {
   NOTIFY_BANNED_MESSAGE,
   findBannedWord,
   hasLineBreak,
-  normalizeNotifyText,
 } from './notifyText.ts'
 
 export const CLAWBOT_DEFAULT_WORD = '/'
@@ -96,7 +95,8 @@ export function resolveClawbotCareText(
   kind: 'ten' | 'nudge',
   raw: string,
 ): string | undefined {
-  const normalized = normalizeNotifyText(raw)
+  // 省条数的话照旧不能换行：这里沿用以前去掉换行的整理方式。
+  const normalized = raw.replace(/[\r\n\u2028\u2029]+/g, '').trim()
   if (!normalized) return undefined
   const defaultText =
     kind === 'ten' ? CLAWBOT_TEN_DEFAULT_TEXT : CLAWBOT_NUDGE_DEFAULT_TEXT

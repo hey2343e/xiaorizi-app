@@ -2,6 +2,7 @@ import { useId, useRef, useState } from 'react'
 import type { Notify, NotifyWish } from '../../../shared/schemas/index.ts'
 import {
   NOTIFY_TEXT_MAX_LENGTH,
+  NOTIFY_TEXT_MAX_LINES,
   NOTIFY_TEXT_META,
   notifyTextLength,
   notifyTextSample,
@@ -234,9 +235,9 @@ export function NotifyEditSheet({
             value={write}
             placeholder={defaultText}
             maxLength={NOTIFY_TEXT_MAX_LENGTH}
-            lengthOf={
-              supportsNotifyNote(textKey) ? notifyTextLength : undefined
-            }
+            lengthOf={notifyTextLength}
+            maxLines={NOTIFY_TEXT_MAX_LINES}
+            allowNewline
             error={error ?? undefined}
             note="大括号里的会自动换成真的内容"
             onChange={handleWriteChange}
