@@ -353,6 +353,24 @@ async function decryptPending(
   return data
 }
 
+/**
+ * 同一次绑定（同一个 pending）算出来的固定编号：只用来挡住重复写入。
+ * 用 SHA-256 单向算，拿编号反推不出令牌，也不写进日志。
+ */
+async function bindingIdForPending(
+  userId: string,
+  rawPending: string,
+): Promise<string> {
+  const input = new TextEncoder().encode(
+    `push:clawbot-binding\u0000${userId}\u0000${rawPending}`,
+  )
+  const digest = await crypto.subtle.digest('SHA-256', input)
+  const hex = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('')
+  return `bind-${hex}`
+}
+
 async function loadChannelRows(
   db: Database,
   userId: string,
@@ -1074,6 +1092,7 @@ export async function helloClawbot(
       ? Math.min(result.lastSpokeAt, now)
       : now
   const nowIso = isoFromMs(now)
+  const bindingId = await bindingIdForPending(userId, rawPending)
   await batchRaw(db, [
     {
       sql: `INSERT INTO push_channels (
@@ -1091,9 +1110,10 @@ export async function helloClawbot(
               updates_cursor = excluded.updates_cursor,
               last_spoke_at = excluded.last_spoke_at,
               state = excluded.state,
-              created_at = excluded.created_at`,
+              created_at = excluded.created_at
+            WHERE push_channels.id <> excluded.id`,
       params: [
-        newUuidV7(),
+        bindingId,
         userId,
         secretEncrypted,
         sessionEncrypted,

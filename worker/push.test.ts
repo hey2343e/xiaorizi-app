@@ -896,6 +896,16 @@ describe('绑 ClawBot：二维码、pending、三步', () => {
     )
     expect(newRow?.id).not.toBe(oldRow?.id)
     expect(newRow?.created_at).toBe(new Date(NOW + 20_000).toISOString())
+    expect(newRow?.updates_cursor).toBe('next')
+    expect(newRow?.last_spoke_at).toBe(new Date(NOW).toISOString())
+    const key = getEncryptionKey({ ENCRYPTION_KEY })
+    if (!key) throw new Error('测试密钥无效')
+    expect(
+      await decryptText(key, String(newRow?.session_encrypted), {
+        userId: 'u1',
+        purpose: 'push:clawbot-session',
+      }),
+    ).toBe('new-context')
     expect(await channelRows('u1')).toHaveLength(1)
   })
 
@@ -932,6 +942,162 @@ describe('绑 ClawBot：二维码、pending、三步', () => {
     expect(a.status).toBe(200)
     expect(b.status).toBe(200)
     expect(await channelRows('u1')).toHaveLength(1)
+  })
+
+  it('同一个 pending 两个请求同时到：只写一次，后到的回绑好了但不覆盖 cursor、会话和时间', async () => {
+    const token = await login('u1')
+    const qr = await json<{ pending: string }>(
+      await request('POST', '/api/push/clawbot/qr', token),
+    )
+    fake.check = () => ({
+      status: 'confirmed',
+      bot_token: FAKE_TOKEN,
+      ilink_user_id: FAKE_CLAWBOT_USER,
+      ilink_bot_id: FAKE_BOT_ID,
+      baseurl: ILINK_BASE,
+    })
+    const checked = await json<{ pending: string }>(
+      await request('POST', '/api/push/clawbot/check', token, { pending: qr.pending }),
+    )
+    const gates: Array<() => void> = []
+    let reached = 0
+    let firstReached: (() => void) | null = null
+    const firstArrived = new Promise<void>((resolve) => {
+      firstReached = resolve
+    })
+    let bothReached: (() => void) | null = null
+    const both = new Promise<void>((resolve) => {
+      bothReached = resolve
+    })
+    fake.updates = () =>
+      new Promise((resolve) => {
+        reached += 1
+        const index = reached
+        gates.push(() =>
+          resolve({
+            ret: 0,
+            get_updates_buf: index === 1 ? 'cursor-first' : 'cursor-second',
+            msgs: [
+              {
+                from_user_id: FAKE_CLAWBOT_USER,
+                create_time_ms: index === 1 ? NOW - 3000 : NOW + 9000,
+                context_token: index === 1 ? 'context-first' : 'context-second',
+              },
+            ],
+          }),
+        )
+        if (index === 1) firstReached?.()
+        if (index === 2) bothReached?.()
+      })
+    const first = request('POST', '/api/push/clawbot/hello', token, {
+      pending: checked.pending,
+    })
+    await firstArrived
+    expect(reached).toBe(1)
+    setClock(() => NOW + 10_000)
+    const second = request('POST', '/api/push/clawbot/hello', token, {
+      pending: checked.pending,
+    })
+    await both
+    expect(gates).toHaveLength(2)
+
+    const logs: unknown[][] = []
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logs.push(args)
+    })
+    gates[0]!()
+    const firstRes = await first
+    expect(firstRes.status).toBe(200)
+    expect(await json(firstRes)).toMatchObject({ status: 'bound' })
+    gates[1]!()
+    const secondRes = await second
+    expect(secondRes.status).toBe(200)
+    expect(await json(secondRes)).toMatchObject({ status: 'bound' })
+    expect(JSON.stringify(logs)).not.toContain(FAKE_TOKEN)
+
+    const rows = await channelRows('u1')
+    expect(rows).toHaveLength(1)
+    const row = rows[0]!
+    expect(row.id).toMatch(/^bind-[0-9a-f]{64}$/)
+    expect(String(row.id)).not.toContain(FAKE_TOKEN)
+    expect(row.updates_cursor).toBe('cursor-first')
+    expect(row.last_spoke_at).toBe(new Date(NOW - 3000).toISOString())
+    expect(row.created_at).toBe(new Date(NOW).toISOString())
+    const key = getEncryptionKey({ ENCRYPTION_KEY })
+    if (!key) throw new Error('测试密钥无效')
+    expect(
+      await decryptText(key, String(row.session_encrypted), {
+        userId: 'u1',
+        purpose: 'push:clawbot-session',
+      }),
+    ).toBe('context-first')
+  })
+
+  it('同一个 pending 先后来：第二个回绑好了，但 cursor、会话和时间都不变', async () => {
+    const token = await login('u1')
+    const qr = await json<{ pending: string }>(
+      await request('POST', '/api/push/clawbot/qr', token),
+    )
+    fake.check = () => ({
+      status: 'confirmed',
+      bot_token: FAKE_TOKEN,
+      ilink_user_id: FAKE_CLAWBOT_USER,
+      ilink_bot_id: FAKE_BOT_ID,
+      baseurl: ILINK_BASE,
+    })
+    const checked = await json<{ pending: string }>(
+      await request('POST', '/api/push/clawbot/check', token, { pending: qr.pending }),
+    )
+    fake.updates = () => ({
+      ret: 0,
+      get_updates_buf: 'cursor-first',
+      msgs: [
+        {
+          from_user_id: FAKE_CLAWBOT_USER,
+          create_time_ms: NOW - 3000,
+          context_token: 'context-first',
+        },
+      ],
+    })
+    const first = await json<{ status: string; push: LooseBody }>(
+      await request('POST', '/api/push/clawbot/hello', token, {
+        pending: checked.pending,
+      }),
+    )
+    expect(first.status).toBe('bound')
+    const before = (await channelRows('u1'))[0]!
+    expect(before.updates_cursor).toBe('cursor-first')
+
+    setClock(() => NOW + 10_000)
+    fake.updates = () => ({
+      ret: 0,
+      get_updates_buf: 'cursor-second',
+      msgs: [
+        {
+          from_user_id: FAKE_CLAWBOT_USER,
+          create_time_ms: NOW + 9000,
+          context_token: 'context-second',
+        },
+      ],
+    })
+    const second = await json<{ status: string; push: LooseBody }>(
+      await request('POST', '/api/push/clawbot/hello', token, {
+        pending: checked.pending,
+      }),
+    )
+    expect(second.status).toBe('bound')
+    expect(second.push.clawbot.boundAt).toBe(
+      new Date(NOW).toISOString(),
+    )
+    expect(await channelRows('u1')).toEqual([before])
+    const key = getEncryptionKey({ ENCRYPTION_KEY })
+    if (!key) throw new Error('测试密钥无效')
+    expect(
+      await decryptText(key, String(before.session_encrypted), {
+        userId: 'u1',
+        purpose: 'push:clawbot-session',
+      }),
+    ).toBe('context-first')
   })
 
   it('hello 超时保留旧进度；空结果的新进度一定存下来给下一次用', async () => {
