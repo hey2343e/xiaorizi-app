@@ -28,10 +28,13 @@ const CLEANUP_START_MINUTES = 3 * 60 + 10
 const WECHAT_ALERT_START_MINUTES = 8 * 60
 const SOFT_DELETE_KEEP_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
-/** D1 一个字符串最多 2 MB；单批控制在 1 MB 以内并留出余量。 */
-const MAX_BATCH_CHARS = 1_000_000
+/** D1 一个字符串最多 2 MB；单批按 UTF-8 字节控制在 1 MB 以内，给 JSON 转义和拼接留余量。 */
+const MAX_BATCH_BYTES = 1_000_000
+const MAX_SINGLE_VALUE_BYTES = 2_000_000
 const PAGE_ROWS = 500
 const JSON_ROW_OVERHEAD = 96
+const WECHAT_MAX_RETRIES = 3
+const WECHAT_MAX_ATTEMPTS = 1 + WECHAT_MAX_RETRIES
 
 export const BACKUP_FAILED_ALERT_KIND = 'backup_failed'
 export const BACKUP_FAILED_ALERT_MESSAGE = '今天的自动备份失败，还在接着试'
@@ -49,7 +52,10 @@ export interface BackupState {
   failCount: number
   alertDate: string | null
   wechatDate: string | null
+  wechatTryDate: string | null
+  wechatTryCount: number
   cleanupDate: string | null
+  oldBackupCleanupDate: string | null
 }
 
 export interface BackupKv {
@@ -344,7 +350,10 @@ function defaultState(): BackupState {
     failCount: 0,
     alertDate: null,
     wechatDate: null,
+    wechatTryDate: null,
+    wechatTryCount: 0,
     cleanupDate: null,
+    oldBackupCleanupDate: null,
   }
 }
 
@@ -373,7 +382,15 @@ function parseState(raw: string | null): BackupState {
         : 0,
     alertDate: textOrNull('alertDate'),
     wechatDate: textOrNull('wechatDate'),
+    wechatTryDate: textOrNull('wechatTryDate'),
+    wechatTryCount:
+      typeof record.wechatTryCount === 'number' &&
+      Number.isInteger(record.wechatTryCount) &&
+      record.wechatTryCount >= 0
+        ? record.wechatTryCount
+        : 0,
     cleanupDate: textOrNull('cleanupDate'),
+    oldBackupCleanupDate: textOrNull('oldBackupCleanupDate'),
   }
 }
 
@@ -403,16 +420,20 @@ function jsonObjectArgs(columns: readonly string[]): string {
 }
 
 function lengthExpr(columns: readonly string[]): string {
+  if (columns.length === 0) return String(JSON_ROW_OVERHEAD)
+  // 用 json_object 先做一次 JSON 序列化再量 UTF-8 字节：
+  // 引号、反斜杠、换行、控制字符的转义都算进去了，中文 3 字节、表情 4 字节也按实际算。
   const parts = columns.map(
-    (column) => `COALESCE(LENGTH(CAST("${column}" AS TEXT)), 0)`,
+    (column) =>
+      `COALESCE(LENGTH(CAST(json_object('${column}', "${column}") AS BLOB)), 0)`,
   )
-  if (parts.length === 0) return '0'
   return `(${parts.join(' + ')} + ${JSON_ROW_OVERHEAD})`
 }
 
 interface TableEstimate {
   count: number
   bytes: number
+  maxRowBytes: number
 }
 
 async function estimateUserTables(
@@ -428,8 +449,9 @@ async function estimateUserTables(
     parts.push(
       `(SELECT COUNT(*) FROM "${spec.table}" WHERE "${spec.filterColumn}" = ?) AS "${table}_count"`,
       `(SELECT COALESCE(SUM(${len}), 0) FROM "${spec.table}" WHERE "${spec.filterColumn}" = ?) AS "${table}_bytes"`,
+      `(SELECT COALESCE(MAX(${len}), 0) FROM "${spec.table}" WHERE "${spec.filterColumn}" = ?) AS "${table}_max"`,
     )
-    params.push(userId, userId)
+    params.push(userId, userId, userId)
   }
   timing?.pause()
   const rows = await queryRaw<Record<string, number | string>>(
@@ -444,74 +466,159 @@ async function estimateUserTables(
     result[table] = {
       count: Number(row[`${table}_count`] ?? 0),
       bytes: Number(row[`${table}_bytes`] ?? 0),
+      maxRowBytes: Number(row[`${table}_max`] ?? 0),
     }
   }
   return result
+}
+
+interface FetchedPage {
+  count: number
+  json: string
+  bytes: number
+  lastKey: string | null
+  keys?: string[]
 }
 
 async function fetchRange(
   db: Database,
   spec: TableSpec,
   userId: string,
-  offset: number,
+  afterKey: string | null,
   limit: number,
+  allowedIdsJson: string | null,
+  collectKeys: boolean,
   timing?: CpuTiming,
-): Promise<{ count: number; json: string; bytes: number }> {
+): Promise<FetchedPage> {
   const columns = spec.columns.join(', ')
   const args = jsonObjectArgs(spec.columns)
+  const conditions = [`"${spec.filterColumn}" = ?`]
+  const params: unknown[] = [userId]
+  if (afterKey !== null) {
+    conditions.push(`"${spec.orderBy}" > ?`)
+    params.push(afterKey)
+  }
+  if (allowedIdsJson !== null) {
+    conditions.push(`"event_id" IN (SELECT value FROM json_each(?))`)
+    params.push(allowedIdsJson)
+  }
+  params.push(limit)
+  const keysSelect = collectKeys
+    ? `, COALESCE(json_group_array("${spec.orderBy}"), '[]') AS keys`
+    : ''
   timing?.pause()
   const rows = await queryRaw<{
     count: number
     data: string
     bytes: number
+    returned: number
+    last_key: string | null
+    keys?: string
   }>(
     db,
-    `SELECT count, data, LENGTH(CAST(data AS BLOB)) AS bytes
+    `SELECT count, data, LENGTH(CAST(data AS BLOB)) AS bytes,
+            json_array_length(data) AS returned, last_key${collectKeys ? ', keys' : ''}
        FROM (
          SELECT COUNT(*) AS count,
-                COALESCE(json_group_array(json_object(${args})), '[]') AS data
+                COALESCE(json_group_array(json_object(${args})), '[]') AS data,
+                MAX("${spec.orderBy}") AS last_key${keysSelect}
            FROM (
              SELECT ${columns}
                FROM "${spec.table}"
-              WHERE "${spec.filterColumn}" = ?
-              ORDER BY ${spec.orderBy}
-              LIMIT ? OFFSET ?
+              WHERE ${conditions.join(' AND ')}
+              ORDER BY "${spec.orderBy}"
+              LIMIT ?
            ) AS page
        ) AS wrapped`,
-    [userId, limit, offset],
+    params,
   )
   timing?.resume()
   const row = rows[0]
   const count = Number(row?.count ?? 0)
   const data = typeof row?.data === 'string' ? row.data : '[]'
   const bytes = Number(row?.bytes ?? 2)
-  if (count <= 0) return { count: 0, json: '[]', bytes: 2 }
-  // 万一某批实际拼出来太大，对半分再取，保证单个值不超过 D1 2 MB 上限。
-  if (data.length > MAX_BATCH_CHARS && count > 1) {
-    const firstCount = Math.ceil(count / 2)
+  const returned = Number(row?.returned ?? 0)
+  if (count <= 0) {
+    return {
+      count: 0,
+      json: '[]',
+      bytes: 2,
+      lastKey: null,
+      ...(collectKeys ? { keys: [] } : {}),
+    }
+  }
+  if (returned !== count) {
+    console.log(`backup batch count mismatch: ${spec.table}`)
+    throw new Error('backup batch count mismatch')
+  }
+  const lastKey = typeof row?.last_key === 'string' ? row.last_key : null
+  if (lastKey === null) {
+    console.log(`backup batch count mismatch: ${spec.table}`)
+    throw new Error('backup batch count mismatch')
+  }
+  let keys: string[] | undefined
+  if (collectKeys) {
+    keys = []
+    const rawKeys = row?.keys
+    if (typeof rawKeys === 'string') {
+      try {
+        const parsed: unknown = JSON.parse(rawKeys)
+        if (Array.isArray(parsed)) {
+          keys = parsed.filter((value): value is string => typeof value === 'string')
+        }
+      } catch {
+        keys = []
+      }
+    }
+  }
+  // 估算按字节，实际拼出来仍然超过 1 MB 时按主键对半分再取，保证单次查询远低于 D1 2 MB 上限。
+  if (bytes > MAX_BATCH_BYTES) {
+    if (count <= 1) {
+      console.log(`backup row too large: ${spec.table}`)
+      throw new Error('backup row too large')
+    }
+    const firstLimit = Math.ceil(count / 2)
     const first = await fetchRange(
       db,
       spec,
       userId,
-      offset,
-      firstCount,
+      afterKey,
+      firstLimit,
+      allowedIdsJson,
+      collectKeys,
       timing,
     )
+    if (first.count === 0) return first
+    const remaining = count - first.count
+    if (remaining <= 0) return first
     const second = await fetchRange(
       db,
       spec,
       userId,
-      offset + first.count,
-      count - first.count,
+      first.lastKey,
+      remaining,
+      allowedIdsJson,
+      collectKeys,
       timing,
     )
+    if (second.count === 0) return first
     return {
       count: first.count + second.count,
       json: concatJsonArrays([first.json, second.json]),
       bytes: concatJsonArrayBytes([first.bytes, second.bytes]),
+      lastKey: second.lastKey ?? first.lastKey,
+      ...(collectKeys
+        ? { keys: [...(first.keys ?? []), ...(second.keys ?? [])] }
+        : {}),
     }
   }
-  return { count, json: data, bytes }
+  return {
+    count,
+    json: data,
+    bytes,
+    lastKey,
+    ...(collectKeys ? { keys: keys ?? [] } : {}),
+  }
 }
 
 async function fetchUserTableJson(
@@ -519,41 +626,66 @@ async function fetchUserTableJson(
   spec: TableSpec,
   userId: string,
   estimate: TableEstimate,
+  allowedIdsJson: string | null = null,
+  collectKeys = false,
   timing?: CpuTiming,
-): Promise<{ json: string; rows: number; bytes: number }> {
-  if (estimate.count === 0) return { json: '[]', rows: 0, bytes: 2 }
-  const average = Math.max(
-    1,
-    estimate.bytes / Math.max(1, estimate.count) + JSON_ROW_OVERHEAD,
-  )
+): Promise<{ json: string; rows: number; bytes: number; keys?: string[] }> {
+  if (estimate.count === 0) {
+    return {
+      json: '[]',
+      rows: 0,
+      bytes: 2,
+      ...(collectKeys ? { keys: [] } : {}),
+    }
+  }
+  if (allowedIdsJson === '[]') {
+    return {
+      json: '[]',
+      rows: 0,
+      bytes: 2,
+      ...(collectKeys ? { keys: [] } : {}),
+    }
+  }
+  if (estimate.maxRowBytes > MAX_SINGLE_VALUE_BYTES) {
+    console.log(`backup row too large: ${spec.table}`)
+    throw new Error('backup row too large')
+  }
+  const average = Math.max(1, estimate.bytes / Math.max(1, estimate.count))
+  const rowBytes = Math.max(average, estimate.maxRowBytes)
   const batchRows = Math.max(
     1,
-    Math.min(PAGE_ROWS, Math.floor(MAX_BATCH_CHARS / average)),
+    Math.min(PAGE_ROWS, Math.floor(MAX_BATCH_BYTES / rowBytes)),
   )
   const parts: string[] = []
   const partBytes: number[] = []
-  let offset = 0
+  const keys: string[] = []
+  let afterKey: string | null = null
   let rows = 0
   while (true) {
     const page = await fetchRange(
       db,
       spec,
       userId,
-      offset,
+      afterKey,
       batchRows,
+      allowedIdsJson,
+      collectKeys,
       timing,
     )
     if (page.count === 0) break
     parts.push(page.json)
     partBytes.push(page.bytes)
     rows += page.count
-    offset += page.count
+    if (collectKeys && page.keys) keys.push(...page.keys)
+    if (page.lastKey === null) break
+    afterKey = page.lastKey
     if (page.count < batchRows) break
   }
   return {
     json: concatJsonArrays(parts),
     rows,
     bytes: concatJsonArrayBytes(partBytes),
+    ...(collectKeys ? { keys } : {}),
   }
 }
 
@@ -590,15 +722,25 @@ export async function collectBackup(
     const tables = {} as SerializedTables
     const rowCounts = {} as Record<BackupTableName, number>
     const tableBytes = {} as Record<BackupTableName, number>
+    const needsEventIds = estimates.event_overrides.count > 0
+    let eventIdsJson = '[]'
     for (const table of BACKUP_TABLE_ORDER) {
       const spec = TABLE_SPECS[table]
+      const collectKeys = table === 'events' && needsEventIds
+      const allowedIdsJson = table === 'event_overrides' ? eventIdsJson : null
       const fetched = await fetchUserTableJson(
         db,
         spec,
         userId,
         estimates[table],
+        allowedIdsJson,
+        collectKeys,
         timing,
       )
+      if (table === 'events' && needsEventIds) {
+        // 先取日程，记下这份备份里实际有哪些日程；单次改动只留挂在这些日程上的。
+        eventIdsJson = JSON.stringify(fetched.keys ?? [])
+      }
       tables[table] = fetched.json
       rowCounts[table] = fetched.rows
       tableBytes[table] = fetched.bytes
@@ -696,25 +838,33 @@ async function purgeSoftDeleted(
   nowMs: number,
 ): Promise<void> {
   const cutoff = new Date(nowMs - SOFT_DELETE_KEEP_DAYS * DAY_MS).toISOString()
-  // 先删这些日程的单次改动，再删日程；分类只删软删除满 30 天的，
-  // 不删未删除的日程，也不动别的分类（日程的 category_id 由外键置空）。
+  // 只认标准 UTC 时间文字（写入时都是 toISOString）；不是正常日期的脏值不清。
+  const validDeletedAt = `deleted_at IS NOT NULL
+    AND deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', deleted_at)`
+  // 先删这些日程的单次改动，再删日程；分类只删软删除满 30 天、
+  // 且没有挂着未删除日程的，免得日程的分类被外键置空。
   await batchRaw(db, [
     {
       sql: `DELETE FROM event_overrides
              WHERE event_id IN (
                SELECT id FROM events
-                WHERE deleted_at IS NOT NULL AND deleted_at < ?
+                WHERE ${validDeletedAt} AND deleted_at < ?
              )`,
       params: [cutoff],
     },
     {
       sql: `DELETE FROM events
-             WHERE deleted_at IS NOT NULL AND deleted_at < ?`,
+             WHERE ${validDeletedAt} AND deleted_at < ?`,
       params: [cutoff],
     },
     {
       sql: `DELETE FROM categories
-             WHERE deleted_at IS NOT NULL AND deleted_at < ?`,
+             WHERE ${validDeletedAt} AND deleted_at < ?
+               AND NOT EXISTS (
+                 SELECT 1 FROM events e
+                  WHERE e.category_id = categories.id
+                    AND e.deleted_at IS NULL
+               )`,
       params: [cutoff],
     },
   ])
@@ -722,13 +872,18 @@ async function purgeSoftDeleted(
 
 function failureState(state: BackupState, today: string): BackupState {
   const sameDay = state.failDate === today
+  const sameWechatDay = state.wechatTryDate === today
   return {
     lastSuccessDate: state.lastSuccessDate,
     failDate: today,
     failCount: sameDay ? state.failCount + 1 : 1,
     alertDate: state.alertDate === today ? state.alertDate : null,
     wechatDate: state.wechatDate === today ? state.wechatDate : null,
+    wechatTryDate: sameWechatDay ? state.wechatTryDate : null,
+    wechatTryCount: sameWechatDay ? state.wechatTryCount : 0,
     cleanupDate: state.cleanupDate === today ? state.cleanupDate : null,
+    oldBackupCleanupDate:
+      state.oldBackupCleanupDate === today ? state.oldBackupCleanupDate : null,
   }
 }
 
@@ -771,6 +926,9 @@ async function maybeSendWechatAlert(
   today: string,
 ): Promise<BackupState> {
   if (deps.key === null) return state
+  const triesBefore =
+    state.wechatTryDate === today ? state.wechatTryCount : 0
+  const tryCount = triesBefore + 1
   const pushDeps: PushServiceDeps = {
     key: deps.key,
     cryptoKey: undefined,
@@ -782,8 +940,9 @@ async function maybeSendWechatAlert(
       deps.random ?? (() => Math.floor(Math.random() * 0x1_0000_0000)),
     role: 'admin',
   }
+  let delivered: boolean
   try {
-    await notifyAdminsBackupFailed(
+    const result = await notifyAdminsBackupFailed(
       db,
       {
         dedupeKey: `backup_failed:${today}`,
@@ -791,10 +950,18 @@ async function maybeSendWechatAlert(
       },
       pushDeps,
     )
+    // 所有人都收到（或根本没有管理员要收）才算发完；有一个人没发出去就下次再试。
+    delivered = result.failed === 0
   } catch {
-    // 发不出去不影响备份与其它定时任务。
+    // 发不出去不影响备份与其它定时任务，下一个 5 分钟再试。
+    delivered = false
   }
-  const next = { ...state, wechatDate: today }
+  const next: BackupState = {
+    ...state,
+    wechatDate: delivered ? today : state.wechatDate === today ? today : null,
+    wechatTryDate: today,
+    wechatTryCount: tryCount,
+  }
   try {
     await writeState(kv, next)
   } catch {
@@ -868,7 +1035,13 @@ export async function runBackupJob(
           failCount: 0,
           alertDate: null,
           wechatDate: null,
+          wechatTryDate: null,
+          wechatTryCount: 0,
           cleanupDate: state.cleanupDate === today ? state.cleanupDate : null,
+          oldBackupCleanupDate:
+            state.oldBackupCleanupDate === today
+              ? state.oldBackupCleanupDate
+              : null,
         }
         try {
           timing.pause()
@@ -901,14 +1074,6 @@ export async function runBackupJob(
             timing.resume()
             console.log('backup alert error')
           }
-          try {
-            timing.pause()
-            await cleanupOldBackups(kv, backupKey)
-            timing.resume()
-          } catch {
-            timing.resume()
-            console.log('backup cleanup error')
-          }
         }
       } catch {
         timing.resume()
@@ -922,6 +1087,25 @@ export async function runBackupJob(
           new Date(nowMs).toISOString(),
         )
         timing.resume()
+      }
+    }
+
+    // 当天备份成功后清旧备份；失败的下一个 5 分钟再试，不清当天备份、不重备。
+    if (
+      state.lastSuccessDate === today &&
+      state.oldBackupCleanupDate !== today
+    ) {
+      try {
+        timing.pause()
+        await cleanupOldBackups(kv, `${BACKUP_PREFIX}${today}`)
+        timing.resume()
+        state = { ...state, oldBackupCleanupDate: today }
+        timing.pause()
+        await writeState(kv, state)
+        timing.resume()
+      } catch {
+        timing.resume()
+        console.log('backup cleanup error')
       }
     }
 
@@ -945,13 +1129,18 @@ export async function runBackupJob(
       }
     }
 
-    // 到 08:00 还没成功：给管理员发一条微信，一天一条，「系统警告」关了不发。
+    // 到 08:00 还没成功：给管理员发一条微信；没发出去的下一个 5 分钟再试，
+    // 当天最多再试 3 次（第一次 + 3 次重试）；一天只记一次发完。
     if (
       state.lastSuccessDate !== today &&
       minutes >= WECHAT_ALERT_START_MINUTES &&
-      state.wechatDate !== today
+      state.wechatDate !== today &&
+      state.failDate === today &&
+      state.failCount > 0
     ) {
-      if (state.failDate === today && state.failCount > 0) {
+      const triedToday =
+        state.wechatTryDate === today ? state.wechatTryCount : 0
+      if (triedToday < WECHAT_MAX_ATTEMPTS) {
         timing.pause()
         state = await maybeSendWechatAlert(
           deps,

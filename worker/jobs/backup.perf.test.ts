@@ -223,8 +223,27 @@ describe('备份算力测量', () => {
       BACKUP: countingKvNamespace(scheduledKvCounter),
     })
     const scheduledStarted = performance.now()
-    await cron.scheduled(controller(AT), scheduledEnv, {} as ExecutionContext)
+    let lastScheduledCpu = 0
+    await cron.scheduled(
+      controller(AT),
+      scheduledEnv,
+      {} as ExecutionContext,
+      { onCpu: (ms) => { lastScheduledCpu = ms } },
+    )
     const scheduledWall = performance.now() - scheduledStarted
+    const scheduledCpuSamples = [lastScheduledCpu]
+    for (let round = 1; round < RUNS; round += 1) {
+      await (env.BACKUP as KVNamespace).delete('backup-state')
+      let cpu = 0
+      await cron.scheduled(
+        controller(AT),
+        scheduledEnv,
+        {} as ExecutionContext,
+        { onCpu: (ms) => { cpu = ms } },
+      )
+      scheduledCpuSamples.push(cpu)
+    }
+    const scheduledCpu = summarize(scheduledCpuSamples)
     const raw = await (env.BACKUP as KVNamespace).get('backup/2026-12-15')
     expect(raw).not.toBeNull()
     const bytes = new TextEncoder().encode(raw ?? '').length
@@ -287,6 +306,7 @@ describe('备份算力测量', () => {
         `kvGet=${kvReadSamples.join('/')} kvPut=${kvWriteSamples.join('/')} ` +
         `kvList=${kvListSamples.join('/')} ` +
         `scheduledWall=${Math.round(scheduledWall * 1000) / 1000}ms ` +
+        `scheduledCpuMedian=${scheduledCpu.median}ms scheduledCpuMax=${scheduledCpu.max}ms ` +
         `scheduledDbQueries=${scheduledCounter.prepare} runs=${RUNS}`,
     )
 
@@ -343,6 +363,9 @@ describe('备份算力测量', () => {
     // 耗时中位数 <= 5000ms，查询数 <= 250，文件大小 <= 10MB。
     expect(cpu.median).toBeLessThanOrEqual(8)
     expect(cpu.max).toBeLessThanOrEqual(12)
+    // 整个 scheduled（提醒 + 收消息 + 备份）一起算的同步 CPU 门槛。
+    expect(scheduledCpu.median).toBeLessThanOrEqual(10)
+    expect(scheduledCpu.max).toBeLessThanOrEqual(14)
     expect(wall.median).toBeLessThanOrEqual(5000)
     expect(queries.median).toBeLessThanOrEqual(250)
     expect(bytes).toBeLessThanOrEqual(10 * 1024 * 1024)

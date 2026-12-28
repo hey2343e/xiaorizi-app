@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { encryptText } from '../platform/crypto.ts'
 import { getEncryptionKey } from '../platform/secrets.ts'
 import { newUuidV7 } from '../platform/id.ts'
+import { batchRaw, createDb } from '../platform/db.ts'
+import { createBackupFailedAlerts } from '../services/alerts.ts'
 import {
   clearData,
   execSql,
@@ -103,7 +105,10 @@ async function readState(): Promise<BackupState> {
       failCount: 0,
       alertDate: null,
       wechatDate: null,
+      wechatTryDate: null,
+      wechatTryCount: 0,
       cleanupDate: null,
+      oldBackupCleanupDate: null,
     }
   }
   return JSON.parse(raw) as BackupState
@@ -193,6 +198,89 @@ function makeFailingDb(failUserId: string, isActive: () => boolean): Env['DB'] {
       }
     },
   }) as Env['DB']
+}
+
+/** 测试用：包装 D1；每次查询拿到结果后回调，可在这里模拟并发改动。 */
+function makeHookedDb(
+  onQuery: (sql: string, params: unknown[], result: unknown) => Promise<void> | void,
+): Env['DB'] {
+  type Statement = ReturnType<Env['DB']['prepare']>
+  const rawDb = Reflect.get(env, 'DB') as Env['DB']
+  const wrapStatement = (
+    statement: Statement,
+    sql: string,
+    params: unknown[],
+  ): Statement =>
+    new Proxy(statement, {
+      get(stmt, prop) {
+        const value = Reflect.get(stmt, prop, stmt)
+        if (typeof value !== 'function') return value
+        if (prop === 'bind') {
+          return (...args: unknown[]) =>
+            wrapStatement(
+              (value as (...a: unknown[]) => Statement).apply(stmt, args),
+              sql,
+              args,
+            )
+        }
+        if (
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'first' ||
+          prop === 'raw'
+        ) {
+          return async (...args: unknown[]) => {
+            const result = await (
+              value as (...a: unknown[]) => Promise<unknown>
+            ).apply(stmt, args)
+            await onQuery(sql, params, result)
+            return result
+          }
+        }
+        return (value as (...a: unknown[]) => unknown).bind(stmt)
+      },
+    }) as Statement
+  return new Proxy(rawDb, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      if (prop === 'prepare') {
+        return (sql: string) =>
+          wrapStatement(
+            (value as (text: string) => Statement).call(target, sql),
+            sql,
+            [],
+          )
+      }
+      return (value as (...a: unknown[]) => unknown).bind(target)
+    },
+  }) as Env['DB']
+}
+
+async function seedEventsBulk(
+  userId: string,
+  ids: readonly string[],
+  titleFor: (index: number) => string,
+): Promise<void> {
+  const db = createDb(testEnv())
+  const statements: Array<{ sql: string; params: unknown[] }> = []
+  for (let index = 0; index < ids.length; index += 1) {
+    statements.push({
+      sql: `INSERT INTO events (
+              id, user_id, title, note, kind, category_id, date,
+              all_day, start_time, end_time, tz, rule_type, rule_params,
+              remind_minutes, completed_at, save_id, visibility,
+              created_at, updated_at, deleted_at
+            ) VALUES (?, ?, ?, '', 'event', NULL, '2026-12-15', 0, '09:00',
+                      '10:00', 'Asia/Shanghai', 'none', NULL, NULL, NULL, '',
+                      'private', '2026-12-01T00:00:00.000Z',
+                      '2026-12-01T00:00:00.000Z', NULL)`,
+      params: [ids[index], userId, titleFor(index)],
+    })
+  }
+  for (let start = 0; start < statements.length; start += 80) {
+    await batchRaw(db, statements.slice(start, start + 80))
+  }
 }
 
 async function setPrefs(
@@ -1319,5 +1407,617 @@ describe('未绑 KV、KV 损坏、并发与旧任务不受影响', () => {
       `SELECT name FROM sqlite_master WHERE type='table' AND name='events'`,
     )
     expect(tables).toHaveLength(1)
+  })
+})
+
+
+describe('返工 1：翻页按主键、日程与改动一致、批大小按字节', () => {
+  async function seedPageUser(): Promise<string[]> {
+    await insertUser('u-page', 'u_page')
+    await setPrefs('u-page', { notify: JSON.stringify(quietNotify()) })
+    const ids = Array.from({ length: 600 }, (_, index) =>
+      `e${String(index).padStart(5, '0')}`,
+    )
+    await seedEventsBulk('u-page', ids, (index) => `日程${index}`)
+    return ids
+  }
+
+  function hookFirstEventsPage(
+    action: () => Promise<void>,
+  ): { db: Env['DB']; wasFired: () => boolean } {
+    let fired = false
+    const db = makeHookedDb(async (sql, params) => {
+      if (fired) return
+      if (
+        sql.includes('json_group_array') &&
+        sql.includes('FROM "events"') &&
+        sql.includes('ORDER BY "id"') &&
+        params.includes('u-page')
+      ) {
+        fired = true
+        await action()
+      }
+    })
+    return { db, wasFired: () => fired }
+  }
+
+  it('翻页中间删掉已经取过的 50 行：没动过的行一行不漏、同一行最多一次', async () => {
+    const ids = await seedPageUser()
+    const hook = hookFirstEventsPage(async () => {
+      await execSql(
+        `DELETE FROM events WHERE id IN (${ids.slice(0, 50).map(() => '?').join(', ')})`,
+        ids.slice(0, 50),
+      )
+    })
+    await runScheduled(beijing('2026-12-15', '03:05'), testEnv({ DB: hook.db }))
+    expect(hook.wasFired()).toBe(true)
+    const backup = await readBackupJson('2026-12-15')
+    const backedIds = (backup.users[0]?.tables.events ?? []).map(
+      (row) => row.id as string,
+    )
+    expect(backedIds).toHaveLength(600)
+    expect(new Set(backedIds).size).toBe(600)
+    expect([...backedIds].sort()).toEqual(ids)
+    // 删除之后总行数变了，但备份不能因此误判失败。
+    expect((await readState()).lastSuccessDate).toBe('2026-12-15')
+  })
+
+  it('翻页中间在最前面插一行：旧行都在、不会重复备同一行', async () => {
+    const ids = await seedPageUser()
+    const hook = hookFirstEventsPage(async () => {
+      await seedEvent({
+        id: 'e-inserted',
+        userId: 'u-page',
+        title: '插在最前面',
+      })
+    })
+    await runScheduled(beijing('2026-12-15', '03:05'), testEnv({ DB: hook.db }))
+    expect(hook.wasFired()).toBe(true)
+    const backup = await readBackupJson('2026-12-15')
+    const backedIds = (backup.users[0]?.tables.events ?? []).map(
+      (row) => row.id as string,
+    )
+    expect(backedIds).toHaveLength(600)
+    expect(new Set(backedIds).size).toBe(600)
+    expect([...backedIds].sort()).toEqual(ids)
+  })
+
+  it('翻页中间改一行：还没取到的行备份的是改后的内容', async () => {
+    const ids = await seedPageUser()
+    const hook = hookFirstEventsPage(async () => {
+      await execSql(`UPDATE events SET title = ? WHERE id = ?`, [
+        '改过的日程',
+        'e00599',
+      ])
+    })
+    await runScheduled(beijing('2026-12-15', '03:05'), testEnv({ DB: hook.db }))
+    expect(hook.wasFired()).toBe(true)
+    const backup = await readBackupJson('2026-12-15')
+    const rows = backup.users[0]?.tables.events ?? []
+    expect(rows).toHaveLength(600)
+    expect(new Set(rows.map((row) => row.id)).size).toBe(600)
+    expect(rows.find((row) => row.id === 'e00599')?.title).toBe('改过的日程')
+    expect(rows.map((row) => row.id).sort()).toEqual(ids)
+  })
+
+  it('单次改动对应的日程不在这份备份里，就不放进备份', async () => {
+    await insertUser('u-owner', 'u_owner')
+    await setPrefs('u-owner', { notify: JSON.stringify(quietNotify()) })
+    await insertUser('u-other', 'u_other')
+    await setPrefs('u-other', { notify: JSON.stringify(quietNotify()) })
+    const ownEvent = await seedEvent({
+      id: 'ev-own',
+      userId: 'u-owner',
+      title: '自己的日程',
+    })
+    const otherEvent = await seedEvent({
+      id: 'ev-other',
+      userId: 'u-other',
+      title: '别人的日程',
+    })
+    await execSql(
+      `INSERT INTO event_overrides (id, event_id, user_id, occurrence_date, action, patch)
+       VALUES (?, ?, 'u-owner', '2026-12-15', 'modify', '{}')`,
+      [newUuidV7(), ownEvent],
+    )
+    await execSql(
+      `INSERT INTO event_overrides (id, event_id, user_id, occurrence_date, action, patch)
+       VALUES (?, ?, 'u-owner', '2026-12-16', 'cancel', '{}')`,
+      [newUuidV7(), otherEvent],
+    )
+    await runScheduled(beijing('2026-12-15', '03:05'))
+    const backup = await readBackupJson('2026-12-15')
+    const owner = backup.users.find((user) => user.userId === 'u-owner')
+    expect(owner?.tables.events?.map((row) => row.id)).toEqual(['ev-own'])
+    expect(owner?.tables.event_overrides?.map((row) => row.event_id)).toEqual([
+      'ev-own',
+    ])
+  })
+
+  it('取回来的条数和这一批自己报的条数对不上：算备份失败', async () => {
+    await insertUser('u-mismatch', 'u_mismatch')
+    await setPrefs('u-mismatch', { notify: JSON.stringify(quietNotify()) })
+    await seedEvent({ userId: 'u-mismatch', title: '对不上' })
+    let altered = false
+    const db = makeHookedDb((sql, params, result) => {
+      if (
+        !altered &&
+        sql.includes('json_group_array') &&
+        sql.includes('FROM "events"') &&
+        params.includes('u-mismatch')
+      ) {
+        altered = true
+        const wrapped = result as {
+          results?: Array<Record<string, unknown>>
+        }
+        const row = wrapped.results?.[0]
+        if (row !== undefined) row.count = Number(row.count) + 1
+      }
+    })
+    await runScheduled(
+      beijing('2026-12-15', '03:05'),
+      testEnv({ DB: db }),
+    )
+    expect(altered).toBe(true)
+    expect(await readBackup('2026-12-15')).toBeNull()
+    expect((await readState()).failDate).toBe('2026-12-15')
+    expect((await readState()).lastSuccessDate).toBeNull()
+  })
+
+  function batchSizeHook(sizes: number[]): Env['DB'] {
+    return makeHookedDb((sql, _params, result) => {
+      if (!sql.includes('json_group_array')) return
+      const wrapped = result as { results?: Array<Record<string, unknown>> }
+      const row = wrapped.results?.[0]
+      if (row && typeof row.bytes === 'number') sizes.push(row.bytes)
+    })
+  }
+
+  const hugeCases: Array<[string, string]> = [
+    ['500 行每行 1500 个汉字', '汉'.repeat(1500)],
+    ['500 行每行全是表情', '😀'.repeat(1500)],
+    ['500 行每行全是引号', '"'.repeat(1500)],
+  ]
+  for (const [label, title] of hugeCases) {
+    it(`${label}：按 UTF-8 字节拆批，每批不超过 1 MB，500 行都在`, async () => {
+      await insertUser('u-huge', 'u_huge')
+      await setPrefs('u-huge', { notify: JSON.stringify(quietNotify()) })
+      const ids = Array.from({ length: 500 }, (_, index) =>
+        `h${String(index).padStart(5, '0')}`,
+      )
+      await seedEventsBulk('u-huge', ids, () => title)
+      const sizes: number[] = []
+      await runScheduled(
+        beijing('2026-12-15', '03:05'),
+        testEnv({ DB: batchSizeHook(sizes) }),
+      )
+      const raw = await readBackup('2026-12-15')
+      expect(raw).not.toBeNull()
+      const parsed = JSON.parse(raw ?? '{}') as BackupJson
+      const rows = parsed.users[0]?.tables.events ?? []
+      expect(rows).toHaveLength(500)
+      expect(new Set(rows.map((row) => row.id)).size).toBe(500)
+      expect(rows[0]?.title).toBe(title)
+      expect(rows[499]?.title).toBe(title)
+      expect(sizes.length).toBeGreaterThan(0)
+      expect(Math.max(...sizes)).toBeLessThanOrEqual(1_000_000)
+      const metadata = (
+        await (env.BACKUP as KVNamespace).getWithMetadata(
+          'backup/2026-12-15',
+          'text',
+        )
+      ).metadata as BackupMetadata | null
+      expect(metadata?.bytes).toBe(new TextEncoder().encode(raw ?? '').length)
+    })
+  }
+
+  it('拆到只剩一行还超过 1 MB：备份失败，日志只写哪张表、不写内容', async () => {
+    await insertUser('u-onerow', 'u_onerow')
+    await setPrefs('u-onerow', { notify: JSON.stringify(quietNotify()) })
+    const marker = '秘密内容'
+    await seedEvent({
+      userId: 'u-onerow',
+      title: marker + '汉'.repeat(350_000),
+    })
+    await runScheduled(beijing('2026-12-15', '03:05'))
+    expect(await readBackup('2026-12-15')).toBeNull()
+    expect((await readState()).failDate).toBe('2026-12-15')
+    const logs = output.join('\n')
+    expect(logs).toContain('backup row too large: events')
+    expect(logs).not.toContain(marker)
+  })
+})
+
+describe('返工 1：警告条并发、8:00 微信重试、清理保护与旧备份重试', () => {
+  it('并发两次写警告条，同一个管理员今天只留一条没关掉的同类警告', async () => {
+    await insertUser('admin-race', 'admin_race', 'admin')
+    await setPrefs('admin-race', { notify: JSON.stringify(quietNotify()) })
+    const input = {
+      kind: 'backup_failed',
+      message: '今天的自动备份失败，还在接着试',
+      createdAt: '2026-12-14T19:15:00.000Z',
+    }
+    await Promise.all([
+      createBackupFailedAlerts(createDb(testEnv()), input),
+      createBackupFailedAlerts(createDb(testEnv()), input),
+    ])
+    const alerts = await queryAll<{ user_id: string; dismissed_at: string | null }>(
+      `SELECT user_id, dismissed_at FROM alerts WHERE kind = 'backup_failed'`,
+    )
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]?.user_id).toBe('admin-race')
+    expect(alerts[0]?.dismissed_at).toBeNull()
+  })
+
+  it('8:00 微信有人收到有人没收到：没收到的不记成发过，5 分钟后只补发没收到的人', async () => {
+    await insertUser('admin-a', 'admin_a', 'admin')
+    await setPrefs('admin-a', {
+      notify: JSON.stringify(quietNotify({ system: { enabled: true } })),
+    })
+    const secretA = await encryptText(testKey(), 'SCTFAKEKEYAAAAAAAAAA', {
+      userId: 'admin-a',
+      purpose: 'push:serverchan',
+    })
+    if (!secretA) throw new Error('测试加密失败')
+    await execSql(
+      `INSERT INTO push_channels (id, user_id, provider, secret_encrypted, enabled, state)
+       VALUES (?, 'admin-a', 'serverchan', ?, 1, 'ok')`,
+      [newUuidV7(), secretA],
+    )
+    await insertUser('admin-b', 'admin_b', 'admin')
+    await setPrefs('admin-b', {
+      notify: JSON.stringify(quietNotify({ system: { enabled: true } })),
+    })
+    const secretB = await encryptText(testKey(), 'SCTFAKEKEYBBBBBBBBBB', {
+      userId: 'admin-b',
+      purpose: 'push:serverchan',
+    })
+    if (!secretB) throw new Error('测试加密失败')
+    await execSql(
+      `INSERT INTO push_channels (id, user_id, provider, secret_encrypted, enabled, state)
+       VALUES (?, 'admin-b', 'serverchan', ?, 1, 'ok')`,
+      [newUuidV7(), secretB],
+    )
+    const base = env.BACKUP as KVNamespace
+    const failingKv = makeKv({
+      put: async (key, value, options) => {
+        if (key.startsWith('backup/')) throw new Error('kv fail')
+        await base.put(key, value, options)
+      },
+    })
+    const envValue = testEnv({ BACKUP: failingKv })
+    const calls: string[] = []
+    let failB = true
+    const fetchImpl: FetchLike = async (input) => {
+      const url = String(input)
+      calls.push(url)
+      if (url.includes('SCTFAKEKEYAAAAAAAAAA')) {
+        return new Response(JSON.stringify({ code: 0, message: 'ok' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('SCTFAKEKEYBBBBBBBBBB')) {
+        if (failB) {
+          return new Response('', { status: 500 })
+        }
+        return new Response(JSON.stringify({ code: 0, message: 'ok' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('', { status: 500 })
+    }
+    await runScheduled(beijing('2026-12-15', '07:55'), envValue, fetchImpl)
+    await runScheduled(beijing('2026-12-15', '08:00'), envValue, fetchImpl)
+    expect(calls.filter((url) => url.includes('SCTFAKEKEYAAAAAAAAAA'))).toHaveLength(1)
+    expect(calls.filter((url) => url.includes('SCTFAKEKEYBBBBBBBBBB'))).toHaveLength(1)
+    expect((await readState()).wechatDate).toBeNull()
+    expect((await readState()).wechatTryCount).toBe(1)
+
+    failB = false
+    await runScheduled(beijing('2026-12-15', '08:05'), envValue, fetchImpl)
+    expect(calls.filter((url) => url.includes('SCTFAKEKEYAAAAAAAAAA'))).toHaveLength(1)
+    expect(calls.filter((url) => url.includes('SCTFAKEKEYBBBBBBBBBB'))).toHaveLength(2)
+    expect((await readState()).wechatDate).toBe('2026-12-15')
+    const logs = await queryAll<{ user_id: string; status: string }>(
+      `SELECT user_id, status FROM push_log WHERE kind = 'alert' ORDER BY user_id`,
+    )
+    expect(logs).toEqual([
+      { user_id: 'admin-a', status: 'sent' },
+      { user_id: 'admin-b', status: 'sent' },
+    ])
+    await runScheduled(beijing('2026-12-15', '08:10'), envValue, fetchImpl)
+    expect(calls.filter((url) => url.includes('SCTFAKEKEYAAAAAAAAAA'))).toHaveLength(1)
+    expect(calls.filter((url) => url.includes('SCTFAKEKEYBBBBBBBBBB'))).toHaveLength(2)
+  })
+
+  it('8:00 微信一直发不出去：当天最多再试 3 次（共 4 次），之后当天不再发', async () => {
+    await insertUser('admin-retry', 'admin_retry', 'admin')
+    await setPrefs('admin-retry', {
+      notify: JSON.stringify(quietNotify({ system: { enabled: true } })),
+    })
+    const secret = await encryptText(testKey(), 'SCTFAKEKEYRETRY000000', {
+      userId: 'admin-retry',
+      purpose: 'push:serverchan',
+    })
+    if (!secret) throw new Error('测试加密失败')
+    await execSql(
+      `INSERT INTO push_channels (id, user_id, provider, secret_encrypted, enabled, state)
+       VALUES (?, 'admin-retry', 'serverchan', ?, 1, 'ok')`,
+      [newUuidV7(), secret],
+    )
+    const base = env.BACKUP as KVNamespace
+    const failingKv = makeKv({
+      put: async (key, value, options) => {
+        if (key.startsWith('backup/')) throw new Error('kv fail')
+        await base.put(key, value, options)
+      },
+    })
+    const envValue = testEnv({ BACKUP: failingKv })
+    let calls = 0
+    const fetchImpl: FetchLike = async () => {
+      calls += 1
+      return new Response('', { status: 500 })
+    }
+    await runScheduled(beijing('2026-12-15', '07:55'), envValue, fetchImpl)
+    for (const time of ['08:00', '08:05', '08:10', '08:15', '08:20', '08:25']) {
+      await runScheduled(beijing('2026-12-15', time), envValue, fetchImpl)
+    }
+    expect(calls).toBe(4)
+    expect((await readState()).wechatDate).toBeNull()
+    expect((await readState()).wechatTryCount).toBe(4)
+  })
+
+  it('8:00 没有一个管理员要收：不算失败、直接记为发过，不再重试', async () => {
+    await insertUser('admin-silent', 'admin_silent', 'admin')
+    await setPrefs('admin-silent', {
+      notify: JSON.stringify(quietNotify({ system: { enabled: false } })),
+    })
+    const base = env.BACKUP as KVNamespace
+    const failingKv = makeKv({
+      put: async (key, value, options) => {
+        if (key.startsWith('backup/')) throw new Error('kv fail')
+        await base.put(key, value, options)
+      },
+    })
+    const envValue = testEnv({ BACKUP: failingKv })
+    let calls = 0
+    const fetchImpl: FetchLike = async () => {
+      calls += 1
+      return new Response('', { status: 500 })
+    }
+    await runScheduled(beijing('2026-12-15', '07:55'), envValue, fetchImpl)
+    await runScheduled(beijing('2026-12-15', '08:00'), envValue, fetchImpl)
+    expect(calls).toBe(0)
+    expect((await readState()).wechatDate).toBe('2026-12-15')
+    expect((await readState()).wechatTryCount).toBe(1)
+    await runScheduled(beijing('2026-12-15', '08:05'), envValue, fetchImpl)
+    expect(calls).toBe(0)
+    expect((await readState()).wechatTryCount).toBe(1)
+  })
+
+  it('昨天成功、今天一直失败：今天不清软删除', async () => {
+    await insertUser('u-yday', 'u_yday')
+    await setPrefs('u-yday', { notify: JSON.stringify(quietNotify()) })
+    const oldDeleted = await seedEvent({
+      userId: 'u-yday',
+      title: '昨天前就删了',
+      deletedAt: new Date(
+        beijing('2026-12-15', '03:05') - 31 * DAY_MS,
+      ).toISOString(),
+    })
+    await (env.BACKUP as KVNamespace).put(
+      'backup-state',
+      JSON.stringify({
+        lastSuccessDate: '2026-12-14',
+        failDate: null,
+        failCount: 0,
+        alertDate: null,
+        wechatDate: null,
+        cleanupDate: '2026-12-14',
+      }),
+    )
+    const base = env.BACKUP as KVNamespace
+    const failingKv = makeKv({
+      put: async (key, value, options) => {
+        if (key.startsWith('backup/')) throw new Error('kv fail')
+        await base.put(key, value, options)
+      },
+    })
+    const envValue = testEnv({ BACKUP: failingKv })
+    await runScheduled(beijing('2026-12-15', '03:05'), envValue)
+    await runScheduled(beijing('2026-12-15', '03:10'), envValue)
+    await runScheduled(beijing('2026-12-15', '03:15'), envValue)
+    expect(
+      (
+        await queryAll<{ id: string }>(`SELECT id FROM events WHERE id = ?`, [
+          oldDeleted,
+        ])
+      ).length,
+    ).toBe(1)
+    const state = await readState()
+    expect(state.lastSuccessDate).toBe('2026-12-14')
+    expect(state.cleanupDate).toBeNull()
+  })
+
+  it('软删除清理：挂着未删日程的分类不清；deleted_at 不是正常日期文字的不清；正常旧数据照删', async () => {
+    await insertUser('u-clean-protect', 'u_clean_protect')
+    await setPrefs('u-clean-protect', { notify: JSON.stringify(quietNotify()) })
+    const oldIso = new Date(
+      beijing('2026-12-15', '03:05') - 31 * DAY_MS,
+    ).toISOString()
+    const keepCategory = await seedCategory('u-clean-protect', {
+      name: '挂着日程的分类',
+      deletedAt: oldIso,
+    })
+    const keptEvent = await seedEvent({
+      userId: 'u-clean-protect',
+      title: '没删的日程',
+      categoryId: keepCategory,
+    })
+    const oldCategory = await seedCategory('u-clean-protect', {
+      name: '该删的分类',
+      deletedAt: oldIso,
+    })
+    const oldEvent = await seedEvent({
+      userId: 'u-clean-protect',
+      title: '该删的日程',
+      categoryId: oldCategory,
+      deletedAt: oldIso,
+    })
+    const malformedEvent = await seedEvent({
+      userId: 'u-clean-protect',
+      title: '日期坏了',
+      deletedAt: '2026-02-30T00:00:00.000Z',
+    })
+    const zeroDateEvent = await seedEvent({
+      userId: 'u-clean-protect',
+      title: '零日期',
+      deletedAt: '0000-00-00T00:00:00.000Z',
+    })
+    const malformedCategory = await seedCategory('u-clean-protect', {
+      name: '日期坏了的分类',
+      deletedAt: '0000-00-00T00:00:00.000Z',
+    })
+    await execSql(
+      `INSERT INTO event_overrides (id, event_id, user_id, occurrence_date, action, patch)
+       VALUES (?, ?, 'u-clean-protect', '2026-12-15', 'modify', '{}')`,
+      [newUuidV7(), malformedEvent],
+    )
+
+    await runScheduled(beijing('2026-12-15', '03:05'))
+    await runScheduled(beijing('2026-12-15', '03:10'))
+
+    const keptCats = await queryAll<{ id: string }>(
+      `SELECT id FROM categories WHERE id IN (?, ?)`,
+      [keepCategory, malformedCategory],
+    )
+    expect(keptCats.map((row) => row.id).sort()).toEqual(
+      [keepCategory, malformedCategory].sort(),
+    )
+    const keptRow = await queryAll<{ category_id: string | null }>(
+      `SELECT category_id FROM events WHERE id = ?`,
+      [keptEvent],
+    )
+    expect(keptRow[0]?.category_id).toBe(keepCategory)
+    expect(
+      (
+        await queryAll<{ id: string }>(`SELECT id FROM events WHERE id = ?`, [
+          oldEvent,
+        ])
+      ).length,
+    ).toBe(0)
+    expect(
+      (
+        await queryAll<{ id: string }>(`SELECT id FROM categories WHERE id = ?`, [
+          oldCategory,
+        ])
+      ).length,
+    ).toBe(0)
+    const keptMalformed = await queryAll<{ id: string }>(
+      `SELECT id FROM events WHERE id IN (?, ?)`,
+      [malformedEvent, zeroDateEvent],
+    )
+    expect(keptMalformed).toHaveLength(2)
+    const keptOverrides = await queryAll<{ event_id: string }>(
+      `SELECT event_id FROM event_overrides WHERE event_id = ?`,
+      [malformedEvent],
+    )
+    expect(keptOverrides).toHaveLength(1)
+  })
+
+  it('清旧备份失败：下一个 5 分钟再试，不重备一遍，状态不重复写很多次', async () => {
+    await insertUser('u-cleanup', 'u_cleanup')
+    await setPrefs('u-cleanup', { notify: JSON.stringify(quietNotify()) })
+    const base = env.BACKUP as KVNamespace
+    for (let day = 1; day <= 30; day += 1) {
+      await base.put(`backup/2026-11-${String(day).padStart(2, '0')}`, '{}')
+    }
+    let failDeletes = 2
+    let backupPuts = 0
+    let statePuts = 0
+    const kv = makeKv({
+      put: async (key, value, options) => {
+        if (key === 'backup/2026-12-15') backupPuts += 1
+        if (key === 'backup-state') statePuts += 1
+        await base.put(key, value, options)
+      },
+      delete: async (key) => {
+        if (key === 'backup/2026-11-01' && failDeletes > 0) {
+          failDeletes -= 1
+          throw new Error('kv delete fail')
+        }
+        await base.delete(key)
+      },
+    })
+    const envValue = testEnv({ BACKUP: kv })
+    await runScheduled(beijing('2026-12-15', '03:05'), envValue)
+    expect(await base.get('backup/2026-11-01')).not.toBeNull()
+    expect(backupPuts).toBe(1)
+    expect(statePuts).toBe(1)
+    expect((await readState()).lastSuccessDate).toBe('2026-12-15')
+
+    await runScheduled(beijing('2026-12-15', '03:10'), envValue)
+    expect(await base.get('backup/2026-11-01')).not.toBeNull()
+    expect(backupPuts).toBe(1)
+    expect(statePuts).toBe(2)
+
+    await runScheduled(beijing('2026-12-15', '03:15'), envValue)
+    expect(await base.get('backup/2026-11-01')).toBeNull()
+    expect(backupPuts).toBe(1)
+    expect(statePuts).toBe(3)
+    expect((await readState()).oldBackupCleanupDate).toBe('2026-12-15')
+    const keys = await base.list({ prefix: 'backup/' })
+    expect(keys.keys).toHaveLength(30)
+    expect(keys.keys.map((key) => key.name)).toContain('backup/2026-12-15')
+
+    await runScheduled(beijing('2026-12-15', '03:20'), envValue)
+    expect(backupPuts).toBe(1)
+    expect(statePuts).toBe(3)
+  })
+
+  it('发过提醒的那一分钟不备份（04:00 以前）；04:00 以后照做', async () => {
+    await insertUser('u-yield', 'u_yield')
+    await setPrefs('u-yield', {
+      notify: JSON.stringify(
+        quietNotify({ itemReminder: { enabled: true } }),
+      ),
+    })
+    await seedServerchan('u-yield')
+    await seedEvent({
+      userId: 'u-yield',
+      title: '三点多的提醒',
+      date: '2026-12-15',
+      startTime: '03:10',
+      endTime: '03:30',
+      remindMinutes: 5,
+    })
+    await seedEvent({
+      userId: 'u-yield',
+      title: '四点的提醒',
+      date: '2026-12-15',
+      startTime: '04:05',
+      endTime: '04:30',
+      remindMinutes: 5,
+    })
+    let sends = 0
+    const fetchImpl: FetchLike = async () => {
+      sends += 1
+      return new Response(JSON.stringify({ code: 0, message: 'ok' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    await runScheduled(beijing('2026-12-15', '03:05'), testEnv(), fetchImpl)
+    expect(sends).toBeGreaterThanOrEqual(1)
+    expect(await readBackup('2026-12-15')).toBeNull()
+    expect((await readState()).lastSuccessDate).toBeNull()
+
+    const before = sends
+    await runScheduled(beijing('2026-12-15', '04:00'), testEnv(), fetchImpl)
+    expect(sends).toBeGreaterThan(before)
+    expect(await readBackup('2026-12-15')).not.toBeNull()
+    expect((await readState()).lastSuccessDate).toBe('2026-12-15')
   })
 })
