@@ -803,6 +803,28 @@ describe('每天提醒的补充场景', () => {
     ])
   })
 
+  it('截止挪了日期，今天已经按同一个钟点发过的不再发', async () => {
+    const user = await seedUser('u-daily-move-after-sent', makeNotify())
+    await seedEvent({
+      id: 'dl-move-sent',
+      userId: user.userId,
+      kind: 'deadline',
+      title: '今天忘挪日期',
+      date: '2027-01-01',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: DAILY_20,
+    })
+    await runAt(user, bj('2026-12-28', '20:00'))
+    expect(user.sends).toHaveLength(1)
+    await execSql(
+      `UPDATE events SET date = '2027-01-02' WHERE id = 'dl-move-sent'`,
+    )
+    await runAt(user, bj('2026-12-28', '20:05'))
+    expect(user.sends).toHaveLength(1)
+    expect(await logs(user.userId)).toHaveLength(1)
+  })
+
   it('晚到 5 分钟补发，晚到 20 分钟记 skipped 不再发', async () => {
     const grace = await seedUser('u-daily-late-5', makeNotify())
     await seedEvent({
@@ -835,7 +857,11 @@ describe('每天提醒的补充场景', () => {
     await runAt(late, bj('2026-12-28', '20:00') + 20 * MINUTE_MS)
     expect(late.sends).toEqual([])
     expect(await logs(late.userId)).toMatchObject([
-      { status: 'skipped', dedupe_key: 'daily:dl-late-20:2027-01-01@2026-12-28T20:00' },
+      {
+        status: 'skipped',
+        kind: 'deadline',
+        dedupe_key: 'daily:dl-late-20:2027-01-01@2026-12-28T20:00',
+      },
     ])
   })
 
