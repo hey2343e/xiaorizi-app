@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import app from './index.ts'
+import { DEFAULT_NOTIFY } from '../shared/schemas/notify.ts'
 import {
   generateSessionToken,
   hashSessionToken,
@@ -1184,6 +1185,7 @@ import {
   pollClawbot,
   type PushServiceDeps,
 } from './services/push/service.ts'
+import { runReminderJob } from './jobs/reminders.ts'
 
 function serviceDeps(overrides: Partial<PushServiceDeps> = {}): PushServiceDeps {
   return {
@@ -3480,6 +3482,59 @@ describe('微信助理代发', () => {
     }
   }
 
+  async function seedReminderPrefs(
+    userId: string,
+    notify = DEFAULT_NOTIFY,
+  ): Promise<void> {
+    await execSql(
+      `INSERT INTO user_prefs (user_id, notify) VALUES (?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET notify = excluded.notify`,
+      [userId, JSON.stringify(notify)],
+    )
+  }
+
+  async function seedReminderEvent(options: {
+    userId: string
+    title: string
+    date: string
+    startTime: string
+    endTime: string | null
+    remindMinutes: number | null
+  }): Promise<void> {
+    await execSql(
+      `INSERT INTO events (
+         id, user_id, title, note, kind, category_id, date, all_day,
+         start_time, end_time, tz, rule_type, rule_params, remind_minutes,
+         completed_at, save_id, visibility, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, '', 'event', NULL, ?, 0, ?, ?, 'Asia/Shanghai', 'none',
+                 NULL, ?, NULL, '', 'private', ?, ?, NULL)`,
+      [
+        newUuidV7(),
+        options.userId,
+        options.title,
+        options.date,
+        options.startTime,
+        options.endTime,
+        options.remindMinutes,
+        new Date(NOW).toISOString(),
+        new Date(NOW).toISOString(),
+      ],
+    )
+  }
+
+  function runAssistantReminderJob(now: number) {
+    const key = getEncryptionKey({ ENCRYPTION_KEY })
+    if (!key) throw new Error('测试密钥无效')
+    return runReminderJob({
+      key,
+      assistant: { url: ASSISTANT_URL, key: ASSISTANT_KEY },
+      getDb: () => db(),
+      fetch: fake.fetch,
+      now: () => now,
+      random: () => 305_419_896,
+    })
+  }
+
   it('只对两个密钥都配好的管理员生效，别的账号看不出；409 接口不往外发请求', async () => {
     const adminToken = await addAdmin()
     const userToken = await login('u1')
@@ -3784,6 +3839,182 @@ describe('微信助理代发', () => {
     })
     expect(fake.assistantCalls()).toHaveLength(1)
     expect(fake.serverchanCalls()).toHaveLength(0)
+  })
+
+  it('两种都绑了、助理返回 ok:true 但 last_user_message_at:null：只记一次，最后由 Server酱 发出并带停了那句', async () => {
+    const token = await addAdmin('admin7')
+    await bindServerchan(token)
+    fake.assistant = () => ({
+      ok: true,
+      sent: 1,
+      left: 9,
+      last_user_message_at: null,
+    })
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    fake.calls.length = 0
+    const result = await deliverForAdmin(
+      'k-null-fallback',
+      'auto',
+      undefined,
+      'admin7',
+    )
+    expect(result).toMatchObject({
+      status: 'sent',
+      via: 'serverchan',
+      fellBack: true,
+      error: null,
+    })
+    expect(fake.assistantCalls()).toHaveLength(1)
+    expect(fake.serverchanCalls()).toHaveLength(1)
+    const desp = fake.serverchanCalls()[0]?.get('desp') ?? ''
+    const hint = '微信助理发不出去了，去跟它说一句话就能恢复。'
+    expect(desp.endsWith(`\n${hint}`)).toBe(true)
+    expect(desp.split('\n').at(-1)).toBe(hint)
+    const logs = (await pushLogRows('admin7')).filter(
+      (row) => row.dedupe_key === 'k-null-fallback',
+    )
+    expect(logs).toHaveLength(1)
+    expect(logs[0]?.status).toBe('sent')
+    expect(JSON.parse(String(logs[0]?.items)).tried).toEqual([
+      { via: 'assistant', result: 'paused' },
+      { via: 'serverchan', result: 'sent' },
+    ])
+  })
+
+  it('助理返回 last_user_message_at:null 且没绑 Server酱：不记成发出，和停了的结果一样', async () => {
+    await addAdmin('admin8')
+    fake.assistant = () => ({
+      ok: true,
+      sent: 1,
+      left: 9,
+      last_user_message_at: null,
+    })
+    fake.calls.length = 0
+    const result = await deliverForAdmin(
+      'k-null-no-serverchan',
+      'auto',
+      undefined,
+      'admin8',
+    )
+    expect(result).toEqual({
+      status: 'failed',
+      via: 'assistant',
+      fellBack: false,
+      error: 'paused',
+    })
+    expect(fake.assistantCalls()).toHaveLength(1)
+    expect(fake.serverchanCalls()).toHaveLength(0)
+    const logs = (await pushLogRows('admin8')).filter(
+      (row) => row.dedupe_key === 'k-null-no-serverchan',
+    )
+    expect(logs).toHaveLength(1)
+    expect(logs[0]?.status).toBe('failed')
+    expect(logs[0]?.error).toBe('paused')
+    expect(JSON.parse(String(logs[0]?.items)).tried).toEqual([
+      { via: 'assistant', result: 'paused' },
+    ])
+  })
+
+  it('定时发日程提醒和每日汇总：说 null 时改用 Server酱，同一条不发两遍，下一分钟再跑也不再发', async () => {
+    const token = await addAdmin('admin9')
+    await bindServerchan(token)
+    await seedReminderPrefs('admin9')
+    await seedReminderEvent({
+      userId: 'admin9',
+      title: '大学英语',
+      date: '2026-12-16',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+    })
+    fake.assistant = () => ({
+      ok: true,
+      sent: 1,
+      left: 9,
+      last_user_message_at: null,
+    })
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    const hint = '微信助理发不出去了，去跟它说一句话就能恢复。'
+
+    // 每日汇总：北京时间 2026-12-15 07:30。
+    fake.calls.length = 0
+    const summaryAt = Date.parse('2026-12-14T23:30:00Z')
+    let stats = await runAssistantReminderJob(summaryAt)
+    expect(stats.sent).toBe(1)
+    expect(fake.assistantCalls()).toHaveLength(1)
+    expect(fake.serverchanCalls()).toHaveLength(1)
+    expect(fake.serverchanCalls()[0]?.get('desp')?.split('\n').at(-1)).toBe(hint)
+    stats = await runAssistantReminderJob(summaryAt)
+    expect(stats.sent).toBe(0)
+    stats = await runAssistantReminderJob(summaryAt + 60_000)
+    expect(stats.sent).toBe(0)
+    expect(fake.assistantCalls()).toHaveLength(1)
+    expect(fake.serverchanCalls()).toHaveLength(1)
+    expect(
+      (await pushLogRows('admin9')).filter(
+        (row) =>
+          row.dedupe_key === 'summary:2026-12-15' && row.status === 'sent',
+      ),
+    ).toHaveLength(1)
+
+    // 日程提醒：北京时间 2026-12-16 09:45，提前 15 分钟。
+    fake.calls.length = 0
+    const reminderAt = Date.parse('2026-12-16T01:45:00Z')
+    stats = await runAssistantReminderJob(reminderAt)
+    expect(stats.sent).toBe(1)
+    expect(fake.assistantCalls()).toHaveLength(1)
+    expect(fake.serverchanCalls()).toHaveLength(1)
+    expect(fake.serverchanCalls()[0]?.get('desp')?.split('\n').at(-1)).toBe(hint)
+    stats = await runAssistantReminderJob(reminderAt)
+    expect(stats.sent).toBe(0)
+    stats = await runAssistantReminderJob(reminderAt + 60_000)
+    expect(stats.sent).toBe(0)
+    expect(fake.assistantCalls()).toHaveLength(1)
+    expect(fake.serverchanCalls()).toHaveLength(1)
+    const reminderLogs = (await pushLogRows('admin9')).filter(
+      (row) => row.status === 'sent' && String(row.kind) === 'event',
+    )
+    expect(reminderLogs).toHaveLength(1)
+  })
+
+  it('用户说过话以后（last_user_message_at 是数字）：又由微信助理发，不改用也不带那句', async () => {
+    const token = await addAdmin('admin10')
+    await bindServerchan(token)
+    fake.assistant = () => ({
+      ok: true,
+      sent: 1,
+      left: 9,
+      last_user_message_at: 1765780800000,
+    })
+    fake.serverchan = () => ({ code: 0, message: 'ok' })
+    fake.calls.length = 0
+    const result = await deliverForAdmin(
+      'k-number-assistant',
+      'auto',
+      undefined,
+      'admin10',
+    )
+    expect(result).toMatchObject({
+      status: 'sent',
+      via: 'assistant',
+      fellBack: false,
+      error: null,
+    })
+    expect(fake.assistantCalls()).toHaveLength(1)
+    expect(fake.serverchanCalls()).toHaveLength(0)
+    const text = String(fake.assistantCalls()[0]?.body?.text ?? '')
+    expect(text).toBe('【小日子】标题\n第一行')
+    expect(text).not.toContain(
+      '微信助理发不出去了，去跟它说一句话就能恢复。',
+    )
+    const logs = (await pushLogRows('admin10')).filter(
+      (row) => row.dedupe_key === 'k-number-assistant',
+    )
+    expect(logs).toHaveLength(1)
+    expect(logs[0]?.status).toBe('sent')
+    expect(JSON.parse(String(logs[0]?.items)).tried).toEqual([
+      { via: 'assistant', result: 'sent' },
+    ])
   })
 
   it('改用 Server酱 最后一句：404 非助理 JSON 说没连上，401、404 JSON、超时说出错，queued 说停了', async () => {
