@@ -107,6 +107,30 @@ function assertNoSecrets() {
   }
 }
 
+function assertPwaOutput() {
+  const swPath = join(site, 'sw.js')
+  const manifestPath = join(site, 'manifest.webmanifest')
+  if (!existsSync(swPath)) fail('site/ 里缺少 sw.js')
+  if (!existsSync(manifestPath)) fail('site/ 里缺少 manifest.webmanifest')
+  let manifest
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  } catch {
+    fail('manifest.webmanifest 不是有效的 JSON')
+  }
+  for (const icon of manifest.icons ?? []) {
+    if (typeof icon.src !== 'string' || !icon.src.startsWith('/')) {
+      fail('manifest 里的图标地址必须以 / 开头')
+    }
+    const iconFile = join(site, icon.src.slice(1))
+    if (!existsSync(iconFile)) fail(`manifest 里的图标文件不存在：${icon.src}`)
+  }
+  const sw = readFileSync(swPath, 'utf8')
+  for (const name of ['_worker.js', '_headers', '_routes.json']) {
+    if (sw.includes(name)) fail(`sw.js 的预存清单里不应出现 ${name}`)
+  }
+}
+
 function assertNoMap() {
   const maps = walkFiles(site).filter((file) => file.endsWith('.map'))
   if (maps.length > 0) {
@@ -195,6 +219,9 @@ const headerLines = [
     readFileSync(join(site, 'index.html'), 'utf8'),
   )}`,
   '',
+  '/sw.js',
+  '  Cache-Control: no-cache',
+  '',
 ]
 // Cloudflare 的 _headers 每一行最多 2000 个字符。
 for (const line of headerLines) {
@@ -215,5 +242,6 @@ await buildCronBundle()
 // 7. 最后检查。
 assertNoSecrets()
 assertNoMap()
+assertPwaOutput()
 
 console.log(`pack:pages 完成：${distPages}`)

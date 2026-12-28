@@ -30,6 +30,10 @@ describe('Icon 清单与素材目录一致', () => {
       expect(ICON_NAMES).not.toContain(disabled)
     }
   })
+
+  it('「添加到桌面」图标已登记', () => {
+    expect(ICON_NAMES).toContain('to-desktop')
+  })
 })
 
 
