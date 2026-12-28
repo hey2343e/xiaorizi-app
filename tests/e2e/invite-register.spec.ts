@@ -216,7 +216,12 @@ test('1. 管理员生成 → 复制整段话 → 另一个浏览器打开链接�
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        users: state.users.map(({ password: _password, ...rest }) => rest),
+        users: state.users.map((user) => ({
+          id: user.id,
+          username: user.username,
+          role: user.role,
+          createdAt: user.createdAt,
+        })),
         invites: state.invites.map((invite) => ({
           id: invite.id,
           createdAt: invite.createdAt,

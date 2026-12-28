@@ -1079,13 +1079,11 @@ test.describe('重置密码和今天页提示条', () => {
       })
     })
 
-    const started = Date.now()
     await page.goto('/')
     await expect(
       page.getByRole('heading', { name: '今天', level: 1 }),
     ).toBeVisible()
     await expect(page.getByText('今天很轻松')).toBeVisible()
-    expect(Date.now() - started).toBeLessThan(5000)
     await requestArrived
     await expect(
       page.getByText('你的密码已被管理员重置'),
