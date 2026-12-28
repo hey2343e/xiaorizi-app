@@ -28,9 +28,9 @@ const CLEANUP_START_MINUTES = 3 * 60 + 10
 const WECHAT_ALERT_START_MINUTES = 8 * 60
 const SOFT_DELETE_KEEP_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
-/** D1 一个字符串最多 2 MB；单批按 UTF-8 字节控制在 1 MB 以内，给 JSON 转义和拼接留余量。 */
+/** D1 一个字符串最多 2 MB；多行批按 UTF-8 字节控制在 1 MB 以内，只有一行的批 1.9 MB 以内照存。 */
 const MAX_BATCH_BYTES = 1_000_000
-const MAX_SINGLE_VALUE_BYTES = 2_000_000
+const MAX_SINGLE_VALUE_BYTES = 1_900_000
 const PAGE_ROWS = 500
 const JSON_ROW_OVERHEAD = 96
 const WECHAT_MAX_RETRIES = 3
@@ -572,44 +572,48 @@ async function fetchRange(
     }
   }
   // 估算按字节，实际拼出来仍然超过 1 MB 时按主键对半分再取，保证单次查询远低于 D1 2 MB 上限。
+  // 只有一行的批存不了半分：1 MB 到 1.9 MB 之间照样存，超过 1.9 MB 才算失败。
   if (bytes > MAX_BATCH_BYTES) {
     if (count <= 1) {
-      console.log(`backup row too large: ${spec.table}`)
-      throw new Error('backup row too large')
-    }
-    const firstLimit = Math.ceil(count / 2)
-    const first = await fetchRange(
-      db,
-      spec,
-      userId,
-      afterKey,
-      firstLimit,
-      allowedIdsJson,
-      collectKeys,
-      timing,
-    )
-    if (first.count === 0) return first
-    const remaining = count - first.count
-    if (remaining <= 0) return first
-    const second = await fetchRange(
-      db,
-      spec,
-      userId,
-      first.lastKey,
-      remaining,
-      allowedIdsJson,
-      collectKeys,
-      timing,
-    )
-    if (second.count === 0) return first
-    return {
-      count: first.count + second.count,
-      json: concatJsonArrays([first.json, second.json]),
-      bytes: concatJsonArrayBytes([first.bytes, second.bytes]),
-      lastKey: second.lastKey ?? first.lastKey,
-      ...(collectKeys
-        ? { keys: [...(first.keys ?? []), ...(second.keys ?? [])] }
-        : {}),
+      if (bytes > MAX_SINGLE_VALUE_BYTES) {
+        console.log(`backup row too large: ${spec.table}`)
+        throw new Error('backup row too large')
+      }
+    } else {
+      const firstLimit = Math.ceil(count / 2)
+      const first = await fetchRange(
+        db,
+        spec,
+        userId,
+        afterKey,
+        firstLimit,
+        allowedIdsJson,
+        collectKeys,
+        timing,
+      )
+      if (first.count === 0) return first
+      const remaining = count - first.count
+      if (remaining <= 0) return first
+      const second = await fetchRange(
+        db,
+        spec,
+        userId,
+        first.lastKey,
+        remaining,
+        allowedIdsJson,
+        collectKeys,
+        timing,
+      )
+      if (second.count === 0) return first
+      return {
+        count: first.count + second.count,
+        json: concatJsonArrays([first.json, second.json]),
+        bytes: concatJsonArrayBytes([first.bytes, second.bytes]),
+        lastKey: second.lastKey ?? first.lastKey,
+        ...(collectKeys
+          ? { keys: [...(first.keys ?? []), ...(second.keys ?? [])] }
+          : {}),
+      }
     }
   }
   return {
@@ -928,7 +932,6 @@ async function maybeSendWechatAlert(
   if (deps.key === null) return state
   const triesBefore =
     state.wechatTryDate === today ? state.wechatTryCount : 0
-  const tryCount = triesBefore + 1
   const pushDeps: PushServiceDeps = {
     key: deps.key,
     cryptoKey: undefined,
@@ -941,6 +944,7 @@ async function maybeSendWechatAlert(
     role: 'admin',
   }
   let delivered: boolean
+  let attempted = 0
   try {
     const result = await notifyAdminsBackupFailed(
       db,
@@ -952,15 +956,18 @@ async function maybeSendWechatAlert(
     )
     // 所有人都收到（或根本没有管理员要收）才算发完；有一个人没发出去就下次再试。
     delivered = result.failed === 0
+    attempted = result.attempted
   } catch {
     // 发不出去不影响备份与其它定时任务，下一个 5 分钟再试。
     delivered = false
   }
+  // 超时/断线以后推送服务不让重发同一条，没有真的发出去的尝试不涨次数。
+  const counted = attempted > 0 || delivered ? 1 : 0
   const next: BackupState = {
     ...state,
     wechatDate: delivered ? today : state.wechatDate === today ? today : null,
     wechatTryDate: today,
-    wechatTryCount: tryCount,
+    wechatTryCount: triesBefore + counted,
   }
   try {
     await writeState(kv, next)

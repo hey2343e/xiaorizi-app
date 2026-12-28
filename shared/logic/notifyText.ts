@@ -165,6 +165,254 @@ export function notifyTextLength(raw: string): number {
     .replace(/[\r\n\u2028\u2029]/g, '').length
 }
 
+export interface NotifyTokenRange {
+  start: number
+  end: number
+  token: string
+}
+
+export interface NotifySelectionRange {
+  start: number
+  end: number
+}
+
+/** 找出文字里所有认得的记号（不认得的括号不算），按出现顺序且不重叠。 */
+export function findNotifyTokenRanges(
+  text: string,
+  tokens: readonly string[],
+): NotifyTokenRange[] {
+  const list = [
+    ...new Set(
+      tokens.filter(
+        (token): token is string =>
+          typeof token === 'string' && token.length > 0,
+      ),
+    ),
+  ].sort((a, b) => b.length - a.length)
+  if (list.length === 0 || text === '') return []
+  const ranges: NotifyTokenRange[] = []
+  let index = 0
+  while (index < text.length) {
+    let matched: string | null = null
+    for (const token of list) {
+      if (text.startsWith(token, index)) {
+        matched = token
+        break
+      }
+    }
+    if (matched !== null) {
+      ranges.push({ start: index, end: index + matched.length, token: matched })
+      index += matched.length
+    } else {
+      index += 1
+    }
+  }
+  return ranges
+}
+
+/**
+ * 光标点进认得的记号中间时挪到记号后面；
+ * 选中范围切到记号一半时把整个记号算进选中范围。
+ */
+export function resolveNotifyTokenSelection(
+  text: string,
+  start: number,
+  end: number,
+  tokens: readonly string[],
+): NotifySelectionRange {
+  const length = text.length
+  const clamp = (value: number): number =>
+    Number.isFinite(value)
+      ? Math.max(0, Math.min(length, Math.trunc(value)))
+      : 0
+  let from = clamp(start)
+  let to = clamp(end)
+  if (from > to) [from, to] = [to, from]
+  const ranges = findNotifyTokenRanges(text, tokens)
+  if (from === to) {
+    for (const range of ranges) {
+      if (range.start < from && from < range.end) {
+        return { start: range.end, end: range.end }
+      }
+    }
+    return { start: from, end: from }
+  }
+  for (const range of ranges) {
+    if (range.start < from && from < range.end) from = range.start
+    if (range.start < to && to < range.end) to = range.end
+  }
+  return { start: from, end: to }
+}
+
+/** 删除键碰到的整个记号：向后删看光标在里面或紧贴后面，向前删看里面或紧贴前面。 */
+export function notifyTokenDeletionRange(
+  text: string,
+  position: number,
+  direction: 'backward' | 'forward',
+  tokens: readonly string[],
+): NotifyTokenRange | null {
+  const caret = Number.isFinite(position)
+    ? Math.max(0, Math.min(text.length, Math.trunc(position)))
+    : 0
+  for (const range of findNotifyTokenRanges(text, tokens)) {
+    if (direction === 'backward') {
+      if (range.start < caret && caret <= range.end) return range
+    } else if (range.start <= caret && caret < range.end) {
+      return range
+    }
+  }
+  return null
+}
+
+export function deleteNotifyTokenAt(
+  text: string,
+  position: number,
+  direction: 'backward' | 'forward',
+  tokens: readonly string[],
+): { value: string; caret: number; start: number; end: number } | null {
+  const range = notifyTokenDeletionRange(text, position, direction, tokens)
+  if (range === null) return null
+  return {
+    value: `${text.slice(0, range.start)}${text.slice(range.end)}`,
+    caret: range.start,
+    start: range.start,
+    end: range.end,
+  }
+}
+
+function extractReplacement(
+  previous: string,
+  next: string,
+  start: number,
+  end: number,
+): string | null {
+  if (start < 0 || end > previous.length || start > end) return null
+  const prefix = previous.slice(0, start)
+  const suffix = previous.slice(end)
+  if (next.length < prefix.length + suffix.length) return null
+  if (!next.startsWith(prefix) || !next.endsWith(suffix)) return null
+  return next.slice(prefix.length, next.length - suffix.length)
+}
+
+/** 按编辑前的选中范围把切到一半的记号补全，内容放到整个记号后面或整个换掉。 */
+function repairNotifyTokenSelection(
+  previous: string,
+  next: string,
+  tokens: readonly string[],
+  selectionBefore: NotifySelectionRange,
+): string | null {
+  const resolved = resolveNotifyTokenSelection(
+    previous,
+    selectionBefore.start,
+    selectionBefore.end,
+    tokens,
+  )
+  if (
+    resolved.start === selectionBefore.start &&
+    resolved.end === selectionBefore.end
+  ) {
+    return null
+  }
+  const insertedAtResolved = extractReplacement(
+    previous,
+    next,
+    resolved.start,
+    resolved.end,
+  )
+  const insertedAtBefore = extractReplacement(
+    previous,
+    next,
+    selectionBefore.start,
+    selectionBefore.end,
+  )
+  // 两种拆法都可能拆得出内容时，取匹配得更完整（前后缀更长）的那个。
+  const resolvedMatched =
+    insertedAtResolved === null
+      ? -1
+      : resolved.start + (previous.length - resolved.end)
+  const beforeMatched =
+    insertedAtBefore === null
+      ? -1
+      : selectionBefore.start + (previous.length - selectionBefore.end)
+  const inserted =
+    resolvedMatched >= beforeMatched ? insertedAtResolved : insertedAtBefore
+  if (inserted === null) return null
+  return `${previous.slice(0, resolved.start)}${inserted}${previous.slice(resolved.end)}`
+}
+
+/** 没拿到编辑前光标时的兜底：按两段文字的差别找出被改的一段，碰到记号就整块处理。 */
+function repairNotifyTokenDiff(
+  previous: string,
+  next: string,
+  tokens: readonly string[],
+): string {
+  if (tokens.length === 0 || previous === next) return next
+  let prefix = 0
+  const maxPrefix = Math.min(previous.length, next.length)
+  while (prefix < maxPrefix && previous[prefix] === next[prefix]) prefix += 1
+  let suffix = 0
+  const maxSuffix = Math.min(previous.length - prefix, next.length - prefix)
+  while (
+    suffix < maxSuffix &&
+    previous[previous.length - 1 - suffix] ===
+      next[next.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+  const previousEnd = previous.length - suffix
+  const inserted = next.slice(prefix, next.length - suffix)
+  const ranges = findNotifyTokenRanges(previous, tokens)
+  if (prefix === previousEnd) {
+    for (const range of ranges) {
+      if (range.start < prefix && prefix < range.end) {
+        return `${previous.slice(0, range.end)}${inserted}${previous.slice(range.end)}`
+      }
+    }
+    return next
+  }
+  // 没有编辑前光标时，只把「在里面删掉一两个字」当成碰到记号；
+  // 整段替换（比如重新填入一段文字）照常按用户填的内容来。
+  if (previousEnd - prefix > 1) return next
+  let start = prefix
+  let end = previousEnd
+  let changed = false
+  for (const range of ranges) {
+    if (start >= range.end || end <= range.start) continue
+    if (start <= range.start && end >= range.end) continue
+    start = Math.min(start, range.start)
+    end = Math.max(end, range.end)
+    changed = true
+  }
+  if (!changed) return next
+  return `${previous.slice(0, start)}${inserted}${previous.slice(end)}`
+}
+
+/** 把字符串分成单元：认得的记号整块算一个（没传记号时照旧把所有 `{…}` 当一块）。 */
+function splitTokenUnits(
+  text: string,
+  tokens: readonly string[] | undefined,
+): string[] {
+  if (tokens === undefined) return splitClampUnits(text)
+  const ranges = findNotifyTokenRanges(text, tokens)
+  const units: string[] = []
+  let position = 0
+  for (const range of ranges) {
+    if (range.start > position) {
+      for (const grapheme of noteGraphemes(text.slice(position, range.start))) {
+        units.push(grapheme)
+      }
+    }
+    units.push(range.token)
+    position = range.end
+  }
+  if (position < text.length) {
+    for (const grapheme of noteGraphemes(text.slice(position))) {
+      units.push(grapheme)
+    }
+  }
+  return units
+}
+
 /** 把一个字符串分成不切开的单元：表情算一个，`{…}` 记号也算一个。 */
 function splitClampUnits(text: string): string[] {
   const graphemes = Array.from(noteGraphemes(text))
@@ -195,10 +443,14 @@ function splitClampUnits(text: string): string[] {
   return units
 }
 
-/** 输入框用同一个上限算法，超出时从末尾截掉，不把表情或 `{…}` 记号切开。 */
-export function clampNotifyTextLength(raw: string, maxLength: number): string {
+/** 输入框用同一个上限算法，超出时从末尾截掉，不把表情或认得的记号切开。 */
+export function clampNotifyTextLength(
+  raw: string,
+  maxLength: number,
+  tokens?: readonly string[],
+): string {
   if (notifyTextLength(raw) <= maxLength) return raw
-  const units = splitClampUnits(raw)
+  const units = splitTokenUnits(raw, tokens)
   while (units.length > 0 && notifyTextLength(units.join('')) > maxLength) {
     units.pop()
   }
@@ -217,6 +469,12 @@ export interface NotifyEditClampOptions {
   maxLines?: number
   /** 输入进来先做的整理（换行统一、不能换行的去掉换行等）。 */
   normalize?: (value: string) => string
+  /** 这个输入框认得的记号；只有这些括号整块当记号，别的大括号当普通字。 */
+  tokens?: readonly string[]
+  /** 这次输入之前的光标/选中范围，用来把切到一半的记号补全。 */
+  selectionBefore?: NotifySelectionRange
+  /** 没拿到编辑前光标时是否按文字差别兜底修记号（整段填入时可关掉）。 */
+  repairDiff?: boolean
 }
 
 export interface NotifyEditClampResult {
@@ -237,9 +495,24 @@ export function clampNotifyTextEdit(
   const normalize = options.normalize ?? ((value: string) => value)
   const lengthOf = options.lengthOf ?? ((value: string) => value.length)
   const prev = normalize(previous)
-  const candidateNext = normalize(next)
-  const prevUnits = splitClampUnits(prev)
-  const nextUnits = splitClampUnits(candidateNext)
+  let candidateNext = normalize(next)
+  if (options.tokens !== undefined) {
+    const repaired =
+      options.selectionBefore === undefined
+        ? null
+        : repairNotifyTokenSelection(
+            prev,
+            candidateNext,
+            options.tokens,
+            options.selectionBefore,
+          )
+    if (repaired !== null) candidateNext = repaired
+    if (options.repairDiff !== false) {
+      candidateNext = repairNotifyTokenDiff(prev, candidateNext, options.tokens)
+    }
+  }
+  const prevUnits = splitTokenUnits(prev, options.tokens)
+  const nextUnits = splitTokenUnits(candidateNext, options.tokens)
   let prefixCount = 0
   while (
     prefixCount < prevUnits.length &&

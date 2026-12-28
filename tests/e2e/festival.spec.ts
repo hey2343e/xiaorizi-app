@@ -488,9 +488,19 @@ async function runPileSwitchRapid(
     await markOldPileEls(page)
     await nav(page).getByRole('link', { name: label, exact: true }).click()
     await expect(heading(page, expected)).toBeVisible({ timeout: 15000 })
-    // 等这一页的堆积挂上再换下一页，确保换页前老堆积已经记下来
+    // 等老页面的堆积真的清掉、新页面的堆积挂上再换下一页：
+    // 底部的导航不重新挂，只看 .hd-fest-pile 存在会误把老页面的当成新的。
     await page.waitForFunction(
-      () => document.querySelector('.hd-fest-pile') !== null,
+      () => {
+        const state = window as unknown as PileRecorderState
+        const oldPiles = state.__oldPileEls ?? []
+        const oldLoose = state.__oldLooseEls ?? []
+        if (document.querySelector('.hd-fest-pile') === null) return false
+        return (
+          oldPiles.every((element) => !element.isConnected) &&
+          oldLoose.every((element) => !element.isConnected)
+        )
+      },
       undefined,
       { polling: 'raf', timeout: 3000 },
     )

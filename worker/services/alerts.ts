@@ -126,6 +126,8 @@ export interface BackupWechatNotifyResult {
   recipients: number
   /** 已经收到（这次真发出去或之前已发过）的人数。 */
   delivered: number
+  /** 这次真的尝试发送的人数（不含之前已经占位、这次没重发的人）。 */
+  attempted: number
   /** 这次没发出去、下次还要重试的人数。 */
   failed: number
 }
@@ -159,6 +161,7 @@ export async function notifyAdminsBackupFailed(
   const result: BackupWechatNotifyResult = {
     recipients: 0,
     delivered: 0,
+    attempted: 0,
     failed: 0,
   }
   for (const row of rows) {
@@ -180,9 +183,10 @@ export async function notifyAdminsBackupFailed(
         adminDeps,
       )
       if (outcome.status === 'sent') {
+        result.attempted += 1
         result.delivered += 1
       } else if (outcome.status === 'duplicate') {
-        // duplicate 可能是之前已经发成功，也可能是失败占位这次不让重试（比如频率限制）。
+        // duplicate 可能是之前已经发成功，也可能是失败占位这次不让重试（比如超时、频率限制）。
         const logs = await queryRaw<{ status: string }>(
           db,
           `SELECT status FROM push_log WHERE user_id = ? AND dedupe_key = ?`,
@@ -194,6 +198,7 @@ export async function notifyAdminsBackupFailed(
           result.failed += 1
         }
       } else {
+        result.attempted += 1
         result.failed += 1
       }
     } catch {

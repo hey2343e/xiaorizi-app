@@ -1950,6 +1950,92 @@ test('自己写输入：组字不吞字、粘贴不切表情、{备注} 不被�
       return { start: ta.selectionStart, end: ta.selectionEnd }
     }),
   ).toEqual({ start: 30, end: 30 })
+
+  const select = async (start: number, end = start): Promise<void> => {
+    await textarea.evaluate(
+      (element, range) => {
+        const ta = element as HTMLTextAreaElement
+        ta.focus()
+        ta.setSelectionRange(range.start, range.end)
+      },
+      { start, end },
+    )
+  }
+  const caret = async (): Promise<{ start: number; end: number }> =>
+    textarea.evaluate((element) => {
+      const ta = element as HTMLTextAreaElement
+      return { start: ta.selectionStart, end: ta.selectionEnd }
+    })
+
+  // 光标点进 {备注}、{名字} 里打字、粘贴、回车，都放到整个记号后面。
+  await textarea.fill('记得{备注}')
+  await select(3)
+  await page.keyboard.insertText('你')
+  await expect(textarea).toHaveValue('记得{备注}你')
+  expect(await caret()).toEqual({ start: 7, end: 7 })
+
+  await textarea.fill('记得{名字}交')
+  await select(4)
+  await page.keyboard.type('x')
+  await expect(textarea).toHaveValue('记得{名字}x交')
+  expect(await caret()).toEqual({ start: 7, end: 7 })
+
+  await textarea.fill('记得{备注}')
+  await select(3)
+  await page.keyboard.press('Enter')
+  await expect(textarea).toHaveValue('记得{备注}\n')
+  expect(await caret()).toEqual({ start: 7, end: 7 })
+
+  // 选中一段正好切到记号一半：整个记号一起换掉。
+  await textarea.fill('记得{名字}交')
+  await select(3, 5)
+  await page.keyboard.insertText('你')
+  await expect(textarea).toHaveValue('记得你交')
+
+  // 组字选字时先不抢着改文字，选好字以后放到记号后面；两种事件先后都对。
+  await textarea.fill('记得{名字}交')
+  await compose(3, 'ni', '你', 'input-first')
+  await expect(textarea).toHaveValue('记得{名字}你交')
+  expect(await caret()).toEqual({ start: 7, end: 7 })
+  await textarea.fill('记得{备注}交')
+  await compose(3, 'hao', '好', 'end-first')
+  await expect(textarea).toHaveValue('记得{备注}好交')
+
+  // 删除键碰到记号：光标在里面、紧贴在后面/前面，一次删掉整个记号，光标停在原处。
+  const checkDelete = async (
+    value: string,
+    position: number,
+    key: 'Backspace' | 'Delete',
+    expectedCaret: number,
+  ): Promise<void> => {
+    await textarea.fill(value)
+    await select(position)
+    await page.keyboard.press(key)
+    await expect(textarea).toHaveValue('abcd')
+    expect(await caret()).toEqual({ start: expectedCaret, end: expectedCaret })
+  }
+  await checkDelete('ab{备注}cd', 6, 'Backspace', 2)
+  await checkDelete('ab{备注}cd', 3, 'Backspace', 2)
+  await checkDelete('ab{备注}cd', 2, 'Delete', 2)
+  await checkDelete('ab{备注}cd', 3, 'Delete', 2)
+
+  // 只认这个输入框认得的记号；用户自己打的别的大括号当普通字。
+  await textarea.fill('ab{自定}cd')
+  await select(4)
+  await page.keyboard.insertText('你')
+  await expect(textarea).toHaveValue('ab{自你定}cd')
+  await textarea.fill('ab{自定}cd')
+  await select(5)
+  await page.keyboard.press('Backspace')
+  await expect(textarea).toHaveValue('ab{自}cd')
+
+  // 撤销不出错：记号还在，值不乱。
+  await textarea.fill('记得{备注}')
+  await select(3)
+  await page.keyboard.type('x')
+  await expect(textarea).toHaveValue('记得{备注}x')
+  await page.keyboard.press('Control+z')
+  await expect(textarea).not.toHaveValue(/{[^}]*x/)
 })
 
 test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 行、输入法回车、保存刷新、320 宽键盘', async ({
