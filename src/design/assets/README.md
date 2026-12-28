@@ -252,6 +252,7 @@ useLayoutEffect(() => {
 - **特殊日子的图标**是图片，不是 `Icon`：`span.hd-flower.hd-flower--pink.hd-flower--row`，对读屏隐藏，放在 `.hd-row__icon` 的位置。`ListRow` 的 `icon` 现在只收图标名，要让它也能收这个；分割线照样从文字左缘开始。
 - **改时间的弹窗**：滚轮和常用时间用 `TimeField` 里的同一套，请把面板抽出来共用，不要弹窗里再开弹窗。原型里的常用时间是简化的，没有「＋ 自定义」。
 - **自己写**：输入框是 `.hd-field` > `label` + `textarea.hd-input` + `.hd-field__note` 或 `.hd-field__error`，插入按钮用 `.hd-chip`。在同一个 `BottomSheet` 里换内容，不要再开一个。
+- **开头和课程**（2026-12-28 加）：「【小日子】」就是输入框里的普通文字，「微信里会看到」照框里的内容显示，不要再另外加一个。日程、课程是两行，图标 `calendar`、`study`，弹窗一样，只有插入按钮和示例不同。照 `docs/原型/提醒开头和课程/opening.tsx.txt`，没有新样式、新图标。
 - 没有底部导航的页面，提示条加 `.hd-toast--low`，离屏幕底边近一点。
 - 确认弹窗的按钮顺序：左边「关掉」`--danger`，右边「先留着」`--primary`。
 
