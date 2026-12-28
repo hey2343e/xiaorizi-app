@@ -278,6 +278,8 @@ export const ACCOUNT_ALLOCATIONS = {
   'todayUsers:56': { spec: 'deadline-daily.spec.ts', title: '6. 今天页：每天提醒的截止排在今天后面、去重、首页只多一个请求、勾了留着刷新收走、取消勾选改日期删除撤销马上对' },
   'todayUsers:57': { spec: 'deadline-daily.spec.ts', title: '7. 今天页：daily=1 拿不到今天照常显示；断网看上次看过的' },
   'todayUsers:58': { spec: 'deadline-daily.spec.ts', title: '8. 今天页：过零点换天，到了截止那天和平常的截止一样；换时区重算' },
+  'categoryUsers:30': { spec: 'page-flip.spec.ts', title: '按下就备好纸但不露出来：点日期照常打开不翻页不多历史' },
+  'categoryUsers:31': { spec: 'page-flip.spec.ts', title: '按住不动一会儿再拖：第一帧纸就跟着手指走' },
   'festivalUsers:0': { spec: 'festival.spec.ts', title: '平常日子不请求节日代码；12月19日、20日、26日、27日的边界' },
   'festivalUsers:1': { spec: 'festival.spec.ts', title: '三个位置都在对的地方；今天、日历、我的之间切换不重挂顶上一串，帽子跟着标题；登录页、别的设置页没有' },
   'festivalUsers:2': { spec: 'festival.spec.ts', title: '开着页面过零点：12月31日到1月1日旗子翻过去、放一阵、不拆掉重挂，今天页日期跟着变，并记下年份' },

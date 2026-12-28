@@ -16,6 +16,7 @@ const DEFAULT_TIME = new Date('2026-12-24T09:00:00+08:00')
 type AccountPool =
   | 'calendarUsers'
   | 'calendarEditUsers'
+  | 'categoryUsers'
   | 'todayUsers'
 
 interface FlipWindow extends Window {
@@ -617,10 +618,10 @@ test('翻到一半松手弹回不改日期也不多历史；连滑 4 次停在�
   await expect(selected).toHaveAttribute('data-selected', '')
   const historyBefore = await page.evaluate(() => window.history.length)
 
-  // 只拖两成，停一会儿再松手：没滑够，弹回去
+  // 只拖一点点（不到 24px），停一会儿再松手：没滑够，弹回去
   await swipe(page, mainPagesRoot(page), 'left', {
     startFrac: 0.82,
-    endFrac: 0.62,
+    endFrac: 0.78,
     waitBeforeUp: 120,
   })
   await waitSettled(page)
@@ -1087,15 +1088,22 @@ test('翻页跟手：按住往左往右各慢慢拖 20、60、120 像素纸边�
     for (const distance of [20, 60, 120]) {
       const info = await holdDrag(page, direction, distance)
       const edge = await activePaperRightEdge(page, info.y)
+      // 起步时纸多走一截，赶到手指底下（docs/02 §7.3）：离纸边多远就多走七成，最多 150px
+      const gap =
+        direction === 'left'
+          ? nowBox.x + nowBox.width - info.startX
+          : info.startX - nowBox.x
+      const lift =
+        Math.min(150, 0.7 * gap) * (1 - Math.exp(-(distance - 3) / 12))
       const expected =
         direction === 'left'
-          ? nowBox.x + nowBox.width - distance
-          : nowBox.x + distance
+          ? nowBox.x + nowBox.width - distance - lift
+          : nowBox.x + distance + lift
       expect(
         Math.abs(edge - expected),
         `${direction === 'left' ? '往左' : '往右'}拖 ${distance}px，纸边在 ${edge.toFixed(1)}，应在 ${expected.toFixed(1)} 附近`,
       ).toBeLessThanOrEqual(10)
-      if (distance < 120) {
+      if (distance < 24) {
         // 拖一点慢慢松手：没滑够，弹回原处，日期不变
         await releaseDrag(page)
         await expect(monthHeading(page)).toHaveText('12月')
@@ -1217,6 +1225,144 @@ test('藏着的纸做好后日程改了，再翻看到的是新的', async ({
   await finishPausedFlip(page)
   await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
   await waitSettled(page)
+})
+
+test('按下就备好纸但不露出来：点日期照常打开不翻页不多历史', async ({
+  page,
+}, testInfo) => {
+  await prepareUser(page, testInfo, 'categoryUsers', 30)
+  await gotoMonth(page)
+  await waitFullIdleLeaf(page)
+  // 等当前月那叠纸整张做好（12 条都在），按下才用得上提前备好的
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const leaves = document.querySelectorAll<HTMLElement>(
+            '.hd-cal > .hd-pages:not(.hd-strip) > .hd-leaf[data-idle]',
+          )
+          return [...leaves].some(
+            (leaf) =>
+              leaf.querySelectorAll('.hd-leaf__strip').length === 12 &&
+              leaf.querySelector(
+                '.hd-leaf__page .hd-cell[aria-current="date"]',
+              ) !== null,
+          )
+        }),
+      { timeout: 8000 },
+    )
+    .toBe(true)
+
+  const cell = page.locator(
+    '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-15"]',
+  )
+  const box = await cell.boundingBox()
+  if (!box) throw new Error('找不到 12月15日的格子')
+  const historyBefore = await page.evaluate(() => window.history.length)
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+
+  // 手指按下还没挪：纸已经透明地摆好，但看不见、没在动，历史也没多
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const root = document.querySelector<HTMLElement>(
+          '.hd-cal > .hd-pages:not(.hd-strip)',
+        )
+        const leaf = root?.querySelector<HTMLElement>(
+          '.hd-leaf:not([data-idle])',
+        )
+        if (!root || !leaf) return null
+        return {
+          moving: root.getAttribute('data-moving'),
+          opacity: getComputedStyle(leaf).opacity,
+          strips: leaf.querySelectorAll('.hd-leaf__strip[data-on]').length,
+        }
+      }),
+    )
+    .toEqual({ moving: null, opacity: '0.01', strips: 12 })
+  expect(await page.evaluate(() => window.history.length)).toBe(historyBefore)
+  await expect(monthHeading(page)).toHaveText('12月')
+
+  // 按一下就松开：照常点开那一天，不翻页，历史只多这一层（6 条备用记录）
+  await page.mouse.up()
+  await expect(cell).toHaveAttribute('aria-expanded', 'true')
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-dayview__list'),
+  ).toBeVisible()
+  await expect(monthHeading(page)).toHaveText('12月')
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]'),
+  ).toHaveAttribute('aria-current', 'date')
+  await expect(leaf(page)).toHaveCount(0)
+  expect(await page.evaluate(() => window.history.length)).toBe(
+    historyBefore + 6,
+  )
+})
+
+test('按住不动一会儿再拖：第一帧纸就跟着手指走', async ({
+  page,
+}, testInfo) => {
+  await prepareUser(page, testInfo, 'categoryUsers', 31)
+  await gotoMonth(page)
+  const nowBox = await page.locator('.hd-page[data-at="now"]').boundingBox()
+  if (!nowBox) throw new Error('找不到当前月那页')
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const leaves = document.querySelectorAll<HTMLElement>(
+            '.hd-cal > .hd-pages:not(.hd-strip) > .hd-leaf[data-idle]',
+          )
+          return [...leaves].filter(
+            (leaf) => leaf.querySelectorAll('.hd-leaf__strip').length === 12,
+          ).length
+        }),
+      { timeout: 8000 },
+    )
+    .toBeGreaterThanOrEqual(2)
+
+  const startX = nowBox.x + nowBox.width * 0.72
+  const y = nowBox.y + nowBox.height / 2
+  await page.mouse.move(startX, y)
+  await page.mouse.down()
+  // 按住不动，等两边都提前备好
+  await page.waitForTimeout(150)
+  const distance = 20
+  await page.mouse.move(startX - distance, y)
+  // 不等下一帧，马上量：纸已经跟着走了
+  const edge = await activePaperRightEdge(page, y)
+  const gap = nowBox.x + nowBox.width - startX
+  const lift = Math.min(150, 0.7 * gap) * (1 - Math.exp(-(distance - 3) / 12))
+  const expected = nowBox.x + nowBox.width - distance - lift
+  expect(Math.abs(edge - expected)).toBeLessThanOrEqual(10)
+  // 用的是提前备好的整叠纸：没有先露半张，12 条都已经拿出来
+  const state = await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>(
+      '.hd-cal > .hd-pages:not(.hd-strip)',
+    )
+    const top = root?.querySelector<HTMLElement>(
+      '.hd-page[data-at="now"]',
+    )
+    const leaf = root?.querySelector<HTMLElement>(
+      '.hd-leaf:not([data-idle])',
+    )
+    return {
+      moving: root?.getAttribute('data-moving') ?? null,
+      clipping: top?.getAttribute('data-leaf') ?? null,
+      strips: leaf?.querySelectorAll('.hd-leaf__strip[data-on]').length ?? 0,
+    }
+  })
+  expect(state.moving).toBe('turn')
+  expect(state.strips).toBe(12)
+  expect(['', 'half']).toContain(state.clipping)
+
+  // 慢慢拖回原处再松手：弹回去，日期不变
+  await page.mouse.move(startX, y)
+  await page.waitForTimeout(130)
+  await page.mouse.up()
+  await waitSettled(page)
+  await expect(monthHeading(page)).toHaveText('12月')
 })
 
 test('藏着的纸做好后放假笔迹换了，再翻看到的是新的', async ({
