@@ -1416,19 +1416,7 @@ test('跨月重复日程：取失败的月份不会因为有日程就被当成�
   await page.clock.install({
     time: new Date('2026-12-24T09:00:00+08:00'),
   })
-  await mockAccount(page, [
-    {
-      id: 'weekly-cross',
-      kind: 'event',
-      title: '跨月重复',
-      date: '2026-12-01',
-      startTime: '09:00',
-      endTime: '10:00',
-      repeat: { type: 'weekly' },
-      rule: { type: 'rrule', rrule: 'FREQ=WEEKLY;BYDAY=TU;WKST=MO' },
-    },
-  ])
-  const recurring = {
+  const weekly: FakeCalendarEvent = {
     id: 'weekly-cross',
     kind: 'event',
     title: '跨月重复',
@@ -1447,6 +1435,16 @@ test('跨月重复日程：取失败的月份不会因为有日程就被当成�
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
   }
+  // 每天都有安排，让列表第一屏放满，不再自动往后加载更多天。
+  const daily: FakeCalendarEvent = {
+    ...weekly,
+    id: 'daily-cross',
+    title: '每天重复',
+    repeat: { type: 'daily' },
+    rule: { type: 'rrule', rrule: 'FREQ=DAILY' },
+    saveId: 'save-daily-cross',
+  }
+  await mockAccount(page, [weekly, daily])
   let failFirstSegment = true
   await page.route('**/api/events**', async (route) => {
     const request = route.request()
@@ -1468,7 +1466,7 @@ test('跨月重复日程：取失败的月份不会因为有日程就被当成�
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ events: [recurring], overrides: [] }),
+        body: JSON.stringify({ events: [weekly, daily], overrides: [] }),
       })
       return
     }
@@ -1481,6 +1479,7 @@ test('跨月重复日程：取失败的月份不会因为有日程就被当成�
     timeout: 15000,
   })
   const requests = spyEventRequests(page)
+  requests.length = 0
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
   await switchView(page, '月')
   await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
