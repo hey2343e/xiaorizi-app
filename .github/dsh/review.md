@@ -1,31 +1,25 @@
-# 检查任务：换新版的备份、月视图按月记、提醒文字里的 {备注}
+# 检查任务：翻页更跟手，左滑后点得到，「今天」相邻月直接翻
 
 你是检查的人，没有参与写这段代码。**只看、只试、只报告，不修产品代码。** 临时改坏的、临时脚本，做完都会被丢掉，不用提交。全程用中文。
 
 - **每查完一条，马上把结论追加到仓库根目录的 `检查报告.md`**，再查下一条。工具要直接调用，不要把调用写成文字。
 - 自己一个人查，不开子代理。总时间 45 分钟，36 分钟时开始写报告。没查完的写「没查」，不要编；没有实际跑过的，写明「只看了代码」。
 - 不要部署，不要推送，不要连线上环境，不要连微信的真接口。报告会公开：不写真实姓名、网址、密钥。
-- 会漏提醒、丢东西、存错、打不开、用不了的，算「必须修」；别的写进「可以以后修」。
+- 会漏提醒、丢东西、存错、打不开、点不到、用不了的，算「必须修」；别的写进「可以以后修」。
 
-只看两段，别的都查过：
-- 甲：`git diff 873a704 1c48896`（不看 `.github/`）
-- 乙：`git diff d762290 b0e3899`（不看 `.github/`），规矩在 `.github/dsh/task.md`
+看 `git diff 9af3da4 bda3a58`（不看 `.github/`），规矩在 `.github/dsh/task.md` 和 `docs/02-设计规范.md` 第 9、9.3、9.9、11.5 节。用户的手机是安卓。
 
-**甲**
-1. `register.ts`：两个标签页同时换新版、三个一起、其中一个写到一半失败或关掉、存储满、浏览器没有锁（`navigator.locks` 去掉）、上次剩下的临时缓存。任何时刻都至少有一份完整的备份；旧标签页还能打开没下载过的页面；备份做不成时，用户照样换得到新版；等锁不会永远卡住「刷新」。
-2. `MonthView.tsx`、`calendarStore.ts`：某个月取失败、跨月重复日程、快速连翻、换人、改完日程以后重新取：失败的月份会再取，不写成「没有安排」；`fetchedMonths` 挂在结果上，会不会被缓存、复制、比较时弄丢。
+1. **跟手**：用真的触摸（CDP `dispatchTouchEvent`），手指挪 3px 纸就动；慢慢挪、快甩、斜着、来回拉、连着翻 10 次，量「手指动」到「纸动」差几帧，和 `9af3da4` 比。四种看法和选日期面板都试。
+2. **不误伤**：只挪 2、4、5px 就松手，日期照样点得开；上下滚页面、滚列表、点开一天后往下拉、日视图左右拖画布，都不会变成翻页；刚动 3px 就变成上下滑，纸放平、页面能滚。
+3. **滑完马上点**：翻页、左滑日程、收起一天、拉短横线、拖画布之后 50、100、300 毫秒点别处，都点得到。
+4. **拦 `touchmove`**：没认定方向、上下滑时一次都没拦；控制台没有新警告；进出页面 20 次，监听数不涨。
+5. **「今天」**：上个月、下个月、跨年相邻、隔两个月、年历里；正翻到一半点、连点三下、翻完马上点、缩放当中点、点开着一天时点、开着没存的窗口时点；平移效果和减少动态。最后都在本月、选中今天，没有卡住的纸，网址和返回键对。
+6. **拖日程**：刚拖出来 1.5 秒内不展开，这时松手照样挪；1.5 秒后停 0.7 秒照样展开；拖到边上翻月照旧；松手后马上点得到。
+7. **备好的三叠纸**：改了日程、换主题、开关节日装扮、转屏、改字号、换人登录以后再翻，纸上的内容是新的，不露出旧的；放半小时、连翻 30 次，节点数和内存不涨。
+8. 翻页时读屏读不到藏着的纸，焦点不会跑进去。
+9. 挑两处改坏试测试管不管得住；拆开的测试（day-drag 2、5、14，calendar 503）原来的每一件都还在，旧测试没有变松。
 
-**乙**
-3. 默认文字：有备注、没备注，发出来和 `d762290` 一个字不差（日程、截止、全天、合成一条）。
-4. `{备注}` 放最前、中间、最后、写两个、删掉，各配有无备注：换行对，没有空行和多的空格。
-5. **以前自己改过文字的人**：没有记号的，发送带备注，设置里看得到，原样存一次发出来不变；在新版里删掉再存，以后一直不带；旧版页面存一次不出错。满 40 字的、只有空格的、正好等于旧默认的，都试。
-6. 字数：输入框、插入按钮、服务器三处算得一样；中文输入法正在打字时、粘贴一长段时，不会吞字或把 `{备注}` 切一半。
-7. 拦词：随机拼标题、文字、位置、备注几千组，只要没有备注时能发，带上备注以后就一定也能发。
-8. **打不开的风险**：`shared/logic/notifyText.ts` 在文件最外层用了 `Intl.Segmenter`。这个文件会不会被首屏带进去？没有它的旧手机浏览器（把 `Intl.Segmenter` 删掉试），是整个网站白屏，还是只影响这一处？白屏算必须修。
-9. 设置页：示例跟着换行，两层窗口一致；320 宽、125% 字号、夜间；读屏名对。
-10. 挑两处改坏试测试管不管得住；旧测试有没有变松。
-
-跑：`npm run check`、`npm run test:worker`、`npm run e2e -- tests/e2e/prefs.spec.ts tests/e2e/pwa.spec.ts tests/e2e/calendar-switch-smooth.spec.ts tests/e2e/layout.spec.ts --trace off`。红的先看是不是只红一次：同一条单独再跑 3 次，写明几次红。
+跑：`npm run check`、`npm run e2e -- tests/e2e/day-drag.spec.ts tests/e2e/year-view.spec.ts tests/e2e/calendar.spec.ts tests/e2e/calendar-switch-smooth.spec.ts --trace off`。红的先单独再跑 3 次，写明几次红。
 
 ## 报告（不超过 500 字）
 
@@ -35,42 +29,18 @@
 
 写代码的人的报告：
 
-甲：
 DSH 报告
 
 
-改动：`src/modules/pwa/register.ts`、`src/modules/calendar/MonthView.tsx`、`calendarStore.ts`（额外，见下）；E2E 的 pwa、calendar-switch-smooth、day-drag、week-view、push 测试；`accounts.ts`、`scripts/e2e-server.mjs`（额外）。
+改了：`src/components/ui/SwipeRow.tsx`、`src/modules/calendar/MonthView.tsx`、`tests/e2e/accounts.ts`、`day-drag.spec.ts`、`year-view.spec.ts`、`calendar.spec.ts`、`calendar-switch-smooth.spec.ts`。
 
-原因与修法：1. 两标签共用临时缓存互删、失败也换版：用 Web Locks 串行，无锁用唯一临时名；锁内清临时缓存，等待页直接用已有完整备份；失败重试一次，仍失败也放行且旧备份不动。2. 月视图拿「有日程」当取成功，跨月重复污染失败月：仓库挂出实际成功月份，按月记录。3. 第14条：删 380ms 后日卡展开未稳，点击滚动触发左滑行关闭；等 `waitDaySettled`。第5条：请求刚发出就读服务器；改为轮询等单次改动还原。周视图第10条：快进撞上取数超时计时器；先等初次加载完。扫码测试只数 clawbot/serverchan 请求。
+命令：`npm run check` 887/887 过；`npm run test:worker` 612/612 过；指定 e2e 412 条首轮 406 过、2 跳、4 红（年历监听 19 是 monthPager 与 dayOpen 各多一份 touchmove；day-drag 第 5 项苹果超 30 秒；smooth 测试 `pauseAt` 时钟竞态取到过去时间），修正后红项重跑 10 条两种浏览器全过，首轮红共 4 次。
 
-结果：`npm run check` 通过（835 单测）；改到的 5 个 e2e 两浏览器全跑 286 通过；点名 4 条各 `--repeat-each=10` 两浏览器 80 通过，均 `--trace off`。故意改坏第1条并发测试失败（116 对 58）、第2条跨月测试失败（未重取），已还原。
+测试位置：真触摸左滑/上下滑/监听清理在 `calendar-switch-smooth.spec.ts`「SwipeRow 真触摸和监听清理」；相邻/跨年/隔两月及各种乱点、平移、减少动态在 `year-view.spec.ts` 新增相邻用例与 `calendar.spec.ts`「点「今天」的翻页和乱点」；`day-drag` 2、14、5 拆成 2a/2b、14a/14b、5a/5b/5c，1.5 秒不展开加在第 3 项；`calendar.spec` 503 拆 4 条；年历监听改为 pages 6、zoom 19，2294/2563 改从 3 月点今天。
 
-自定：月视图需真实每月结果，额外改 `calendarStore.ts`（挂非枚举 `fetchedMonths`，不破旧断言）；为 repeat-each=10 扩 dayDrag/weekView 账号到 10 轮。未发现 design/assets 错误。
-
-
-【用量】请求 93 次；输入 247,114，命中缓存 22,911,616，输出 119,174，合计 23,277,904 token
-
-乙：
-DSH 报告
+改坏试验：①去 `preventDefault` 左滑后点击测试红；②不分方向都拦，上下滑测试红（滚动 0）；③今天都缩放，相邻翻页测试红；已还原。设计代码未发现毛病。自己定的：第 5 项也超时故一并拆开；修了测试时钟竞态。
 
 
-已提交 `4cf1330`、`b0e3899`。
-
-改：docs/01、02、04、07；shared/logic/{notifyText,reminders}.ts；shared/schemas/notify.ts；src/modules/settings/{NotifyEditSheet,NotifyWriteShared}.tsx；worker/services/prefs.ts；以及相关单元、worker、e2e 测试。
-
-命令结果：`npm run check` 通过（53 文件 871 项）；`npm run test:worker` 通过（33 文件 594 项）；e2e `prefs.spec.ts`、`layout.spec.ts`（安卓、苹果，`--trace off`）86 项通过。
-
-测试位置：
-- 1、2、3、5、6、8：`shared/logic/notifyText.test.ts`、`shared/logic/reminders.test.ts`、`worker/jobs/reminders.test.ts`（发送走真定时程序）
-- 4：`worker/prefs.test.ts`
-- 7：`notifyText.test.ts`、`tests/e2e/prefs.spec.ts`
-- 界面插到光标、示例换行、删掉、存好刷新：`prefs.spec.ts`；320 宽 125% 不重叠：`layout.spec.ts`
-
-改坏试验：①不补 `{备注}`、②不写 `noNote`、③无备注留换行，分别使单元与定时测试失败；均已还原并复测通过。
-
-没把握的、自己定的：无。
-
-
-【用量】请求 81 次；输入 172,381，命中缓存 15,698,688，输出 96,275，合计 15,967,344 token
+【用量】请求 84 次；输入 256,680，命中缓存 20,734,720，输出 104,023，合计 21,095,423 token
 
 
