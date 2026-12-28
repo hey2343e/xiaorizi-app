@@ -118,7 +118,12 @@ export interface PushStatus {
 
 export const CLAWBOT_PENDING_QR_TTL_MS = 5 * 60 * 1000
 export const CLAWBOT_PENDING_HELLO_TTL_MS = 30 * 60 * 1000
-export const CLAWBOT_WAIT_MAX_MS = 12_000
+// 绑定「差一句话」和收消息时，微信服务器大约 35 秒才回空结果和新进度，这里等够 38 秒。
+export const CLAWBOT_WAIT_MAX_MS = 38_000
+// 手机端等服务器的上限要比服务器那条 38 秒再长一点，避免先被手机掐断。
+export const CLAWBOT_HELLO_CLIENT_TIMEOUT_MS = 45_000
+// 「停了」页面每 5 秒收一次，单次等待和原来一样，不跟着绑定变长。
+export const CLAWBOT_POLL_WAIT_MAX_MS = 12_000
 export const PUSH_TEST_TEXT = '【小日子】这是一条测试，看到就说明能收到提醒'
 export const SERVERCHAN_BAD_KEY_MESSAGE = '这个 SendKey 不对，回去重新复制一遍'
 

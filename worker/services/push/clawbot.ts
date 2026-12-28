@@ -19,7 +19,7 @@ export const CLAWBOT_PROTOCOL = {
 export const CLAWBOT_TIMEOUTS = {
   requestQrMs: 10_000,
   checkQrMs: 12_000,
-  getUpdatesMs: 30_000,
+  getUpdatesMs: 38_000,
   sendTextMs: 15_000,
 } as const
 

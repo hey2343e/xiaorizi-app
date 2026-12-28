@@ -766,6 +766,11 @@ describe('绑 ClawBot：二维码、pending、三步', () => {
     expect(waiting.status).toBe('waiting')
     expect(waiting.pending).not.toBe(checked.pending)
     expect((await channelRows('u1')).some((row) => row.provider === 'clawbot')).toBe(false)
+    const firstHelloCalls = fake.calls.filter((call) =>
+      call.url.includes('/ilink/bot/getupdates'),
+    )
+    expect(firstHelloCalls).toHaveLength(1)
+    expect(firstHelloCalls[0]?.body).toMatchObject({ get_updates_buf: '' })
     // 用带新进度的 pending 再收一次，这次说话了
     fake.updates = () => ({
       ret: 0,
@@ -785,6 +790,12 @@ describe('绑 ClawBot：二维码、pending、三步', () => {
         pending: waiting.pending,
       }),
     )
+    const helloCalls = fake.calls.filter((call) =>
+      call.url.includes('/ilink/bot/getupdates'),
+    )
+    expect(helloCalls).toHaveLength(2)
+    // 空结果带回来的新进度存进了 pending，下一次 hello 一定用它。
+    expect(helloCalls[1]?.body).toMatchObject({ get_updates_buf: 'cursor-1' })
     expect(bound.status).toBe('bound')
     expect(bound.push).toMatchObject({
       ready: true,
@@ -921,6 +932,82 @@ describe('绑 ClawBot：二维码、pending、三步', () => {
     expect(a.status).toBe(200)
     expect(b.status).toBe(200)
     expect(await channelRows('u1')).toHaveLength(1)
+  })
+
+  it('hello 超时保留旧进度；空结果的新进度一定存下来给下一次用', async () => {
+    const token = await login('u1')
+    const qr = await json<{ pending: string }>(
+      await request('POST', '/api/push/clawbot/qr', token),
+    )
+    fake.check = () => ({
+      status: 'confirmed',
+      bot_token: FAKE_TOKEN,
+      ilink_user_id: FAKE_CLAWBOT_USER,
+      ilink_bot_id: FAKE_BOT_ID,
+      baseurl: ILINK_BASE,
+    })
+    const checked = await json<{ pending: string }>(
+      await request('POST', '/api/push/clawbot/check', token, { pending: qr.pending }),
+    )
+    const updatesStarted = deferred()
+    fake.updates = () => {
+      updatesStarted.resolve()
+      return new Promise<Response>(() => {})
+    }
+    vi.useFakeTimers()
+    try {
+      const helloPromise = request('POST', '/api/push/clawbot/hello', token, {
+        pending: checked.pending,
+      })
+      await updatesStarted.promise
+      await vi.advanceTimersByTimeAsync(38_000)
+      const timedOut = await helloPromise
+      expect(timedOut.status).toBe(200)
+      expect(await json(timedOut)).toEqual({
+        status: 'waiting',
+        pending: checked.pending,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    const timeoutCalls = fake.calls.filter((call) =>
+      call.url.includes('/ilink/bot/getupdates'),
+    )
+    expect(timeoutCalls).toHaveLength(1)
+    expect(timeoutCalls[0]?.body).toMatchObject({ get_updates_buf: '' })
+
+    fake.updates = (cursor) => ({
+      ret: 0,
+      msgs: [],
+      get_updates_buf: cursor === '' ? 'cursor-after-timeout' : 'cursor-final',
+    })
+    const waiting = await json<{ status: string; pending: string }>(
+      await request('POST', '/api/push/clawbot/hello', token, {
+        pending: checked.pending,
+      }),
+    )
+    expect(waiting.status).toBe('waiting')
+    expect(waiting.pending).not.toBe(checked.pending)
+    fake.updates = (cursor) => {
+      expect(cursor).toBe('cursor-after-timeout')
+      return {
+        ret: 0,
+        msgs: [
+          {
+            from_user_id: FAKE_CLAWBOT_USER,
+            create_time_ms: NOW,
+            context_token: FAKE_CONTEXT,
+          },
+        ],
+        get_updates_buf: 'cursor-bound',
+      }
+    }
+    const bound = await json<{ status: string }>(
+      await request('POST', '/api/push/clawbot/hello', token, {
+        pending: waiting.pending,
+      }),
+    )
+    expect(bound.status).toBe('bound')
   })
 })
 
@@ -3070,7 +3157,7 @@ describe('补充边界', () => {
     expect(polled).toEqual(got)
   })
 
-  it('等待的接口最多 12 秒就回来：check 和 hello 超时分别回 waiting', async () => {
+  it('等待的接口到点回来：check 和停了轮询最多 12 秒，hello 最多 38 秒', async () => {
     const token = await login('u1')
     const qr = await json<{ pending: string }>(
       await request('POST', '/api/push/clawbot/qr', token),
@@ -3085,8 +3172,14 @@ describe('补充边界', () => {
       const checkPromise = request('POST', '/api/push/clawbot/check', token, {
         pending: qr.pending,
       })
+      let checkSettled = false
+      void checkPromise.then(() => {
+        checkSettled = true
+      })
       await checkStarted.promise
-      await vi.advanceTimersByTimeAsync(12_000)
+      await vi.advanceTimersByTimeAsync(11_000)
+      expect(checkSettled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
       const checkRes = await checkPromise
       expect(checkRes.status).toBe(200)
       expect(await json(checkRes)).toEqual({
@@ -3123,14 +3216,45 @@ describe('补充边界', () => {
       const helloPromise = request('POST', '/api/push/clawbot/hello', token, {
         pending: checked.pending,
       })
+      let helloSettled = false
+      void helloPromise.then(() => {
+        helloSettled = true
+      })
       await updatesStarted.promise
-      await vi.advanceTimersByTimeAsync(12_000)
+      await vi.advanceTimersByTimeAsync(37_000)
+      expect(helloSettled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
       const helloRes = await helloPromise
       expect(helloRes.status).toBe(200)
       expect(await json(helloRes)).toEqual({
         status: 'waiting',
         pending: checked.pending,
       })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // 绑好后「停了」页面的 poll 单次等待还是 12 秒
+    await bindClawbot(token)
+    vi.useFakeTimers()
+    try {
+      const pollStarted = deferred()
+      fake.updates = () => {
+        pollStarted.resolve()
+        return new Promise<Response>(() => {})
+      }
+      const pollPromise = request('POST', '/api/push/clawbot/poll', token)
+      let pollSettled = false
+      void pollPromise.then(() => {
+        pollSettled = true
+      })
+      await pollStarted.promise
+      await vi.advanceTimersByTimeAsync(11_000)
+      expect(pollSettled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
+      const pollRes = await pollPromise
+      expect(pollRes.status).toBe(200)
+      expect((await json<LooseBody>(pollRes)).clawbot.state).toBe('ok')
     } finally {
       vi.useRealTimers()
     }
