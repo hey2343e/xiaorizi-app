@@ -302,9 +302,9 @@ test('2. 日视图 8 条：拖到一半和两头、轻点收放、键盘、拖�
   await expect(page.locator('.hd-sheet')).toHaveCount(0)
   await expect(page.locator('.hd-slot')).toHaveCount(0)
 
-  // 再往下拉一点到 104，露三条
-  await dragGrip(page, { dy: 20 })
-  await expect.poll(() => foldProp(page)).toBe('104px')
+  // 再往下拉一点到 110，露三条；避开正好卡在第三条正中间的 104，免得小数像素时多算一条
+  await dragGrip(page, { dy: 26 })
+  await expect.poll(() => foldProp(page)).toBe('110px')
   await expect(gripSpan(page)).toHaveText('还有 5 条')
 
   // 拖到头：全收

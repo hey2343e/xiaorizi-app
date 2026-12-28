@@ -50,7 +50,7 @@ const CALENDAR_USERNAMES = Array.from(
 )
 // 加日程、改日程弹窗测试用的普通用户：两套服务器都预置，不能是管理员。
 const CALENDAR_EDIT_USERNAMES = Array.from(
-  { length: 135 },
+  { length: 153 },
   (_, index) => `calendaredit${index}`,
 )
 // 行程列表测试专用。
@@ -115,7 +115,7 @@ const CATEGORY_BROWSER_USERNAMES = Array.from(
   (_, index) => `backkeybrowser${index}`,
 )
 const TODAY_USERNAMES = Array.from(
-  { length: 168 },
+  { length: 177 },
   (_, index) => `today${index}`,
 )
 const OTHER_USERNAME = 'otheruser'

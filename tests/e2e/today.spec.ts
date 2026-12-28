@@ -883,7 +883,11 @@ test('9. 和日历来回切用同一个仓库；每进一次页面同一段只�
   await page.goto('/')
   await expectTodayPage(page)
   await expect(row(listSection(page, '日程'), '数请求')).toBeVisible()
-  expect(requests).toEqual(['2026-11-01..2026-12-31'])
+  // 首页只多一个 daily=1 请求，取今天起往后一年的每日截止
+  expect(requests).toEqual([
+    '2026-11-01..2026-12-31',
+    '2026-12-24..2027-12-25',
+  ])
 
   requests.length = 0
   await clickNav(page, '日历')
@@ -896,9 +900,12 @@ test('9. 和日历来回切用同一个仓库；每进一次页面同一段只�
   await clickNav(page, '今天')
   await expectTodayPage(page)
   await expect(row(listSection(page, '日程'), '数请求')).toBeVisible()
-  await expect.poll(() => requests.length).toBe(1)
+  await expect.poll(() => requests.length).toBe(2)
   await page.waitForTimeout(200)
-  expect(requests).toEqual(['2026-11-01..2026-12-31'])
+  expect(requests).toEqual([
+    '2026-11-01..2026-12-31',
+    '2026-12-24..2027-12-25',
+  ])
 
   requests.length = 0
   await clickNav(page, '日历')
@@ -1080,7 +1087,7 @@ test('13. 再进今天页、日历页同一段各悄悄取一次，分类同批�
   await expectTodayPage(page)
   await expect(row(schedule, '已有')).toBeVisible()
   await expect(page.getByText('别处加的', { exact: true })).toHaveCount(0)
-  await expect.poll(() => tracker.events.length).toBe(1)
+  await expect.poll(() => tracker.events.length).toBe(2)
   await expect.poll(() => tracker.categories).toBe(1)
   await expect(
     page.getByText('别处加的', { exact: true }),
@@ -1088,6 +1095,7 @@ test('13. 再进今天页、日历页同一段各悄悄取一次，分类同批�
   await page.waitForTimeout(200)
   expect(tracker.events).toEqual([
     { from: '2026-11-01', to: '2026-12-31' },
+    { from: '2026-12-24', to: '2027-12-25' },
   ])
   expect(tracker.categories).toBe(1)
   await page.unroute('**/api/events**')

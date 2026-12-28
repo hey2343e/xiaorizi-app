@@ -2251,7 +2251,7 @@ test('28. E56：每年一次挪到次年 1 月 2 日，加结束日期仍按 12 
   ).toMatchObject({ date: '2027-01-02' })
 })
 
-test('29. 全天开关和日程截止互切时提醒对不上的清成不提醒，时间不丢', async ({
+test('29. 全天开关清成不提醒；日程和截止互切时两边的提醒各留各的，时间不丢', async ({
   page,
 }, testInfo) => {
   await prepareEditUser(page, testInfo, 28)
@@ -2316,10 +2316,11 @@ test('29. 全天开关和日程截止互切时提醒对不上的清成不提醒�
     sheet.locator('.hd-row').filter({ hasText: '提醒' }),
   ).toContainText('30 分钟前')
   await chooseRadio(sheet, '类型', '截止')
+  await expect(sheet.getByRole('switch', { name: '每天提醒，直到截止' })).toHaveAttribute('aria-checked', 'false')
   await chooseRadio(sheet, '类型', '日程')
   await expect(
     sheet.locator('.hd-row').filter({ hasText: '提醒' }),
-  ).toContainText('不提醒')
+  ).toContainText('30 分钟前')
   await expect(
     field(sheet, '开始').locator('button.hd-input--pick'),
   ).toHaveAccessibleName('开始：14:00')
@@ -2334,7 +2335,7 @@ test('29. 全天开关和日程截止互切时提醒对不上的清成不提醒�
     allDay: false,
     startTime: '14:00',
     endTime: '15:00',
-    remindMinutes: null,
+    remindMinutes: 30,
   })
 })
 
