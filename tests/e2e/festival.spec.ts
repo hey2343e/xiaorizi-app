@@ -186,6 +186,8 @@ interface PileFrame extends PileMeasure {
   running: number
   /** 每条边上的堆积各自的值（按边记），用来确认已有的堆积没有变。 */
   pileBlocks: Record<string, number>
+  /** 雪的形状（路径 d）。直接比几何，避免 getBBox 浮点舍入后差 0.001。 */
+  pilePaths: Record<string, string>
 }
 
 interface PileRecorderState {
@@ -224,13 +226,16 @@ async function startPileRecorder(
       let landed = 0
       let height = 0
       const pileBlocks: Record<string, number> = {}
+      const pilePaths: Record<string, string> = {}
       for (const pile of piles) {
         const count = pile.querySelectorAll(':scope > i').length
         landed += count
         let pileHeight = 0
+        let pilePath = ''
         if (kind === 'snow') {
           const line = pile.querySelector<SVGGraphicsElement>('svg path')
           if (line) {
+            pilePath = line.getAttribute('d') ?? ''
             try {
               // 只把浮点抖动归一，真在动的高度变化远大于 0.001px
               pileHeight = Math.round(line.getBBox().height * 1000) / 1000
@@ -248,6 +253,7 @@ async function startPileRecorder(
           hostIds.set(host, hostId)
         }
         pileBlocks[String(hostId ?? 0)] = kind === 'snow' ? pileHeight : count
+        if (kind === 'snow') pilePaths[String(hostId ?? 0)] = pilePath
       }
       // 只在换到新路径以后检查老页面留下的东西，换页前不查。
       const oldPath = state.__oldPath
@@ -276,6 +282,7 @@ async function startPileRecorder(
         oldLooseLeft: oldLoose.filter((el) => el.isConnected).length,
         running,
         pileBlocks,
+        pilePaths,
       })
     }
     // 堆积自己有一个 MutationObserver，换页那一下它的 rAF 先跑；我们的排在它后面，
@@ -2129,6 +2136,7 @@ test.describe('节日装扮', () => {
           expect(frame.oldLooseLeft).toBe(0)
         }
         const firstSeen: Record<string, number> = {}
+        const firstShape: Record<string, string> = {}
         const baseIds = Object.keys(content.pileBlocks)
         for (const frame of segment.slice(contentIndex)) {
           for (const hostId of baseIds) {
@@ -2141,12 +2149,20 @@ test.describe('节日装扮', () => {
             const previous = firstSeen[hostId]
             if (previous === undefined) {
               firstSeen[hostId] = value
-              continue
+            } else if (kind === 'bits') {
+              expect(
+                Math.abs(value - previous),
+                `${kind} 堆积在动`,
+              ).toBeLessThan(1e-6)
             }
-            expect(
-              Math.abs(value - previous),
-              `${kind} 堆积在动`,
-            ).toBeLessThan(1e-6)
+          }
+          for (const [hostId, shape] of Object.entries(frame.pilePaths)) {
+            const previous = firstShape[hostId]
+            if (previous === undefined) {
+              firstShape[hostId] = shape
+            } else {
+              expect(shape, `${kind} 堆积在动`).toBe(previous)
+            }
           }
         }
         for (const frame of segment.slice(contentIndex)) {
