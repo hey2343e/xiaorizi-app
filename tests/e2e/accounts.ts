@@ -172,7 +172,7 @@ export const ACCOUNT_ALLOCATIONS = {
   'calendarEditUsers:43': { spec: 'calendar-edit.spec.ts', title: '44. 第 6 节 8：取得慢时先动手，一样能存、不一样锁住、取不到能重试；关了弹窗回来的不再动弹窗' },
   'calendarEditUsers:44': { spec: 'page-flip.spec.ts', title: '翻到一半松手弹回不改日期也不多历史；连滑 4 次停在对的月份' },
   'dayDragUsers:0': { spec: 'day-drag.spec.ts', title: '1. 不重复的日程、截止、全天、跨半夜：界面、接口、刷新以后' },
-  'dayDragUsers:1': { spec: 'day-drag.spec.ts', title: '2. 重复的四种：每天、每周多选、单独改过标题、勾过；挪到本来就有同一条的那天' },
+  'dayDragUsers:1': { spec: 'day-drag.spec.ts', title: '2a. 重复的每天和每周多选：挪到本来就有同一条的那天' },
   'dayDragUsers:2': { spec: 'day-drag.spec.ts', title: '3. 挪到以前的日子、没展开就松手、展开时幽灵按时间插进去' },
   'dayDragUsers:3': { spec: 'day-drag.spec.ts', title: '4. 停在边上翻两个月再放下' },
   'dayDragUsers:4': { spec: 'day-drag.spec.ts', title: '5. 撤销：日期、勾、单次改动还原；又挪一条提示换新的；撤销没存上留在新日子' },
@@ -184,7 +184,7 @@ export const ACCOUNT_ALLOCATIONS = {
   'dayDragUsers:10': { spec: 'day-drag.spec.ts', title: '11. 旧手势照旧：左滑、下拉、滚动、翻月、点开改、勾选框；左滑开着拿不起来' },
   'dayDragUsers:11': { spec: 'day-drag.spec.ts', title: '12. 断网不写 data-event 拿不起来；读屏播报；节日装扮能拖；导航上沿窄条不算日历' },
   'dayDragUsers:12': { spec: 'day-drag.spec.ts', title: '13. 320 宽、125% 字号、减少动态效果也能拖' },
-  'dayDragUsers:13': { spec: 'day-drag.spec.ts', title: '14. 拖完马上勾、马上删、马上点开改；同一条连着拖两次按顺序来' },
+  'dayDragUsers:13': { spec: 'day-drag.spec.ts', title: '14a. 拖完马上勾、马上删：排在拖动后面按顺序来' },
   'dayDragUsers:14': { spec: 'day-drag.spec.ts', title: '15. 拖着时按系统返回：展开着也只取消拖动，之后返回次数照旧' },
   'dayDragUsers:15': { spec: 'day-drag.spec.ts', title: '16. 同一天有两条同一个安排：拖的是按到的那一次，各种标记和落点都只标它' },
   'dayDragUsers:16': { spec: 'day-drag.spec.ts', title: '17. 刚切到月视图就拖着翻月：翻之前先补上前后两个月，翻的过程不是空的' },
@@ -387,6 +387,22 @@ export const ACCOUNT_ALLOCATIONS = {
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();
+// 拆开的测试和原测试串行跑，先后共用一个账号；这里登记共用的测试名。
+const SERIAL_SHARED_OWNERS: Record<string, AllocationOwner[]> = {
+  'dayDragUsers:1': [
+    {
+      spec: 'day-drag.spec.ts',
+      title: '2b. 重复的单独改过标题和勾过：挪到本来就有同一条的那天',
+    },
+  ],
+  'dayDragUsers:13': [
+    {
+      spec: 'day-drag.spec.ts',
+      title: '14b. 拖完马上点开改；同一条连着拖两次按顺序来',
+    },
+  ],
+};
+const sharedOwnersBySlotKey = new Map<string, AllocationOwner[]>();
 const slotsByTest = new Map<string, Map<AccountPool, number[]>>();
 
 function testKey(spec: string, title: string): string {
@@ -406,6 +422,22 @@ for (const [key, owner] of Object.entries(ACCOUNT_ALLOCATIONS)) {
   const list = byPool.get(pool as AccountPool) ?? []
   list.push(slot)
   byPool.set(pool as AccountPool, list)
+}
+for (const [key, owners] of Object.entries(SERIAL_SHARED_OWNERS)) {
+  const [pool, slotText] = key.split(':')
+  const slot = Number(slotText)
+  sharedOwnersBySlotKey.set(key, owners)
+  for (const owner of owners) {
+    const test = testKey(owner.spec, owner.title)
+    let byPool = slotsByTest.get(test)
+    if (!byPool) {
+      byPool = new Map<AccountPool, number[]>()
+      slotsByTest.set(test, byPool)
+    }
+    const list = byPool.get(pool as AccountPool) ?? []
+    list.push(slot)
+    byPool.set(pool as AccountPool, list)
+  }
 }
 for (const byPool of slotsByTest.values()) {
   for (const list of byPool.values()) list.sort((a, b) => a - b)
@@ -430,9 +462,14 @@ export function resolveAccountSlot(
   const title = testInfo.title
   const key = `${pool}:${requestedSlot}`
   const owner = ownerBySlotKey.get(key)
+  const shared = sharedOwnersBySlotKey.get(key) ?? []
   const allocated = slotsByTest.get(testKey(spec, title))?.get(pool)
   if (allocated?.includes(requestedSlot)) {
-    if (!owner || owner.spec !== spec || owner.title !== title) {
+    const matches = (candidate: AllocationOwner): boolean =>
+      candidate.spec === spec && candidate.title === title
+    const allowed =
+      (owner !== undefined && matches(owner)) || shared.some(matches)
+    if (!allowed) {
       throw new Error(
         `账号冲突：测试「${title}」（${spec}）用了 ${pool} 槽位 ${requestedSlot}，` +
           `但这个槽位登记给了${describeOwner(owner)}。请到 tests/e2e/accounts.ts 改开。`,
@@ -440,7 +477,7 @@ export function resolveAccountSlot(
     }
     return requestedSlot
   }
-  if (owner) {
+  if (owner || shared.length > 0) {
     throw new Error(
       `账号冲突：测试「${title}」（${spec}）想用 ${pool} 槽位 ${requestedSlot}，` +
         `但这个槽位已经分给${describeOwner(owner)}。请到 tests/e2e/accounts.ts 登记新槽位。`,

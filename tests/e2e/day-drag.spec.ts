@@ -479,157 +479,171 @@ test('1. 不重复的日程、截止、全天、跨半夜：界面、接口、�
   await expect(bar(page, '2026-12-25', '生日')).toHaveCount(0)
 })
 
-test('2. 重复的四种：每天、每周多选、单独改过标题、勾过；挪到本来就有同一条的那天', async ({
-  page,
-}, testInfo) => {
-  await prepareDragUser(page, testInfo, 1)
-  await createEvent(page, {
-    title: '每天喝水',
-    date: '2026-12-20',
-    startTime: '08:00',
-    endTime: '09:00',
-    repeat: { type: 'daily' },
-  })
-  const weeklyId = await createEvent(page, {
-    title: '例会',
-    date: '2026-12-21',
-    startTime: '09:00',
-    endTime: '10:00',
-    repeat: {
-      type: 'custom',
-      n: 1,
-      unit: 'week',
-      weekdays: ['MO', 'WE'],
-      end: { type: 'never' },
-    },
-  })
-  const editedId = await createEvent(page, {
-    title: '周会',
-    date: '2026-12-01',
-    startTime: '14:00',
-    endTime: '15:00',
-    repeat: { type: 'weekly' },
-  })
-  const doneId = await createEvent(page, {
-    title: '健身',
-    date: '2026-12-01',
-    startTime: '18:30',
-    endTime: '19:30',
-    repeat: { type: 'weekly' },
-  })
-  await patchOccurrenceTitle(page, editedId, '2026-12-15', '周会（改）')
-  await completeOccurrence(page, doneId, '2026-12-08', true)
-  const before = await listAllEvents(page)
-  const doneBefore = before.overrides.find(
-    (item) => item.eventId === doneId && item.occurrenceDate === '2026-12-08',
-  )!
-  expect(doneBefore.completedAt).not.toBeNull()
-  await gotoCalendar(page)
-  const requests = trackRequests(page)
+test.describe('2. 重复的四种：挪到本来就有同一条的那天', () => {
+  test.describe.configure({ mode: 'serial' })
+  test('2a. 重复的每天和每周多选：挪到本来就有同一条的那天', async ({
+    page,
+  }, testInfo) => {
+    await prepareDragUser(page, testInfo, 1)
+    await createEvent(page, {
+      title: '每天喝水',
+      date: '2026-12-20',
+      startTime: '08:00',
+      endTime: '09:00',
+      repeat: { type: 'daily' },
+    })
+    const weeklyId = await createEvent(page, {
+      title: '例会',
+      date: '2026-12-21',
+      startTime: '09:00',
+      endTime: '10:00',
+      repeat: {
+        type: 'custom',
+        n: 1,
+        unit: 'week',
+        weekdays: ['MO', 'WE'],
+        end: { type: 'never' },
+      },
+    })
+    await gotoCalendar(page)
+    const requests = trackRequests(page)
 
-  // 每天重复：拖到本来就有同一条的那天，两条都在。
-  await openDay(page, '2026-12-24')
-  await dropAtCell(page, '每天喝水', '2026-12-22', { expand: true })
-  await expect(rowsWithTitle(page, '每天喝水')).toHaveCount(2)
-  await expect.poll(() => patches(requests).length).toBe(1)
-  expect(patches(requests)[0]!.body).toMatchObject({
-    scope: 'one',
-    occurrenceDate: '2026-12-24',
-  })
-  expect(bodyInput(patches(requests)[0]!)).toMatchObject({
-    title: '每天喝水',
-    date: '2026-12-22',
-  })
-  let state = await listAllEvents(page)
-  const byEvent = state.overrides.filter(
-    (item) => item.eventId === patches(requests)[0]!.eventId,
-  )
-  expect(byEvent).toHaveLength(1)
-  expect(byEvent[0]!.occurrenceDate).toBe('2026-12-24')
-  expect(byEvent[0]!.patch).toEqual({ date: '2026-12-22' })
-  // 别的日子照旧，24 日没有这一条了。
-  await closeDay(page, '2026-12-22')
-  await expect(bar(page, '2026-12-24', '每天喝水')).toHaveCount(0)
-  await expect(bar(page, '2026-12-25', '每天喝水')).toHaveCount(1)
+    // 每天重复：拖到本来就有同一条的那天，两条都在。
+    await openDay(page, '2026-12-24')
+    await dropAtCell(page, '每天喝水', '2026-12-22', { expand: true })
+    await expect(rowsWithTitle(page, '每天喝水')).toHaveCount(2)
+    await expect.poll(() => patches(requests).length).toBe(1)
+    expect(patches(requests)[0]!.body).toMatchObject({
+      scope: 'one',
+      occurrenceDate: '2026-12-24',
+    })
+    expect(bodyInput(patches(requests)[0]!)).toMatchObject({
+      title: '每天喝水',
+      date: '2026-12-22',
+    })
+    let state = await listAllEvents(page)
+    const byEvent = state.overrides.filter(
+      (item) => item.eventId === patches(requests)[0]!.eventId,
+    )
+    expect(byEvent).toHaveLength(1)
+    expect(byEvent[0]!.occurrenceDate).toBe('2026-12-24')
+    expect(byEvent[0]!.patch).toEqual({ date: '2026-12-22' })
+    // 别的日子照旧，24 日没有这一条了。
+    await closeDay(page, '2026-12-22')
+    await expect(bar(page, '2026-12-24', '每天喝水')).toHaveCount(0)
+    await expect(bar(page, '2026-12-25', '每天喝水')).toHaveCount(1)
 
-  // 每周多选星期几：只挪点开的这一次，原来的 occurrence_date 不变。
-  await openDay(page, '2026-12-23')
-  await dropAtCell(page, '例会', '2026-12-19', { expand: true })
-  await expect.poll(() => patches(requests).length).toBe(2)
-  expect(patches(requests)[1]!.body).toMatchObject({
-    scope: 'one',
-    occurrenceDate: '2026-12-23',
-  })
-  expect(bodyInput(patches(requests)[1]!)).toMatchObject({
-    title: '例会',
-    date: '2026-12-19',
-  })
-  state = await listAllEvents(page)
-  const weeklyOverride = state.overrides.find(
-    (item) => item.eventId === weeklyId,
-  )!
-  expect(weeklyOverride.occurrenceDate).toBe('2026-12-23')
-  expect(weeklyOverride.patch).toEqual({ date: '2026-12-19' })
-  await closeDay(page, '2026-12-19')
-  await expect(bar(page, '2026-12-21', '例会')).toHaveCount(1)
-  await expect(bar(page, '2026-12-28', '例会')).toHaveCount(1)
+    // 每周多选星期几：只挪点开的这一次，原来的 occurrence_date 不变。
+    await openDay(page, '2026-12-23')
+    await dropAtCell(page, '例会', '2026-12-19', { expand: true })
+    await expect.poll(() => patches(requests).length).toBe(2)
+    expect(patches(requests)[1]!.body).toMatchObject({
+      scope: 'one',
+      occurrenceDate: '2026-12-23',
+    })
+    expect(bodyInput(patches(requests)[1]!)).toMatchObject({
+      title: '例会',
+      date: '2026-12-19',
+    })
+    state = await listAllEvents(page)
+    const weeklyOverride = state.overrides.find(
+      (item) => item.eventId === weeklyId,
+    )!
+    expect(weeklyOverride.occurrenceDate).toBe('2026-12-23')
+    expect(weeklyOverride.patch).toEqual({ date: '2026-12-19' })
+    await closeDay(page, '2026-12-19')
+    await expect(bar(page, '2026-12-21', '例会')).toHaveCount(1)
+    await expect(bar(page, '2026-12-28', '例会')).toHaveCount(1)
 
-  // 已经单独改过标题的那一次：patch 里原来的标题还在，只多一个 date。
-  await openDay(page, '2026-12-15')
-  await dropAtCell(page, '周会（改）', '2026-12-19', { expand: true })
-  await expect(row(page, '周会（改）')).toBeVisible()
-  await expect.poll(() => patches(requests).length).toBe(3)
-  expect(patches(requests)[2]!.body).toMatchObject({
-    scope: 'one',
-    occurrenceDate: '2026-12-15',
-  })
-  expect(bodyInput(patches(requests)[2]!)).toMatchObject({
-    title: '周会（改）',
-    date: '2026-12-19',
-  })
-  state = await listAllEvents(page)
-  const editedOverride = state.overrides.find(
-    (item) => item.eventId === editedId,
-  )!
-  expect(editedOverride.occurrenceDate).toBe('2026-12-15')
-  expect(editedOverride.patch).toEqual({
-    title: '周会（改）',
-    date: '2026-12-19',
+    await page.reload()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await openDay(page, '2026-12-22')
+    await expect(rowsWithTitle(page, '每天喝水')).toHaveCount(2)
+    await closeDay(page, '2026-12-22')
+    await expect(bar(page, '2026-12-24', '每天喝水')).toHaveCount(0)
+    await expect(bar(page, '2026-12-23', '例会')).toHaveCount(0)
   })
 
-  // 已经勾过的那一次：勾跟着走，完成时刻不变。
-  await closeDay(page, '2026-12-19')
-  await openDay(page, '2026-12-08')
-  await dropAtCell(page, '健身', '2026-12-19', { expand: true })
-  await expect(listRow(page, '健身')).toHaveAttribute('data-done', '')
-  await expect.poll(() => patches(requests).length).toBe(4)
-  expect(patches(requests)[3]!.body).toMatchObject({
-    scope: 'one',
-    occurrenceDate: '2026-12-08',
-  })
-  expect(bodyInput(patches(requests)[3]!)).toMatchObject({
-    title: '健身',
-    date: '2026-12-19',
-  })
-  state = await listAllEvents(page)
-  const doneAfter = state.overrides.find(
-    (item) => item.eventId === doneId,
-  )!
-  expect(doneAfter.occurrenceDate).toBe('2026-12-08')
-  expect(doneAfter.patch).toEqual({ date: '2026-12-19' })
-  expect(doneAfter.completedAt).toBe(doneBefore.completedAt)
+  test('2b. 重复的单独改过标题和勾过：挪到本来就有同一条的那天', async ({
+    page,
+  }, testInfo) => {
+    await prepareDragUser(page, testInfo, 1)
+    const editedId = await createEvent(page, {
+      title: '周会',
+      date: '2026-12-01',
+      startTime: '14:00',
+      endTime: '15:00',
+      repeat: { type: 'weekly' },
+    })
+    const doneId = await createEvent(page, {
+      title: '健身',
+      date: '2026-12-01',
+      startTime: '18:30',
+      endTime: '19:30',
+      repeat: { type: 'weekly' },
+    })
+    await patchOccurrenceTitle(page, editedId, '2026-12-15', '周会（改）')
+    await completeOccurrence(page, doneId, '2026-12-08', true)
+    const before = await listAllEvents(page)
+    const doneBefore = before.overrides.find(
+      (item) => item.eventId === doneId && item.occurrenceDate === '2026-12-08',
+    )!
+    expect(doneBefore.completedAt).not.toBeNull()
+    await gotoCalendar(page)
+    const requests = trackRequests(page)
 
-  await page.reload()
-  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
-  await openDay(page, '2026-12-19')
-  await expect(row(page, '周会（改）')).toBeVisible()
-  await expect(listRow(page, '健身')).toHaveAttribute('data-done', '')
-  await closeDay(page, '2026-12-19')
-  await openDay(page, '2026-12-22')
-  await expect(rowsWithTitle(page, '每天喝水')).toHaveCount(2)
-  await closeDay(page, '2026-12-22')
-  await expect(bar(page, '2026-12-24', '每天喝水')).toHaveCount(0)
-  await expect(bar(page, '2026-12-23', '例会')).toHaveCount(0)
+    // 已经单独改过标题的那一次：patch 里原来的标题还在，只多一个 date。
+    await openDay(page, '2026-12-15')
+    await dropAtCell(page, '周会（改）', '2026-12-19', { expand: true })
+    await expect(row(page, '周会（改）')).toBeVisible()
+    await expect.poll(() => patches(requests).length).toBe(1)
+    expect(patches(requests)[0]!.body).toMatchObject({
+      scope: 'one',
+      occurrenceDate: '2026-12-15',
+    })
+    expect(bodyInput(patches(requests)[0]!)).toMatchObject({
+      title: '周会（改）',
+      date: '2026-12-19',
+    })
+    let state = await listAllEvents(page)
+    const editedOverride = state.overrides.find(
+      (item) => item.eventId === editedId,
+    )!
+    expect(editedOverride.occurrenceDate).toBe('2026-12-15')
+    expect(editedOverride.patch).toEqual({
+      title: '周会（改）',
+      date: '2026-12-19',
+    })
+
+    // 已经勾过的那一次：勾跟着走，完成时刻不变。
+    await closeDay(page, '2026-12-19')
+    await openDay(page, '2026-12-08')
+    await dropAtCell(page, '健身', '2026-12-19', { expand: true })
+    await expect(listRow(page, '健身')).toHaveAttribute('data-done', '')
+    await expect.poll(() => patches(requests).length).toBe(2)
+    expect(patches(requests)[1]!.body).toMatchObject({
+      scope: 'one',
+      occurrenceDate: '2026-12-08',
+    })
+    expect(bodyInput(patches(requests)[1]!)).toMatchObject({
+      title: '健身',
+      date: '2026-12-19',
+    })
+    state = await listAllEvents(page)
+    const doneAfter = state.overrides.find(
+      (item) => item.eventId === doneId,
+    )!
+    expect(doneAfter.occurrenceDate).toBe('2026-12-08')
+    expect(doneAfter.patch).toEqual({ date: '2026-12-19' })
+    expect(doneAfter.completedAt).toBe(doneBefore.completedAt)
+
+    await page.reload()
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await openDay(page, '2026-12-19')
+    await expect(row(page, '周会（改）')).toBeVisible()
+    await expect(listRow(page, '健身')).toHaveAttribute('data-done', '')
+    await closeDay(page, '2026-12-19')
+  })
 })
 
 test('3. 挪到以前的日子、没展开就松手、展开时幽灵按时间插进去', async ({
@@ -652,7 +666,15 @@ test('3. 挪到以前的日子、没展开就松手、展开时幽灵按时间�
   const requests = trackRequests(page)
 
   await openDay(page, '2026-12-24')
-  await dropAtCell(page, '早课', '2026-12-10')
+  await beginDrag(page, '早课')
+  await moveToCell(page, '2026-12-10')
+  // 刚拖出来的头 1.5 秒里，停在别的日子上不展开；这时松手照样挪过去。
+  await page.waitForTimeout(900)
+  await expect(cell(page, '2026-12-10')).not.toHaveAttribute(
+    'aria-expanded',
+    'true',
+  )
+  await page.mouse.up()
   await expect(bar(page, '2026-12-10', '早课')).toBeVisible()
   await expect(bar(page, '2026-12-24', '早课')).toHaveCount(0)
   await expect(cell(page, '2026-12-10')).not.toHaveAttribute(
@@ -1409,168 +1431,183 @@ test('13. 320 宽、125% 字号、减少动态效果也能拖', async ({
   await expect(bar(page, '2026-12-19', '窄屏长标题要把日期拖过去')).toBeVisible()
 })
 
-test('14. 拖完马上勾、马上删、马上点开改；同一条连着拖两次按顺序来', async ({
-  page,
-}, testInfo) => {
-  await prepareDragUser(page, testInfo, 13)
-  const checkId = await createEvent(page, {
-    title: '马上勾',
-    date: '2026-12-24',
-    startTime: '09:00',
-    endTime: '10:00',
-  })
-  const deleteId = await createEvent(page, {
-    title: '马上删',
-    date: '2026-12-25',
-    startTime: '09:00',
-    endTime: '10:00',
-  })
-  const editId = await createEvent(page, {
-    title: '马上改',
-    date: '2026-12-27',
-    startTime: '09:00',
-    endTime: '10:00',
-  })
-  const twiceId = await createEvent(page, {
-    title: '连拖',
-    date: '2026-12-26',
-    startTime: '09:00',
-    endTime: '10:00',
-  })
-  await gotoCalendar(page)
-  const requests = trackRequests(page)
-
-  // 拖完马上勾：勾排在拖动后面，等拖动存完再用新日子勾。
-  let releaseCheck = (): void => undefined
-  const checkGate = new Promise<void>((resolve) => {
-    releaseCheck = resolve
-  })
-  let holdCheck = true
-  await page.route(`**/api/events/${checkId}`, async (route) => {
-    if (route.request().method() === 'PATCH' && holdCheck) {
-      holdCheck = false
-      await checkGate
-    }
-    await route.continue()
-  })
-  await openDay(page, '2026-12-24')
-  await dropAtCell(page, '马上勾', '2026-12-19', { expand: true })
-  await expect.poll(() => patches(requests).length).toBe(1)
-  await row(page, '马上勾')
-    .getByRole('checkbox', { name: '完成：马上勾' })
-    .click()
-  await expect(listRow(page, '马上勾')).toHaveAttribute('data-done', '')
-  expect(requests.filter((item) => item.kind === 'completion')).toHaveLength(0)
-  releaseCheck()
-  await expect.poll(() => patches(requests).length).toBe(1)
-  await expect.poll(async () => {
-    const state = await listAllEvents(page)
-    const item = state.events.find((event) => event.title === '马上勾')
-    return {
-      date: item?.date,
-      completed: Boolean(
-        (item as Record<string, unknown> | undefined)?.completedAt,
-      ),
-    }
-  }).toEqual({ date: '2026-12-19', completed: true })
-  await page.unroute(`**/api/events/${checkId}`)
-
-  // 拖完马上删：删除排在拖动后面，先把日子挪过去再删。
-  let releaseDelete = (): void => undefined
-  const deleteGate = new Promise<void>((resolve) => {
-    releaseDelete = resolve
-  })
-  let holdDelete = true
-  await page.route(`**/api/events/${deleteId}`, async (route) => {
-    if (route.request().method() === 'PATCH' && holdDelete) {
-      holdDelete = false
-      await deleteGate
-    }
-    await route.continue()
-  })
-  await closeDay(page, '2026-12-19')
-  await openDay(page, '2026-12-25')
-  await dropAtCell(page, '马上删', '2026-12-20', { expand: true })
-  await expect.poll(() => patches(requests).length).toBe(2)
-  const swipe = dayCard(page).locator('.hd-swipe').filter({ hasText: '马上删' })
-  await swipeLeftMouse(page, swipe)
-  await page.waitForTimeout(320)
-  await swipe
-    .getByRole('button', { name: '删除：马上删', exact: true })
-    .click()
-  expect(requests.filter((item) => item.kind === 'delete')).toHaveLength(0)
-  await expect(row(page, '马上删')).toHaveCount(0)
-  releaseDelete()
-  await expect
-    .poll(async () => (await eventByTitle(page, '马上删')) === undefined)
-    .toBe(true)
-  await page.unroute(`**/api/events/${deleteId}`)
-
-  // 拖完马上点开改：弹窗取的最新一条排在拖动后面，拿到的是挪到的新日子。
-  let releaseEdit = (): void => undefined
-  const editGate = new Promise<void>((resolve) => {
-    releaseEdit = resolve
-  })
-  let holdEdit = true
-  await page.route(`**/api/events/${editId}`, async (route) => {
-    if (route.request().method() === 'PATCH' && holdEdit) {
-      holdEdit = false
-      await editGate
-    }
-    await route.continue()
-  })
-  await closeDay(page, '2026-12-20')
-  await openDay(page, '2026-12-27')
-  await dropAtCell(page, '马上改', '2026-12-28', { expand: true })
-  await expect.poll(() => patches(requests).length).toBe(3)
-  await row(page, '马上改')
-    .getByRole('button', { name: '马上改，点开修改' })
-    .click()
-  const sheet = page.getByRole('dialog', { name: '改日程' })
-  await waitSheetIn(sheet)
-  releaseEdit()
-  await expect(sheet.getByLabel('标题', { exact: true })).toHaveValue('马上改')
-  await expect(
-    sheet.locator('.hd-field').filter({ hasText: '日期' }).locator('button.hd-input--pick'),
-  ).toHaveAccessibleName(/2026年12月28日|12月28日/)
-  await sheet.getByLabel('标题', { exact: true }).fill('改好了')
-  await sheet.getByRole('button', { name: '保存', exact: true }).click()
-  await expect(sheet).toHaveCount(0)
-  await expect
-    .poll(async () => {
-      const item = await eventByTitle(page, '改好了')
-      return item?.date
+test.describe('14. 拖完马上操作：按顺序来', () => {
+  test.describe.configure({ mode: 'serial' })
+  test('14a. 拖完马上勾、马上删：排在拖动后面按顺序来', async ({
+    page,
+  }, testInfo) => {
+    await prepareDragUser(page, testInfo, 13)
+    const checkId = await createEvent(page, {
+      title: '马上勾',
+      date: '2026-12-24',
+      startTime: '09:00',
+      endTime: '10:00',
     })
-    .toBe('2026-12-28')
-  await page.unroute(`**/api/events/${editId}`)
+    const deleteId = await createEvent(page, {
+      title: '马上删',
+      date: '2026-12-25',
+      startTime: '09:00',
+      endTime: '10:00',
+    })
+    await gotoCalendar(page)
+    const requests = trackRequests(page)
 
-  // 同一条连着拖两次：第一次存完再存第二次，最后在新日子。
-  let releaseTwice = (): void => undefined
-  const twiceGate = new Promise<void>((resolve) => {
-    releaseTwice = resolve
+    // 拖完马上勾：勾排在拖动后面，等拖动存完再用新日子勾。
+    let releaseCheck = (): void => undefined
+    const checkGate = new Promise<void>((resolve) => {
+      releaseCheck = resolve
+    })
+    let holdCheck = true
+    await page.route(`**/api/events/${checkId}`, async (route) => {
+      if (route.request().method() === 'PATCH' && holdCheck) {
+        holdCheck = false
+        await checkGate
+      }
+      await route.continue()
+    })
+    await openDay(page, '2026-12-24')
+    await dropAtCell(page, '马上勾', '2026-12-19', { expand: true })
+    await expect.poll(() => patches(requests).length).toBe(1)
+    await row(page, '马上勾')
+      .getByRole('checkbox', { name: '完成：马上勾' })
+      .click()
+    await expect(listRow(page, '马上勾')).toHaveAttribute('data-done', '')
+    expect(requests.filter((item) => item.kind === 'completion')).toHaveLength(0)
+    releaseCheck()
+    await expect.poll(() => patches(requests).length).toBe(1)
+    await expect
+      .poll(async () => {
+        const state = await listAllEvents(page)
+        const item = state.events.find((event) => event.title === '马上勾')
+        return {
+          date: item?.date,
+          completed: Boolean(
+            (item as Record<string, unknown> | undefined)?.completedAt,
+          ),
+        }
+      })
+      .toEqual({ date: '2026-12-19', completed: true })
+    await page.unroute(`**/api/events/${checkId}`)
+
+    // 拖完马上删：删除排在拖动后面，先把日子挪过去再删。
+    let releaseDelete = (): void => undefined
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve
+    })
+    let holdDelete = true
+    await page.route(`**/api/events/${deleteId}`, async (route) => {
+      if (route.request().method() === 'PATCH' && holdDelete) {
+        holdDelete = false
+        await deleteGate
+      }
+      await route.continue()
+    })
+    await closeDay(page, '2026-12-19')
+    await openDay(page, '2026-12-25')
+    await dropAtCell(page, '马上删', '2026-12-20', { expand: true })
+    await expect.poll(() => patches(requests).length).toBe(2)
+    const swipe = dayCard(page).locator('.hd-swipe').filter({ hasText: '马上删' })
+    await swipeLeftMouse(page, swipe)
+    await page.waitForTimeout(320)
+    await swipe
+      .getByRole('button', { name: '删除：马上删', exact: true })
+      .click()
+    expect(requests.filter((item) => item.kind === 'delete')).toHaveLength(0)
+    await expect(row(page, '马上删')).toHaveCount(0)
+    releaseDelete()
+    await expect
+      .poll(async () => (await eventByTitle(page, '马上删')) === undefined)
+      .toBe(true)
+    await page.unroute(`**/api/events/${deleteId}`)
   })
-  let holdTwice = true
-  await page.route(`**/api/events/${twiceId}`, async (route) => {
-    if (route.request().method() === 'PATCH' && holdTwice) {
-      holdTwice = false
-      await twiceGate
-    }
-    await route.continue()
+
+  test('14b. 拖完马上点开改；同一条连着拖两次按顺序来', async ({
+    page,
+  }, testInfo) => {
+    await prepareDragUser(page, testInfo, 13)
+    const editId = await createEvent(page, {
+      title: '马上改',
+      date: '2026-12-27',
+      startTime: '09:00',
+      endTime: '10:00',
+    })
+    const twiceId = await createEvent(page, {
+      title: '连拖',
+      date: '2026-12-26',
+      startTime: '09:00',
+      endTime: '10:00',
+    })
+    await gotoCalendar(page)
+    const requests = trackRequests(page)
+
+    // 拖完马上点开改：弹窗取的最新一条排在拖动后面，拿到的是挪到的新日子。
+    let releaseEdit = (): void => undefined
+    const editGate = new Promise<void>((resolve) => {
+      releaseEdit = resolve
+    })
+    let holdEdit = true
+    await page.route(`**/api/events/${editId}`, async (route) => {
+      if (route.request().method() === 'PATCH' && holdEdit) {
+        holdEdit = false
+        await editGate
+      }
+      await route.continue()
+    })
+    await openDay(page, '2026-12-27')
+    await dropAtCell(page, '马上改', '2026-12-28', { expand: true })
+    await expect.poll(() => patches(requests).length).toBe(1)
+    await row(page, '马上改')
+      .getByRole('button', { name: '马上改，点开修改' })
+      .click()
+    const sheet = page.getByRole('dialog', { name: '改日程' })
+    await waitSheetIn(sheet)
+    releaseEdit()
+    await expect(sheet.getByLabel('标题', { exact: true })).toHaveValue('马上改')
+    await expect(
+      sheet
+        .locator('.hd-field')
+        .filter({ hasText: '日期' })
+        .locator('button.hd-input--pick'),
+    ).toHaveAccessibleName(/2026年12月28日|12月28日/)
+    await sheet.getByLabel('标题', { exact: true }).fill('改好了')
+    await sheet.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(sheet).toHaveCount(0)
+    await expect
+      .poll(async () => {
+        const item = await eventByTitle(page, '改好了')
+        return item?.date
+      })
+      .toBe('2026-12-28')
+    await page.unroute(`**/api/events/${editId}`)
+
+    // 同一条连着拖两次：第一次存完再存第二次，最后在新日子。
+    let releaseTwice = (): void => undefined
+    const twiceGate = new Promise<void>((resolve) => {
+      releaseTwice = resolve
+    })
+    let holdTwice = true
+    await page.route(`**/api/events/${twiceId}`, async (route) => {
+      if (route.request().method() === 'PATCH' && holdTwice) {
+        holdTwice = false
+        await twiceGate
+      }
+      await route.continue()
+    })
+    await closeDay(page, '2026-12-28')
+    await openDay(page, '2026-12-26')
+    await dropAtCell(page, '连拖', '2026-12-19', { expand: true })
+    await expect.poll(() => patches(requests).length).toBe(3)
+    await dropAtCell(page, '连拖', '2026-12-20', { expand: true })
+    await expect.poll(() => patches(requests).length).toBe(3)
+    releaseTwice()
+    await expect.poll(() => patches(requests).length).toBe(4)
+    expect(bodyInput(patches(requests)[2]!).date).toBe('2026-12-19')
+    expect(bodyInput(patches(requests)[3]!).date).toBe('2026-12-20')
+    await expect
+      .poll(async () => (await eventByTitle(page, '连拖'))?.date)
+      .toBe('2026-12-20')
+    await page.unroute(`**/api/events/${twiceId}`)
   })
-  await closeDay(page, '2026-12-28')
-  await openDay(page, '2026-12-26')
-  await dropAtCell(page, '连拖', '2026-12-19', { expand: true })
-  await expect.poll(() => patches(requests).length).toBe(5)
-  await dropAtCell(page, '连拖', '2026-12-20', { expand: true })
-  await expect.poll(() => patches(requests).length).toBe(5)
-  releaseTwice()
-  await expect.poll(() => patches(requests).length).toBe(6)
-  expect(bodyInput(patches(requests)[4]!).date).toBe('2026-12-19')
-  expect(bodyInput(patches(requests)[5]!).date).toBe('2026-12-20')
-  await expect
-    .poll(async () => (await eventByTitle(page, '连拖'))?.date)
-    .toBe('2026-12-20')
-  await page.unroute(`**/api/events/${twiceId}`)
 })
 
 test('15. 拖着时按系统返回：展开着也只取消拖动，之后返回次数照旧', async ({
