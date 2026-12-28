@@ -4,6 +4,7 @@ import { parseNotify } from '../../shared/schemas/notify.ts'
 import { nowIso } from '../platform/clock.ts'
 import { newUuidV7 } from '../platform/id.ts'
 import { batchRaw, queryRaw, type Database } from '../platform/db.ts'
+import { DEFAULT_TIME_ZONE, zonedLocalDateTime } from '../../shared/logic/timezone.ts'
 import { deliver, type PushServiceDeps } from './push/service.ts'
 
 export interface AlertDto {
@@ -75,17 +76,32 @@ export async function createBackupFailedAlerts(
     `SELECT id FROM users WHERE role = 'admin' ORDER BY id`,
   )
   if (admins.length === 0) return
+  const createdAtMs = Date.parse(input.createdAt)
+  const day = Number.isFinite(createdAtMs)
+    ? zonedLocalDateTime(createdAtMs, DEFAULT_TIME_ZONE).date
+    : input.createdAt.slice(0, 10)
+  // 同一个人今天还没关掉的同类警告只插一条：并发两次失败也不会出现两条。
   await batchRaw(
     db,
     admins.map((admin) => ({
       sql: `INSERT INTO alerts (id, user_id, kind, message, created_at)
-            VALUES (?, ?, ?, ?, ?)`,
+            SELECT ?, ?, ?, ?, ?
+             WHERE NOT EXISTS (
+               SELECT 1 FROM alerts
+                WHERE user_id = ?
+                  AND kind = ?
+                  AND dismissed_at IS NULL
+                  AND date(created_at, '+8 hours') = ?
+             )`,
       params: [
         newUuidV7(),
         admin.id,
         input.kind,
         input.message,
         input.createdAt,
+        admin.id,
+        input.kind,
+        day,
       ],
     })),
   )
@@ -105,12 +121,21 @@ export async function dismissBackupFailedAlerts(
   ])
 }
 
+export interface BackupWechatNotifyResult {
+  /** 要收这条微信的管理员人数（绑了渠道、开了系统警告）。 */
+  recipients: number
+  /** 已经收到（这次真发出去或之前已发过）的人数。 */
+  delivered: number
+  /** 这次没发出去、下次还要重试的人数。 */
+  failed: number
+}
+
 /** 用现有推送服务给管理员发备份失败微信提醒；只发管理员，朋友不发。 */
 export async function notifyAdminsBackupFailed(
   db: Database,
   input: { dedupeKey: string; text: string },
   deps: PushServiceDeps,
-): Promise<void> {
+): Promise<BackupWechatNotifyResult> {
   const rows = await queryRaw<{
     id: string
     notify: string | null
@@ -131,12 +156,18 @@ export async function notifyAdminsBackupFailed(
       ORDER BY u.id`,
   )
   const adminDeps: PushServiceDeps = { ...deps, role: 'admin' }
+  const result: BackupWechatNotifyResult = {
+    recipients: 0,
+    delivered: 0,
+    failed: 0,
+  }
   for (const row of rows) {
     if (Number(row.has_channel) !== 1) continue
     const notify = parseNotify(row.notify)
     if (!notify.master || !notify.system.enabled) continue
+    result.recipients += 1
     try {
-      await deliver(
+      const outcome = await deliver(
         db,
         {
           userId: row.id,
@@ -148,8 +179,27 @@ export async function notifyAdminsBackupFailed(
         },
         adminDeps,
       )
+      if (outcome.status === 'sent') {
+        result.delivered += 1
+      } else if (outcome.status === 'duplicate') {
+        // duplicate 可能是之前已经发成功，也可能是失败占位这次不让重试（比如频率限制）。
+        const logs = await queryRaw<{ status: string }>(
+          db,
+          `SELECT status FROM push_log WHERE user_id = ? AND dedupe_key = ?`,
+          [row.id, input.dedupeKey],
+        )
+        if (logs[0]?.status === 'sent') {
+          result.delivered += 1
+        } else {
+          result.failed += 1
+        }
+      } else {
+        result.failed += 1
+      }
     } catch {
-      // 一个人发不出去不影响其他管理员，也不影响备份。
+      // 一个人发不出去不影响其他管理员，下一次再试。
+      result.failed += 1
     }
   }
+  return result
 }
