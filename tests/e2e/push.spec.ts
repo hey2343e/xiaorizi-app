@@ -2193,6 +2193,18 @@ test.describe('微信推送：扫码绑定', () => {
       ).__fetchState = state
       const original = window.fetch.bind(window)
       window.fetch = async (input, init) => {
+        const rawUrl =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url
+        const path = new URL(rawUrl, location.href).pathname
+        // 只数扫码、绑定用的请求；首页自己的 GET /api/push 不算。
+        const isScanOrBind =
+          path.startsWith('/api/push/clawbot') ||
+          path.startsWith('/api/push/serverchan')
+        if (!isScanOrBind) return original(input, init)
         state.active += 1
         state.max = Math.max(state.max, state.active)
         try {

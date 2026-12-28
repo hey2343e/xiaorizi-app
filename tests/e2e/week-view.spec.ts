@@ -877,6 +877,10 @@ test('10. 周视图：过周日零点自动换到下一周，今天和现在跟�
     'aria-label',
     '现在 23:59',
   )
+  // 先等这一周初次取数真的结束：还没回来就快进时钟会撞上取数的超时计时器。
+  await expect(
+    nowPage(page).getByText(/这一周还没有安排/),
+  ).toBeVisible({ timeout: 15000 })
   await page.clock.fastForward(60_000)
   await expect(weekSubtitle(page)).toHaveText(
     '2026年12月28日 – 2027年1月3日',

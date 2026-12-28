@@ -1,5 +1,5 @@
 // E2E 测试账号集中登记与校验。
-// 每个会改数据的用例占一个独立槽位，每轮重复各用槽位里的一个账号（默认三轮，dayDragUsers 五轮）；
+// 每个会改数据的用例占一个独立槽位，每轮重复各用槽位里的一个账号（默认三轮，dayDragUsers、weekViewUsers 十轮）；
 // 同一账号池里同一个槽位只能登记给一条测试，撞了会在导入时和 tsc 阶段报错。
 import { readFileSync } from 'node:fs'
 import type { TestInfo } from '@playwright/test'
@@ -37,19 +37,20 @@ export type AccountPool =
 
 // 每个槽位按「角色 × 重复轮数」连续存放；普通账号池每个槽位 3 个账号，
 // 节日装扮有些用例一次要 2～3 个账号，每个槽位留 9 个；
-// 按住的日子拖动测试要用 --repeat-each=5，每个槽位留 5 个账号。
+// 按住的日子拖动、周视图里点名的几条要用 --repeat-each=10，每个槽位留 10 个账号。
 // 每个槽位预留几轮 repeat-each；不写的按 3 轮算。
 const POOL_REPEATS: Partial<Record<AccountPool, number>> = {
-  dayDragUsers: 5,
+  dayDragUsers: 10,
+  weekViewUsers: 10,
 }
 
 const POOL_STRIDE: Record<AccountPool, number> = {
   calendarUsers: 3,
   agendaUsers: 3,
   calendarEditUsers: 3,
-  dayDragUsers: 5,
+  dayDragUsers: 10,
   dayViewUsers: 3,
-  weekViewUsers: 3,
+  weekViewUsers: 10,
   topsPullUsers: 3,
   holidayMarkUsers: 3,
   installUsers: 3,
