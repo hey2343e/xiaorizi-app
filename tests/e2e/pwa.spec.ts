@@ -1917,3 +1917,202 @@ test('连着换 B、C 两版：只留上一版，旧版页面还能用上一版�
   expect(existsSync(cCalendar)).toBe(true)
   expect(aCalendarName).toBeTruthy()
 })
+
+test('备份先写临时缓存：写到一半失败就删掉临时缓存，旧备份原样留着', async ({
+  context,
+}) => {
+  const page = await context.newPage()
+  await page.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(page)
+  await expect(page.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+
+  // 旧备份和上次没删掉的临时缓存。
+  await page.evaluate(async () => {
+    const backup = await caches.open('xiaorizi-prev-assets')
+    await backup.put(
+      '/assets/old-backup.js',
+      new Response('old-backup-body', {
+        headers: { 'content-type': 'text/javascript' },
+      }),
+    )
+    const temp = await caches.open('xiaorizi-prev-assets-tmp')
+    await temp.put(
+      '/assets/stale-temp.js',
+      new Response('stale-temp-body', {
+        headers: { 'content-type': 'text/javascript' },
+      }),
+    )
+  })
+
+  // 往临时缓存写第 2 个资源时失败。
+  await page.evaluate(() => {
+    const names = new WeakMap<Cache, string>()
+    const originalOpen = CacheStorage.prototype.open
+    CacheStorage.prototype.open = function (name: string) {
+      return originalOpen.call(this, name).then((cache) => {
+        names.set(cache, name)
+        return cache
+      })
+    } as typeof CacheStorage.prototype.open
+    const originalPut = Cache.prototype.put
+    let tempPuts = 0
+    Cache.prototype.put = function (request, response) {
+      if (names.get(this) === 'xiaorizi-prev-assets-tmp') {
+        tempPuts += 1
+        if (tempPuts === 2) {
+          return Promise.reject(new DOMException('满了', 'QuotaExceededError'))
+        }
+      }
+      return originalPut.call(this, request, response)
+    } as typeof Cache.prototype.put
+  })
+
+  upgradeIndexToV2(liveSiteDir)
+  await triggerUpdateCheck(page)
+  await waitForWaitingWorker(page)
+  await expect(toast(page)).toContainText('有新版本')
+  await toast(page).getByRole('button', { name: '刷新' }).click()
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('meta[name="pwa-test-version"]')
+        ?.getAttribute('content') === '2',
+    null,
+    { timeout: 15000 },
+  )
+
+  const state = await page.evaluate(async () => {
+    const backup = await caches.open('xiaorizi-prev-assets')
+    const entries: Array<{ path: string; body: string }> = []
+    for (const request of await backup.keys()) {
+      const response = await backup.match(request)
+      entries.push({
+        path: new URL(request.url).pathname,
+        body: response ? await response.text() : '',
+      })
+    }
+    return {
+      names: await caches.keys(),
+      entries,
+      hasTemp: await caches.has('xiaorizi-prev-assets-tmp'),
+    }
+  })
+  expect(state.hasTemp).toBe(false)
+  expect(state.names).not.toContain('xiaorizi-prev-assets-tmp')
+  expect(state.entries).toEqual([
+    { path: '/assets/old-backup.js', body: 'old-backup-body' },
+  ])
+})
+
+test('换新版：先清掉上次临时缓存，临时缓存不当备份或预存，旧备份被整份换掉', async ({
+  context,
+}) => {
+  const page = await context.newPage()
+  await page.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(page)
+  await expect(page.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+
+  const oldCalendarName = assetPath(baseSiteDir, 'CalendarPage-')
+    .split('/')
+    .pop()
+  // 旧备份里有上一版留下的条目；临时缓存里有上次没删掉的垃圾。
+  await page.evaluate(async () => {
+    const backup = await caches.open('xiaorizi-prev-assets')
+    await backup.put(
+      '/assets/old-seed.js',
+      new Response('old-seed-body', {
+        headers: { 'content-type': 'text/javascript' },
+      }),
+    )
+    const temp = await caches.open('xiaorizi-prev-assets-tmp')
+    await temp.put(
+      '/assets/leftover-temp.js',
+      new Response('leftover-temp-body', {
+        headers: { 'content-type': 'text/javascript' },
+      }),
+    )
+  })
+
+  await page.evaluate(() => {
+    const events: string[] = []
+    const save = (): void => {
+      sessionStorage.setItem('__pwaCacheLog', JSON.stringify(events))
+    }
+    const names = new WeakMap<Cache, string>()
+    const originalOpen = CacheStorage.prototype.open
+    CacheStorage.prototype.open = function (name: string) {
+      return originalOpen.call(this, name).then((cache) => {
+        names.set(cache, name)
+        return cache
+      })
+    } as typeof CacheStorage.prototype.open
+    const originalPut = Cache.prototype.put
+    Cache.prototype.put = function (request, response) {
+      events.push(`put:${names.get(this) ?? ''}`)
+      save()
+      return originalPut.call(this, request, response)
+    } as typeof Cache.prototype.put
+    const originalDelete = CacheStorage.prototype.delete
+    CacheStorage.prototype.delete = function (name: string) {
+      events.push(`delete:${name}`)
+      save()
+      return originalDelete.call(this, name)
+    } as typeof CacheStorage.prototype.delete
+  })
+
+  installSiteVersion(liveSiteDir, '2')
+  await triggerUpdateCheck(page)
+  await waitForWaitingWorker(page)
+  await expect(toast(page)).toContainText('有新版本')
+  await toast(page).getByRole('button', { name: '刷新' }).click()
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('meta[name="pwa-test-version"]')
+        ?.getAttribute('content') === '2',
+    null,
+    { timeout: 15000 },
+  )
+
+  const state = await page.evaluate(async () => {
+    const backup = await caches.open('xiaorizi-prev-assets')
+    const backupPaths = (await backup.keys()).map(
+      (request) => new URL(request.url).pathname,
+    )
+    return {
+      names: await caches.keys(),
+      backupPaths,
+      hasTemp: await caches.has('xiaorizi-prev-assets-tmp'),
+      log: JSON.parse(
+        sessionStorage.getItem('__pwaCacheLog') ?? '[]',
+      ) as string[],
+    }
+  })
+  expect(state.hasTemp).toBe(false)
+  expect(state.names).not.toContain('xiaorizi-prev-assets-tmp')
+  expect(state.backupPaths).toContain(`/assets/${oldCalendarName}`)
+  expect(state.backupPaths).not.toContain('/assets/old-seed.js')
+  expect(state.backupPaths).not.toContain('/assets/leftover-temp.js')
+  expect(
+    state.backupPaths.some((path) =>
+      path.startsWith('/assets/leftover-temp'),
+    ),
+  ).toBe(false)
+  const tempPuts = state.log.filter(
+    (event) => event === 'put:xiaorizi-prev-assets-tmp',
+  )
+  expect(tempPuts.length).toBeGreaterThan(0)
+  expect(state.backupPaths).toHaveLength(tempPuts.length)
+  expect(
+    state.log.filter((event) => event === 'delete:xiaorizi-prev-assets'),
+  ).toEqual([])
+  expect(
+    state.log.filter(
+      (event) => event === 'delete:xiaorizi-prev-assets-tmp',
+    ),
+  ).toHaveLength(2)
+})

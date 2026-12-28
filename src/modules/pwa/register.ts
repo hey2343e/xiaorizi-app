@@ -12,6 +12,9 @@ type UpdateListener = (update: PwaUpdateHandle) => void
 const SW_URL = '/sw.js'
 const SW_SCOPE = '/'
 const PREV_ASSET_CACHE = 'xiaorizi-prev-assets'
+// 临时缓存名字不能以预存缓存前缀开头，也不能和备份缓存同名，
+// 免得被当成预存或备份读。
+const PREV_ASSET_TEMP_CACHE = `${PREV_ASSET_CACHE}-tmp`
 const PRECACHE_CACHE_PREFIX = 'workbox-precache-'
 const ASSET_PATH_PATTERN = /^\/assets\/.*\.(?:js|css)$/i
 
@@ -30,11 +33,15 @@ function isUsableAssetResponse(response: Response): boolean {
 
 /**
  * 新版接管前，把当前版本预存里的 JS、CSS 抄到单独的缓存里。
- * 先清掉这份缓存，所以只留上一版，再上一版的会在下一次更新时删掉。
+ * 先整份写进临时缓存，写成了再换掉旧备份；换的时候先写新条目，
+ * 再删旧版本留下的条目，备份缓存全程不删，不会出现两份都没有的时刻。
+ * 中途失败就删掉临时缓存，旧备份原样留着。
  */
 async function copyPrecacheAssetsToBackup(): Promise<void> {
   try {
     if (!('caches' in window)) return
+    // 上次没删掉的临时缓存，这次先清掉。
+    await caches.delete(PREV_ASSET_TEMP_CACHE)
     const names = (await caches.keys()).filter((name) =>
       name.startsWith(PRECACHE_CACHE_PREFIX),
     )
@@ -51,14 +58,64 @@ async function copyPrecacheAssetsToBackup(): Promise<void> {
       }
     }
     if (entries.size === 0) return
-    await caches.delete(PREV_ASSET_CACHE)
+
+    const temp = await caches.open(PREV_ASSET_TEMP_CACHE)
+    try {
+      for (const [pathname, response] of entries) {
+        const key = new URL(pathname, window.location.origin).href
+        await temp.put(new Request(key), response.clone())
+      }
+    } catch {
+      await caches.delete(PREV_ASSET_TEMP_CACHE)
+      return
+    }
+
     const backup = await caches.open(PREV_ASSET_CACHE)
-    for (const [pathname, response] of entries) {
-      const key = new URL(pathname, window.location.origin).href
-      await backup.put(new Request(key), response.clone())
+    const nextKeys = new Set<string>()
+    const previous = new Map<string, Response>()
+    for (const request of await backup.keys()) {
+      const response = await backup.match(request)
+      if (response) previous.set(request.url, response)
+    }
+    try {
+      for (const pathname of entries.keys()) {
+        const key = new URL(pathname, window.location.origin).href
+        nextKeys.add(key)
+        const stored = await temp.match(key)
+        if (!stored) throw new Error('临时备份里少了资源')
+        await backup.put(new Request(key), stored)
+      }
+      // 新条目都写全了，再删掉旧备份里这一版没有的条目。
+      for (const request of await backup.keys()) {
+        if (!nextKeys.has(request.url)) await backup.delete(request)
+      }
+    } catch {
+      // 换备份中途失败：退掉新写的条目、把旧备份原样放回去，再删临时缓存。
+      try {
+        for (const request of await backup.keys()) {
+          if (!previous.has(request.url)) await backup.delete(request)
+        }
+        for (const [url, response] of previous) {
+          await backup.put(new Request(url), response.clone())
+        }
+      } catch {
+        // 恢复旧备份也失败时不阻塞刷新。
+      }
+      await caches.delete(PREV_ASSET_TEMP_CACHE)
+      return
+    }
+    try {
+      await caches.delete(PREV_ASSET_TEMP_CACHE)
+    } catch {
+      // 临时缓存删不掉时下次更新开头会再清。
     }
   } catch {
     // 抄旧资源失败时仍然继续刷新，不让页面卡在旧版。
+    try {
+      await caches.delete(PREV_ASSET_TEMP_CACHE)
+    } catch {
+      // 临时缓存删不掉时下次更新会再清。
+    }
   }
 }
 
