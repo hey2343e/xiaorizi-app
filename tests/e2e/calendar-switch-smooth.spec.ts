@@ -1360,7 +1360,8 @@ test('部分月份取到、部分失败：成功的月份算取到，墨块期�
   // 切到月：成功的一段（11 月到 1 月）应该已经算取到，
   // 墨块还没滑完时不发请求；日程照常显示。
   const requests = spyEventRequests(page)
-  await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+  // 取时间到 pauseAt 之间时钟还会往前走，往后放一点；同一文件里其他用例也这么做
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
   await switchView(page, '月')
   await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
   await expect(monthPages(page)).toHaveCount(1)
@@ -1495,4 +1496,365 @@ test('跨月重复日程：取失败的月份不会因为有日程就被当成�
   failFirstSegment = false
   await page.clock.resume()
   await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
+test.describe('SwipeRow 真触摸和监听清理', () => {
+  test('左滑一条后 100 毫秒内点另一条点得到，横向 touchmove 被拦住', async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', '真实触摸只有 Chromium 的 CDP 能模拟')
+    const warnings: string[] = []
+    page.on('console', (message) => {
+      if (
+        message.type() === 'warning' ||
+        message.type() === 'error'
+      ) {
+        if (message.text().includes('preventDefault')) {
+          warnings.push(message.text())
+        }
+      }
+    })
+    await openCalendar(page)
+    await switchView(page, '列表')
+    await waitListComplete(page)
+    const rows = page.locator(
+      `.hd-agenda__day[data-day="${TODAY}"] .hd-swipe`,
+    )
+    await expect(rows).toHaveCount(4)
+    await rows.first().scrollIntoViewIfNeeded()
+    const firstBox = await rows
+      .first()
+      .locator('.hd-swipe__content')
+      .boundingBox()
+    const targetBox = await rows
+      .nth(1)
+      .locator('button.hd-row__main')
+      .boundingBox()
+    if (!firstBox || !targetBox) throw new Error('找不到左滑行')
+    await page.evaluate((today) => {
+      const log = {
+        moves: [] as Array<{
+          cancelable: boolean
+          prevented: boolean
+          x: number
+        }>,
+        swipeEnd: 0,
+        tapStart: 0,
+        firstOpened: false,
+      }
+      ;(
+        window as unknown as { __swipeTouchLog?: typeof log }
+      ).__swipeTouchLog = log
+      const firstRow = document.querySelector(
+        `.hd-agenda__day[data-day="${today}"] .hd-swipe`,
+      )
+      if (firstRow) {
+        new MutationObserver(() => {
+          if (firstRow.hasAttribute('data-open')) log.firstOpened = true
+        }).observe(firstRow, {
+          attributes: true,
+          attributeFilter: ['data-open'],
+        })
+      }
+      document.addEventListener(
+        'touchmove',
+        (event) => {
+          const touch = (event as TouchEvent).touches[0]
+          log.moves.push({
+            cancelable: event.cancelable,
+            prevented: event.defaultPrevented,
+            x: touch?.clientX ?? 0,
+          })
+        },
+        false,
+      )
+      document.addEventListener(
+        'touchend',
+        () => {
+          if (!log.swipeEnd) log.swipeEnd = performance.now()
+        },
+        true,
+      )
+      document.addEventListener(
+        'touchstart',
+        () => {
+          if (log.swipeEnd && !log.tapStart) log.tapStart = performance.now()
+        },
+        true,
+      )
+    }, TODAY)
+
+    const client = await page.context().newCDPSession(page)
+    const y = firstBox.y + firstBox.height / 2
+    const startX = firstBox.x + firstBox.width * 0.82
+    const endX = firstBox.x + firstBox.width * 0.3
+    await client.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [
+        { x: startX, y, id: 1, radiusX: 2, radiusY: 2, force: 1 },
+      ],
+    })
+    const steps = 5
+    for (let step = 1; step <= steps; step += 1) {
+      await client.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [
+          {
+            x: startX + ((endX - startX) * step) / steps,
+            y,
+            id: 1,
+            radiusX: 2,
+            radiusY: 2,
+            force: 1,
+          },
+        ],
+      })
+      await page.waitForTimeout(6)
+    }
+    await client.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    })
+    // 不等，马上点另一条
+    const tapX = targetBox.x + targetBox.width / 2
+    const tapY = targetBox.y + targetBox.height / 2
+    await client.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [
+        { x: tapX, y: tapY, id: 1, radiusX: 2, radiusY: 2, force: 1 },
+      ],
+    })
+    await client.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    })
+    await client.detach()
+
+    await expect(page.getByRole('dialog', { name: '改日程' })).toBeVisible({
+      timeout: 3000,
+    })
+    const log = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __swipeTouchLog?: {
+              moves: Array<{
+                cancelable: boolean
+                prevented: boolean
+                x: number
+              }>
+              swipeEnd: number
+              tapStart: number
+              firstOpened: boolean
+            }
+          }
+        ).__swipeTouchLog,
+    )
+    expect(log).toBeDefined()
+    expect(log!.firstOpened).toBe(true)
+    expect(log!.swipeEnd).toBeGreaterThan(0)
+    expect(log!.tapStart).toBeGreaterThan(0)
+    expect(log!.tapStart - log!.swipeEnd).toBeLessThanOrEqual(100)
+    expect(
+      log!.moves.some((move) => move.cancelable && move.prevented),
+    ).toBe(true)
+    expect(warnings).toEqual([])
+  })
+
+  test('从日程条上开始上下滑，列表照样滚，touchmove 不被拦', async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', '真实触摸只有 Chromium 的 CDP 能模拟')
+    await openCalendar(page)
+    await switchView(page, '列表')
+    await waitListComplete(page)
+    const scroller = page.locator('.hd-agenda__scroll')
+    const content = page
+      .locator(`.hd-agenda__day[data-day="${TODAY}"] .hd-swipe__content`)
+      .first()
+    await content.scrollIntoViewIfNeeded()
+    const box = await content.boundingBox()
+    if (!box) throw new Error('找不到日程条')
+    const before = await scroller.evaluate((element) => element.scrollTop)
+    await page.evaluate(() => {
+      const log = {
+        moves: [] as Array<{
+          cancelable: boolean
+          prevented: boolean
+          y: number
+        }>,
+      }
+      ;(
+        window as unknown as { __swipeVerticalLog?: typeof log }
+      ).__swipeVerticalLog = log
+      document.addEventListener(
+        'touchmove',
+        (event) => {
+          const touch = (event as TouchEvent).touches[0]
+          log.moves.push({
+            cancelable: event.cancelable,
+            prevented: event.defaultPrevented,
+            y: touch?.clientY ?? 0,
+          })
+        },
+        false,
+      )
+    })
+    const client = await page.context().newCDPSession(page)
+    const x = box.x + box.width / 2
+    const startY = box.y + box.height / 2
+    await client.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [
+        { x, y: startY, id: 1, radiusX: 2, radiusY: 2, force: 1 },
+      ],
+    })
+    await client.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [
+        { x, y: startY - 3, id: 1, radiusX: 2, radiusY: 2, force: 1 },
+      ],
+    })
+    const steps = 8
+    for (let step = 1; step <= steps; step += 1) {
+      await client.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [
+          {
+            x,
+            y: startY - 3 - step * 26,
+            id: 1,
+            radiusX: 2,
+            radiusY: 2,
+            force: 1,
+          },
+        ],
+      })
+      await page.waitForTimeout(12)
+    }
+    await client.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    })
+    await client.detach()
+    await expect
+      .poll(() => scroller.evaluate((element) => element.scrollTop), {
+        timeout: 3000,
+      })
+      .toBeGreaterThan(before + 40)
+    const log = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __swipeVerticalLog?: {
+              moves: Array<{
+                cancelable: boolean
+                prevented: boolean
+                y: number
+              }>
+            }
+          }
+        ).__swipeVerticalLog,
+    )
+    expect(log).toBeDefined()
+    expect(log!.moves.length).toBeGreaterThan(0)
+    expect(
+      log!.moves.filter((move) => move.cancelable && move.prevented),
+    ).toEqual([])
+  })
+
+  test('严格模式下每个左滑行只有一份 touchmove 监听，拆掉后都拆干净', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const counts = new Map<Element, number>()
+      const prototype = EventTarget.prototype as object as {
+        addEventListener: (...args: unknown[]) => void
+        removeEventListener: (...args: unknown[]) => void
+      }
+      const add = prototype.addEventListener
+      const remove = prototype.removeEventListener
+      const targetOf = (target: EventTarget): Element | null =>
+        target instanceof Element &&
+        target.classList.contains('hd-swipe__content')
+          ? target
+          : null
+      prototype.addEventListener = function (
+        this: EventTarget,
+        ...args: unknown[]
+      ): void {
+        if (args[0] === 'touchmove') {
+          const target = targetOf(this)
+          if (target) {
+            counts.set(target, (counts.get(target) ?? 0) + 1)
+          }
+        }
+        add.apply(this, args)
+      }
+      prototype.removeEventListener = function (
+        this: EventTarget,
+        ...args: unknown[]
+      ): void {
+        if (args[0] === 'touchmove') {
+          const target = targetOf(this)
+          if (target) {
+            const next = (counts.get(target) ?? 0) - 1
+            if (next <= 0) counts.delete(target)
+            else counts.set(target, next)
+          }
+        }
+        remove.apply(this, args)
+      }
+      ;(
+        window as unknown as {
+          __swipeTouchListenerCounts?: () => number[]
+        }
+      ).__swipeTouchListenerCounts = () => [...counts.values()]
+    })
+    await openCalendar(page)
+    await switchView(page, '列表')
+    await waitListComplete(page)
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const read = (
+            window as unknown as {
+              __swipeTouchListenerCounts?: () => number[]
+            }
+          ).__swipeTouchListenerCounts
+          return read ? read() : null
+        }),
+      )
+      .not.toBeNull()
+    const counts = await page.evaluate(() => {
+      const read = (
+        window as unknown as {
+          __swipeTouchListenerCounts?: () => number[]
+        }
+      ).__swipeTouchListenerCounts
+      return read ? read() : []
+    })
+    expect(counts.length).toBeGreaterThan(0)
+    expect(counts.every((count) => count === 1)).toBe(true)
+
+    await page
+      .getByRole('navigation', { name: '主导航' })
+      .getByRole('link', { name: '我的', exact: true })
+      .click()
+    await expect(heading(page, '我的')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const read = (
+            window as unknown as {
+              __swipeTouchListenerCounts?: () => number[]
+            }
+          ).__swipeTouchListenerCounts
+          return read ? read().length : -1
+        }),
+      )
+      .toBe(0)
+  })
 })

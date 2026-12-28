@@ -54,6 +54,7 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
     speed = 0;
     paint();
     delete root.dataset.moving;
+    delete root.dataset.glide;
     if (goal === 0) delete root.dataset.fresh;
     root.toggleAttribute('data-shown', goal === 1);
     // 列表放得下时，整张卡片都能下拉；放不下时只有把手和标题能拉
@@ -63,7 +64,7 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
     aim(to);
     cancelAnimationFrame(raf);
     if (still()) return rest();
-    root.dataset.moving = '';
+    root.dataset.moving = root.dataset.glide = '';
     root.setAttribute('data-shown', '');
     let last = performance.now();
     const step = (now: number): void => {
@@ -113,7 +114,7 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
       drag.on = true;
       drag.y = e.clientY;
       drag.from = position;
-      root.dataset.moving = '';
+      root.dataset.moving = root.dataset.glide = '';
       root.setPointerCapture(e.pointerId);
     }
     const dt = Math.max(1, e.timeStamp - drag.lastT);
@@ -134,6 +135,10 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
     const flick = e.timeStamp - lastT > 80 ? 0 : v;
     speed = 0;
     run(e.type === 'pointerup' && (flick > FLICK || (position < STAY && flick > -0.3)) ? 0 : 1);
+  };
+  // 告诉浏览器这一下归我们管。不说的话，Chrome 会以为页面还在惯性滑动，约 1 秒里点哪里都没反应
+  const claim = (e: TouchEvent): void => {
+    if (drag?.on && e.cancelable) e.preventDefault();
   };
   // 拖完松手，不要当成点了日期或某一条安排
   const click = (e: MouseEvent): void => {
@@ -161,6 +166,7 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
   root.addEventListener('pointermove', move);
   root.addEventListener('pointerup', up);
   root.addEventListener('pointercancel', up);
+  root.addEventListener('touchmove', claim, { passive: false });
   root.addEventListener('click', click, true);
   paint();
 
@@ -192,10 +198,11 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
       root.removeEventListener('pointermove', move);
       root.removeEventListener('pointerup', up);
       root.removeEventListener('pointercancel', up);
+      root.removeEventListener('touchmove', claim);
       root.removeEventListener('click', click, true);
       for (const el of parts()) el.style.removeProperty('--hd-open');
       root.style.removeProperty('--hd-at');
-      for (const name of ['data-open', 'data-shown', 'data-moving', 'data-fresh', 'data-scrolls', 'data-pointer']) root.removeAttribute(name);
+      for (const name of ['data-open', 'data-shown', 'data-moving', 'data-glide', 'data-fresh', 'data-scrolls', 'data-pointer']) root.removeAttribute(name);
     },
   };
 }

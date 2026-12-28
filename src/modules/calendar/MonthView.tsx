@@ -961,6 +961,17 @@ export function MonthCalendar({
       timeRef.current?.today()
       return
     }
+    // 正看着上个月或下个月时（跨年也算相邻），照平常翻页翻一次；隔两个月以上再缩回年历放大
+    const root = mainRef.current
+    const zooming = root?.hasAttribute('data-zooming') === true
+    if (!inYearRef.current && !zooming) {
+      pagerRef.current?.settle()
+      const diff = Math.abs(dateMonthSerial(today) - ymRef.current)
+      if (diff <= 1) {
+        goTo(today)
+        return
+      }
+    }
     if (!zoom.toToday()) goTo(today)
   }
 

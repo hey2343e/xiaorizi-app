@@ -184,13 +184,14 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
       const dy = Math.abs(e.clientY - pan.y);
       const flat = Math.abs(dx) >= dy * STEEP;
       if (e.buttons === 0 || (!flat && dy > UPRIGHT)) pan = null; // 上下滑，交给滚动
-      if (!pan || !flat || Math.abs(dx) < LOCK) return false;
+      if (!pan || !flat || dx === 0) return false;
       const { view } = pan;
       const room = dx > 0 ? view.scrollLeft : view.scrollWidth - view.clientWidth - view.scrollLeft;
       if (room <= EDGE && options.swipe?.()) {
         pan = null; // 按下时画布已经到头：交给翻页，换一天
         return false;
       }
+      if (Math.abs(dx) < LOCK) return true; // 多半要拖画布，先别让翻页动
       options.before();
       // 从按下的地方算起，认出是左右拖之前挪的那一点也算上，画布才不会落在手指后面
       pan.on = true;
@@ -266,9 +267,9 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     const near = HOUR_HEIGHTS.reduce((a, b) => (Math.abs(Math.log(b / hour)) < Math.abs(Math.log(a / hour)) ? b : a));
     animate(near, minute, y);
   };
-  // 捏的时候不让浏览器自己滚动或放大网页
+  // 捏的时候不让浏览器自己滚动或放大网页。拖画布时也要说一声，不然 Chrome 以为还在惯性滑动，约 1 秒里点哪里都没反应
   const hold = (e: TouchEvent): void => {
-    if ((pinch || e.touches.length > 1) && e.cancelable) e.preventDefault();
+    if ((pinch || pan?.on || e.touches.length > 1) && e.cancelable) e.preventDefault();
   };
   // 拖完、捏完松手的那一下不算点，不管手指落在哪；紧接着点画布也不算
   const click = (e: MouseEvent): void => {
