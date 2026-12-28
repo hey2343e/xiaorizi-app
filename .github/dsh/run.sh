@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 执行一次任务。两种没写完就停的情况，都接着同一次对话让它继续：
 # 1. 模型把工具调用写成了普通文字，DSH 就当它答完了，活只干了一点。检查要看到「【检查写完】」才算完，写代码只看是不是停在工具调用上。
-# 2. 模型那边临时出错（SERVER: 5xx），等一分钟再接着。密钥不对这些不重试。
+# 2. 模型那边临时出错（SERVER: 5xx、upstream_error、连接断了），等一分钟再接着。密钥不对、找不到模型这些不重试。
 # 3. 明确说额度或余额用完了：换备用的密钥（SPARE_KEY）接着做，只换一次。备用的也用完就停。
 # 用法：run.sh <dsh 程序> <报告文件> <任务文件> [dsh 的其他参数…]；ROLE=review 或 write
 set -o pipefail
@@ -24,6 +24,12 @@ no_quota() {
   grep -qE '^dsh: (QUOTA|ACCOUNT_QUOTA): ' <<< "$last" && return 0
   grep -qE '^dsh: [A-Z_]+: 402\b' <<< "$last" && return 0
   grep -qiE 'insufficient[ _-]*(quota|balance|credit|fund)|(quota|usage[ _-]*limit|credits?|balance)[ _-]*(is |has been |have been |are )?(exceeded|exhausted|reached|depleted|used up)|recharge|(5|five|7|seven)[ _-]?(h|hour|d|day)s?[ _-]*(window|limit|quota|usage)|weekly[ _-]*(limit|quota)|(额度|余额|用量).*(用完|不足|耗尽|上限)' <<< "$last"
+}
+
+# 最后的报错是不是模型那边临时出错
+temporary() {
+  tail -n 5 "$err" | grep -E '^dsh: [A-Z_]+: ' | tail -n 1 \
+    | grep -qiE '^dsh: SERVER: 5[0-9][0-9]|upstream_error|\b50[234]\b|retry later|ECONNRESET|ETIMEDOUT|fetch failed|socket hang up|stream (ended|closed|error)'
 }
 
 unfinished() {
@@ -68,7 +74,7 @@ for n in $(seq 1 40); do
     printf '\n\n【换了备用】\n' >> "$report"
   elif [ "$code" -ne 0 ]; then
     server_errors=$((server_errors + 1))
-    if [ -z "$session" ] || [ "$server_errors" -gt 5 ] || ! tail -n 5 "$err" | grep -qE '^dsh: SERVER: 5[0-9][0-9]'; then exit 1; fi
+    if [ -z "$session" ] || [ "$server_errors" -gt 5 ] || ! temporary; then exit 1; fi
     echo "::notice::模型那边临时出错，等一分钟再接着做（第 $server_errors 次）"
     sleep "${RETRY_WAIT:-60}"
   elif unfinished; then
