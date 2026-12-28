@@ -132,6 +132,14 @@ export function createCalendarStore(
   let lastAppliedSeq = 0
 
   const emit = (): void => {
+    // 把「这次登录后确实取到过的月份」挂在 rangeLoad 上给月视图读；
+    // 不放进可枚举字段，已有的快照断言不受影响。
+    Object.defineProperty(snapshot.rangeLoad, 'fetchedMonths', {
+      value: [...fetchedMonths],
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    })
     snapshot = { ...snapshot, version: snapshot.version + 1 }
     for (const listener of listeners) listener()
   }
