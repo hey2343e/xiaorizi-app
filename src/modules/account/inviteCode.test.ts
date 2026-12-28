@@ -14,6 +14,8 @@ describe('邀请码链接 # 后面的内容', () => {
       long.slice(0, INVITE_INPUT_MAX_LENGTH),
     )
     expect(inviteFromHash(`#${long}`).length).toBe(INVITE_INPUT_MAX_LENGTH)
+    expect(inviteFromHash('#r6kw%203typ')).toBe('r6kw 3typ')
+    expect(inviteFromHash('#100%')).toBe('100%')
   })
 
   it('空格、横线都不算填了内容', () => {
