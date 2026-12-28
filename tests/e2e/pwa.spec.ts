@@ -1950,7 +1950,7 @@ test('备份先写临时缓存：写到一半失败就删掉临时缓存，旧�
   await page.evaluate(() => {
     const names = new WeakMap<Cache, string>()
     const originalOpen = CacheStorage.prototype.open
-    CacheStorage.prototype.open = function (name: string) {
+    CacheStorage.prototype.open = function (this: CacheStorage, name: string) {
       return originalOpen.call(this, name).then((cache) => {
         names.set(cache, name)
         return cache
@@ -1958,7 +1958,7 @@ test('备份先写临时缓存：写到一半失败就删掉临时缓存，旧�
     } as typeof CacheStorage.prototype.open
     const originalPut = Cache.prototype.put
     let tempPuts = 0
-    Cache.prototype.put = function (request, response) {
+    Cache.prototype.put = function (this: Cache, request, response) {
       if (names.get(this) === 'xiaorizi-prev-assets-tmp') {
         tempPuts += 1
         if (tempPuts === 2) {
@@ -2044,20 +2044,20 @@ test('换新版：先清掉上次临时缓存，临时缓存不当备份或预�
     }
     const names = new WeakMap<Cache, string>()
     const originalOpen = CacheStorage.prototype.open
-    CacheStorage.prototype.open = function (name: string) {
+    CacheStorage.prototype.open = function (this: CacheStorage, name: string) {
       return originalOpen.call(this, name).then((cache) => {
         names.set(cache, name)
         return cache
       })
     } as typeof CacheStorage.prototype.open
     const originalPut = Cache.prototype.put
-    Cache.prototype.put = function (request, response) {
+    Cache.prototype.put = function (this: Cache, request, response) {
       events.push(`put:${names.get(this) ?? ''}`)
       save()
       return originalPut.call(this, request, response)
     } as typeof Cache.prototype.put
     const originalDelete = CacheStorage.prototype.delete
-    CacheStorage.prototype.delete = function (name: string) {
+    CacheStorage.prototype.delete = function (this: CacheStorage, name: string) {
       events.push(`delete:${name}`)
       save()
       return originalDelete.call(this, name)
