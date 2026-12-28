@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import type { InputHTMLAttributes, Ref } from 'react'
+import type { InputHTMLAttributes, KeyboardEvent, Ref } from 'react'
 import { Icon } from './Icon'
 
 export interface InputProps
@@ -19,6 +19,8 @@ export function Input({
   note,
   className,
   disabled,
+  enterKeyHint,
+  onKeyDown,
   'aria-describedby': ariaDescribedBy,
   ...rest
 }: InputProps) {
@@ -30,6 +32,24 @@ export function Input({
   const describedBy =
     [descriptionId, ariaDescribedBy].filter(Boolean).join(' ') || undefined
   const inputClass = ['hd-input', className].filter(Boolean).join(' ')
+  const handleKeyDown = (
+    event: KeyboardEvent<HTMLInputElement>,
+  ): void => {
+    // 手机上输入法的「完成」只收键盘：不保存、不关弹窗、不改内容。
+    // 拼音还没选字时按回车是选字（isComposing 或安卓的 keyCode 229），不能收。
+    if (
+      enterKeyHint === 'done' &&
+      event.key === 'Enter' &&
+      !event.nativeEvent.isComposing &&
+      event.nativeEvent.keyCode !== 229 &&
+      event.keyCode !== 229
+    ) {
+      event.preventDefault()
+      event.currentTarget.blur()
+      return
+    }
+    onKeyDown?.(event)
+  }
 
   return (
     <div className="hd-field">
@@ -42,6 +62,8 @@ export function Input({
         id={inputId}
         className={inputClass}
         disabled={disabled}
+        enterKeyHint={enterKeyHint}
+        onKeyDown={handleKeyDown}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy}
       />
@@ -58,4 +80,3 @@ export function Input({
     </div>
   )
 }
-

@@ -495,15 +495,6 @@ export function CategorySheet({
     }
   }
 
-  const handleNameKeyDown = (
-    event: KeyboardEvent<HTMLInputElement>,
-  ): void => {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-      event.preventDefault()
-      void save()
-    }
-  }
-
   const handleColorChange = (value: string): void => {
     const next = colorFromValue(value)
     if (next) setColor(next)
@@ -603,7 +594,6 @@ export function CategorySheet({
             onBlur={() => setTried(true)}
             onCompositionStart={handleCompositionStart}
             onCompositionEnd={handleCompositionEnd}
-            onKeyDown={handleNameKeyDown}
             error={nameError}
           />
           <div className="hd-field">
