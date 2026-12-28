@@ -2682,3 +2682,106 @@ describe('提醒里带上备注', () => {
     )
   })
 })
+
+describe('改了时间按真的时刻比（新旧 key 同一条规矩）', () => {
+  const deadlineOnly = makeNotify({
+    summary: { enabled: false },
+    itemReminder: { enabled: false },
+    deadline: { enabled: true, time: '20:00', daysBefore: 1 },
+    habit: { enabled: false },
+  })
+
+  it('新 key 换时区后墙上钟点更早、真的时刻更晚，要再发', () => {
+    const result = run(Date.parse('2026-12-15T18:00:00Z'), {
+      notify: makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        habit: { enabled: false },
+        tz: 'America/Los_Angeles',
+      }),
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          startTime: '10:00',
+          endTime: '11:00',
+          remindMinutes: 0,
+        }),
+      ],
+      sentKeys: [
+        {
+          key: 'event:ev1:2026-12-15@2026-12-15T14:00-0',
+          createdAt: Date.parse('2026-12-15T06:00:00Z'),
+        },
+      ],
+    })
+    expect(result.due.map((item) => item.key)).toEqual([
+      'event:ev1:2026-12-15@2026-12-15T10:00-0',
+    ])
+  })
+
+  it('新 key 新的提醒时刻不晚于这个日程这一次最近一条 created_at 就不发', () => {
+    const result = run(Date.parse('2026-12-15T17:00:00Z'), {
+      notify: makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        habit: { enabled: false },
+        tz: 'America/Los_Angeles',
+      }),
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          startTime: '09:00',
+          endTime: '10:00',
+          remindMinutes: 0,
+        }),
+      ],
+      sentKeys: [
+        {
+          key: 'event:ev1:2026-12-15@2026-12-15T10:00-0',
+          createdAt: Date.parse('2026-12-15T18:00:00Z'),
+        },
+      ],
+    })
+    expect(result.due).toEqual([])
+  })
+
+  it('截止也按真的提醒时刻和最近一条 created_at 比，不按日期', () => {
+    const skip = run(bj('2026-12-29', '20:00'), {
+      notify: deadlineOnly,
+      items: [
+        deadlineItem({
+          eventId: 'dl1',
+          originalDate: '2026-12-22',
+          date: '2026-12-30',
+        }),
+      ],
+      sentKeys: [
+        {
+          key: 'deadline:dl1:2026-12-22@2026-12-28',
+          createdAt: bj('2026-12-29', '21:00'),
+        },
+      ],
+    })
+    expect(skip.due).toEqual([])
+
+    const send = run(bj('2026-12-29', '20:00'), {
+      notify: deadlineOnly,
+      items: [
+        deadlineItem({
+          eventId: 'dl1',
+          originalDate: '2026-12-22',
+          date: '2026-12-30',
+        }),
+      ],
+      sentKeys: [
+        {
+          key: 'deadline:dl1:2026-12-22@2026-12-28',
+          createdAt: bj('2026-12-29', '19:00'),
+        },
+      ],
+    })
+    expect(send.due.map((item) => item.key)).toEqual([
+      'deadline:dl1:2026-12-22@2026-12-30',
+    ])
+  })
+})

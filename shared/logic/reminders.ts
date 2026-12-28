@@ -55,7 +55,7 @@ export interface ReminderResult {
 /** 发过、跳过或正在发的一条记录。 */
 export interface ReminderSentKeyEntry {
   key: string
-  /** 推送记录的创建时刻（毫秒）；旧 key 没有钟点时拿它当提醒时刻。 */
+  /** 推送记录的创建时刻（毫秒）；用来比较改时间后的新提醒时刻是否更晚。 */
   createdAt?: number
   /** 失败还能重试的记录：不按「已经发过」挡住重试，只参与旧 key 的历史判断。 */
   retryable?: boolean
@@ -387,31 +387,20 @@ function collectPendingHabits(raw: unknown): string[] {
   return names
 }
 
-interface EventSentHistory {
-  /** 新格式 key 里最晚的「该提醒的钟点」（按墙上时间的总分钟数） */
-  maxWallMinutes: number | null
-  /** 旧 key 对应记录里最晚的 created_at（毫秒） */
-  oldCreatedAt: number | null
-  /** 旧 key 没有 createdAt，无法判断，按已经发过处理 */
-  oldUnknown: boolean
-}
-
-interface DeadlineSentHistory {
-  /** 新格式带 @日期 的 key 里最晚的日期（天数） */
-  maxAtDateDay: number | null
-  /** 不带 @ 的截止 key 对应记录里最晚的 created_at（毫秒） */
-  noAtCreatedAt: number | null
-  /** 不带 @ 的截止旧 key 没有 createdAt，按已经发过处理 */
-  noAtUnknown: boolean
+interface BaseSentHistory {
+  /** 这个日程这一次的每个 key 对应的最近一条记录创建时刻（毫秒） */
+  keyCreatedAt: Map<string, number>
+  /** 没有 createdAt 又算不出时刻的旧 key，无法判断，按已经发过处理 */
+  unknown: boolean
 }
 
 interface SentState {
   /** 完全相同的 key 直接算发过（汇总、习惯、节日等照旧） */
   exact: Set<string>
   /** 按「日程 id + 原日期」整理好的发过历史，每条日程只查一次 */
-  eventHistory: Map<string, EventSentHistory>
+  eventHistory: Map<string, BaseSentHistory>
   /** 按「截止 id + 原日期」整理好的发过历史 */
-  deadlineHistory: Map<string, DeadlineSentHistory>
+  deadlineHistory: Map<string, BaseSentHistory>
 }
 
 /** 日程 key：带这一次实际的日期、开始时间（全天写 day）和提前量。 */
@@ -518,36 +507,52 @@ function parseDeadlineKeyParts(key: string): ParsedDeadlineKey | null {
   return { base: `${eventId}:${originalDate}`, hasAt: true, date }
 }
 
-function eventHistoryFor(
-  map: Map<string, EventSentHistory>,
+function baseHistoryFor(
+  map: Map<string, BaseSentHistory>,
   base: string,
-): EventSentHistory {
+): BaseSentHistory {
   let history = map.get(base)
   if (history === undefined) {
-    history = { maxWallMinutes: null, oldCreatedAt: null, oldUnknown: false }
+    history = { keyCreatedAt: new Map(), unknown: false }
     map.set(base, history)
   }
   return history
 }
 
-function deadlineHistoryFor(
-  map: Map<string, DeadlineSentHistory>,
-  base: string,
-): DeadlineSentHistory {
-  let history = map.get(base)
-  if (history === undefined) {
-    history = {
-      maxAtDateDay: null,
-      noAtCreatedAt: null,
-      noAtUnknown: false,
-    }
-    map.set(base, history)
+function recordCreatedAt(
+  history: BaseSentHistory,
+  key: string,
+  createdAt: number,
+): void {
+  const previous = history.keyCreatedAt.get(key)
+  if (previous === undefined || createdAt > previous) {
+    history.keyCreatedAt.set(key, createdAt)
   }
-  return history
+}
+
+/** 和候选 key 不一样的记录里最近一条的创建时刻；同 key 重试不拿自己挡自己。 */
+function latestOtherCreatedAt(
+  history: BaseSentHistory,
+  candidateKey: string,
+): number | null {
+  let latest: number | null = null
+  for (const [key, createdAt] of history.keyCreatedAt) {
+    if (key === candidateKey) continue
+    if (latest === null || createdAt > latest) latest = createdAt
+  }
+  return latest
+}
+
+interface HistoryFallbacks {
+  /** 纯字符串的新 key 没带 createdAt 时，用 key 里的钟点算提醒时刻 */
+  eventWallInstant(wallMinutes: number): number
+  /** 纯字符串的截止 key 没带 createdAt 时，用 key 里的日期算提醒时刻 */
+  deadlineDateInstant(date: string): number | null
 }
 
 function toSentState(
   raw: Iterable<ReminderSentKey> | undefined,
+  fallbacks: HistoryFallbacks,
 ): SentState | null {
   if (raw === undefined || raw === null) return null
   if (
@@ -558,8 +563,8 @@ function toSentState(
     return null
   }
   const exact = new Set<string>()
-  const eventHistory = new Map<string, EventSentHistory>()
-  const deadlineHistory = new Map<string, DeadlineSentHistory>()
+  const eventHistory = new Map<string, BaseSentHistory>()
+  const deadlineHistory = new Map<string, BaseSentHistory>()
   for (const item of raw as Iterable<unknown>) {
     let key: string | null = null
     let createdAt: number | null = null
@@ -584,62 +589,47 @@ function toSentState(
       const parsed = parseEventKeyParts(key)
       if (parsed === null) continue
       if (parsed.old) {
-        const history = eventHistoryFor(eventHistory, parsed.base)
         if (createdAt !== null) {
-          if (
-            history.oldCreatedAt === null ||
-            createdAt > history.oldCreatedAt
-          ) {
-            history.oldCreatedAt = createdAt
-          }
+          recordCreatedAt(
+            baseHistoryFor(eventHistory, parsed.base),
+            key,
+            createdAt,
+          )
         } else if (!retryable) {
-          history.oldUnknown = true
+          baseHistoryFor(eventHistory, parsed.base).unknown = true
         }
-      } else if (!retryable && parsed.wallMinutes !== null) {
-        const history = eventHistoryFor(eventHistory, parsed.base)
-        if (
-          history.maxWallMinutes === null ||
-          parsed.wallMinutes > history.maxWallMinutes
-        ) {
-          history.maxWallMinutes = parsed.wallMinutes
+      } else {
+        const effective =
+          createdAt !== null
+            ? createdAt
+            : parsed.wallMinutes !== null
+              ? fallbacks.eventWallInstant(parsed.wallMinutes)
+              : null
+        if (effective !== null) {
+          recordCreatedAt(
+            baseHistoryFor(eventHistory, parsed.base),
+            key,
+            effective,
+          )
+        } else if (!retryable) {
+          baseHistoryFor(eventHistory, parsed.base).unknown = true
         }
       }
     } else if (key.startsWith('deadline:')) {
       const parsed = parseDeadlineKeyParts(key)
       if (parsed === null) continue
-      if (!parsed.hasAt) {
-        if (createdAt !== null) {
-          const history = deadlineHistoryFor(deadlineHistory, parsed.base)
-          if (
-            history.noAtCreatedAt === null ||
-            createdAt > history.noAtCreatedAt
-          ) {
-            history.noAtCreatedAt = createdAt
-          }
-        } else {
-          // 直接传字符串、没有创建时刻：把不带 @ 的 key 当作原日期那次的新 key。
-          const day = parseDayNumber(parsed.date)
-          if (day !== null) {
-            const history = deadlineHistoryFor(deadlineHistory, parsed.base)
-            if (
-              history.maxAtDateDay === null ||
-              day > history.maxAtDateDay
-            ) {
-              history.maxAtDateDay = day
-            }
-          }
-        }
+      const effective =
+        createdAt !== null
+          ? createdAt
+          : fallbacks.deadlineDateInstant(parsed.date)
+      if (effective !== null) {
+        recordCreatedAt(
+          baseHistoryFor(deadlineHistory, parsed.base),
+          key,
+          effective,
+        )
       } else if (!retryable) {
-        const day = parseDayNumber(parsed.date)
-        if (day !== null) {
-          const history = deadlineHistoryFor(deadlineHistory, parsed.base)
-          if (
-            history.maxAtDateDay === null ||
-            day > history.maxAtDateDay
-          ) {
-            history.maxAtDateDay = day
-          }
-        }
+        baseHistoryFor(deadlineHistory, parsed.base).unknown = true
       }
     }
   }
@@ -845,8 +835,25 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   const rawItems: readonly unknown[] = Array.isArray(input.items)
     ? input.items
     : []
-  const sent = toSentState(input.sentKeys)
   const timeZone = resolveTimeZone(notifyRecord.tz)
+  const deadlineSection = notifyRecord.deadline
+  const fallbackDaysBefore = readDaysBefore(deadlineSection, 1)
+  const fallbackDeadlineMinutes = readTimeMinutes(
+    deadlineSection,
+    DEFAULT_DEADLINE_MINUTES,
+  )
+  const sent = toSentState(input.sentKeys, {
+    eventWallInstant: (wallMinutes) => epochAtWallMinutes(wallMinutes, timeZone),
+    deadlineDateInstant: (date) => {
+      const day = parseDayNumber(date)
+      if (day === null) return null
+      return epochAt(
+        day - fallbackDaysBefore,
+        fallbackDeadlineMinutes,
+        timeZone,
+      )
+    },
+  })
   const todayDay = localDayNumber(now, timeZone)
   if (todayDay === null) return emptyResult()
   const yesterdayDay = todayDay - 1
@@ -863,7 +870,6 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   let emitted: Set<string> | null = null
 
   const summarySection = notifyRecord.summary
-  const deadlineSection = notifyRecord.deadline
   const itemReminderSection = notifyRecord.itemReminder
   const habitSection = notifyRecord.habit
   const holidaySection = notifyRecord.holiday
@@ -987,17 +993,9 @@ export function computeReminders(input: ReminderInput): ReminderResult {
             `${item.eventId}:${item.originalDate}`,
           )
           if (history !== undefined) {
-            if (history.maxWallMinutes !== null) {
-              const wallMinutes = itemDay * 1440 + startMinutes - remind
-              if (wallMinutes <= history.maxWallMinutes) continue
-            }
-            if (history.oldUnknown) continue
-            if (
-              history.oldCreatedAt !== null &&
-              dueAt <= history.oldCreatedAt
-            ) {
-              continue
-            }
+            if (history.unknown) continue
+            const latest = latestOtherCreatedAt(history, key)
+            if (latest !== null && dueAt <= latest) continue
           }
         }
         if (emitted !== null && emitted.has(key)) continue
@@ -1064,21 +1062,9 @@ export function computeReminders(input: ReminderInput): ReminderResult {
             `${item.eventId}:${item.originalDate}`,
           )
           if (history !== undefined) {
-            if (
-              history.maxAtDateDay !== null &&
-              itemDay <= history.maxAtDateDay
-            ) {
-              continue
-            }
-            if (item.date !== item.originalDate) {
-              if (history.noAtUnknown) continue
-              if (
-                history.noAtCreatedAt !== null &&
-                dueAt <= history.noAtCreatedAt
-              ) {
-                continue
-              }
-            }
+            if (history.unknown) continue
+            const latest = latestOtherCreatedAt(history, key)
+            if (latest !== null && dueAt <= latest) continue
           }
         }
         if (emitted !== null && emitted.has(key)) continue

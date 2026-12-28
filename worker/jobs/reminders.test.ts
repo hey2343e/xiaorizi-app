@@ -779,6 +779,181 @@ describe('从定时入口发提醒（docs/07 N1–N7、N10、N11、N14、N15、N
   })
 })
 
+describe('改了时间按真的时刻比（固定场景，走真的定时程序）', () => {
+  async function makeClawUser(userId: string, tz = DEFAULT_TIME_ZONE) {
+    await seedClawbot(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        tz,
+      }),
+    )
+    return new FakePush()
+  }
+
+  it('上海 14:00 提醒过，飞到洛杉矶改到当地同一天 10:00，10:00 收到', async () => {
+    const userId = 'u-compare-tz-change'
+    const fake = await makeClawUser(userId, 'Asia/Shanghai')
+    await seedEvent({
+      id: 'ev-compare-tz',
+      userId,
+      title: '拿快递',
+      date: '2026-12-15',
+      startTime: '14:00',
+      endTime: '15:00',
+      remindMinutes: 0,
+    })
+    await runScheduled(Date.parse('2026-12-15T06:00:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 现在：拿快递'])
+
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        tz: 'America/Los_Angeles',
+      }),
+    )
+    await execSql(
+      `UPDATE events SET start_time = '10:00', end_time = '11:00'
+        WHERE id = 'ev-compare-tz' AND user_id = ?`,
+      [userId],
+    )
+    await runScheduled(Date.parse('2026-12-15T17:59:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    await runScheduled(Date.parse('2026-12-15T18:00:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 现在：拿快递',
+      '【小日子】⏰ 现在：拿快递',
+    ])
+    expect(
+      (await logsFor(userId)).map((row) => row.dedupe_key),
+    ).toEqual([
+      'event:ev-compare-tz:2026-12-15@2026-12-15T14:00-0',
+      'event:ev-compare-tz:2026-12-15@2026-12-15T10:00-0',
+    ])
+  })
+
+  it('只换时区没改时间的不重发', async () => {
+    const userId = 'u-compare-tz-same'
+    const fake = await makeClawUser(userId, 'Asia/Shanghai')
+    await seedEvent({
+      id: 'ev-compare-tz-same',
+      userId,
+      title: '只换时区',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        tz: 'America/Los_Angeles',
+      }),
+    )
+    await runScheduled(Date.parse('2026-12-15T17:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    expect((await logsFor(userId)).map((row) => row.dedupe_key)).toEqual([
+      'event:ev-compare-tz-same:2026-12-15@2026-12-15T10:00-15',
+    ])
+  })
+
+  it('提前 10 分钟发过后改成提前 15 分钟不发', async () => {
+    const userId = 'u-compare-lead'
+    const fake = await makeClawUser(userId)
+    await seedEvent({
+      id: 'ev-compare-lead',
+      userId,
+      title: '改提前量',
+      date: '2026-12-15',
+      startTime: '14:56',
+      endTime: '15:56',
+      remindMinutes: 10,
+    })
+    await runScheduled(Date.parse('2026-12-15T06:46:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 10 分钟后：改提前量'])
+    await execSql(
+      `UPDATE events SET remind_minutes = 15
+        WHERE id = 'ev-compare-lead' AND user_id = ?`,
+      [userId],
+    )
+    await runScheduled(Date.parse('2026-12-15T06:47:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    expect((await logsFor(userId)).map((row) => row.dedupe_key)).toEqual([
+      'event:ev-compare-lead:2026-12-15@2026-12-15T14:56-10',
+    ])
+  })
+
+  it('改到更晚发；改回原来不发', async () => {
+    const laterUser = 'u-compare-later'
+    const laterFake = await makeClawUser(laterUser)
+    await seedEvent({
+      id: 'ev-compare-later',
+      userId: laterUser,
+      title: '改到更晚',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 0,
+    })
+    await runScheduled(Date.parse('2026-12-15T02:00:00Z'), laterFake)
+    await execSql(
+      `UPDATE events SET start_time = '11:00', end_time = '12:00'
+        WHERE id = 'ev-compare-later' AND user_id = ?`,
+      [laterUser],
+    )
+    await runScheduled(Date.parse('2026-12-15T03:00:00Z'), laterFake)
+    expect(laterFake.texts()).toEqual([
+      '【小日子】⏰ 现在：改到更晚',
+      '【小日子】⏰ 现在：改到更晚',
+    ])
+    expect(
+      (await logsFor(laterUser)).map((row) => row.dedupe_key),
+    ).toEqual([
+      'event:ev-compare-later:2026-12-15@2026-12-15T10:00-0',
+      'event:ev-compare-later:2026-12-15@2026-12-15T11:00-0',
+    ])
+
+    const backUser = 'u-compare-back'
+    const backFake = await makeClawUser(backUser)
+    await seedEvent({
+      id: 'ev-compare-back',
+      userId: backUser,
+      title: '改回原来',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 0,
+    })
+    await runScheduled(Date.parse('2026-12-15T02:00:00Z'), backFake)
+    await execSql(
+      `UPDATE events SET start_time = '11:00', end_time = '12:00'
+        WHERE id = 'ev-compare-back' AND user_id = ?`,
+      [backUser],
+    )
+    await runScheduled(Date.parse('2026-12-15T03:00:00Z'), backFake)
+    expect(backFake.sends).toHaveLength(2)
+    await execSql(
+      `UPDATE events SET start_time = '10:00', end_time = '11:00'
+        WHERE id = 'ev-compare-back' AND user_id = ?`,
+      [backUser],
+    )
+    await runScheduled(Date.parse('2026-12-15T04:01:00Z'), backFake)
+    expect(backFake.sends).toHaveLength(2)
+    expect((await logsFor(backUser)).map((row) => row.dedupe_key)).toEqual([
+      'event:ev-compare-back:2026-12-15@2026-12-15T10:00-0',
+      'event:ev-compare-back:2026-12-15@2026-12-15T11:00-0',
+    ])
+  })
+})
+
 describe('从定时入口按当地时间（docs/07 Z1–Z7）', () => {
   const TZ = 'America/Los_Angeles'
 
