@@ -1,31 +1,28 @@
-# 检查任务：换新版的备份、月视图按月记、提醒文字里的 {备注}
+# 检查任务：提醒文字能换行，和三处小修
 
 你是检查的人，没有参与写这段代码。**只看、只试、只报告，不修产品代码。** 临时改坏的、临时脚本，做完都会被丢掉，不用提交。全程用中文。
 
 - **每查完一条，马上把结论追加到仓库根目录的 `检查报告.md`**，再查下一条。工具要直接调用，不要把调用写成文字。
 - 自己一个人查，不开子代理。总时间 45 分钟，36 分钟时开始写报告。没查完的写「没查」，不要编；没有实际跑过的，写明「只看了代码」。
 - 不要部署，不要推送，不要连线上环境，不要连微信的真接口。报告会公开：不写真实姓名、网址、密钥。
-- 会漏提醒、丢东西、存错、打不开、用不了的，算「必须修」；别的写进「可以以后修」。
+- 会漏提醒、丢东西、存错、打不开、点不到、用不了的，算「必须修」；别的写进「可以以后修」。
 
-只看两段，别的都查过：
-- 甲：`git diff 873a704 1c48896`（不看 `.github/`）
-- 乙：`git diff d762290 b0e3899`（不看 `.github/`），规矩在 `.github/dsh/task.md`
+看 `git diff 9af3da4 e5580bd`（不看 `.github/`），规矩在 `.github/dsh/task.md`。现在的代码（e58960d）里还合了翻页的改动，那部分别人在查，不用看。
 
-**甲**
-1. `register.ts`：两个标签页同时换新版、三个一起、其中一个写到一半失败或关掉、存储满、浏览器没有锁（`navigator.locks` 去掉）、上次剩下的临时缓存。任何时刻都至少有一份完整的备份；旧标签页还能打开没下载过的页面；备份做不成时，用户照样换得到新版；等锁不会永远卡住「刷新」。
-2. `MonthView.tsx`、`calendarStore.ts`：某个月取失败、跨月重复日程、快速连翻、换人、改完日程以后重新取：失败的月份会再取，不写成「没有安排」；`fetchedMonths` 挂在结果上，会不会被缓存、复制、比较时弄丢。
+1. **旧浏览器**：打包以后（`npx vite build --outDir /tmp/x`）在页面脚本运行前删掉 `Intl.Segmenter`：首页、日历、设置的「自己写」都打得开、能写能存；字数和有它时一样（普通中文、表情、带肤色的、旗帜）。
+2. **打字**：安卓 Chromium 用 CDP `Input.imeSetComposition` 真的组字；苹果的事件先后（`compositionend` 之后才来 `input`，组字结束那一下回车的 `isComposing` 是 false、`keyCode` 229）用脚本模拟。快写满、写满、光标在最前、中间、`{备注}` 里面；组字时删光、选中一段再打、撤销。原来的字、`{…}` 一个不少，光标不乱跳，选字的回车不多出一行。
+3. **粘贴**：超长、超 5 行、带 `\r\n`、U+2028、全是空行、全是表情。
+4. **换行真的发出去什么样**：走真的定时程序，ClawBot 和 Server酱 各看真正发出去的内容。五条提醒、祝福、合成一条、「还有 N 条」、备注、最后那句提示、改用 Server酱 多带的那句。Server酱 正文里没有孤零零的一个 `\n`，每行开头的 `#`、`-`、`*`、`1.`、`>`、四个空格不会变样式；ClawBot 不多出空行。
+5. **没写过文字、只写一行的人**：ClawBot 收到的和 `9af3da4` 一个字不差；Server酱 只多了该有的分行。
+6. `{备注}` 前后有没有换行、有没有空行，配有备注、没备注、备注是空格；日程标题、备注、习惯名里带换行的，不会多出行。
+7. **拦词**：随机把拦的词拆成两行、夹空行、夹 `{备注}`、夹零宽字符几千组，存不进、发不出；反过来，没有备注时能发的，带上备注也一定能发，不会整条发不出去。
+8. 字数和行数：输入框、插入按钮、服务器三处一样；以前存过的文字读出来、再存一次不变；旧版页面存过来的不报错。
+9. 1500 字上限按真正发出去的长度算，切断时不切半个表情、不切坏转义；「还有 N 条」数的是提醒。
+10. 邀请链接：微信常见的几种尾巴（`#码?from=singlemessage`、`#码&from=…`、`?from=…#码`、`#码#wechat_redirect`、编码过的）都只取到码；正常的、手打的、粘贴整条链接的不变。
+11. 界面：320 宽、125% 字号、夜间、写满 5 行时，示例、两层窗口、按钮都看得到够得到。
+12. 挑三处改坏试测试管不管得住；旧测试（包括 `festival.spec.ts` 堆积那条）有没有变松。
 
-**乙**
-3. 默认文字：有备注、没备注，发出来和 `d762290` 一个字不差（日程、截止、全天、合成一条）。
-4. `{备注}` 放最前、中间、最后、写两个、删掉，各配有无备注：换行对，没有空行和多的空格。
-5. **以前自己改过文字的人**：没有记号的，发送带备注，设置里看得到，原样存一次发出来不变；在新版里删掉再存，以后一直不带；旧版页面存一次不出错。满 40 字的、只有空格的、正好等于旧默认的，都试。
-6. 字数：输入框、插入按钮、服务器三处算得一样；中文输入法正在打字时、粘贴一长段时，不会吞字或把 `{备注}` 切一半。
-7. 拦词：随机拼标题、文字、位置、备注几千组，只要没有备注时能发，带上备注以后就一定也能发。
-8. **打不开的风险**：`shared/logic/notifyText.ts` 在文件最外层用了 `Intl.Segmenter`。这个文件会不会被首屏带进去？没有它的旧手机浏览器（把 `Intl.Segmenter` 删掉试），是整个网站白屏，还是只影响这一处？白屏算必须修。
-9. 设置页：示例跟着换行，两层窗口一致；320 宽、125% 字号、夜间；读屏名对。
-10. 挑两处改坏试测试管不管得住；旧测试有没有变松。
-
-跑：`npm run check`、`npm run test:worker`、`npm run e2e -- tests/e2e/prefs.spec.ts tests/e2e/pwa.spec.ts tests/e2e/calendar-switch-smooth.spec.ts tests/e2e/layout.spec.ts --trace off`。红的先看是不是只红一次：同一条单独再跑 3 次，写明几次红。
+跑：`npm run check`、`npm run test:worker`（两个不要同时跑，抢处理器会误红）、`npm run e2e -- tests/e2e/prefs.spec.ts tests/e2e/invite-register.spec.ts tests/e2e/festival.spec.ts --trace off`。红的先单独再跑 3 次，写明几次红。
 
 ## 报告（不超过 500 字）
 
@@ -35,42 +32,12 @@
 
 写代码的人的报告：
 
-甲：
 DSH 报告
 
 
-改动：`src/modules/pwa/register.ts`、`src/modules/calendar/MonthView.tsx`、`calendarStore.ts`（额外，见下）；E2E 的 pwa、calendar-switch-smooth、day-drag、week-view、push 测试；`accounts.ts`、`scripts/e2e-server.mjs`（额外）。
-
-原因与修法：1. 两标签共用临时缓存互删、失败也换版：用 Web Locks 串行，无锁用唯一临时名；锁内清临时缓存，等待页直接用已有完整备份；失败重试一次，仍失败也放行且旧备份不动。2. 月视图拿「有日程」当取成功，跨月重复污染失败月：仓库挂出实际成功月份，按月记录。3. 第14条：删 380ms 后日卡展开未稳，点击滚动触发左滑行关闭；等 `waitDaySettled`。第5条：请求刚发出就读服务器；改为轮询等单次改动还原。周视图第10条：快进撞上取数超时计时器；先等初次加载完。扫码测试只数 clawbot/serverchan 请求。
-
-结果：`npm run check` 通过（835 单测）；改到的 5 个 e2e 两浏览器全跑 286 通过；点名 4 条各 `--repeat-each=10` 两浏览器 80 通过，均 `--trace off`。故意改坏第1条并发测试失败（116 对 58）、第2条跨月测试失败（未重取），已还原。
-
-自定：月视图需真实每月结果，额外改 `calendarStore.ts`（挂非枚举 `fetchedMonths`，不破旧断言）；为 repeat-each=10 扩 dayDrag/weekView 账号到 10 轮。未发现 design/assets 错误。
+提交6次，工作区干净。改notifyText/pushText/clawbotCare、notify schema、reminders job、push service、NotifyWriteShared/EditSheet、inviteCode，及测试与docs/01、02、04、07。check 901通过；test:worker 617通过；改动e2e（prefs、invite-register、festival，--trace off）安卓/苹果138通过。Segmenter：notifyText单测+prefs e2e（退路合并ZWJ/变体符/旗帜）；组字粘贴：notifyText单测+prefs e2e；邀请码：inviteCode单测+invite-register e2e；换行：notifyText/pushText/worker prefs/reminders单测+prefs e2e。改坏试验①②③各3/2/3条失败后还原。堆积5次未复现，判为取样问题，改按每条边比对。另pushText.ts:21最外层Intl.Segmenter只报告未改。
 
 
-【用量】请求 93 次；输入 247,114，命中缓存 22,911,616，输出 119,174，合计 23,277,904 token
-
-乙：
-DSH 报告
-
-
-已提交 `4cf1330`、`b0e3899`。
-
-改：docs/01、02、04、07；shared/logic/{notifyText,reminders}.ts；shared/schemas/notify.ts；src/modules/settings/{NotifyEditSheet,NotifyWriteShared}.tsx；worker/services/prefs.ts；以及相关单元、worker、e2e 测试。
-
-命令结果：`npm run check` 通过（53 文件 871 项）；`npm run test:worker` 通过（33 文件 594 项）；e2e `prefs.spec.ts`、`layout.spec.ts`（安卓、苹果，`--trace off`）86 项通过。
-
-测试位置：
-- 1、2、3、5、6、8：`shared/logic/notifyText.test.ts`、`shared/logic/reminders.test.ts`、`worker/jobs/reminders.test.ts`（发送走真定时程序）
-- 4：`worker/prefs.test.ts`
-- 7：`notifyText.test.ts`、`tests/e2e/prefs.spec.ts`
-- 界面插到光标、示例换行、删掉、存好刷新：`prefs.spec.ts`；320 宽 125% 不重叠：`layout.spec.ts`
-
-改坏试验：①不补 `{备注}`、②不写 `noNote`、③无备注留换行，分别使单元与定时测试失败；均已还原并复测通过。
-
-没把握的、自己定的：无。
-
-
-【用量】请求 81 次；输入 172,381，命中缓存 15,698,688，输出 96,275，合计 15,967,344 token
+【用量】请求 165 次；输入 334,290，命中缓存 59,263,488，输出 190,850，合计 59,788,628 token
 
 
