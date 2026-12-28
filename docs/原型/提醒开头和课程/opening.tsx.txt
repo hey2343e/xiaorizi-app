@@ -1,0 +1,127 @@
+/* 「自己写」里开头的「【小日子】」也能改、能删，「日程」「课程」分开。用户 2026-12-28 定稿，规范见 docs/02 第 8.3 节。别的提醒、确认弹窗、加载和出错看「外观和提醒」。 */
+import { useLayoutEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router'
+import { BottomSheet } from '../../xiaorizi/src/components/ui/BottomSheet'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { Icon } from '../../xiaorizi/src/components/ui/Icon'
+import type { IconName } from '../../xiaorizi/src/components/ui/Icon'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { Switch } from '../../xiaorizi/src/components/ui/Switch'
+import './opening.css'
+
+const q = new URLSearchParams(location.search)
+const INIT = { page: 'notify', course: 'now', via: 'clawbot', open: 'mine', paper: 'light', marker: 'yellow' }
+type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+
+/* ===== 规则 ===== */
+const OPENING = '【小日子】', MAX = 40
+const BAD = /月经|经期|生理期|姨妈|排卵|易孕/, BAD_TEXT = '微信通知别人也看得到，换个说法吧，比如「特殊日子」'
+/** 字数：换行、{备注} 和「【小日子】」都不算在 40 字里 */
+const len = (t: string) => t.replace('{备注}', '').replace(OPENING, '').replace(/\n/g, '').length
+/** 几条合成一条：「【小日子】」只留最前面出现的那一个 */
+const merge = (l: string[]) => { let seen = false; return l.map((t) => { if (!t.startsWith(OPENING)) return t; const out = seen ? t.slice(OPENING.length).trim() : t; seen = true; return out }).join('\n') }
+
+type Id = 'sum' | 'habit' | 'due' | 'event' | 'course' | 'special' | 'wish' | 'backup' | 'holiday' | 'alert'
+type Val = { on: boolean; text?: string }
+type Def = { id: Id; icon: IconName | 'flower'; title: string; sub?: string; end?: string; tpl?: string; vars?: Record<string, string>; note?: string }
+const SUM = '2 节课 · 1 个截止 · 3 个习惯待打卡'
+const groups = (o: Opt): [string, Def[]][] => [
+  ['每天', [
+    { id: 'sum', icon: 'sun', title: '每日汇总', end: '07:30', tpl: '【小日子】今天：{今天的安排}', vars: { 今天的安排: SUM } },
+    { id: 'habit', icon: 'checkbox-on', title: '打卡', end: '21:00', tpl: '【小日子】🌙 还有 {几个} 个习惯未打卡：{习惯}', vars: { 几个: '2', 习惯: '背单词、刷题' } }]],
+  ['日程', [
+    { id: 'due', icon: 'clock', title: '截止日期', end: '提前 1 天 20:00', tpl: '【小日子】📌 {几天后}截止：{名字}{备注}', vars: { 几天后: '明天', 名字: '高数作业' }, note: '写完第三章习题' },
+    { id: 'event', icon: 'calendar', title: '日程', sub: '提前多久，添加时再选', tpl: '【小日子】⏰ {多久}后：{名字}{备注}', vars: { 多久: '15 分钟', 名字: '交材料' }, note: '带身份证和两张照片' },
+    ...(o.course === 'now' ? [{ id: 'course', icon: 'study', title: '课程', sub: '课表做好以后才会发', tpl: '【小日子】⏰ {多久}后：{名字} {地点}', vars: { 多久: '15 分钟', 名字: '大学英语', 地点: '@B205' } } as Def] : [])]],
+  ['其他', [
+    { id: 'special', icon: 'flower', title: '特殊日子', end: '提前 2 天', tpl: '【小日子】🌸 特殊日子预计 {几天}后到来', vars: { 几天: '2 天' } },
+    { id: 'wish', icon: 'star', title: '节日祝福' },
+    { id: 'backup', icon: 'export', title: '备份数据', sub: '每月 1 日' },
+    { id: 'holiday', icon: 'refresh', title: '更新放假安排', sub: '提醒你把明年的放假加进日历' },
+    { id: 'alert', icon: 'alert', title: '系统警告', sub: '备份失败、推送失败、密码被重置' }]],
+]
+const fields = (d: Def) => [...Object.keys(d.vars!), ...(d.note ? ['备注'] : [])]
+const say = (d: Def, text?: string) => (text?.trim() || d.tpl!).replace(/\n?\{备注\}\n?/g, d.note ? `\n${d.note}\n` : '').replace(/\{(.+?)\}/g, (m, k: string) => d.vars![k] ?? m).trim()
+
+const See = ({ children, action }: { children: ReactNode; action?: ReactNode }) => <div className="hd-card"><div className="flex min-w-0 items-center justify-between gap-2"><p className="hd-text-sub">微信里会看到</p>{action}</div><p className="hd-text-body whitespace-pre-line wrap-anywhere">{children}</p></div>
+
+/* ===== 点进去改：这里只画和这次有关的，天数和时间看「外观和提醒」 ===== */
+function EditSheet({ def, val, close, save }: { def: Def; val: Val; close: () => void; save: (v: Val) => void }) {
+  const [v, setV] = useState(val), [write, setWrite] = useState<string | null>(q.get('write') === '1' ? val.text ?? def.tpl! : null), box = useRef<HTMLTextAreaElement>(null)
+  if (write !== null) {
+    const bad = BAD.test(write) ? BAD_TEXT : undefined
+    const add = (k: string) => { const e = box.current!, t = write.slice(0, e.selectionStart) + `{${k}}` + write.slice(e.selectionEnd); if (len(t) <= MAX) setWrite(t); e.focus() }
+    return <BottomSheet open onOpenChange={(x) => !x && close()} title="自己写" footer={<><Button variant="secondary" block onClick={() => setWrite(null)}>取消</Button><Button variant="primary" block onClick={() => { if (!bad) { setV({ ...v, text: write.trim() && write !== def.tpl ? write.trim() : undefined }); setWrite(null) } }}>写好了</Button></>}>
+      <div className="flex min-w-0 flex-col gap-4">
+        <div className="hd-field"><label className="hd-field__label" htmlFor="own">{def.title}发什么</label>
+          <textarea id="own" ref={box} className="hd-input" value={write} placeholder={def.tpl} aria-invalid={bad ? true : undefined} aria-describedby="own-note" onChange={(e) => { if (len(e.target.value) <= MAX || len(e.target.value) < len(write)) setWrite(e.target.value) }} />
+          {bad ? <div id="own-note" className="hd-field__error"><Icon name="alert" />{bad}</div> : <div id="own-note" className="hd-field__note">大括号里的会自动换成真的内容</div>}</div>
+        <div className="flex min-w-0 flex-wrap items-center gap-2" role="group" aria-label="插入会变的内容">{fields(def).map((k) => <button key={k} type="button" className="hd-chip" onClick={() => add(k)}>＋ {k}</button>)}
+          {write !== def.tpl ? <Button variant="text" onClick={() => setWrite(def.tpl!)}>用回原来的</Button> : null}</div>
+        <See>{say(def, write)}</See>
+      </div></BottomSheet>
+  }
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title={def.title} footer={<><Button variant="secondary" block onClick={close}>取消</Button><Button variant="primary" block onClick={() => save(v)}>确定</Button></>}>
+    <div className="flex min-w-0 flex-col gap-4">
+      <ListRow title="提醒我" control={<Switch aria-label="提醒我" checked={v.on} onCheckedChange={(on) => setV({ ...v, on })} />} />
+      {v.on ? <See action={<Button variant="text" onClick={() => setWrite(v.text ?? def.tpl!)}>自己写</Button>}>{say(def, v.text)}</See> : null}
+    </div></BottomSheet>
+}
+
+function Notify({ o, vals, put }: { o: Opt; vals: Partial<Record<Id, Val>>; put: (id: Id, v: Val) => void }) {
+  const gs = groups(o), all = gs.flatMap(([, d]) => d), [edit, setEdit] = useState<Id | null>((q.get('edit') as Id | null) ?? null), def = all.find((d) => d.id === edit)
+  const val = (id: Id): Val => vals[id] ?? { on: id !== 'wish' }
+  const row = (d: Def) => { const v = val(d.id)
+    const lead = d.icon === 'flower' ? { title: <span className="flex min-w-0 items-center gap-3"><span className="hd-flower hd-flower--pink hd-flower--row flex-none" aria-hidden="true" />{d.title}</span> } : { title: d.title, icon: d.icon }
+    if (d.tpl || d.id === 'wish') return <ListRow key={d.id} setting {...lead} subtitle={d.sub} end={<span className="hd-text-sub hd-num">{v.on ? d.end ?? '开' : '关'}</span>} arrow onClick={() => { if (d.tpl) setEdit(d.id) }} />
+    return <ListRow key={d.id} setting {...lead} subtitle={d.sub} control={<Switch aria-label={d.title} checked={v.on} onCheckedChange={(on) => put(d.id, { ...v, on })} />} /> }
+  return <main className="main"><PageHeader title="消息提醒" actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回" onClick={() => {}} />]} />
+    <List><ListRow setting icon="bell" title="全部提醒" control={<Switch aria-label="全部提醒" checked onCheckedChange={() => {}} />} /></List>
+    {gs.map(([t, ds]) => <List key={t} title={t}>{ds.map(row)}</List>)}
+    {def ? <EditSheet key={def.id} def={def} val={val(def.id)} close={() => setEdit(null)} save={(v) => { put(def.id, v); setEdit(null) }} /> : null}
+  </main>
+}
+
+/* ===== 微信里：只是示意，不是应用的一部分 ===== */
+function Wechat({ o, vals }: { o: Opt; vals: Partial<Record<Id, Val>> }) {
+  const cut = (t: string) => o.open === 'cut' ? t.replace(OPENING, '') : t
+  const all = groups({ ...o, course: 'now' }).flatMap(([, d]) => d), text = (id: Id) => cut(say(all.find((d) => d.id === id)!, vals[id]?.text))
+  const msgs: [string, string[]][] = [['每日汇总和节日祝福合成一条', [text('sum'), '新年快乐，愿你今年少熬夜，多笑几回。']], ['日程', [text('event')]], ['课程', [text('course')]], ['两条日程合成一条', [text('event'), cut(say({ ...all.find((d) => d.id === 'event')!, vars: { 多久: '15 分钟', 名字: '早会' }, note: '带电脑' }, vals.event?.text))]]]
+  /* Server酱：标题是第一行，最多 32 个字；放不下时，整句放进正文第一行 */
+  const card = (l: string[]) => { const [first, ...rest] = merge(l).split('\n'), long = first!.length > 32; return { t: long ? first!.slice(0, 31) + '…' : first!, d: [...(long ? [first] : []), ...rest].join('\n') } }
+  return <main className="main wx"><p className="wx__t">{o.via === 'sc' ? 'Server酱' : '微信ClawBot'}</p>{msgs.map(([k, l]) => { const c = card(l)
+    return <div key={k}><p className="wx__d">{k}</p>{o.via === 'sc' ? <div className="wx__c"><b>设备收信 · {c.t}</b>{c.d ? <><small>点「查看详情」看到</small><p>{c.d}</p></> : null}</div> : <p className="wx__m">{merge(l)}</p>}</div> })}</main>
+}
+
+/* ===== 预览外壳 ===== */
+function App() {
+  const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold')), [vals, setVals] = useState<Partial<Record<Id, Val>>>({}), scroll = useRef<HTMLDivElement>(null), phone = useRef<HTMLDivElement>(null)
+  const set: SetO = (k) => (v) => setO((x) => ({ ...x, [k]: v }))
+  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper; d.marker = o.marker }, [o.paper, o.marker])
+  useLayoutEffect(() => { scroll.current?.scrollTo(0, 0) }, [o.page])
+  useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
+  const B = ({ on, go, children }: { on: boolean; go: () => void; children: string }) => <button aria-pressed={on} onClick={go}>{children.replace('*', '')}{children.endsWith('*') ? <i>我的建议</i> : null}</button>
+  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, string][] }) =>
+    <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <B key={v} on={o[k] === v} go={() => set(k)(v)}>{t}</B>)}</div></div>
+  return <>
+    <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
+      <div className="top"><strong>小日子 · 改开头和课程</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
+      <G k="page" label="看哪里" items={[['notify', '消息提醒'], ['wechat', '微信里']]} />
+      {o.page === 'notify' ? <G k="course" label="课程这一行" items={[['now', '现在就能设*'], ['later', '课表做好再出现']]} /> : null}
+      {o.page === 'wechat' ? <><G k="open" label="开头" items={[['mine', '照我写的'], ['cut', '每条都删掉']]} /><G k="via" label="用哪个发" items={[['clawbot', 'ClawBot'], ['sc', 'Server酱']]} /></> : null}
+      <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
+      <p>内容都是示例。点进一条，点「自己写」，改完去「微信里」看。</p>
+    </aside>
+    <div className="phone" ref={phone}>
+      <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
+      <div className="scroll" ref={scroll}><div className="hd-paper">{o.page === 'wechat' ? <Wechat o={o} vals={vals} /> : <Notify key={o.course} o={o} vals={vals} put={(id, v) => setVals((x) => ({ ...x, [id]: v }))} />}</div></div>
+      <div className="home" aria-hidden="true" />
+    </div>
+  </>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><App /></MemoryRouter>)
