@@ -16,6 +16,7 @@ import { Skeleton } from '../../components/ui/Skeleton'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { useLocalToday } from '../../lib/useLocalToday'
 import { usePrefs } from '../prefs/prefs-context'
+import { InstallCard } from '../install/InstallCard'
 import {
   agendaRangeForDays,
   isAgendaListDate,
@@ -239,6 +240,7 @@ export function TodayPage() {
           安排没加载出来
         </AlertBar>
       ) : null}
+      <InstallCard />
       {loading ? (
         <Skeleton delay={0} rows={4} label="正在加载安排" />
       ) : null}
