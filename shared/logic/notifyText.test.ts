@@ -2,16 +2,22 @@ import { describe, expect, it } from 'vitest'
 import {
   NOTIFY_BANNED_MESSAGE,
   NOTIFY_BANNED_WORDS,
+  NOTIFY_NOTE_TOKEN,
   NOTIFY_TEXT_KEYS,
   NOTIFY_TEXT_MAX_LENGTH,
   NOTIFY_TEXT_META,
   NOTIFY_TEXT_PREFIX,
+  clampNotifyTextLength,
   findBannedWord,
   normalizeNotifyText,
   notifyMessageSample,
+  notifyTextLength,
   notifyTextSample,
+  parseNotifyTextEntry,
   parseNotifyTextValue,
   renderNotifyText,
+  renderNotifyTextWithNote,
+  resolveNotifyTextEntry,
   resolveNotifyText,
   validateNotifyText,
 } from './notifyText.ts'
@@ -31,9 +37,11 @@ describe('提醒文字的默认值和说明', () => {
     expect(NOTIFY_TEXT_META.habit.defaultText).toBe(
       '🌙 还有 {几个} 个习惯未打卡：{习惯}',
     )
-    expect(NOTIFY_TEXT_META.deadline.defaultText).toBe('📌 {几天后}截止：{名字}')
+    expect(NOTIFY_TEXT_META.deadline.defaultText).toBe(
+      '📌 {几天后}截止：{名字}{备注}',
+    )
     expect(NOTIFY_TEXT_META.itemReminder.defaultText).toBe(
-      '⏰ {多久}后：{名字} {地点}',
+      '⏰ {多久}后：{名字} {地点}{备注}',
     )
     expect(NOTIFY_TEXT_META.period.defaultText).toBe(
       '🌸 特殊日子预计 {几天}后到来',
@@ -43,8 +51,13 @@ describe('提醒文字的默认值和说明', () => {
   it('可插入的名字和原型一致', () => {
     expect(NOTIFY_TEXT_META.summary.fields).toEqual(['今天的安排'])
     expect(NOTIFY_TEXT_META.habit.fields).toEqual(['几个', '习惯'])
-    expect(NOTIFY_TEXT_META.deadline.fields).toEqual(['几天后', '名字'])
-    expect(NOTIFY_TEXT_META.itemReminder.fields).toEqual(['多久', '名字', '地点'])
+    expect(NOTIFY_TEXT_META.deadline.fields).toEqual(['几天后', '名字', '备注'])
+    expect(NOTIFY_TEXT_META.itemReminder.fields).toEqual([
+      '多久',
+      '名字',
+      '地点',
+      '备注',
+    ])
     expect(NOTIFY_TEXT_META.period.fields).toEqual(['几天'])
   })
 })
@@ -180,10 +193,10 @@ describe('换成真内容', () => {
 
   it('示例里的天数说法和默认文案', () => {
     expect(notifyTextSample('deadline', { deadlineDays: 1 })).toBe(
-      '📌 明天截止：高数作业',
+      '📌 明天截止：高数作业\n写完第三章习题',
     )
     expect(notifyTextSample('deadline', { deadlineDays: 3 })).toBe(
-      '📌 3 天后截止：高数作业',
+      '📌 3 天后截止：高数作业\n写完第三章习题',
     )
     expect(notifyTextSample('period', { periodDays: 2 })).toBe(
       '🌸 特殊日子预计 2 天后到来',
@@ -198,7 +211,7 @@ describe('换成真内容', () => {
       '🌙 还有 2 个习惯未打卡：背单词、刷题',
     )
     expect(notifyTextSample('itemReminder')).toBe(
-      '⏰ 15 分钟后：大学英语 @B205',
+      '⏰ 15 分钟后：大学英语 @B205\n带听力耳机',
     )
   })
 
@@ -207,10 +220,293 @@ describe('换成真内容', () => {
       notifyTextSample('deadline', { deadlineDays: 3, text: '快交{名字}啦' }),
     ).toBe('快交高数作业啦')
     expect(notifyTextSample('deadline', { text: '   ' })).toBe(
-      '📌 明天截止：高数作业',
+      '📌 明天截止：高数作业\n写完第三章习题',
     )
     expect(
       notifyTextSample('deadline', { text: '  📌 {几天后}截止：{名字} ' }),
     ).toBe('📌 明天截止：高数作业')
+  })
+})
+
+describe('备注 {备注}', () => {
+  it('默认文字把 {备注} 放在最后；没备注时和以前一个字不差', () => {
+    const deadline = renderNotifyTextWithNote(
+      NOTIFY_TEXT_META.deadline.defaultText,
+      { 几天后: '明天', 名字: '高数作业' },
+      '写完第三章习题',
+    )
+    expect(deadline.text).toBe('📌 明天截止：高数作业\n写完第三章习题')
+    expect(deadline.base).toBe('📌 明天截止：高数作业')
+    expect(
+      renderNotifyTextWithNote(
+        NOTIFY_TEXT_META.deadline.defaultText,
+        { 几天后: '明天', 名字: '高数作业' },
+        '',
+      ),
+    ).toEqual({
+      base: '📌 明天截止：高数作业',
+      text: '📌 明天截止：高数作业',
+      noteApplied: false,
+    })
+
+    const item = renderNotifyTextWithNote(
+      NOTIFY_TEXT_META.itemReminder.defaultText,
+      { 多久: '15 分钟', 名字: '大学英语', 地点: '@B205' },
+      '带听力耳机',
+    )
+    expect(item.text).toBe(
+      '⏰ 15 分钟后：大学英语 @B205\n带听力耳机',
+    )
+    expect(
+      renderNotifyTextWithNote(
+        NOTIFY_TEXT_META.itemReminder.defaultText,
+        { 多久: '15 分钟', 名字: '大学英语', 地点: '@B205' },
+        ' \n\t ',
+      ).text,
+    ).toBe('⏰ 15 分钟后：大学英语 @B205')
+  })
+
+  it('{备注} 放最前、中间、最后都自己占一行；没备注不留空行不多空格', () => {
+    const front = '{备注}{名字}记得交'
+    expect(
+      renderNotifyTextWithNote(front, { 名字: '高数作业' }, '带草稿纸').text,
+    ).toBe('带草稿纸\n高数作业记得交')
+    expect(
+      renderNotifyTextWithNote(front, { 名字: '高数作业' }, '').text,
+    ).toBe('高数作业记得交')
+
+    const middle = '记得{备注}交{名字}'
+    expect(
+      renderNotifyTextWithNote(middle, { 名字: '高数作业' }, '带草稿纸').text,
+    ).toBe('记得\n带草稿纸\n交高数作业')
+    expect(
+      renderNotifyTextWithNote(middle, { 名字: '高数作业' }, '').text,
+    ).toBe('记得交高数作业')
+
+    const spaced = '记得 {备注} 交{名字}'
+    expect(
+      renderNotifyTextWithNote(spaced, { 名字: '高数作业' }, '带草稿纸').text,
+    ).toBe('记得\n带草稿纸\n交高数作业')
+    expect(
+      renderNotifyTextWithNote(spaced, { 名字: '高数作业' }, '').text,
+    ).toBe('记得 交高数作业')
+
+    const end = '记得交{名字}{备注}'
+    expect(
+      renderNotifyTextWithNote(end, { 名字: '高数作业' }, '带草稿纸').text,
+    ).toBe('记得交高数作业\n带草稿纸')
+    expect(
+      renderNotifyTextWithNote(end, { 名字: '高数作业' }, '').text,
+    ).toBe('记得交高数作业')
+
+    const onlyNote = '{备注}'
+    expect(
+      renderNotifyTextWithNote(onlyNote, {}, '带草稿纸').text,
+    ).toBe('带草稿纸')
+    expect(renderNotifyTextWithNote(onlyNote, {}, '').text).toBe('')
+  })
+
+  it('写了两个 {备注} 只换第一个，后面的去掉；没写 {备注} 就不带备注', () => {
+    expect(
+      renderNotifyTextWithNote(
+        'A{备注}B{备注}C',
+        {},
+        '带草稿纸',
+      ).text,
+    ).toBe('A\n带草稿纸\nBC')
+    expect(
+      renderNotifyTextWithNote(
+        'A{备注}B{备注}C',
+        {},
+        '',
+      ).text,
+    ).toBe('ABC')
+    expect(
+      renderNotifyTextWithNote('A{备注}{备注}', {}, '带草稿纸').text,
+    ).toBe('A\n带草稿纸')
+    expect(
+      renderNotifyTextWithNote('{备注}{备注}A', {}, '带草稿纸').text,
+    ).toBe('带草稿纸\nA')
+    expect(
+      renderNotifyTextWithNote('A{名字}', { 名字: '数学' }, '带草稿纸').text,
+    ).toBe('A数学')
+  })
+
+  it('备注里的大括号不换，换行和连着的空白变一个空格，超过 60 字加省略号', () => {
+    expect(
+      renderNotifyTextWithNote(
+        'A{备注}',
+        {},
+        '  第一行\n第二行 \t 三   四 {名字}  ',
+      ).text,
+    ).toBe('A\n第一行 第二行 三 四 {名字}')
+    expect(
+      renderNotifyTextWithNote('A{备注}', {}, '甲'.repeat(61)).text,
+    ).toBe(`A\n${'甲'.repeat(60)}…`)
+    expect(
+      renderNotifyTextWithNote(
+        'A{备注}',
+        {},
+        `${'乙'.repeat(60)}月经`,
+      ).text,
+    ).toBe('A')
+  })
+
+  it('拦词按备注真正放的位置拼：放最前面和后面拼出拦词只去掉备注', () => {
+    const atFront = renderNotifyTextWithNote(
+      '{备注}{名字}',
+      { 名字: '经' },
+      '月',
+    )
+    expect(atFront.text).toBe('经')
+    expect(atFront.base).toBe('经')
+
+    const middle = renderNotifyTextWithNote('月{备注}好', {}, '经')
+    expect(middle.text).toBe('月好')
+    expect(middle.noteApplied).toBe(false)
+  })
+
+  it('40 字上限不算 {备注} 这四个字；输入框和插入用同一个算法', () => {
+    expect(notifyTextLength(`${'a'.repeat(40)}${NOTIFY_NOTE_TOKEN}`)).toBe(40)
+    expect(
+      validateNotifyText(`${'a'.repeat(40)}${NOTIFY_NOTE_TOKEN}`),
+    ).toBeNull()
+    expect(
+      validateNotifyText(`${'a'.repeat(41)}${NOTIFY_NOTE_TOKEN}`),
+    ).toMatch(/40/)
+    expect(
+      notifyTextLength(
+        `${NOTIFY_NOTE_TOKEN}${'a'.repeat(20)}${NOTIFY_NOTE_TOKEN}`,
+      ),
+    ).toBe(20)
+    expect(clampNotifyTextLength('a'.repeat(41), 40)).toBe('a'.repeat(40))
+    expect(
+      clampNotifyTextLength(
+        `${'a'.repeat(40)}${NOTIFY_NOTE_TOKEN}`,
+        40,
+      ),
+    ).toBe(`${'a'.repeat(40)}${NOTIFY_NOTE_TOKEN}`)
+    expect(
+      clampNotifyTextLength(
+        `${'a'.repeat(41)}${NOTIFY_NOTE_TOKEN}`,
+        40,
+      ),
+    ).toBe('a'.repeat(40))
+  })
+})
+
+describe('以前改过的文字和 noNote 记号', () => {
+  it('没有 noNote 也没有 {备注} 的旧文字读出来自动在末尾补 {备注}', () => {
+    expect(
+      parseNotifyTextEntry('deadline', '记得{几天后}要交：{名字}'),
+    ).toEqual({ text: '记得{几天后}要交：{名字}{备注}' })
+    expect(
+      parseNotifyTextEntry('itemReminder', '提醒：{多久}后要做{名字}'),
+    ).toEqual({ text: '提醒：{多久}后要做{名字}{备注}' })
+    expect(
+      parseNotifyTextValue('deadline', '记得{几天后}要交：{名字}'),
+    ).toBe('记得{几天后}要交：{名字}{备注}')
+    // 以前写满 40 字的也补得上、读得出来。
+    expect(
+      parseNotifyTextEntry('deadline', 'a'.repeat(40)),
+    ).toEqual({ text: `${'a'.repeat(40)}{备注}` })
+  })
+
+  it('补上以后正好等于新默认的，当作没改过；旧默认也自动补上', () => {
+    expect(
+      parseNotifyTextEntry('deadline', '📌 {几天后}截止：{名字}'),
+    ).toEqual({})
+    expect(
+      parseNotifyTextEntry('itemReminder', '⏰ {多久}后：{名字} {地点}'),
+    ).toEqual({})
+    expect(
+      parseNotifyTextEntry(
+        'deadline',
+        '📌 {几天后}截止：{名字}{备注}',
+      ),
+    ).toEqual({})
+    expect(
+      parseNotifyTextEntry(
+        'itemReminder',
+        '⏰ {多久}后：{名字} {地点}{备注}',
+      ),
+    ).toEqual({})
+  })
+
+  it('带 noNote 记号的文字不再自动补 {备注}；已经带 {备注} 的照旧', () => {
+    expect(
+      parseNotifyTextEntry(
+        'deadline',
+        '记得{几天后}要交：{名字}',
+        true,
+      ),
+    ).toEqual({ text: '记得{几天后}要交：{名字}', noNote: true })
+    expect(
+      parseNotifyTextEntry(
+        'deadline',
+        '记得{几天后}要交：{名字}{备注}',
+        true,
+      ),
+    ).toEqual({ text: '记得{几天后}要交：{名字}{备注}' })
+    expect(
+      parseNotifyTextEntry('summary', '今天{今天的安排}', true),
+    ).toEqual({ text: '今天{今天的安排}' })
+  })
+
+  it('保存时新版删掉 {备注} 才写 noNote；带 {备注} 或默认不写', () => {
+    expect(
+      resolveNotifyTextEntry('deadline', '记得{几天后}要交：{名字}', {
+        writeNoNote: true,
+      }),
+    ).toEqual({ text: '记得{几天后}要交：{名字}', noNote: true })
+    expect(
+      resolveNotifyTextEntry('deadline', '记得{几天后}要交：{名字}'),
+    ).toEqual({ text: '记得{几天后}要交：{名字}' })
+    expect(
+      resolveNotifyTextEntry('deadline', '记得{几天后}要交：{名字}{备注}', {
+        writeNoNote: true,
+      }),
+    ).toEqual({ text: '记得{几天后}要交：{名字}{备注}' })
+    expect(
+      resolveNotifyTextEntry(
+        'deadline',
+        '📌 {几天后}截止：{名字}{备注}',
+        { writeNoNote: true },
+      ),
+    ).toEqual({})
+    expect(
+      resolveNotifyTextEntry('summary', '新的汇总', { writeNoNote: true }),
+    ).toEqual({ text: '新的汇总' })
+  })
+
+  it('保存和读取都只留第一个 {备注}', () => {
+    expect(
+      resolveNotifyTextEntry('deadline', 'A{备注}B{备注}C', {
+        writeNoNote: true,
+      }),
+    ).toEqual({ text: 'A{备注}BC' })
+    expect(
+      parseNotifyTextEntry('deadline', 'A{备注}B{备注}C'),
+    ).toEqual({ text: 'A{备注}BC' })
+  })
+
+  it('示例跟着 {备注} 的位置换行；删掉后没有第二行；写两个也只换一次', () => {
+    expect(
+      notifyTextSample('deadline', { text: '{备注}{几天后}交{名字}' }),
+    ).toBe('写完第三章习题\n明天交高数作业')
+    expect(
+      notifyTextSample('deadline', { text: '{几天后}交{名字}{备注}' }),
+    ).toBe('明天交高数作业\n写完第三章习题')
+    expect(
+      notifyTextSample('deadline', { text: '{几天后}交{名字}' }),
+    ).toBe('明天交高数作业')
+    expect(
+      notifyTextSample('deadline', {
+        text: '{几天后}交{名字}{备注}{备注}',
+      }),
+    ).toBe('明天交高数作业\n写完第三章习题')
+    expect(
+      notifyTextSample('itemReminder', { text: '{名字} {地点}{备注}' }),
+    ).toBe('大学英语 @B205\n带听力耳机')
   })
 })

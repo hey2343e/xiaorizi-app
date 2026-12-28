@@ -2751,6 +2751,159 @@ describe('提醒里带上备注', () => {
         ?.text,
     ).toBe('⏰ 15 分钟后：已经')
   })
+
+  it('{备注} 放最前、中间、最后、写两个、删掉，各配有备注和没备注', () => {
+    const eventWith = (
+      text: string,
+      note: string,
+      noNote?: true,
+    ) =>
+      dueByKey(
+        run(bj('2026-12-15', '09:45'), {
+          notify: makeNotify({
+            summary: { enabled: false },
+            deadline: { enabled: false },
+            habit: { enabled: false },
+            itemReminder: {
+              text,
+              ...(noNote ? { noNote } : {}),
+            },
+          }),
+          items: [
+            eventItem({
+              date: '2026-12-15',
+              title: '数学',
+              startTime: '10:00',
+              remindMinutes: 15,
+              note,
+            }),
+          ],
+        }),
+        'event:ev1:2026-12-15@2026-12-15T10:00-15',
+      )?.text
+    const deadlineWith = (
+      text: string,
+      note: string,
+      noNote?: true,
+    ) =>
+      dueByKey(
+        run(bj('2026-12-15', '20:00'), {
+          notify: makeNotify({
+            summary: { enabled: false },
+            deadline: {
+              text,
+              ...(noNote ? { noNote } : {}),
+            },
+          }),
+          items: [
+            deadlineItem({
+              date: '2026-12-16',
+              title: '高数作业',
+              note,
+            }),
+          ],
+        }),
+        'deadline:dl1:2026-12-16',
+      )?.text
+
+    const front = '{备注}{多久}后：{名字}'
+    expect(eventWith(front, '带听力耳机')).toBe('带听力耳机\n15 分钟后：数学')
+    expect(eventWith(front, '')).toBe('15 分钟后：数学')
+    expect(eventWith(front, '   \n ')).toBe('15 分钟后：数学')
+    expect(deadlineWith('{备注}{几天后}截止：{名字}', '写完第三章习题')).toBe(
+      '写完第三章习题\n明天截止：高数作业',
+    )
+    expect(deadlineWith('{备注}{几天后}截止：{名字}', '')).toBe(
+      '明天截止：高数作业',
+    )
+
+    const middle = '提醒{备注}{多久}后：{名字}'
+    expect(eventWith(middle, '带听力耳机')).toBe(
+      '提醒\n带听力耳机\n15 分钟后：数学',
+    )
+    expect(eventWith(middle, '')).toBe('提醒15 分钟后：数学')
+    expect(
+      deadlineWith('记得{备注}{几天后}截止：{名字}', '写完第三章习题'),
+    ).toBe('记得\n写完第三章习题\n明天截止：高数作业')
+    expect(deadlineWith('记得{备注}{几天后}截止：{名字}', '')).toBe(
+      '记得明天截止：高数作业',
+    )
+
+    const end = '{多久}后：{名字}{备注}'
+    expect(eventWith(end, '带听力耳机')).toBe('15 分钟后：数学\n带听力耳机')
+    expect(eventWith(end, '')).toBe('15 分钟后：数学')
+    expect(deadlineWith('{几天后}截止：{名字}{备注}', '写完第三章习题')).toBe(
+      '明天截止：高数作业\n写完第三章习题',
+    )
+    expect(deadlineWith('{几天后}截止：{名字}{备注}', '')).toBe(
+      '明天截止：高数作业',
+    )
+
+    const two = '{备注}{多久}后：{名字}{备注}'
+    expect(eventWith(two, '带听力耳机')).toBe(
+      '带听力耳机\n15 分钟后：数学',
+    )
+    expect(eventWith(two, '')).toBe('15 分钟后：数学')
+    expect(deadlineWith('{备注}{几天后}截止：{名字}{备注}', '写完第三章习题')).toBe(
+      '写完第三章习题\n明天截止：高数作业',
+    )
+    expect(deadlineWith('{备注}{几天后}截止：{名字}{备注}', '')).toBe(
+      '明天截止：高数作业',
+    )
+
+    const without = '{多久}后：{名字}'
+    expect(eventWith(without, '带听力耳机', true)).toBe('15 分钟后：数学')
+    expect(eventWith(without, '带听力耳机')).toBe(
+      '15 分钟后：数学\n带听力耳机',
+    )
+    expect(deadlineWith('{几天后}截止：{名字}', '写完第三章习题', true)).toBe(
+      '明天截止：高数作业',
+    )
+    expect(deadlineWith('{几天后}截止：{名字}', '写完第三章习题')).toBe(
+      '明天截止：高数作业\n写完第三章习题',
+    )
+  })
+
+  it('备注放最前面时和后面的字拼出拦词，只去掉备注', () => {
+    const frontEvent = run(bj('2026-12-15', '09:45'), {
+      notify: makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        habit: { enabled: false },
+        itemReminder: { text: '{备注}{名字}' },
+      }),
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '经',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: '月',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(frontEvent, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
+    ).toBe('经')
+
+    const frontDeadline = run(bj('2026-12-15', '20:00'), {
+      notify: makeNotify({
+        summary: { enabled: false },
+        deadline: { text: '{备注}{名字}' },
+      }),
+      items: [
+        deadlineItem({
+          date: '2026-12-16',
+          title: '经',
+          note: '月',
+        }),
+      ],
+    })
+    expect(dueByKey(frontDeadline, 'deadline:dl1:2026-12-16')?.text).toBe(
+      '经',
+    )
+    expect(findBannedWord(frontDeadline.message ?? '')).toBeNull()
+  })
 })
 
 describe('改了时间按真的时刻比（新旧 key 同一条规矩）', () => {

@@ -613,9 +613,13 @@ describe('提醒文字', () => {
         ck,
       )
       expect(saved.status, key).toBe(200)
+      const expectedText =
+        key === 'deadline' || key === 'itemReminder'
+          ? `旧文字${key}{备注}`
+          : `旧文字${key}`
       expect(
         (await json<typeof DEFAULT_CLIENT_PREFS>(saved)).notify[key],
-      ).toEqual({ ...value, text: `旧文字${key}` })
+      ).toEqual({ ...value, text: expectedText })
 
       const cleared = await request(
         'PATCH',
@@ -630,6 +634,194 @@ describe('提醒文字', () => {
       expect(item, key).toEqual(value)
       expect('text' in item, key).toBe(false)
     }
+  })
+
+  it('旧版页面没有记号和 {备注} 存进来：200，读出来备注照带', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    for (const key of ['deadline', 'itemReminder'] as const) {
+      const value =
+        key === 'deadline'
+          ? { enabled: true, daysBefore: 1, time: '20:00' }
+          : { enabled: true }
+      const res = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { [key]: { ...value, text: '以前写的文字' } } },
+        ck,
+      )
+      expect(res.status, key).toBe(200)
+      const body = await json<typeof DEFAULT_CLIENT_PREFS>(res)
+      expect(body.notify[key], key).toEqual({
+        ...value,
+        text: '以前写的文字{备注}',
+      })
+      expect(
+        'noNote' in (body.notify[key] as Record<string, unknown>),
+        key,
+      ).toBe(false)
+      const read = await json<typeof DEFAULT_CLIENT_PREFS>(
+        await request('GET', '/api/prefs', undefined, ck),
+      )
+      expect(read.notify[key], key).toEqual({
+        ...value,
+        text: '以前写的文字{备注}',
+      })
+    }
+  })
+
+  it('新版删掉 {备注} 再存写 noNote；带 {备注} 或默认不写', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    for (const key of ['deadline', 'itemReminder'] as const) {
+      const value =
+        key === 'deadline'
+          ? { enabled: true, daysBefore: 1, time: '20:00' }
+          : { enabled: true }
+      const saved = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: { ...value, text: '故意不带备注', noNote: true },
+          },
+        },
+        ck,
+      )
+      expect(saved.status, key).toBe(200)
+      const body = await json<typeof DEFAULT_CLIENT_PREFS>(saved)
+      expect(body.notify[key], key).toEqual({
+        ...value,
+        text: '故意不带备注',
+        noNote: true,
+      })
+      const read = await json<typeof DEFAULT_CLIENT_PREFS>(
+        await request('GET', '/api/prefs', undefined, ck),
+      )
+      expect(read.notify[key], key).toEqual({
+        ...value,
+        text: '故意不带备注',
+        noNote: true,
+      })
+
+      const withToken = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: { ...value, text: '带{备注}', noNote: true },
+          },
+        },
+        ck,
+      )
+      expect(withToken.status, key).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(withToken)).notify[key],
+        key,
+      ).toEqual({ ...value, text: '带{备注}' })
+
+      const cleared = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: {
+              ...value,
+              text:
+                key === 'deadline'
+                  ? '📌 {几天后}截止：{名字}{备注}'
+                  : '⏰ {多久}后：{名字} {地点}{备注}',
+              noNote: true,
+            },
+          },
+        },
+        ck,
+      )
+      expect(cleared.status, key).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(cleared)).notify[key],
+        key,
+      ).toEqual(value)
+    }
+  })
+
+  it('字数：去掉 {备注} 正好 40 字能存，41 字不能', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    for (const key of ['deadline', 'itemReminder'] as const) {
+      const value =
+        key === 'deadline'
+          ? { enabled: true, daysBefore: 1, time: '20:00' }
+          : { enabled: true }
+      const forty = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: { ...value, text: `${'a'.repeat(40)}{备注}` },
+          },
+        },
+        ck,
+      )
+      expect(forty.status, key).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(forty)).notify[key],
+        key,
+      ).toEqual({ ...value, text: `${'a'.repeat(40)}{备注}` })
+
+      const front = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: { ...value, text: `{备注}${'b'.repeat(40)}` },
+          },
+        },
+        ck,
+      )
+      expect(front.status, key).toBe(200)
+
+      const tooMany = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: { ...value, text: `${'a'.repeat(41)}{备注}` },
+          },
+        },
+        ck,
+      )
+      expect(tooMany.status, key).toBe(400)
+      expect(
+        (await json<{ error: { message: string } }>(tooMany)).error.message,
+      ).toContain('40')
+    }
+
+    // 以前写满 40 字、旧版没有 {备注} 的，也补得上、存得下。
+    const legacyForty = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          deadline: {
+            enabled: true,
+            daysBefore: 1,
+            time: '20:00',
+            text: 'x'.repeat(40),
+          },
+        },
+      },
+      ck,
+    )
+    expect(legacyForty.status).toBe(200)
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(legacyForty)).notify.deadline,
+    ).toEqual({
+      enabled: true,
+      daysBefore: 1,
+      time: '20:00',
+      text: `${'x'.repeat(40)}{备注}`,
+    })
   })
 })
 

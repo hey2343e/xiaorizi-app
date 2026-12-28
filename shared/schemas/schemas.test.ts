@@ -472,6 +472,115 @@ describe('读取容错', () => {
     expect(parsed.period).toEqual({ enabled: true, daysBefore: 2 })
   })
 
+  it('notify 读旧文字自动补 {备注}；noNote 记号保留，不写进别的条', () => {
+    const parsed = parseNotify({
+      deadline: {
+        enabled: true,
+        daysBefore: 1,
+        time: '20:00',
+        text: '记得{几天后}交{名字}',
+      },
+      itemReminder: {
+        enabled: true,
+        text: '提醒{名字}',
+        noNote: true,
+      },
+      summary: {
+        enabled: true,
+        time: '07:30',
+        text: '今天{今天的安排}',
+        noNote: true,
+      },
+      habit: {
+        enabled: true,
+        time: '21:00',
+        text: '还有{几个}',
+        noNote: true,
+      },
+      period: {
+        enabled: true,
+        daysBefore: 2,
+        text: '还差{几天}',
+        noNote: true,
+      },
+    })
+    expect(parsed.deadline).toEqual({
+      enabled: true,
+      daysBefore: 1,
+      time: '20:00',
+      text: '记得{几天后}交{名字}{备注}',
+    })
+    expect(parsed.itemReminder).toEqual({
+      enabled: true,
+      text: '提醒{名字}',
+      noNote: true,
+    })
+    expect(parsed.summary).toEqual({
+      enabled: true,
+      time: '07:30',
+      text: '今天{今天的安排}',
+    })
+    expect(parsed.habit).toEqual({
+      enabled: true,
+      time: '21:00',
+      text: '还有{几个}',
+    })
+    expect(parsed.period).toEqual({
+      enabled: true,
+      daysBefore: 2,
+      text: '还差{几天}',
+    })
+    // 旧默认（新默认去掉 {备注}）补上后正好等于新默认，当作没改过。
+    expect(
+      parseNotify({
+        deadline: {
+          enabled: true,
+          daysBefore: 1,
+          time: '20:00',
+          text: '📌 {几天后}截止：{名字}',
+        },
+      }).deadline,
+    ).toEqual({ enabled: true, daysBefore: 1, time: '20:00' })
+  })
+
+  it('notify 写入接受 deadline/itemReminder 的 noNote: true，别处和不带 true 的都不接受', () => {
+    expect(
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        deadline: {
+          ...DEFAULT_NOTIFY.deadline,
+          text: '自己写',
+          noNote: true,
+        },
+        itemReminder: {
+          ...DEFAULT_NOTIFY.itemReminder,
+          text: '自己写',
+          noNote: true,
+        },
+      }).deadline.noNote,
+    ).toBe(true)
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        deadline: {
+          ...DEFAULT_NOTIFY.deadline,
+          text: '自己写',
+          noNote: false,
+        },
+      }),
+    ).toThrow()
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        summary: {
+          ...DEFAULT_NOTIFY.summary,
+          text: '自己写',
+          noNote: true,
+        },
+      }),
+    ).toThrow()
+  })
+
   it('notify 的 wish 读取容错：缺省、坏了退回默认，合格保留', () => {
     expect(
       parseNotify({

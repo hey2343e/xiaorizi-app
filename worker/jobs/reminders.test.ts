@@ -4573,4 +4573,152 @@ describe('提醒里带上备注（固定场景，走真的定时程序）', () =
     expect(rows[0]?.error ?? '').not.toContain('秘密备注内容')
     expect(output.join('\n')).not.toContain('秘密备注内容')
   })
+
+  it('{备注} 放最前、中间、最后、写两个、删掉，走真的定时程序', async () => {
+    const runEvent = async (
+      name: string,
+      text: string,
+      note: string,
+      noNote = false,
+    ): Promise<string[]> => {
+      const userId = `u-note-place-${name}`
+      const fake = await makeClawUser(
+        userId,
+        makeNotify({
+          summary: { enabled: false },
+          deadline: { enabled: false },
+          itemReminder: {
+            text,
+            ...(noNote ? { noNote: true as const } : {}),
+          },
+        }),
+      )
+      await seedEvent({
+        id: `ev-note-place-${name}`,
+        userId,
+        title: '交材料',
+        date: '2026-12-15',
+        startTime: '10:00',
+        endTime: '11:00',
+        remindMinutes: 15,
+        note,
+      })
+      await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+      return fake.texts()
+    }
+
+    const runDeadline = async (
+      name: string,
+      text: string,
+      note: string,
+      noNote = false,
+    ): Promise<string[]> => {
+      const userId = `u-note-place-dl-${name}`
+      const fake = await makeClawUser(
+        userId,
+        makeNotify({
+          summary: { enabled: false },
+          itemReminder: { enabled: false },
+          deadline: {
+            enabled: true,
+            daysBefore: 1,
+            time: '20:00',
+            text,
+            ...(noNote ? { noNote: true as const } : {}),
+          },
+        }),
+      )
+      await seedEvent({
+        id: `dl-note-place-${name}`,
+        userId,
+        kind: 'deadline',
+        title: '高数作业',
+        date: '2026-12-16',
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: null,
+        note,
+      })
+      await runScheduled(Date.parse('2026-12-15T12:00:00Z'), fake)
+      return fake.texts()
+    }
+
+    expect(
+      await runEvent('front', '{备注}{多久}后：{名字}', '带听力耳机'),
+    ).toEqual(['【小日子】带听力耳机\n15 分钟后：交材料'])
+    expect(
+      await runEvent('front-empty', '{备注}{多久}后：{名字}', ''),
+    ).toEqual(['【小日子】15 分钟后：交材料'])
+    expect(
+      await runEvent('middle', '提醒{备注}{名字}', '带听力耳机'),
+    ).toEqual(['【小日子】提醒\n带听力耳机\n交材料'])
+    expect(
+      await runEvent('middle-empty', '提醒{备注}{名字}', ''),
+    ).toEqual(['【小日子】提醒交材料'])
+    expect(
+      await runEvent('end', '{多久}后：{名字}{备注}', '带听力耳机'),
+    ).toEqual(['【小日子】15 分钟后：交材料\n带听力耳机'])
+    expect(
+      await runEvent('two', '{备注}{多久}后：{名字}{备注}', '带听力耳机'),
+    ).toEqual(['【小日子】带听力耳机\n15 分钟后：交材料'])
+    expect(
+      await runEvent('two-empty', '{备注}{多久}后：{名字}{备注}', ''),
+    ).toEqual(['【小日子】15 分钟后：交材料'])
+    expect(
+      await runEvent('removed', '提醒：{名字}', '带听力耳机', true),
+    ).toEqual(['【小日子】提醒：交材料'])
+
+    expect(
+      await runDeadline('front', '{备注}{几天后}截止：{名字}', '写完第三章习题'),
+    ).toEqual(['【小日子】写完第三章习题\n明天截止：高数作业'])
+    expect(
+      await runDeadline('front-empty', '{备注}{几天后}截止：{名字}', ''),
+    ).toEqual(['【小日子】明天截止：高数作业'])
+    expect(
+      await runDeadline(
+        'middle',
+        '记得{备注}{几天后}截止：{名字}',
+        '写完第三章习题',
+      ),
+    ).toEqual(['【小日子】记得\n写完第三章习题\n明天截止：高数作业'])
+    expect(
+      await runDeadline('middle-empty', '记得{备注}{几天后}截止：{名字}', ''),
+    ).toEqual(['【小日子】记得明天截止：高数作业'])
+    expect(
+      await runDeadline('removed', '{几天后}截止：{名字}', '写完第三章习题', true),
+    ).toEqual(['【小日子】明天截止：高数作业'])
+
+    // 旧版存着的文字：没有 noNote 也没有 {备注}，发送时自动补在末尾。
+    expect(
+      await runDeadline(
+        'legacy',
+        '提醒：{几天后}截止{名字}',
+        '写在第 3 页',
+      ),
+    ).toEqual(['【小日子】提醒：明天截止高数作业\n写在第 3 页'])
+  })
+
+  it('备注放最前面时和后面的字拼出拦词，只去掉备注', async () => {
+    const userId = 'u-note-front-banned'
+    const fake = await makeClawUser(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        itemReminder: { text: '{备注}{名字}' },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-note-front-banned',
+      userId,
+      title: '经',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '月',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】经'])
+  })
 })

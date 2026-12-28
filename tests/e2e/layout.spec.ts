@@ -985,6 +985,53 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     expect(await group.evaluate((element) => getComputedStyle(element).flexWrap)).toBe(
       'wrap',
     )
+
+    await write.getByRole('button', { name: '取消', exact: true }).click()
+    await edit.getByRole('button', { name: '取消', exact: true }).click()
+    await page.setViewportSize({ width: 320, height: 780 })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '125%'
+    })
+    await notificationRow(page, '截止日期').click()
+    const deadlineEdit = page.getByRole('dialog', { name: '截止日期' })
+    await expect(deadlineEdit).toBeVisible()
+    await deadlineEdit.getByRole('button', { name: '自己写', exact: true }).click()
+    const deadlineWrite = page.getByRole('dialog', { name: '自己写' })
+    await expect(deadlineWrite).toBeVisible()
+    const deadlineGroup = deadlineWrite.getByRole('group', {
+      name: '插入会变的内容',
+    })
+    await deadlineWrite.locator('textarea').fill('改一下')
+    await expect(
+      deadlineGroup.getByRole('button', { name: '＋ 备注', exact: true }),
+    ).toBeVisible()
+    const buttons = deadlineGroup.getByRole('button')
+    await expect(buttons).toHaveCount(4)
+    const rects = await buttons.evaluateAll((elements) =>
+      elements.map((element) => {
+        const rect = element.getBoundingClientRect()
+        return {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+        }
+      }),
+    )
+    for (let index = 0; index < rects.length; index += 1) {
+      const current = rects[index]
+      expect(current.left).toBeGreaterThanOrEqual(0)
+      expect(current.right).toBeLessThanOrEqual(320.5)
+      for (let other = index + 1; other < rects.length; other += 1) {
+        const candidate = rects[other]
+        const overlap =
+          current.left < candidate.right - 0.5 &&
+          candidate.left < current.right - 0.5 &&
+          current.top < candidate.bottom - 0.5 &&
+          candidate.top < current.bottom - 0.5
+        expect(overlap, `${index} 和 ${other} 按钮不重叠`).toBe(false)
+      }
+    }
   })
 })
 

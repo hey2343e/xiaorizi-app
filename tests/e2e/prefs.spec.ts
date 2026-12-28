@@ -1452,6 +1452,187 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   await expect(
     deadlineDialog.getByRole('switch', { name: '提醒我' }),
   ).toBeChecked()
+
+  // 备注：＋ 备注 插到光标处，示例真的换行；删掉没有第二行；存好刷新再打开都对。
+  await deadlineDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(deadlineDialog).toHaveCount(0)
+  const noteDialog = await openNotificationRow(page, '截止日期')
+  const noteCard = noteDialog.locator('.hd-card p.hd-text-body')
+  expect((await noteCard.innerText()).split('\n')).toEqual([
+    '【小日子】📌 明天截止：高数作业',
+    '写完第三章习题',
+  ])
+  await noteDialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const noteWrite = page.getByRole('dialog', { name: '自己写' })
+  await expect(noteWrite).toBeVisible()
+  const noteTextarea = noteWrite.locator('textarea')
+  const noteCardWrite = noteWrite.locator('.hd-card p.hd-text-body')
+  await expect(noteTextarea).toHaveValue('📌 {几天后}截止：{名字}{备注}')
+  expect((await noteCardWrite.innerText()).split('\n')).toEqual([
+    '【小日子】📌 明天截止：高数作业',
+    '写完第三章习题',
+  ])
+
+  await noteTextarea.fill('记得：{名字}')
+  await noteTextarea.evaluate((element) => {
+    const textarea = element as HTMLTextAreaElement
+    textarea.focus()
+    textarea.setSelectionRange(3, 3)
+  })
+  await noteWrite.getByRole('button', { name: '＋ 备注', exact: true }).click()
+  await expect(noteTextarea).toHaveValue('记得：{备注}{名字}')
+  expect(
+    await noteTextarea.evaluate((element) => {
+      const textarea = element as HTMLTextAreaElement
+      return { start: textarea.selectionStart, end: textarea.selectionEnd }
+    }),
+  ).toEqual({ start: 7, end: 7 })
+  expect((await noteCardWrite.innerText()).split('\n')).toEqual([
+    '【小日子】记得：',
+    '写完第三章习题',
+    '高数作业',
+  ])
+
+  await noteTextarea.fill('记得：{名字}')
+  expect(await noteCardWrite.innerText()).toBe('【小日子】记得：高数作业')
+
+  // 写满 40 字时还能插 {备注}，不能插别的；41 字被输入框的同一个算法截住。
+  await noteTextarea.fill('a'.repeat(40))
+  await noteWrite.getByRole('button', { name: '＋ 备注', exact: true }).click()
+  await expect(noteTextarea).toHaveValue(`${'a'.repeat(40)}{备注}`)
+  await noteWrite.getByRole('button', { name: '＋ 名字', exact: true }).click()
+  await expect(noteTextarea).toHaveValue(`${'a'.repeat(40)}{备注}`)
+  await noteTextarea.fill('a'.repeat(41))
+  await expect(noteTextarea).toHaveValue('a'.repeat(40))
+
+  // 删掉 {备注} 存好：带 noNote 记号，刷新再打开还是没有第二行。
+  await noteTextarea.fill('记得：{名字}')
+  await noteWrite.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '自己写' })).toHaveCount(0)
+  expect(await noteCard.innerText()).toBe('【小日子】记得：高数作业')
+  await noteDialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(noteDialog).toHaveCount(0)
+  await expectServerPrefs(page, {
+    notify: {
+      deadline: {
+        enabled: true,
+        daysBefore: 1,
+        time: '20:00',
+        text: '记得：{名字}',
+        noNote: true,
+      },
+    },
+  })
+
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const reopenedNote = await openNotificationRow(page, '截止日期')
+  expect(await reopenedNote.locator('.hd-card p.hd-text-body').innerText()).toBe(
+    '【小日子】记得：高数作业',
+  )
+  await reopenedNote
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  const reopenedWrite = page.getByRole('dialog', { name: '自己写' })
+  const reopenedArea = reopenedWrite.locator('textarea')
+  await expect(reopenedArea).toHaveValue('记得：{名字}')
+
+  // 插回 {备注} 存好：刷新再打开带备注，不留 noNote。
+  await reopenedArea.evaluate((element) => {
+    const textarea = element as HTMLTextAreaElement
+    textarea.focus()
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+  })
+  await reopenedWrite
+    .getByRole('button', { name: '＋ 备注', exact: true })
+    .click()
+  await expect(reopenedArea).toHaveValue('记得：{名字}{备注}')
+  expect(
+    (
+      await reopenedWrite
+        .locator('.hd-card p.hd-text-body')
+        .innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】记得：高数作业', '写完第三章习题'])
+  await reopenedWrite
+    .getByRole('button', { name: '写好了', exact: true })
+    .click()
+  await reopenedNote.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(reopenedNote).toHaveCount(0)
+  await expectServerPrefs(page, {
+    notify: {
+      deadline: {
+        enabled: true,
+        daysBefore: 1,
+        time: '20:00',
+        text: '记得：{名字}{备注}',
+      },
+    },
+  })
+  const savedPrefs = await readServerPrefs(page)
+  expect(
+    (savedPrefs.notify as { deadline: Record<string, unknown> }).deadline,
+  ).toEqual({
+    enabled: true,
+    daysBefore: 1,
+    time: '20:00',
+    text: '记得：{名字}{备注}',
+  })
+
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const reopenedAgain = await openNotificationRow(page, '截止日期')
+  expect(
+    (
+      await reopenedAgain.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】记得：高数作业', '写完第三章习题'])
+  await reopenedAgain
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  const reopenedAgainWrite = page.getByRole('dialog', { name: '自己写' })
+  await expect(reopenedAgainWrite.locator('textarea')).toHaveValue(
+    '记得：{名字}{备注}',
+  )
+  await reopenedAgainWrite
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+  await reopenedAgain
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+
+  // 日程和课程也有 ＋ 备注，示例写「带听力耳机」。
+  const eventDialog = await openNotificationRow(page, '日程和课程')
+  expect(
+    (
+      await eventDialog.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】⏰ 15 分钟后：大学英语 @B205', '带听力耳机'])
+  await eventDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  const eventWrite = page.getByRole('dialog', { name: '自己写' })
+  await expect(
+    eventWrite.getByRole('button', { name: '＋ 备注', exact: true }),
+  ).toBeVisible()
+  await expect(eventWrite.locator('textarea')).toHaveValue(
+    '⏰ {多久}后：{名字} {地点}{备注}',
+  )
+  expect(
+    (
+      await eventWrite.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】⏰ 15 分钟后：大学英语 @B205', '带听力耳机'])
+  await eventWrite
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+  await eventDialog
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
 })
 
 test('存失败：颜色、开关、文字都弹回来并提示；断网时禁用、箭头收起', async ({
