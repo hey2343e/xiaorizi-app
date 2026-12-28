@@ -4,10 +4,10 @@ import {
   NOTIFY_TEXT_MAX_LENGTH,
   NOTIFY_TEXT_META,
   findBannedWord,
-  parseNotifyTextValue,
+  parseNotifyTextEntry,
   validateNotifyText,
 } from '../logic/notifyText.ts'
-import type { NotifyTextKey } from '../logic/notifyText.ts'
+import type { NotifyTextEntry, NotifyTextKey } from '../logic/notifyText.ts'
 import {
   CLAWBOT_DEFAULT_WORD,
   DEFAULT_CLAWBOT_CARE,
@@ -59,6 +59,7 @@ export const notifyDeadlineSchema = z
     daysBefore: daysBeforeSchema,
     time: notifyTimeSchema,
     text: notifyTextSchema.optional(),
+    noNote: z.literal(true).optional(),
   })
   .strict()
 
@@ -74,6 +75,7 @@ export const notifyItemReminderSchema = z
   .object({
     enabled: z.boolean(),
     text: notifyTextSchema.optional(),
+    noNote: z.literal(true).optional(),
   })
   .strict()
 
@@ -251,10 +253,9 @@ function parseSwitch(raw: Record<string, unknown> | null, enabled: boolean) {
 function parseText(
   key: NotifyTextKey,
   raw: Record<string, unknown> | null,
-): { text?: string } {
+): NotifyTextEntry {
   if (!raw) return {}
-  const text = parseNotifyTextValue(key, raw.text)
-  return text === undefined ? {} : { text }
+  return parseNotifyTextEntry(key, raw.text, raw.noNote)
 }
 
 function parseWish(raw: unknown): NotifyWish {
@@ -440,8 +441,27 @@ export {
   notifyMessageSample,
   notifyTextSample,
   parseNotifyTextValue,
+  parseNotifyTextEntry,
   renderNotifyText,
+  renderNotifyTextWithNote,
   resolveNotifyText,
+  resolveNotifyTextEntry,
   validateNotifyText,
 } from '../logic/notifyText.ts'
-export type { NotifyTextKey, NotifyTextMeta } from '../logic/notifyText.ts'
+export {
+  NOTIFY_NOTE_MAX_LENGTH,
+  NOTIFY_NOTE_TOKEN,
+  NOTIFY_TEXT_SAMPLE_NOTES,
+  clampNotifyTextLength,
+  fitNote,
+  hasNotifyNoteToken,
+  normalizeNote,
+  notifyTextLength,
+  supportsNotifyNote,
+} from '../logic/notifyText.ts'
+export type {
+  NotifyTextEntry,
+  NotifyTextKey,
+  NotifyTextMeta,
+  RenderedNotifyTextWithNote,
+} from '../logic/notifyText.ts'

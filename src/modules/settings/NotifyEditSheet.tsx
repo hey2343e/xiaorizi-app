@@ -1,10 +1,14 @@
 import { useId, useRef, useState } from 'react'
 import type { Notify, NotifyWish } from '../../../shared/schemas/index.ts'
 import {
+  clampNotifyTextLength,
   NOTIFY_TEXT_MAX_LENGTH,
   NOTIFY_TEXT_META,
+  notifyTextLength,
   notifyTextSample,
   resolveNotifyText,
+  resolveNotifyTextEntry,
+  supportsNotifyNote,
   validateNotifyText,
 } from '../../../shared/logic/notifyText.ts'
 import type { NotifyTextKey } from '../../../shared/logic/notifyText.ts'
@@ -42,11 +46,15 @@ export type EditableValue =
   | Notify['period']
   | NotifyWish
 
-function textFromDraft(def: EditDef, draft: NotifyDraft): { text?: string } {
+function textFromDraft(def: EditDef, draft: NotifyDraft): {
+  text?: string
+  noNote?: true
+} {
   const key = def.textKey
   if (!key || draft.text === undefined) return {}
-  const cleaned = resolveNotifyText(key, draft.text)
-  return cleaned === undefined ? {} : { text: cleaned }
+  return resolveNotifyTextEntry(key, draft.text, {
+    writeNoNote: supportsNotifyNote(key),
+  })
 }
 
 function valueFromDraft(def: EditDef, draft: NotifyDraft): EditableValue {
@@ -165,6 +173,7 @@ export function NotifyEditSheet({
       end,
       token,
       NOTIFY_TEXT_MAX_LENGTH,
+      notifyTextLength,
     )
     if (!result) return
     pendingCaretRef.current = result.caret
@@ -226,6 +235,12 @@ export function NotifyEditSheet({
             value={write}
             placeholder={defaultText}
             maxLength={NOTIFY_TEXT_MAX_LENGTH}
+            lengthOf={
+              supportsNotifyNote(textKey) ? notifyTextLength : undefined
+            }
+            clampLength={
+              supportsNotifyNote(textKey) ? clampNotifyTextLength : undefined
+            }
             error={error ?? undefined}
             note="大括号里的会自动换成真的内容"
             onChange={handleWriteChange}

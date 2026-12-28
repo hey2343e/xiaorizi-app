@@ -23,7 +23,7 @@ import {
   parsePeriodItems,
   parseTheme,
   periodItemsSchema,
-  resolveNotifyText,
+  resolveNotifyTextEntry,
   themeSchema,
   validateNotifyText,
   type CalendarPrefs,
@@ -270,18 +270,25 @@ export async function getAuthPrefs(
   }
 }
 
-function cleanTextItem<T extends { text?: string }>(
+function cleanTextItem<T extends { text?: string; noNote?: true }>(
   key: NotifyTextKey,
   item: T,
-): Omit<T, 'text'> & { text?: string } {
-  const { text, ...rest } = item
+): Omit<T, 'text' | 'noNote'> & { text?: string; noNote?: true } {
+  const { text, noNote, ...rest } = item
   if (text === undefined) {
     return rest
   }
   const error = validateNotifyText(text)
   if (error) throw invalidInput(error)
-  const resolved = resolveNotifyText(key, text)
-  return resolved === undefined ? rest : { ...rest, text: resolved }
+  const resolved = resolveNotifyTextEntry(key, text, {
+    writeNoNote: noNote === true,
+  })
+  if (resolved.text === undefined) return rest
+  return {
+    ...rest,
+    text: resolved.text,
+    ...(resolved.noNote === true ? { noNote: true } : {}),
+  }
 }
 
 function cleanNotifyPatch(patch: NotifyPatch): Partial<Notify> {

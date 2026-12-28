@@ -12,9 +12,11 @@ import {
   NOTIFY_TEXT_META,
   NOTIFY_TEXT_PREFIX,
   findBannedWord,
-  normalizeNotifyText,
+  parseNotifyTextEntry,
   renderNotifyText,
+  renderNotifyTextWithNote,
 } from './notifyText.ts'
+import type { NotifyTextKey } from './notifyText.ts'
 import type { Notify } from '../schemas/notify.ts'
 import {
   ALL_DAY_REMINDER_MAX,
@@ -92,8 +94,6 @@ const GRACE_MS = 10 * MINUTE_MS
 /** 只看最近 24 小时，再早的不管。 */
 const LOOKBACK_MS = 24 * HOUR_MS
 const OVERDUE_DAYS = 30
-const NOTE_MAX_LENGTH = 60
-const noteSegmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 
 const DEFAULT_SUMMARY_MINUTES = 7 * 60 + 30
 const DEFAULT_DEADLINE_MINUTES = 20 * 60
@@ -360,13 +360,12 @@ function readDaysBefore(section: unknown, fallback: number): number {
   return fallback
 }
 
-function readText(section: unknown): string | undefined {
+function readText(key: NotifyTextKey, section: unknown): string | undefined {
   const record = asRecord(section)
   if (record === null) return undefined
-  const raw = record.text
-  if (typeof raw !== 'string') return undefined
-  const normalized = normalizeNotifyText(raw)
-  return normalized.length > 0 ? normalized : undefined
+  return parseNotifyTextEntry(key, record.text, record.noNote, {
+    validate: false,
+  }).text
 }
 
 function countPendingHabits(raw: unknown): number {
@@ -646,42 +645,6 @@ function cleanSpaces(text: string): string {
   return text.replace(/[ \t]{2,}/g, ' ').trim()
 }
 
-/** 备注整理：换行和连着的空白换成一个空格，去掉头尾空白；全空白的当作没填。 */
-function normalizeNote(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null
-  const collapsed = raw.replace(/\s+/g, ' ').trim()
-  return collapsed.length > 0 ? collapsed : null
-}
-
-/** 备注最多留 60 个字（按可见字符数，表情算一个，不切成半个）。 */
-function fitNote(note: string): string {
-  let count = 0
-  let kept = ''
-  for (const part of noteSegmenter.segment(note)) {
-    if (count >= NOTE_MAX_LENGTH) return `${kept}…`
-    kept += part.segment
-    count += 1
-  }
-  return kept
-}
-
-/** 在原句下面另起一行接备注；没填、全空白或命中拦词时原句原样返回。 */
-function appendNoteLine(sentence: string, rawNote: unknown): string {
-  const note = normalizeNote(rawNote)
-  if (note === null) return sentence
-  const fitted = fitNote(note)
-  // 拦词既看完整备注（截短前查），也看和原句拼起来以后
-  // （发送前会去掉换行再查），任一命中都只去掉备注、原句照发。
-  if (
-    findBannedWord(note) !== null ||
-    findBannedWord(`${sentence}\n${note}`) !== null ||
-    findBannedWord(`${sentence}\n${fitted}`) !== null
-  ) {
-    return sentence
-  }
-  return `${sentence}\n${fitted}`
-}
-
 function renderDeadlineText(
   title: string,
   daysBefore: number,
@@ -690,11 +653,15 @@ function renderDeadlineText(
 ): string {
   const when = daysBefore === 1 ? '明天' : `${daysBefore} 天后`
   const template = customText ?? NOTIFY_TEXT_META.deadline.defaultText
-  const text = renderNotifyText(template, { 几天后: when, 名字: title })
-  if (findBannedWord(text) !== null) {
+  const rendered = renderNotifyTextWithNote(
+    template,
+    { 几天后: when, 名字: title },
+    rawNote,
+  )
+  if (findBannedWord(rendered.base) !== null) {
     return `📌 ${when}有一个截止`
   }
-  return appendNoteLine(text, rawNote)
+  return rendered.text
 }
 
 function renderItemReminderText(
@@ -707,16 +674,19 @@ function renderItemReminderText(
   const template = customText ?? NOTIFY_TEXT_META.itemReminder.defaultText
   // 「{多久}后」先整个换掉，0 分钟、全天分别换成「现在」「明天」「今天」。
   const prepared = template.split('{多久}后').join(labelAfter)
-  const rendered = renderNotifyText(prepared, {
-    多久: labelBase,
-    名字: title,
-    地点: '',
-  })
-  const text = cleanSpaces(rendered)
-  if (findBannedWord(text) !== null) {
+  const rendered = renderNotifyTextWithNote(
+    prepared,
+    {
+      多久: labelBase,
+      名字: title,
+      地点: '',
+    },
+    rawNote,
+  )
+  if (findBannedWord(cleanSpaces(rendered.base)) !== null) {
     return `⏰ ${labelAfter}有一个日程`
   }
-  return appendNoteLine(text, rawNote)
+  return cleanSpaces(rendered.text)
 }
 
 function renderHabitText(
@@ -791,7 +761,7 @@ function renderSummaryText(
   if (habitsCount > 0) parts.push(`${habitsCount} 个习惯待打卡`)
   const joined = parts.join(' · ')
   const allZero = parts.length === 0
-  const customText = readText(summarySection)
+  const customText = readText('summary', summarySection)
   let text: string
   if (allZero) {
     text =
@@ -1015,7 +985,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
             item.title,
             labelBase,
             labelAfter,
-            readText(itemReminderSection),
+            readText('itemReminder', itemReminderSection),
             item.note,
           )
           eventDue.push({ key, kind: 'event', dueAt, text })
@@ -1082,7 +1052,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
           const text = renderDeadlineText(
             item.title,
             daysBefore,
-            readText(deadlineSection),
+            readText('deadline', deadlineSection),
             item.note,
           )
           deadlineDue.push({ key, kind: 'deadline', dueAt, text })
@@ -1119,7 +1089,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
       if (pendingCount === 0) continue
       if (lag <= GRACE_MS) {
         const names = collectPendingHabits(input.habitsPending)
-        const text = renderHabitText(names, readText(habitSection))
+        const text = renderHabitText(names, readText('habit', habitSection))
         habitDue.push({ key, kind: 'habit', dueAt, text })
         if (emitted === null) emitted = new Set<string>()
         emitted.add(key)

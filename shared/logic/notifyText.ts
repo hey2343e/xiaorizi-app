@@ -5,6 +5,8 @@
 
 export const NOTIFY_TEXT_PREFIX = '【小日子】'
 export const NOTIFY_TEXT_MAX_LENGTH = 40
+export const NOTIFY_NOTE_TOKEN = '{备注}'
+export const NOTIFY_NOTE_MAX_LENGTH = 60
 
 export const NOTIFY_TEXT_KEYS = [
   'summary',
@@ -33,12 +35,12 @@ export const NOTIFY_TEXT_META: Record<NotifyTextKey, NotifyTextMeta> = {
     fields: ['几个', '习惯'],
   },
   deadline: {
-    defaultText: '📌 {几天后}截止：{名字}',
-    fields: ['几天后', '名字'],
+    defaultText: '📌 {几天后}截止：{名字}{备注}',
+    fields: ['几天后', '名字', '备注'],
   },
   itemReminder: {
-    defaultText: '⏰ {多久}后：{名字} {地点}',
-    fields: ['多久', '名字', '地点'],
+    defaultText: '⏰ {多久}后：{名字} {地点}{备注}',
+    fields: ['多久', '名字', '地点', '备注'],
   },
   period: {
     defaultText: '🌸 特殊日子预计 {几天}后到来',
@@ -64,6 +66,31 @@ const LINE_BREAKS = /[\r\n]+/g
 // 比对拦词前去掉所有空白、默认可忽略字符和格式字符（含零宽、方向控制等）；
 // NFKC 会把全角字符、全角空格转成普通形式。保存的文字不做这个处理。
 const INVISIBLE_PATTERN = /[\s\p{Default_Ignorable_Code_Point}\p{Cf}]/gu
+const noteSegmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
+
+/** 只有日程和截止这两条文字里有 {备注}。 */
+export function supportsNotifyNote(key: NotifyTextKey): boolean {
+  return key === 'deadline' || key === 'itemReminder'
+}
+
+export function hasNotifyNoteToken(raw: string): boolean {
+  return raw.includes(NOTIFY_NOTE_TOKEN)
+}
+
+/** 40 字上限的算法：{备注} 这四个字（算一个可插入项）不算在里面。 */
+export function notifyTextLength(raw: string): number {
+  return raw.split(NOTIFY_NOTE_TOKEN).join('').length
+}
+
+/** 输入框用同一个上限算法，超出时像浏览器 maxlength 一样从末尾截掉。 */
+export function clampNotifyTextLength(raw: string, maxLength: number): string {
+  if (notifyTextLength(raw) <= maxLength) return raw
+  let result = raw
+  while (result.length > 0 && notifyTextLength(result) > maxLength) {
+    result = result.slice(0, -1)
+  }
+  return result
+}
 
 export function hasLineBreak(raw: string): boolean {
   return LINE_BREAK_PATTERN.test(raw)
@@ -94,11 +121,77 @@ export function findBannedWord(raw: string): string | null {
  */
 export function validateNotifyText(raw: string): string | null {
   if (hasLineBreak(raw)) return '提醒文字不能换行'
-  if (raw.length > NOTIFY_TEXT_MAX_LENGTH) {
+  if (notifyTextLength(raw) > NOTIFY_TEXT_MAX_LENGTH) {
     return `提醒文字最多 ${NOTIFY_TEXT_MAX_LENGTH} 个字`
   }
   if (findBannedWord(raw)) return NOTIFY_BANNED_MESSAGE
   return null
+}
+
+/** 去掉第二个及以后的 {备注}，只留第一个；去掉后不给两边多留空格。 */
+function removeExtraNoteTokens(raw: string): string {
+  if (!raw.includes(NOTIFY_NOTE_TOKEN)) return raw
+  const parts = raw.split(NOTIFY_NOTE_TOKEN)
+  let result = ''
+  let pendingSpace = false
+  for (const part of parts) {
+    if (part === '') continue
+    const leadingSpace = /^[ \t]/.test(part)
+    const trailingSpace = /[ \t]$/.test(part)
+    const withoutLeading = part.replace(/^[ \t]+/, '')
+    if (withoutLeading === '') {
+      if (result !== '') pendingSpace = true
+      continue
+    }
+    const body = withoutLeading.replace(/[ \t]+$/, '')
+    if (result === '') {
+      result = body
+    } else {
+      result =
+        pendingSpace || leadingSpace ? `${result} ${body}` : `${result}${body}`
+    }
+    pendingSpace = trailingSpace
+  }
+  return result
+}
+
+function cleanTextForKey(key: NotifyTextKey, normalized: string): string {
+  if (!supportsNotifyNote(key)) return normalized
+  const first = normalized.indexOf(NOTIFY_NOTE_TOKEN)
+  if (first < 0) return normalized
+  const before = normalized.slice(0, first)
+  const after = removeExtraNoteTokens(
+    normalized.slice(first + NOTIFY_NOTE_TOKEN.length),
+  )
+  return `${before}${NOTIFY_NOTE_TOKEN}${after}`
+}
+
+export interface NotifyTextEntry {
+  text?: string
+  noNote?: true
+}
+
+/**
+ * 保存文字：整理、去重、去掉空的/等于默认的。
+ * options.writeNoNote 只给新版界面/调用方用：删掉 {备注} 是有意的，写 noNote 记号。
+ */
+export function resolveNotifyTextEntry(
+  key: NotifyTextKey,
+  raw: string,
+  options: { writeNoNote?: boolean } = {},
+): NotifyTextEntry {
+  const normalized = normalizeNotifyText(raw)
+  const cleaned = cleanTextForKey(key, normalized)
+  if (!cleaned) return {}
+  if (cleaned === NOTIFY_TEXT_META[key].defaultText) return {}
+  if (
+    supportsNotifyNote(key) &&
+    options.writeNoNote === true &&
+    !hasNotifyNoteToken(cleaned)
+  ) {
+    return { text: cleaned, noNote: true }
+  }
+  return { text: cleaned }
 }
 
 /**
@@ -109,20 +202,44 @@ export function resolveNotifyText(
   key: NotifyTextKey,
   raw: string,
 ): string | undefined {
-  const normalized = normalizeNotifyText(raw)
-  if (!normalized) return undefined
-  if (normalized === NOTIFY_TEXT_META[key].defaultText) return undefined
-  return normalized
+  return resolveNotifyTextEntry(key, raw).text
 }
 
-/** 读取数据库里的 text 时容错：不合格、空的或等于默认文字，都当作没写过。 */
+/**
+ * 读取数据库里的 text 时容错：
+ * - 不合格、空的或等于默认文字，都当作没写过；
+ * - 没有 noNote 记号又没有 {备注} 的，当成以前改过的文字，自动在末尾补 {备注}；
+ * - 补上以后正好等于新默认的，当作没改过。
+ */
+export function parseNotifyTextEntry(
+  key: NotifyTextKey,
+  raw: unknown,
+  rawNoNote?: unknown,
+  options: { validate?: boolean } = {},
+): NotifyTextEntry {
+  if (typeof raw !== 'string') return {}
+  if (options.validate !== false && validateNotifyText(raw) !== null) return {}
+  const cleaned = cleanTextForKey(key, normalizeNotifyText(raw))
+  if (!cleaned) return {}
+  const noteKey = supportsNotifyNote(key)
+  const markedNoNote = noteKey && rawNoNote === true
+  let text = cleaned
+  if (noteKey && !markedNoNote && !hasNotifyNoteToken(cleaned)) {
+    text = `${cleaned}${NOTIFY_NOTE_TOKEN}`
+  }
+  if (text === NOTIFY_TEXT_META[key].defaultText) return {}
+  if (noteKey && markedNoNote && !hasNotifyNoteToken(text)) {
+    return { text, noNote: true }
+  }
+  return { text }
+}
+
+/** 读取数据库里的 text 时容错：返回整理好的文字（旧文字会补上 {备注}）。 */
 export function parseNotifyTextValue(
   key: NotifyTextKey,
   raw: unknown,
 ): string | undefined {
-  if (typeof raw !== 'string') return undefined
-  if (validateNotifyText(raw) !== null) return undefined
-  return resolveNotifyText(key, raw)
+  return parseNotifyTextEntry(key, raw).text
 }
 
 /**
@@ -139,6 +256,95 @@ export function renderNotifyText(
   })
 }
 
+/** 备注整理：换行和连着的空白换成一个空格，去掉头尾空白；全空白的当作没填。 */
+export function normalizeNote(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const collapsed = raw.replace(/\s+/g, ' ').trim()
+  return collapsed.length > 0 ? collapsed : null
+}
+
+/** 备注最多留 60 个字（按可见字符数，表情算一个，不切成半个）。 */
+export function fitNote(note: string): string {
+  let count = 0
+  let kept = ''
+  for (const part of noteSegmenter.segment(note)) {
+    if (count >= NOTIFY_NOTE_MAX_LENGTH) return `${kept}…`
+    kept += part.segment
+    count += 1
+  }
+  return kept
+}
+
+function combineAroundRemovedNote(left: string, right: string): string {
+  const leftTrimmed = left.replace(/[ \t]+$/, '')
+  const rightTrimmed = right.replace(/^[ \t]+/, '')
+  const hadSpace =
+    leftTrimmed.length !== left.length || rightTrimmed.length !== right.length
+  if (leftTrimmed.length === 0) return rightTrimmed
+  if (rightTrimmed.length === 0) return leftTrimmed
+  return hadSpace
+    ? `${leftTrimmed} ${rightTrimmed}`
+    : `${leftTrimmed}${rightTrimmed}`
+}
+
+export interface RenderedNotifyTextWithNote {
+  /** 去掉 {备注}（连同它带来的换行）后的文字 */
+  base: string
+  /** 放上备注后的文字；没填、模板里没有 {备注} 或备注碰到拦词时等于 base */
+  text: string
+  /** 备注有没有真的放上 */
+  noteApplied: boolean
+}
+
+/**
+ * 把文字里的第一个 {备注} 换成备注；备注总是自己占一行：
+ * 放最后就在下面一行，放最前就在上面一行，放中间前后都换行；
+ * 没备注时整个 {备注} 连同换行消失；模板里没有 {备注} 就不带备注。
+ */
+export function renderNotifyTextWithNote(
+  template: string,
+  vars: Readonly<Record<string, string>>,
+  rawNote: unknown,
+): RenderedNotifyTextWithNote {
+  const first = template.indexOf(NOTIFY_NOTE_TOKEN)
+  if (first < 0) {
+    const base = renderNotifyText(template, vars)
+    return { base, text: base, noteApplied: false }
+  }
+  const before = renderNotifyText(template.slice(0, first), vars)
+  const after = renderNotifyText(
+    removeExtraNoteTokens(template.slice(first + NOTIFY_NOTE_TOKEN.length)),
+    vars,
+  )
+  const base = combineAroundRemovedNote(before, after)
+  const note = normalizeNote(rawNote)
+  if (note === null) return { base, text: base, noteApplied: false }
+  const fitted = fitNote(note)
+  // 拦词按备注真正放的位置拼起来查：放前面就和后面的内容拼，放中间和两边拼。
+  const combined = `${before}\n${note}\n${after}`
+  const combinedFitted = `${before}\n${fitted}\n${after}`
+  if (
+    findBannedWord(note) !== null ||
+    findBannedWord(combined) !== null ||
+    findBannedWord(combinedFitted) !== null
+  ) {
+    return { base, text: base, noteApplied: false }
+  }
+  const beforeLine = before.replace(/[ \t]+$/, '')
+  const afterLine = after.replace(/^[ \t]+/, '')
+  let text: string
+  if (beforeLine && afterLine) {
+    text = `${beforeLine}\n${fitted}\n${afterLine}`
+  } else if (beforeLine) {
+    text = `${beforeLine}\n${fitted}`
+  } else if (afterLine) {
+    text = `${fitted}\n${afterLine}`
+  } else {
+    text = fitted
+  }
+  return { base, text, noteApplied: true }
+}
+
 export interface NotifyTextSampleOptions {
   /** 截止日期提前几天；1 天显示「明天」 */
   deadlineDays?: number
@@ -146,6 +352,16 @@ export interface NotifyTextSampleOptions {
   periodDays?: number
   /** 用户自己写的文字（预览时可以是还没保存的内容） */
   text?: string
+  /** 示例里的备注；不传用默认示例 */
+  note?: string
+}
+
+/** 示例里日程和截止带的备注。 */
+export const NOTIFY_TEXT_SAMPLE_NOTES: Partial<
+  Record<NotifyTextKey, string>
+> = {
+  deadline: '写完第三章习题',
+  itemReminder: '带听力耳机',
 }
 
 /** 示例里每个可插入名字对应的真内容（与 docs/02 第 8.3 节、原型一致）。 */
@@ -179,7 +395,13 @@ export function notifyTextSample(
 ): string {
   const raw = options.text === undefined ? undefined : normalizeNotifyText(options.text)
   const template = raw || NOTIFY_TEXT_META[key].defaultText
-  return renderNotifyText(template, notifyTextVariables(key, options))
+  const vars = notifyTextVariables(key, options)
+  if (!supportsNotifyNote(key)) return renderNotifyText(template, vars)
+  return renderNotifyTextWithNote(
+    template,
+    vars,
+    options.note ?? NOTIFY_TEXT_SAMPLE_NOTES[key],
+  ).text
 }
 
 /** 完整的推送示例（含固定开头「【小日子】」）。 */

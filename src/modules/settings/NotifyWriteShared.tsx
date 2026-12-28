@@ -20,9 +20,10 @@ export function insertWriteToken(
   end: number,
   token: string,
   maxLength: number,
+  lengthOf: (value: string) => number = (text) => text.length,
 ): InsertResult | null {
   const next = `${value.slice(0, start)}${token}${value.slice(end)}`
-  if (next.length > maxLength) return null
+  if (lengthOf(next) > maxLength) return null
   return { value: next, caret: start + token.length }
 }
 
@@ -56,6 +57,8 @@ export function NotifyWriteTextarea({
   maxLength,
   error,
   note,
+  lengthOf,
+  clampLength,
   onChange,
 }: {
   textareaRef: RefObject<HTMLTextAreaElement | null>
@@ -66,6 +69,10 @@ export function NotifyWriteTextarea({
   maxLength: number
   error?: string
   note?: string
+  /** 字数算法（不传按原始字数算，和原来的 maxLength 一样）。 */
+  lengthOf?: (value: string) => number
+  /** 超过上限时怎么截短（传了就不用浏览器自带的 maxLength）。 */
+  clampLength?: (value: string, maxLength: number) => string
   onChange: (value: string) => void
 }) {
   const autoId = useId()
@@ -90,14 +97,24 @@ export function NotifyWriteTextarea({
         ref={textareaRef}
         id={textareaId}
         className="hd-input"
-        maxLength={maxLength}
+        maxLength={lengthOf ? undefined : maxLength}
         value={value}
         placeholder={placeholder}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? errorId : noteId}
-        onChange={(event) =>
-          onChange(event.target.value.replace(/[\r\n]+/g, ''))
-        }
+        onChange={(event) => {
+          const cleaned = event.target.value.replace(/[\r\n]+/g, '')
+          if (!lengthOf) {
+            onChange(cleaned)
+            return
+          }
+          const next = clampLength
+            ? clampLength(cleaned, maxLength)
+            : lengthOf(cleaned) <= maxLength
+              ? cleaned
+              : value
+          onChange(next)
+        }}
         onKeyDown={handleKeyDown}
       />
       {error ? (
@@ -168,7 +185,7 @@ export function WechatPreviewCard({
         <p className="hd-text-sub">微信里会看到</p>
         {action}
       </div>
-      <p className="hd-text-body wrap-anywhere">
+      <p className="hd-text-body whitespace-pre-line wrap-anywhere">
         {NOTIFY_TEXT_PREFIX}
         {children}
       </p>
