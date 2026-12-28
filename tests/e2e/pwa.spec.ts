@@ -1077,6 +1077,58 @@ test('两个标签页有新版本时，只刷新点了刷新的那个', async ({
   ).toBeNull()
 })
 
+test('另一个标签页已经换成新版后，旧页上残留的提示点刷新马上刷新', async ({
+  context,
+}) => {
+  const pageA = await context.newPage()
+  await pageA.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageA)
+
+  const pageB = await context.newPage()
+  await pageB.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageB)
+  await expect(pageB.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+
+  upgradeIndexToV2(liveSiteDir)
+  await triggerUpdateCheck(pageA)
+  await waitForWaitingWorker(pageA)
+  await expect(toast(pageA)).toContainText('有新版本')
+  await expect(toast(pageB)).toContainText('有新版本')
+
+  await toast(pageA).getByRole('button', { name: '刷新' }).click()
+  await pageA.waitForFunction(
+    () =>
+      document
+        .querySelector('meta[name="pwa-test-version"]')
+        ?.getAttribute('content') === '2',
+    null,
+    { timeout: 15000 },
+  )
+  // 页 B 没有自动刷新，还停在旧版，提示还在。
+  expect(
+    await pageB.evaluate(
+      () =>
+        document
+          .querySelector('meta[name="pwa-test-version"]')
+          ?.getAttribute('content') ?? null,
+    ),
+  ).toBeNull()
+  await expect(toast(pageB)).toContainText('有新版本')
+
+  await toast(pageB).getByRole('button', { name: '刷新' }).click()
+  // 不能等 5 秒兜底；新版已经接管，点完很快就应该换成新版。
+  await pageB.waitForFunction(
+    () =>
+      document
+        .querySelector('meta[name="pwa-test-version"]')
+        ?.getAttribute('content') === '2',
+    null,
+    { timeout: 3000 },
+  )
+})
+
 test('点刷新没反应时，5 秒后直接刷新这一页', async ({ context }) => {
   const page = await context.newPage()
   await page.clock.install({ time: new Date('2026-10-20T08:00:00+08:00') })

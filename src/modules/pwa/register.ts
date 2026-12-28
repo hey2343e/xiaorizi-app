@@ -18,15 +18,26 @@ let registration: ServiceWorkerRegistration | null = null
 let lastCheckedAt = 0
 let lastNotifiedWorker: ServiceWorker | null = null
 let reloadRequested = false
+let controllerChangeCount = 0
 
 function notifyUpdate(worker: ServiceWorker | null): void {
   if (!worker || worker === lastNotifiedWorker) return
   lastNotifiedWorker = worker
+  const controllerChangesAtNotify = controllerChangeCount
   let applied = false
   const handle: PwaUpdateHandle = {
     apply() {
       if (applied) return
       applied = true
+      // 别的标签页已经让新版接管了：旧提示已经过期，直接刷新本页，
+      // 不用再等新 worker 响应 SKIP_WAITING 的 5 秒兜底。
+      if (
+        controllerChangeCount !== controllerChangesAtNotify ||
+        worker.state === 'activated'
+      ) {
+        window.location.reload()
+        return
+      }
       reloadRequested = true
       try {
         worker.postMessage({ type: 'SKIP_WAITING' })
@@ -39,6 +50,7 @@ function notifyUpdate(worker: ServiceWorker | null): void {
 }
 
 function handleControllerChange(): void {
+  controllerChangeCount += 1
   if (!reloadRequested) return
   reloadRequested = false
   window.location.reload()
