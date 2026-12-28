@@ -235,7 +235,7 @@ describe('docs/07 第 5 节 N1–N17', () => {
         }),
       ],
     })
-    const item = dueByKey(result, 'event:ev1:2026-12-15')
+    const item = dueByKey(result, 'event:ev1:2026-12-15@2026-12-15T10:00-15')
     expect(item).toBeDefined()
     expect(item?.kind).toBe('event')
     expect(item?.text).toBe('⏰ 15 分钟后：大学英语')
@@ -283,7 +283,7 @@ describe('docs/07 第 5 节 N1–N17', () => {
     })
     expect(result.due.map((item) => item.key)).toEqual([
       'summary:2026-12-15',
-      'event:ev1:2026-12-15',
+      'event:ev1:2026-12-15@2026-12-15T07:45-15',
     ])
     expect(result.message).toBe(
       '【小日子】今天：1 个日程\n⏰ 15 分钟后：早会',
@@ -416,7 +416,7 @@ describe('docs/07 第 5.6 节 Z1–Z7（按当地时间的提醒）', () => {
         }),
       ],
     })
-    const item = dueByKey(result, 'event:ev1:2026-12-16')
+    const item = dueByKey(result, 'event:ev1:2026-12-16@2026-12-16T09:00-15')
     expect(item?.kind).toBe('event')
     expect(item?.text).toBe('⏰ 15 分钟后：早课')
   })
@@ -514,7 +514,7 @@ describe('夏令时换钟点那两天的单独提醒（洛杉矶）', () => {
   for (const testCase of cases) {
     it(`${testCase.date} ${testCase.start} 提前 ${testCase.remind} 分钟：到点发、早一分钟不发、第二遍同样钟点不再发`, () => {
       const notify = makeNotify({ tz: TZ })
-      const key = `event:ev1:${testCase.date}`
+      const key = `event:ev1:${testCase.date}@${testCase.date}T${testCase.start}-${testCase.remind}`
       const items = [
         eventItem({
           date: testCase.date,
@@ -912,7 +912,7 @@ describe('规则 6：单独提醒', () => {
           }),
         ],
       })
-      const item = dueByKey(result, `event:ev1:${testCase.dueDate}`)
+      const item = dueByKey(result, `event:ev1:${testCase.dueDate}@${testCase.dueDate}T10:00-${testCase.minutes}`)
       expect(item?.text).toBe(testCase.text)
     }
   })
@@ -930,11 +930,11 @@ describe('规则 6：单独提醒', () => {
         }),
       ],
     })
-    expect(dueByKey(previous, 'event:ev1:2026-12-16')?.text).toBe(
+    expect(dueByKey(previous, 'event:ev1:2026-12-16@2026-12-16Tday-240')?.text).toBe(
       '⏰ 明天：比赛',
     )
     expect(
-      dueByKey(previous, 'event:ev1:2026-12-16')?.dueAt,
+      dueByKey(previous, 'event:ev1:2026-12-16@2026-12-16Tday-240')?.dueAt,
     ).toBe(bj('2026-12-15', '20:00'))
 
     const same = run(bj('2026-12-16', '08:00'), {
@@ -949,10 +949,10 @@ describe('规则 6：单独提醒', () => {
         }),
       ],
     })
-    expect(dueByKey(same, 'event:ev1:2026-12-16')?.text).toBe(
+    expect(dueByKey(same, 'event:ev1:2026-12-16@2026-12-16Tday--480')?.text).toBe(
       '⏰ 今天：比赛',
     )
-    expect(dueByKey(same, 'event:ev1:2026-12-16')?.dueAt).toBe(
+    expect(dueByKey(same, 'event:ev1:2026-12-16@2026-12-16Tday--480')?.dueAt).toBe(
       bj('2026-12-16', '08:00'),
     )
   })
@@ -973,7 +973,7 @@ describe('规则 6：单独提醒', () => {
         }),
       ],
     })
-    expect(dueByKey(timed, 'event:ev1:2026-12-15')?.text).toBe(
+    expect(dueByKey(timed, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text).toBe(
       '提醒：15 分钟后要做数学',
     )
 
@@ -989,7 +989,7 @@ describe('规则 6：单独提醒', () => {
         }),
       ],
     })
-    expect(dueByKey(zero, 'event:ev1:2026-12-15')?.text).toBe(
+    expect(dueByKey(zero, 'event:ev1:2026-12-15@2026-12-15T10:00-0')?.text).toBe(
       '提醒：现在要做数学',
     )
 
@@ -1006,7 +1006,7 @@ describe('规则 6：单独提醒', () => {
         }),
       ],
     })
-    expect(dueByKey(allDayPrev, 'event:ev1:2026-12-16')?.text).toBe(
+    expect(dueByKey(allDayPrev, 'event:ev1:2026-12-16@2026-12-16Tday-240')?.text).toBe(
       '提醒：明天要做数学',
     )
 
@@ -1023,7 +1023,7 @@ describe('规则 6：单独提醒', () => {
         }),
       ],
     })
-    expect(dueByKey(allDaySame, 'event:ev1:2026-12-16')?.text).toBe(
+    expect(dueByKey(allDaySame, 'event:ev1:2026-12-16@2026-12-16Tday--480')?.text).toBe(
       '提醒：今天要做数学',
     )
 
@@ -1041,7 +1041,7 @@ describe('规则 6：单独提醒', () => {
         }),
       ],
     })
-    expect(dueByKey(standalone, 'event:ev1:2026-12-15')?.text).toBe(
+    expect(dueByKey(standalone, 'event:ev1:2026-12-15@2026-12-15T10:00-60')?.text).toBe(
       '还有1 小时：数学',
     )
   })
@@ -1091,7 +1091,7 @@ describe('规则 6：单独提醒', () => {
         },
       )
       expect(
-        dueByKey(result, `event:ev1:${testCase.eventDate}`),
+        dueByKey(result, `event:ev1:${testCase.eventDate}@${testCase.eventDate}T${testCase.start}-1440`),
       ).toBeDefined()
     }
   })
@@ -1109,7 +1109,7 @@ describe('规则 6：单独提醒', () => {
         }),
       ],
     })
-    expect(dueByKey(result, 'event:ev1:2027-03-01')?.text).toBe(
+    expect(dueByKey(result, 'event:ev1:2027-03-01@2027-03-01Tday-240')?.text).toBe(
       '⏰ 明天：开学',
     )
   })
@@ -1197,7 +1197,7 @@ describe('规则 7、8、9：更新放假安排、备份、同一时间合成一
     })
     expect(result.due.map((item) => item.key)).toEqual([
       'summary:2026-12-01',
-      'event:ev:2026-12-01',
+      'event:ev:2026-12-01@2026-12-01T07:45-15',
       'deadline:dl:2026-12-02',
       'habit:2026-12-01',
       'holiday-data:2026',
@@ -1293,7 +1293,7 @@ describe('规则 12：拦词', () => {
           }),
         ],
       })
-      const reminderDue = dueByKey(reminder, 'event:ev1:2026-12-15')
+      const reminderDue = dueByKey(reminder, 'event:ev1:2026-12-15@2026-12-15T10:00-15')
       expect(reminderDue?.text).toBe('⏰ 15 分钟后有一个日程')
       expect(findBannedWord(reminderDue?.text ?? '')).toBeNull()
       expect(findBannedWord(reminder.message ?? '')).toBeNull()
@@ -1333,7 +1333,7 @@ describe('规则 12：拦词', () => {
         }),
       ],
     })
-    expect(dueByKey(reminder, 'event:ev1:2026-12-15')?.text).toBe(
+    expect(dueByKey(reminder, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text).toBe(
       '⏰ 15 分钟后有一个日程',
     )
   })
@@ -1424,7 +1424,7 @@ describe('规则 13、14：坏数据不抛错、长标题不截断', () => {
         }),
       ],
     })
-    expect(dueByKey(reminder, 'event:ev1:2026-12-15')?.text).toBe(
+    expect(dueByKey(reminder, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text).toBe(
       `⏰ 15 分钟后：${longTitle}`,
     )
   })
@@ -1479,23 +1479,23 @@ describe('单次改动：按改过以后的来，key 用原来那天', () => {
     )
 
     const moved = run(bj('2026-12-23', '09:45'), { items })
-    const movedItem = dueByKey(moved, 'event:r1:2026-12-16')
+    const movedItem = dueByKey(moved, 'event:r1:2026-12-16@2026-12-23T10:00-15')
     expect(movedItem).toBeDefined()
     expect(movedItem?.dueAt).toBe(bj('2026-12-23', '09:45'))
     expect(movedItem?.text).toBe('⏰ 15 分钟后：重复日程')
 
     const timeChanged = run(bj('2026-12-18', '14:45'), { items })
-    const changedItem = dueByKey(timeChanged, 'event:r1:2026-12-18')
+    const changedItem = dueByKey(timeChanged, 'event:r1:2026-12-18@2026-12-18T15:00-15')
     expect(changedItem).toBeDefined()
     expect(changedItem?.dueAt).toBe(bj('2026-12-18', '14:45'))
 
     const canceled = run(bj('2026-12-19', '09:45'), { items })
-    expect(dueByKey(canceled, 'event:r1:2026-12-19')).toBeUndefined()
-    expect(canceled.skipped).not.toContain('event:r1:2026-12-19')
+    expect(dueByKey(canceled, 'event:r1:2026-12-19@2026-12-19T10:00-15')).toBeUndefined()
+    expect(canceled.skipped).not.toContain('event:r1:2026-12-19@2026-12-19T10:00-15')
 
     const completed = run(bj('2026-12-20', '09:45'), { items })
-    expect(dueByKey(completed, 'event:r1:2026-12-20')).toBeUndefined()
-    expect(completed.skipped).not.toContain('event:r1:2026-12-20')
+    expect(dueByKey(completed, 'event:r1:2026-12-20@2026-12-20T10:00-15')).toBeUndefined()
+    expect(completed.skipped).not.toContain('event:r1:2026-12-20@2026-12-20T10:00-15')
   })
 
   it('重复截止：挪日期后按新日期提醒，key 用原来那天；取消、勾完成不发', () => {
@@ -1533,17 +1533,17 @@ describe('单次改动：按改过以后的来，key 用原来那天', () => {
       items,
       notify: makeNotify({ summary: { enabled: false } }),
     })
-    const item = dueByKey(moved, 'deadline:d1:2026-12-22')
+    const item = dueByKey(moved, 'deadline:d1:2026-12-22@2026-12-29')
     expect(item).toBeDefined()
     expect(item?.text).toBe('📌 明天截止：改过的截止')
 
     const canceled = run(bj('2026-12-28', '20:00'), {
       items,
       notify: makeNotify({ summary: { enabled: false } }),
-      sentKeys: new Set(['deadline:d1:2026-12-22']),
+      sentKeys: new Set(['deadline:d1:2026-12-22@2026-12-29']),
     })
     expect(canceled.due).toEqual([])
-    expect(canceled.skipped).not.toContain('deadline:d1:2026-12-29')
+    expect(canceled.skipped).not.toContain('deadline:d1:2026-12-22@2026-12-29')
 
     const completedItems = expandCalendar(
       [base],
@@ -1629,7 +1629,7 @@ describe('reminderDateRange：展开范围够用，少一天会漏', () => {
     expect(
       dueByKey(
         run(nowEvent, { notify: eventNotify, items: eventItems }),
-        'event:future:2026-12-16',
+        'event:future:2026-12-16@2026-12-16T10:00-1440',
       ),
     ).toBeDefined()
     const eventMissing = expandCalendar(
@@ -1641,7 +1641,7 @@ describe('reminderDateRange：展开范围够用，少一天会漏', () => {
     expect(
       dueByKey(
         run(nowEvent, { notify: eventNotify, items: eventMissing }),
-        'event:future:2026-12-16',
+        'event:future:2026-12-16@2026-12-16T10:00-1440',
       ),
     ).toBeUndefined()
 
@@ -1721,7 +1721,7 @@ describe('reminderDateRange：展开范围够用，少一天会漏', () => {
     expect(
       dueByKey(
         run(now, { notify, items }),
-        'event:late:2026-12-15',
+        'event:late:2026-12-15@2026-12-15T23:55-0',
       ),
     ).toBeDefined()
     const missing = expandCalendar(
@@ -1733,7 +1733,7 @@ describe('reminderDateRange：展开范围够用，少一天会漏', () => {
     expect(
       dueByKey(
         run(now, { notify, items: missing }),
-        'event:late:2026-12-15',
+        'event:late:2026-12-15@2026-12-15T23:55-0',
       ),
     ).toBeUndefined()
   })
@@ -2017,7 +2017,7 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
             continue
           }
           addExpected(
-            `event:${item.eventId}:${item.originalDate}`,
+            `event:${item.eventId}:${item.originalDate}@${item.date}T${item.allDay ? 'day' : (item.startTime ?? '')}-${remind}`,
             'event',
             dueAt,
             text,
@@ -2181,4 +2181,218 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
     expect(shortMissDueCount).toBeGreaterThan(500)
     expect(zeroEndCount).toBeGreaterThan(0)
   }, 20_000)
+})
+
+describe('改了时间按新时间再提醒：新 key 与比较', () => {
+  const itemOnly = makeNotify({
+    summary: { enabled: false },
+    deadline: { enabled: false },
+    habit: { enabled: false },
+  })
+  const deadlineOnly = makeNotify({
+    summary: { enabled: false },
+    itemReminder: { enabled: false },
+    deadline: { enabled: true, time: '20:00', daysBefore: 1 },
+    habit: { enabled: false },
+  })
+
+  it('日程 key 带这一次实际的日期、开始时间和提前量；全天开始时间写 day', () => {
+    const timed = run(bj('2026-12-28', '14:56'), {
+      notify: itemOnly,
+      items: [
+        eventItem({
+          date: '2026-12-28',
+          startTime: '14:56',
+          remindMinutes: 0,
+        }),
+      ],
+    })
+    expect(timed.due.map((item) => item.key)).toEqual([
+      'event:ev1:2026-12-28@2026-12-28T14:56-0',
+    ])
+    const allDay = run(bj('2026-12-15', '20:00'), {
+      notify: itemOnly,
+      items: [
+        eventItem({
+          date: '2026-12-16',
+          allDay: true,
+          startTime: null,
+          endTime: null,
+          remindMinutes: 240,
+        }),
+      ],
+    })
+    expect(allDay.due.map((item) => item.key)).toEqual([
+      'event:ev1:2026-12-16@2026-12-16Tday-240',
+    ])
+  })
+
+  it('同一次日程只有新提醒钟点比发过的都晚才再提醒；更早、相等、只改别的字段都不提醒', () => {
+    const sentKey = 'event:ev1:2026-12-28@2026-12-28T14:56-10'
+    const sent = new Set([sentKey])
+    const earlier = run(bj('2026-12-28', '14:41'), {
+      notify: itemOnly,
+      items: [
+        eventItem({
+          date: '2026-12-28',
+          startTime: '14:56',
+          remindMinutes: 15,
+        }),
+      ],
+      sentKeys: sent,
+    })
+    expect(earlier.due).toEqual([])
+
+    const same = run(bj('2026-12-28', '14:46'), {
+      notify: itemOnly,
+      items: [
+        eventItem({
+          date: '2026-12-28',
+          startTime: '14:56',
+          remindMinutes: 10,
+        }),
+      ],
+      sentKeys: sent,
+    })
+    expect(same.due).toEqual([])
+
+    const later = run(bj('2026-12-28', '14:51'), {
+      notify: itemOnly,
+      items: [
+        eventItem({
+          date: '2026-12-28',
+          startTime: '14:56',
+          remindMinutes: 5,
+        }),
+      ],
+      sentKeys: sent,
+    })
+    expect(later.due.map((item) => item.key)).toEqual([
+      'event:ev1:2026-12-28@2026-12-28T14:56-5',
+    ])
+  })
+
+  it('旧 key 用记录创建时刻比较：新提醒时刻不晚于它不发，晚于它才发', () => {
+    const item = eventItem({
+      date: '2026-12-28',
+      startTime: '14:15',
+      remindMinutes: 0,
+    })
+    const notLater = run(bj('2026-12-28', '14:15'), {
+      notify: itemOnly,
+      items: [item],
+      sentKeys: [
+        {
+          key: 'event:ev1:2026-12-28',
+          createdAt: bj('2026-12-28', '14:15'),
+        },
+      ],
+    })
+    expect(notLater.due).toEqual([])
+    const later = run(bj('2026-12-28', '14:15'), {
+      notify: itemOnly,
+      items: [item],
+      sentKeys: [
+        {
+          key: 'event:ev1:2026-12-28',
+          createdAt: bj('2026-12-28', '14:14'),
+        },
+      ],
+    })
+    expect(later.due.map((due) => due.key)).toEqual([
+      'event:ev1:2026-12-28@2026-12-28T14:15-0',
+    ])
+  })
+
+  it('截止 key：日期等于原日期照旧，挪日期带 @日期；改设置不重发，按日期只认更晚', () => {
+    const base = deadlineItem({
+      eventId: 'dl1',
+      originalDate: '2026-12-22',
+      date: '2026-12-22',
+    })
+    const first = run(bj('2026-12-21', '20:00'), {
+      notify: deadlineOnly,
+      items: [base],
+    })
+    expect(first.due.map((item) => item.key)).toEqual([
+      'deadline:dl1:2026-12-22',
+    ])
+    const changedSetting = run(bj('2026-12-21', '19:00'), {
+      notify: makeNotify({
+        summary: { enabled: false },
+        itemReminder: { enabled: false },
+        deadline: { enabled: true, time: '19:00', daysBefore: 1 },
+        habit: { enabled: false },
+      }),
+      items: [base],
+      sentKeys: ['deadline:dl1:2026-12-22'],
+    })
+    expect(changedSetting.due).toEqual([])
+
+    const movedLater = deadlineItem({
+      eventId: 'dl1',
+      originalDate: '2026-12-22',
+      date: '2026-12-29',
+    })
+    const later = run(bj('2026-12-28', '20:00'), {
+      notify: deadlineOnly,
+      items: [movedLater],
+      sentKeys: ['deadline:dl1:2026-12-22'],
+    })
+    expect(later.due.map((item) => item.key)).toEqual([
+      'deadline:dl1:2026-12-22@2026-12-29',
+    ])
+    const movedEarlier = run(bj('2026-12-28', '20:00'), {
+      notify: deadlineOnly,
+      items: [
+        deadlineItem({
+          eventId: 'dl1',
+          originalDate: '2026-12-22',
+          date: '2026-12-28',
+        }),
+      ],
+      sentKeys: ['deadline:dl1:2026-12-22@2026-12-29'],
+    })
+    expect(movedEarlier.due).toEqual([])
+
+    const oldKeyLater = run(bj('2026-12-28', '20:00'), {
+      notify: deadlineOnly,
+      items: [movedLater],
+      sentKeys: [
+        {
+          key: 'deadline:dl1:2026-12-22',
+          createdAt: bj('2026-12-28', '20:00'),
+        },
+      ],
+    })
+    expect(oldKeyLater.due).toEqual([])
+  })
+
+  it('key 不用换算过的时刻：换时区没改的日程 key 不变，不重发', () => {
+    const shanghai = run(bj('2026-12-15', '09:45'), {
+      notify: makeNotify({ ...itemOnly, tz: 'Asia/Shanghai' }),
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          startTime: '10:00',
+          remindMinutes: 15,
+        }),
+      ],
+    })
+    expect(shanghai.due.map((item) => item.key)).toEqual([
+      'event:ev1:2026-12-15@2026-12-15T10:00-15',
+    ])
+    const losAngeles = run(Date.parse('2026-12-15T17:45:00Z'), {
+      notify: makeNotify({ ...itemOnly, tz: 'America/Los_Angeles' }),
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          startTime: '10:00',
+          remindMinutes: 15,
+        }),
+      ],
+      sentKeys: shanghai.due.map((item) => item.key),
+    })
+    expect(losAngeles.due).toEqual([])
+  })
 })
