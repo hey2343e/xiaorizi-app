@@ -8,6 +8,7 @@ import {
   type SeriesEvent,
   type SeriesOverride,
 } from './eventSeries.ts'
+import { encodeDailyReminder } from './dailyReminder.ts'
 
 function weeklyOption(): EventInput['repeat'] {
   return { type: 'weekly' }
@@ -4045,5 +4046,170 @@ describe('docs/07 第 2.1 节 E53–E59：第 5 次返工', () => {
       '2027-01-05',
       '2027-01-08',
     ])
+  })
+})
+
+describe('截止的每天提醒：单次、这次和以后、全部', () => {
+  const daily = encodeDailyReminder(366, '20:00')
+  const deadlineEvent = (overrides: Partial<SeriesEvent> = {}) =>
+    makeEvent({
+      kind: 'deadline',
+      title: '交作业',
+      allDay: false,
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      ...overrides,
+    })
+
+  it('全部：开、关每天提醒；只改一次也只动那一次的 patch', () => {
+    const event = deadlineEvent()
+    const opened = planEventSeriesChange({
+      event,
+      overrides: [],
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: makeInput(event, { remindMinutes: daily }),
+    })
+    expect(opened.event.remindMinutes).toBe(daily)
+    expect(opened.overrides).toEqual([])
+
+    const closed = planEventSeriesChange({
+      event: deadlineEvent({ remindMinutes: daily }),
+      overrides: [],
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: makeInput(deadlineEvent({ remindMinutes: daily }), {
+        remindMinutes: null,
+      }),
+    })
+    expect(closed.event.remindMinutes).toBeNull()
+
+    const oneOn = planEventSeriesChange({
+      event,
+      overrides: [],
+      scope: 'one',
+      occurrenceDate: '2026-12-15',
+      input: makeInput(event, { date: '2026-12-15', remindMinutes: daily }),
+    })
+    expect(oneOn.event.remindMinutes).toBeNull()
+    expect(oneOn.overrides).toEqual([
+      {
+        occurrenceDate: '2026-12-15',
+        action: 'modify',
+        patch: { remindMinutes: daily },
+        completedAt: null,
+      },
+    ])
+
+    const oneOff = planEventSeriesChange({
+      event: deadlineEvent({ remindMinutes: daily }),
+      overrides: [],
+      scope: 'one',
+      occurrenceDate: '2026-12-22',
+      input: makeInput(deadlineEvent({ remindMinutes: daily }), {
+        date: '2026-12-22',
+        remindMinutes: null,
+      }),
+    })
+    expect(oneOff.event.remindMinutes).toBe(daily)
+    expect(oneOff.overrides).toEqual([
+      {
+        occurrenceDate: '2026-12-22',
+        action: 'modify',
+        patch: { remindMinutes: null },
+        completedAt: null,
+      },
+    ])
+  })
+
+  it('这次和以后：前面保持原样，新的那一段开或关每天提醒', () => {
+    const event = deadlineEvent()
+    const input = makeInput(event, {
+      date: '2026-12-15',
+      remindMinutes: daily,
+    })
+    const afterOpen = planEventSeriesChange({
+      event,
+      overrides: [],
+      scope: 'after',
+      occurrenceDate: '2026-12-15',
+      input,
+    })
+    expect(afterOpen.scope).toBe('after')
+    expect(afterOpen.event.remindMinutes).toBeNull()
+    expect(afterOpen.newEvent?.remindMinutes).toBe(daily)
+
+    const eventOn = deadlineEvent({ remindMinutes: daily })
+    const afterClose = planEventSeriesChange({
+      event: eventOn,
+      overrides: [],
+      scope: 'after',
+      occurrenceDate: '2026-12-15',
+      input: makeInput(eventOn, {
+        date: '2026-12-15',
+        remindMinutes: null,
+      }),
+    })
+    expect(afterClose.scope).toBe('after')
+    expect(afterClose.event.remindMinutes).toBe(daily)
+    expect(afterClose.newEvent?.remindMinutes).toBeNull()
+  })
+
+  it('日程的某一次改成截止（或反过来）：类别切换清掉不合法的提醒', () => {
+    const event = makeEvent({ remindMinutes: 15 })
+    const toDeadline = planEventSeriesChange({
+      event,
+      overrides: [],
+      scope: 'one',
+      occurrenceDate: '2026-12-15',
+      input: makeInput(event, {
+        date: '2026-12-15',
+        kind: 'deadline',
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: null,
+      }),
+    })
+    expect(toDeadline.event.remindMinutes).toBe(15)
+    expect(toDeadline.overrides[0]?.patch).toMatchObject({
+      kind: 'deadline',
+      remindMinutes: null,
+    })
+
+    const deadline = deadlineEvent({ remindMinutes: daily })
+    const toEvent = planEventSeriesChange({
+      event: deadline,
+      overrides: [],
+      scope: 'one',
+      occurrenceDate: '2026-12-15',
+      input: makeInput(deadline, {
+        date: '2026-12-15',
+        kind: 'event',
+        startTime: '14:00',
+        endTime: '15:00',
+        remindMinutes: 15,
+      }),
+    })
+    expect(toEvent.overrides[0]?.patch).toMatchObject({
+      kind: 'event',
+      remindMinutes: 15,
+    })
+  })
+
+  it('库里带着不合法的值、改了时间保存时照 reminderAllowed 清掉', () => {
+    const event = deadlineEvent({ remindMinutes: 15 })
+    const plan = planEventSeriesChange({
+      event,
+      overrides: [],
+      scope: 'all',
+      occurrenceDate: '2026-12-15',
+      input: makeInput(event, {
+        startTime: '22:00',
+        remindMinutes: 15,
+      }),
+    })
+    expect(plan.event.startTime).toBe('22:00')
+    expect(plan.event.remindMinutes).toBeNull()
   })
 })

@@ -78,7 +78,7 @@ describe('日程表单校验边界', () => {
     )
   })
 
-  it('全天日程两个时间都是 null；截止只有开始时间、全天 false、提醒 null', () => {
+  it('全天日程两个时间都是 null；截止只有开始时间、全天 false；截止可设每天提醒', () => {
     expect(
       parseEvent({
         allDay: true,
@@ -106,6 +106,24 @@ describe('日程表单校验边界', () => {
     expect(parseEvent({ ...deadline, allDay: true }).success).toBe(false)
     expect(parseEvent({ ...deadline, endTime: '00:30' }).success).toBe(false)
     expect(parseEvent({ ...deadline, remindMinutes: 15 }).success).toBe(false)
+    expect(parseEvent({ ...deadline, remindMinutes: 366 * 1440 + 1200 }).success).toBe(
+      true,
+    )
+    expect(parseEvent({ ...deadline, remindMinutes: 3 * 1440 }).success).toBe(
+      true,
+    )
+    expect(parseEvent({ ...deadline, remindMinutes: 7 * 1440 + 1439 }).success).toBe(
+      true,
+    )
+    expect(parseEvent({ ...deadline, remindMinutes: 30 * 1440 + 1 }).success).toBe(
+      true,
+    )
+    for (const value of [1440, 4 * 1440, 29 * 1440, 31 * 1440, 367 * 1440, 366 * 1440 + 1440, 528240.5]) {
+      expect(
+        parseEvent({ ...deadline, remindMinutes: value }).success,
+        String(value),
+      ).toBe(false)
+    }
     expect(parseEvent({ ...deadline, startTime: null }).success).toBe(false)
   })
 

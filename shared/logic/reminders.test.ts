@@ -25,6 +25,7 @@ import {
   parseTimeParts,
 } from './dateTime.ts'
 import { zonedLocalTime } from './timezone.ts'
+import { encodeDailyReminder } from './dailyReminder.ts'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const MINUTE_MS = 60 * 1000
@@ -3005,6 +3006,230 @@ describe('改了时间按真的时刻比（新旧 key 同一条规矩）', () =>
     })
     expect(send.due.map((item) => item.key)).toEqual([
       'deadline:dl1:2026-12-22@2026-12-30',
+    ])
+  })
+})
+
+describe('截止的每天提醒，直到截止（computeReminders）', () => {
+  const daily = encodeDailyReminder(366, '20:00')
+  const quietNotify = (patch: NotifyPatch = {}) =>
+    makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: true, daysBefore: 1, time: '20:00' },
+      ...patch,
+    })
+
+  it('到点发一条，key 用 daily:，文字用截止日期那条；统一那次不再发', () => {
+    const result = run(bj('2026-12-28', '20:00'), {
+      notify: quietNotify(),
+      items: [
+        deadlineItem({
+          eventId: 'dl1',
+          date: '2027-01-01',
+          title: '高数作业',
+          remindMinutes: daily,
+        }),
+      ],
+    })
+    expect(result.due.map((item) => item.key)).toEqual([
+      'daily:dl1:2027-01-01@2026-12-28T20:00',
+    ])
+    const item = result.due[0]
+    expect(item?.kind).toBe('deadline')
+    expect(item?.text).toBe('📌 4 天后截止：高数作业')
+
+    // 12-31 20:00 统一那次也到点，但开了每天提醒，只发每天那条。
+    const unifiedSameMinute = run(bj('2026-12-31', '20:00'), {
+      notify: quietNotify(),
+      items: [
+        deadlineItem({
+          eventId: 'dl1',
+          date: '2027-01-01',
+          title: '高数作业',
+          remindMinutes: daily,
+        }),
+      ],
+    })
+    expect(unifiedSameMinute.due.map((item) => item.key)).toEqual([
+      'daily:dl1:2027-01-01@2026-12-31T20:00',
+    ])
+    expect(unifiedSameMinute.due[0]?.text).toBe(
+      '📌 明天截止：高数作业',
+    )
+  })
+
+  it('统一的「截止日期」关着照发；「全部提醒」关着才不发', () => {
+    const item = deadlineItem({
+      eventId: 'dl1',
+      date: '2027-01-01',
+      remindMinutes: daily,
+    })
+    const deadlineOff = run(bj('2026-12-28', '20:00'), {
+      notify: quietNotify({ deadline: { enabled: false } }),
+      items: [item],
+    })
+    expect(deadlineOff.due.map((due) => due.key)).toEqual([
+      'daily:dl1:2027-01-01@2026-12-28T20:00',
+    ])
+    const masterOff = run(bj('2026-12-28', '20:00'), {
+      notify: quietNotify({ master: false }),
+      items: [item],
+    })
+    expect(masterOff.due).toEqual([])
+    expect(masterOff.message).toBeNull()
+  })
+
+  it('勾了完成就停；取消勾选，后面还没到的照常', () => {
+    const base = {
+      eventId: 'dl1',
+      date: '2027-01-01',
+      remindMinutes: daily,
+    }
+    const completed = run(bj('2026-12-30', '20:00'), {
+      notify: quietNotify(),
+      items: [deadlineItem({ ...base, completed: true })],
+    })
+    expect(completed.due).toEqual([])
+    expect(completed.skipped).toEqual([])
+    const unchecked = run(bj('2026-12-31', '20:00'), {
+      notify: quietNotify(),
+      items: [deadlineItem({ ...base, completed: false })],
+    })
+    expect(unchecked.due.map((due) => due.key)).toEqual([
+      'daily:dl1:2027-01-01@2026-12-31T20:00',
+    ])
+  })
+
+  it('重复的截止只看最近一次；勾了就停，等它过了才轮到下一次', () => {
+    const occurrence = (date: string, completed = false) =>
+      deadlineItem({
+        eventId: 'dl1',
+        originalDate: date,
+        date,
+        remindMinutes: daily,
+        completed,
+        recurring: true,
+      })
+    const list = [occurrence('2027-01-01'), occurrence('2027-01-08')]
+    const near = run(bj('2026-12-30', '20:00'), {
+      notify: quietNotify(),
+      items: list,
+    })
+    expect(near.due.map((due) => due.key)).toEqual([
+      'daily:dl1:2027-01-01@2026-12-30T20:00',
+    ])
+    const checked = run(bj('2026-12-30', '20:00'), {
+      notify: quietNotify(),
+      items: [occurrence('2027-01-01', true), occurrence('2027-01-08')],
+    })
+    expect(checked.due).toEqual([])
+    const nextDay = run(bj('2027-01-02', '20:00'), {
+      notify: quietNotify(),
+      items: [occurrence('2027-01-01'), occurrence('2027-01-08')],
+    })
+    expect(nextDay.due.map((due) => due.key)).toEqual([
+      'daily:dl1:2027-01-08@2027-01-02T20:00',
+    ])
+  })
+
+  it('每天截止 + 每天提醒：每天一条，写当天那一次', () => {
+    const result = run(bj('2026-12-30', '20:00'), {
+      notify: quietNotify(),
+      items: [
+        deadlineItem({
+          eventId: 'dl-daily',
+          originalDate: '2026-12-30',
+          date: '2026-12-30',
+          remindMinutes: daily,
+          recurring: true,
+        }),
+      ],
+    })
+    expect(result.due.map((due) => due.key)).toEqual([
+      'daily:dl-daily:2026-12-30@2026-12-30T20:00',
+    ])
+    expect(result.due[0]?.text).toBe('📌 今天 23:59 截止：高数作业')
+  })
+
+  it('和每日汇总同一分钟：合成一条发，条数按提醒条数算', () => {
+    const result = run(bj('2026-12-28', '20:00'), {
+      notify: quietNotify({
+        summary: { enabled: true, time: '20:00' },
+      }),
+      items: [
+        deadlineItem({
+          eventId: 'dl1',
+          date: '2027-01-01',
+          remindMinutes: daily,
+        }),
+      ],
+    })
+    expect(result.due.map((item) => item.key)).toEqual([
+      'summary:2026-12-28',
+      'daily:dl1:2027-01-01@2026-12-28T20:00',
+    ])
+    expect(result.message).toBe(
+      '【小日子】今天没有安排\n📌 4 天后截止：高数作业',
+    )
+  })
+
+  it('单独把日程某一次改成截止：原来的 15 分钟不当每天提醒；日程遇到大于 1440 不提醒', () => {
+    const carried = deadlineItem({
+      eventId: 'dl-15',
+      date: '2027-01-01',
+      remindMinutes: 15,
+    })
+    const unified = run(bj('2026-12-31', '20:00'), {
+      notify: quietNotify(),
+      items: [carried],
+    })
+    expect(unified.due.map((due) => due.key)).toEqual([
+      'deadline:dl-15:2027-01-01',
+    ])
+    const big = run(bj('2026-12-14', '09:05'), {
+      notify: quietNotify({ deadline: { enabled: false } }),
+      items: [
+        eventItem({
+          eventId: 'ev-big',
+          date: '2026-12-15',
+          startTime: '10:00',
+          remindMinutes: 1500,
+        }),
+      ],
+    })
+    expect(big.due).toEqual([])
+  })
+
+  it('当天发过再改到更晚钟点会再发；挪日期同钟点不重发', () => {
+    const sentKey = 'daily:dl1:2027-01-01@2026-12-28T20:00'
+    const sent = [{ key: sentKey, createdAt: bj('2026-12-28', '20:00') }]
+    const movedSameClock = run(bj('2026-12-28', '20:05'), {
+      notify: quietNotify(),
+      items: [
+        deadlineItem({
+          eventId: 'dl1',
+          originalDate: '2027-01-02',
+          date: '2027-01-02',
+          remindMinutes: daily,
+        }),
+      ],
+      sentKeys: sent,
+    })
+    expect(movedSameClock.due).toEqual([])
+
+    const laterClock = run(bj('2026-12-28', '21:00'), {
+      notify: quietNotify(),
+      items: [
+        deadlineItem({
+          eventId: 'dl1',
+          date: '2027-01-01',
+          remindMinutes: encodeDailyReminder(366, '21:00'),
+        }),
+      ],
+      sentKeys: sent,
+    })
+    expect(laterClock.due.map((due) => due.key)).toEqual([
+      'daily:dl1:2027-01-01@2026-12-28T21:00',
     ])
   })
 })

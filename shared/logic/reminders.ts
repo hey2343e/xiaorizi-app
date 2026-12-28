@@ -30,6 +30,16 @@ import {
   zonedDateTimeToInstant,
   zonedLocalDate,
 } from './timezone.ts'
+import {
+  dailyReminderKey,
+  dailyReminderSchedule,
+  decodeDailyReminder,
+  parseDailyReminderKey,
+  pickDailyReminderOccurrence,
+  renderDailyReminderText,
+} from './dailyReminder.ts'
+
+export { dailyReminderKey } from './dailyReminder.ts'
 
 export type ReminderKind =
   | 'summary'
@@ -424,6 +434,8 @@ interface SentState {
   eventHistory: Map<string, BaseSentHistory>
   /** 按「截止 id + 原日期」整理好的发过历史 */
   deadlineHistory: Map<string, BaseSentHistory>
+  /** 每天提醒按截止 id 整理，日期挪了同钟点也不重发 */
+  dailyHistory: Map<string, BaseSentHistory>
 }
 
 /** 日程 key：带这一次实际的日期、开始时间（全天写 day）和提前量。 */
@@ -571,6 +583,8 @@ interface HistoryFallbacks {
   eventWallInstant(wallMinutes: number): number
   /** 纯字符串的截止 key 没带 createdAt 时，用 key 里的日期算提醒时刻 */
   deadlineDateInstant(date: string): number | null
+  /** 每天提醒 key 没带 createdAt 时，用 key 里那天的钟点算 */
+  dailyWallInstant(date: string, time: string): number | null
 }
 
 function toSentState(
@@ -588,6 +602,7 @@ function toSentState(
   const exact = new Set<string>()
   const eventHistory = new Map<string, BaseSentHistory>()
   const deadlineHistory = new Map<string, BaseSentHistory>()
+  const dailyHistory = new Map<string, BaseSentHistory>()
   for (const item of raw as Iterable<unknown>) {
     let key: string | null = null
     let createdAt: number | null = null
@@ -608,7 +623,23 @@ function toSentState(
     if (key === null || key.length === 0) continue
     if (!retryable) exact.add(key)
 
-    if (key.startsWith('event:')) {
+    if (key.startsWith('daily:')) {
+      const parsed = parseDailyReminderKey(key)
+      if (parsed === null) continue
+      const effective =
+        createdAt !== null
+          ? createdAt
+          : fallbacks.dailyWallInstant(parsed.sendDate, parsed.time)
+      if (effective !== null) {
+        recordCreatedAt(
+          baseHistoryFor(dailyHistory, parsed.eventId),
+          key,
+          effective,
+        )
+      } else if (!retryable) {
+        baseHistoryFor(dailyHistory, parsed.eventId).unknown = true
+      }
+    } else if (key.startsWith('event:')) {
       const parsed = parseEventKeyParts(key)
       if (parsed === null) continue
       if (parsed.old) {
@@ -656,7 +687,7 @@ function toSentState(
       }
     }
   }
-  return { exact, eventHistory, deadlineHistory }
+  return { exact, eventHistory, deadlineHistory, dailyHistory }
 }
 
 function formatDuration(minutes: number): string {
@@ -855,6 +886,12 @@ export function computeReminders(input: ReminderInput): ReminderResult {
         timeZone,
       )
     },
+    dailyWallInstant: (date, time) => {
+      const day = parseDayNumber(date)
+      const minutes = parseMinutes(time)
+      if (day === null || minutes === null) return null
+      return epochAt(day, minutes, timeZone)
+    },
   })
   const todayDay = localDayNumber(now, timeZone)
   if (todayDay === null) return emptyResult()
@@ -1000,7 +1037,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
             labelAfter = '今天'
           }
         } else {
-          if (remind < 0) continue
+          if (remind < 0 || remind > ALL_DAY_REMINDER_MAX) continue
           const parsedStart = parseMinutes(item.startTime)
           if (parsedStart === null) continue
           startMinutes = parsedStart
@@ -1076,7 +1113,111 @@ export function computeReminders(input: ReminderInput): ReminderResult {
     }
   }
 
-  // 截止日期
+  // 每天提醒，直到截止：只看「全部提醒」总开关，不受统一「截止日期」开关影响。
+  const dailyGroups = new Map<string, CalendarItem[]>()
+  for (const rawItem of rawItems) {
+    try {
+      if (typeof rawItem !== 'object' || rawItem === null) continue
+      const item = rawItem as Partial<CalendarItem>
+      if (item.kind !== 'deadline') continue
+      if (
+        typeof item.eventId !== 'string' ||
+        item.eventId.length === 0 ||
+        typeof item.originalDate !== 'string' ||
+        item.originalDate.length === 0 ||
+        typeof item.date !== 'string' ||
+        item.date.length === 0 ||
+        typeof item.title !== 'string'
+      ) {
+        continue
+      }
+      if (decodeDailyReminder(item.remindMinutes) === null) continue
+      if (parseDayNumber(item.date) === null) continue
+      const list = dailyGroups.get(item.eventId) ?? []
+      list.push(item as CalendarItem)
+      dailyGroups.set(item.eventId, list)
+    } catch {
+      // 坏的一条截止只影响它自己。
+    }
+  }
+  for (const [eventId, group] of dailyGroups) {
+    try {
+      const selected = pickDailyReminderOccurrence(group, todayDate)
+      if (selected === null) continue
+      const decoded = decodeDailyReminder(selected.remindMinutes)
+      if (decoded === null) continue
+      if (
+        typeof selected.eventId !== 'string' ||
+        typeof selected.originalDate !== 'string' ||
+        typeof selected.date !== 'string' ||
+        typeof selected.title !== 'string'
+      ) {
+        continue
+      }
+      const schedule = dailyReminderSchedule({
+        deadlineDate: selected.date,
+        deadlineTime: selected.startTime,
+        value: selected.remindMinutes,
+        now,
+        timeZone,
+      })
+      const sendDates = [...schedule.dates]
+      if (
+        schedule.scheduledToday &&
+        !sendDates.includes(todayDate)
+      ) {
+        sendDates.unshift(todayDate)
+      }
+      for (const sendDate of sendDates) {
+        const sendDay = parseDayNumber(sendDate)
+        if (sendDay === null) continue
+        const dueAt = epochAt(sendDay, decoded.minuteOfDay, timeZone)
+        const key = dailyReminderKey(
+          selected.eventId,
+          selected.originalDate,
+          sendDate,
+          decoded.time,
+        )
+        if (sent !== null) {
+          if (sent.exact.has(key)) continue
+          const history = sent.dailyHistory.get(eventId)
+          if (history !== undefined) {
+            if (history.unknown) continue
+            const latest = latestOtherCreatedAt(history, key)
+            if (latest !== null && dueAt <= latest) continue
+          }
+        }
+        if (emitted !== null && emitted.has(key)) continue
+        const lag = now - dueAt
+        if (lag < 0 || lag >= LOOKBACK_MS) continue
+        if (lag <= GRACE_MS) {
+          const text = renderDailyReminderText({
+            title: selected.title,
+            note: selected.note,
+            sendDate,
+            deadlineDate: selected.date,
+            deadlineTime: selected.startTime,
+            customText: readText('deadline', deadlineSection),
+          })
+          deadlineDue.push({ key, kind: 'deadline', dueAt, text })
+          if (emitted === null) emitted = new Set<string>()
+          emitted.add(key)
+        } else {
+          skippedEntries.push({
+            key,
+            priority: PRIORITY_DEADLINE,
+            dueAt,
+          })
+          if (emitted === null) emitted = new Set<string>()
+          emitted.add(key)
+        }
+      }
+    } catch {
+      // 坏的一条截止只影响它自己。
+    }
+  }
+
+  // 截止日期（统一那次）
   if (isSectionEnabled(deadlineSection)) {
     const daysBefore = readDaysBefore(deadlineSection, 1)
     const minutes = readTimeMinutes(deadlineSection, DEFAULT_DEADLINE_MINUTES)
@@ -1096,6 +1237,8 @@ export function computeReminders(input: ReminderInput): ReminderResult {
         ) {
           continue
         }
+        // 这一条开了每天提醒，就不再发统一的那次。
+        if (decodeDailyReminder(item.remindMinutes) !== null) continue
         const itemDay = parseDayNumber(item.date)
         if (itemDay === null) continue
         const key = deadlineReminderKey(
