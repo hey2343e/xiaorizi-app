@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; base-uri 'none'; form-action 'none'">
+<title>重设管理员密码</title>
+<style>
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #111111;
+    font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 18px;
+    line-height: 1.65;
+    overflow-x: hidden;
+  }
+
+  main {
+    width: 100%;
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 24px 16px 56px;
+  }
+
+  h1 {
+    margin: 0 0 12px;
+    font-size: 30px;
+    line-height: 1.25;
+  }
+
+  h2 {
+    margin: 0 0 10px;
+    font-size: 22px;
+    line-height: 1.3;
+  }
+
+  p {
+    margin: 10px 0;
+  }
+
+  .steps {
+    margin: 14px 0 18px;
+    padding-left: 1.5em;
+  }
+
+  .steps li {
+    margin: 6px 0;
+  }
+
+  .note {
+    padding: 12px 14px;
+    border: 2px solid #111111;
+    border-radius: 6px;
+    background: #f5f5f5;
+  }
+
+  .field {
+    margin: 18px 0;
+  }
+
+  label {
+    display: block;
+    margin-bottom: 6px;
+    font-weight: 700;
+  }
+
+  .hint {
+    margin: 4px 0 0;
+    color: #333333;
+    font-size: 16px;
+  }
+
+  input,
+  textarea {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    padding: 12px;
+    border: 2px solid #111111;
+    border-radius: 6px;
+    background: #ffffff;
+    color: #111111;
+    font: inherit;
+  }
+
+  textarea {
+    min-height: 240px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 16px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    resize: vertical;
+  }
+
+  button {
+    display: inline-block;
+    min-height: 48px;
+    padding: 10px 22px;
+    border: 2px solid #111111;
+    border-radius: 6px;
+    background: #111111;
+    color: #ffffff;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: wait;
+    opacity: 0.65;
+  }
+
+  .error {
+    min-height: 1.4em;
+    margin: 6px 0 0;
+    color: #b00020;
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  #result {
+    margin-top: 28px;
+    padding-top: 20px;
+    border-top: 2px solid #111111;
+  }
+
+  #copy-status {
+    min-height: 1.5em;
+    margin: 10px 0 0;
+    font-size: 16px;
+  }
+
+  @media (max-width: 480px) {
+    main {
+      padding: 18px 12px 44px;
+    }
+
+    h1 {
+      font-size: 25px;
+    }
+
+    h2 {
+      font-size: 20px;
+    }
+
+    textarea {
+      font-size: 15px;
+    }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>重设管理员密码</h1>
+  <p>这个网页只在本机使用，不上传任何内容，断网也能用。填好后会生成一段 SQL，你把它复制到 Cloudflare 的 D1 控制台里执行。</p>
+
+  <ol class="steps">
+    <li>填好下面的用户名、新密码和「再输一遍」。</li>
+    <li>点「生成」。</li>
+    <li>点「复制」；如果复制不了，就手动选中下面那段 SQL 再复制。</li>
+    <li>打开 Cloudflare 的 D1 数据库，点「控制台」（Console）。</li>
+    <li>把 SQL 贴进去执行。</li>
+    <li>看到「改好了，请用新密码登录」。</li>
+    <li>用新密码登录，然后到「我的 → 账号与安全」重新生成 8 个恢复码。</li>
+  </ol>
+
+  <p class="note">刚才输错太多次的话，等 3 分钟再登录。</p>
+
+  <form id="reset-form" novalidate>
+    <div class="field">
+      <label for="username">用户名</label>
+      <input id="username" name="username" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="username-error username-hint">
+      <p id="username-hint" class="hint">3–20 位小写字母、数字或下划线；首尾空格会去掉，大写会转成小写。</p>
+      <p id="username-error" class="error" role="alert"></p>
+    </div>
+
+    <div class="field">
+      <label for="new-password">新密码</label>
+      <input id="new-password" name="new-password" type="password" autocomplete="off" spellcheck="false" aria-describedby="password-error password-hint">
+      <p id="password-hint" class="hint">10–128 个字符（按字数算，表情算 1 个）；不去空格，统一按 NFC 规范化。</p>
+      <p id="password-error" class="error" role="alert"></p>
+    </div>
+
+    <div class="field">
+      <label for="repeat-password">再输一遍</label>
+      <input id="repeat-password" name="repeat-password" type="password" autocomplete="off" spellcheck="false" aria-describedby="repeat-error">
+      <p id="repeat-error" class="error" role="alert"></p>
+    </div>
+
+    <p id="form-error" class="error" role="alert"></p>
+    <button id="generate" type="submit">生成</button>
+  </form>
+
+  <section id="result" hidden>
+    <h2>生成的 SQL</h2>
+    <p>整段复制下面的 SQL，贴进 Cloudflare D1 控制台执行。执行后会只改这个管理员：密码换成新的、旧会话全部退出、没用过的旧恢复码全部作废。</p>
+    <textarea id="sql-output" readonly spellcheck="false" aria-label="生成的重设密码 SQL"></textarea>
+    <p><button id="copy" type="button">复制</button></p>
+    <p id="copy-status" role="status"></p>
+    <p class="note">这段字里没有密码原文，但也别发给别人。</p>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict'
+
+  var USERNAME_MIN_LENGTH = 3
+  var USERNAME_MAX_LENGTH = 20
+  var USERNAME_PATTERN = /^[a-z0-9_]+$/
+  var PASSWORD_MIN_LENGTH = 10
+  var PASSWORD_MAX_LENGTH = 128
+  var PBKDF2_ITERATIONS = 25000
+  var SALT_BYTES = 16
+  var HASH_BYTES = 32
+
+  function normalizeUsername(raw) {
+    return String(raw).trim().toLowerCase()
+  }
+
+  function passwordCodePointLength(password) {
+    return Array.from(password).length
+  }
+
+  function validateUsername(raw) {
+    var username = normalizeUsername(raw)
+    var length = passwordCodePointLength(username)
+    if (length < USERNAME_MIN_LENGTH || length > USERNAME_MAX_LENGTH) {
+      return {
+        username: username,
+        error: '用户名长度应为 ' + USERNAME_MIN_LENGTH + '–' + USERNAME_MAX_LENGTH + ' 位',
+      }
+    }
+    if (!USERNAME_PATTERN.test(username)) {
+      return {
+        username: username,
+        error: '用户名只能包含小写字母、数字和下划线',
+      }
+    }
+    return { username: username, error: '' }
+  }
+
+  function validatePassword(password) {
+    var length = passwordCodePointLength(password)
+    if (length < PASSWORD_MIN_LENGTH) {
+      return '密码至少 ' + PASSWORD_MIN_LENGTH + ' 个字符'
+    }
+    if (length > PASSWORD_MAX_LENGTH) {
+      return '密码最多 ' + PASSWORD_MAX_LENGTH + ' 个字符'
+    }
+    return ''
+  }
+
+  function bytesToHex(bytes) {
+    var hex = ''
+    for (var i = 0; i < bytes.length; i++) {
+      hex += bytes[i].toString(16).padStart(2, '0')
+    }
+    return hex
+  }
+
+  function randomBytes(length) {
+    var bytes = new Uint8Array(length)
+    crypto.getRandomValues(bytes)
+    return bytes
+  }
+
+  async function hashPasswordForSql(password) {
+    var salt = randomBytes(SALT_BYTES)
+    var keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(password.normalize('NFC')),
+      'PBKDF2',
+      false,
+      ['deriveBits'],
+    )
+    var bits = await crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        hash: 'SHA-256',
+        salt: salt,
+        iterations: PBKDF2_ITERATIONS,
+      },
+      keyMaterial,
+      HASH_BYTES * 8,
+    )
+    return {
+      hash: bytesToHex(new Uint8Array(bits)),
+      salt: bytesToHex(salt),
+      iterations: PBKDF2_ITERATIONS,
+    }
+  }
+
+  function quoteSqlString(value) {
+    return "'" + String(value).replace(/'/g, "''") + "'"
+  }
+
+  function buildResetSql(record) {
+    var username = quoteSqlString(record.username)
+    var hash = quoteSqlString(record.hash)
+    var salt = quoteSqlString(record.salt)
+    var iterations = Number(record.iterations)
+    var adminCondition = 'username = ' + username + " AND role = 'admin'"
+    var samePassword =
+      'password_hash = ' + hash +
+      ' AND password_salt = ' + salt +
+      ' AND password_iterations = ' + iterations
+
+    var updateSql =
+      'UPDATE users\n' +
+      'SET password_hash = ' + hash + ',\n' +
+      '    password_salt = ' + salt + ',\n' +
+      '    password_iterations = ' + iterations + ',\n' +
+      '    updated_at = CASE\n' +
+      '      WHEN ' + samePassword + ' THEN updated_at\n' +
+      "      ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\n" +
+      '    END\n' +
+      'WHERE ' + adminCondition + ';'
+
+    var deleteSessionsSql =
+      'DELETE FROM sessions\n' +
+      'WHERE user_id IN (\n' +
+      '  SELECT id FROM users WHERE ' + adminCondition + '\n' +
+      ');'
+
+    var deleteRecoveryCodesSql =
+      'DELETE FROM recovery_codes\n' +
+      'WHERE user_id IN (\n' +
+      '  SELECT id FROM users WHERE ' + adminCondition + '\n' +
+      ') AND used_at IS NULL;'
+
+    var selectSql =
+      'SELECT CASE\n' +
+      '  WHEN EXISTS (\n' +
+      '    SELECT 1 FROM users\n' +
+      '    WHERE ' + adminCondition + ' AND ' + samePassword + '\n' +
+      '  )\n' +
+      "  THEN '改好了，请用新密码登录'\n" +
+      "  ELSE '没找到这个管理员，什么都没改'\n" +
+      'END AS result;'
+
+    return [
+      updateSql,
+      deleteSessionsSql,
+      deleteRecoveryCodesSql,
+      selectSql,
+    ].join('\n\n')
+  }
+
+  async function createReset(usernameRaw, password) {
+    var checked = validateUsername(usernameRaw)
+    if (checked.error) throw new Error(checked.error)
+    var passwordError = validatePassword(password)
+    if (passwordError) throw new Error(passwordError)
+    var record = await hashPasswordForSql(password)
+    return {
+      username: checked.username,
+      hash: record.hash,
+      salt: record.salt,
+      iterations: record.iterations,
+      sql: buildResetSql({
+        username: checked.username,
+        hash: record.hash,
+        salt: record.salt,
+        iterations: record.iterations,
+      }),
+    }
+  }
+
+  async function generateResetSql(usernameRaw, password) {
+    var result = await createReset(usernameRaw, password)
+    return result.sql
+  }
+
+  var api = {
+    USERNAME_MIN_LENGTH: USERNAME_MIN_LENGTH,
+    USERNAME_MAX_LENGTH: USERNAME_MAX_LENGTH,
+    PASSWORD_MIN_LENGTH: PASSWORD_MIN_LENGTH,
+    PASSWORD_MAX_LENGTH: PASSWORD_MAX_LENGTH,
+    PBKDF2_ITERATIONS: PBKDF2_ITERATIONS,
+    SALT_BYTES: SALT_BYTES,
+    HASH_BYTES: HASH_BYTES,
+    normalizeUsername: normalizeUsername,
+    passwordCodePointLength: passwordCodePointLength,
+    validateUsername: validateUsername,
+    validatePassword: validatePassword,
+    hashPasswordForSql: hashPasswordForSql,
+    quoteSqlString: quoteSqlString,
+    buildResetSql: buildResetSql,
+    createReset: createReset,
+    generateResetSql: generateResetSql,
+  }
+  globalThis.AdminResetPage = api
+
+  if (typeof document === 'undefined') return
+
+  var form = document.getElementById('reset-form')
+  var usernameInput = document.getElementById('username')
+  var passwordInput = document.getElementById('new-password')
+  var repeatInput = document.getElementById('repeat-password')
+  var usernameError = document.getElementById('username-error')
+  var passwordError = document.getElementById('password-error')
+  var repeatError = document.getElementById('repeat-error')
+  var formError = document.getElementById('form-error')
+  var generateButton = document.getElementById('generate')
+  var resultSection = document.getElementById('result')
+  var output = document.getElementById('sql-output')
+  var copyButton = document.getElementById('copy')
+  var copyStatus = document.getElementById('copy-status')
+
+  if (!form || !usernameInput || !passwordInput || !repeatInput || !generateButton) {
+    return
+  }
+
+  function clearErrors() {
+    if (usernameError) usernameError.textContent = ''
+    if (passwordError) passwordError.textContent = ''
+    if (repeatError) repeatError.textContent = ''
+    if (formError) formError.textContent = ''
+  }
+
+  form.addEventListener('submit', async function (event) {
+    event.preventDefault()
+    clearErrors()
+
+    var usernameCheck = validateUsername(usernameInput.value)
+    var passwordMessage = validatePassword(passwordInput.value)
+    var repeatMessage =
+      passwordInput.value.normalize('NFC') === repeatInput.value.normalize('NFC')
+        ? ''
+        : '两次输入的密码不一样'
+
+    if (usernameError) usernameError.textContent = usernameCheck.error
+    if (passwordError) passwordError.textContent = passwordMessage
+    if (repeatError) repeatError.textContent = repeatMessage
+
+    if (resultSection) resultSection.hidden = true
+    if (output) output.value = ''
+
+    if (usernameCheck.error || passwordMessage || repeatMessage) {
+      var firstInvalid = usernameCheck.error
+        ? usernameInput
+        : passwordMessage
+          ? passwordInput
+          : repeatInput
+      if (firstInvalid && typeof firstInvalid.focus === 'function') {
+        firstInvalid.focus()
+      }
+      return
+    }
+
+    generateButton.disabled = true
+    generateButton.textContent = '生成中…'
+    try {
+      var result = await createReset(
+        usernameCheck.username,
+        passwordInput.value,
+      )
+      if (output) output.value = result.sql
+      if (resultSection) resultSection.hidden = false
+      if (copyStatus) {
+        copyStatus.textContent = '请点下面的「复制」，或手动选中上面的 SQL 再复制。'
+      }
+      passwordInput.value = ''
+      repeatInput.value = ''
+      output.focus()
+      output.select()
+    } catch (error) {
+      if (formError) {
+        formError.textContent =
+          '生成失败：请换一个较新的浏览器再试（需要浏览器自带的加密功能）。'
+      }
+    } finally {
+      generateButton.disabled = false
+      generateButton.textContent = '生成'
+    }
+  })
+
+  if (copyButton && output) {
+    copyButton.addEventListener('click', async function () {
+      var text = output.value
+      if (!text) return
+      try {
+        if (
+          !navigator.clipboard ||
+          typeof navigator.clipboard.writeText !== 'function'
+        ) {
+          throw new Error('copy unavailable')
+        }
+        await navigator.clipboard.writeText(text)
+        if (copyStatus) {
+          copyStatus.textContent =
+            '已复制。现在打开 Cloudflare 的 D1 控制台，贴进去执行。'
+        }
+      } catch (error) {
+        output.focus()
+        if (typeof output.select === 'function') output.select()
+        if (typeof output.setSelectionRange === 'function') {
+          output.setSelectionRange(0, text.length)
+        }
+        if (copyStatus) {
+          copyStatus.textContent =
+            '复制不了，上面的 SQL 已经帮你选中了，请按 Ctrl+C（手机长按选「复制」）。'
+        }
+      }
+    })
+  }
+})()
+</script>
+</body>
+</html>
