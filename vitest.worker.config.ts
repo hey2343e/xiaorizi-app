@@ -12,6 +12,7 @@ export default defineConfig(async () => {
       cloudflareTest({
         wrangler: { configPath: './wrangler.jsonc' },
         miniflare: {
+          kvNamespaces: ['BACKUP'],
           bindings: {
             TEST_MIGRATIONS: migrations,
             // 假密钥，只供本地测试使用（不是任何真实环境的密钥）。
