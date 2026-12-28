@@ -1611,13 +1611,29 @@ describe('返工 1：翻页按主键、日程与改动一致、批大小按字�
     })
   }
 
-  it('拆到只剩一行还超过 1 MB：备份失败，日志只写哪张表、不写内容', async () => {
+  it('拆到只剩一行 1 MB 到 1.9 MB 之间：照样存下这一行', async () => {
+    await insertUser('u-onerow-ok', 'u_onerow_ok')
+    await setPrefs('u-onerow-ok', { notify: JSON.stringify(quietNotify()) })
+    const title = `正常的一行${'汉'.repeat(400_000)}`
+    await seedEvent({ userId: 'u-onerow-ok', title })
+    await runScheduled(beijing('2026-12-15', '03:05'))
+    const raw = await readBackup('2026-12-15')
+    expect(raw).not.toBeNull()
+    const parsed = JSON.parse(raw ?? '{}') as BackupJson
+    const rows = parsed.users[0]?.tables.events ?? []
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.title).toBe(title)
+    expect((await readState()).lastSuccessDate).toBe('2026-12-15')
+    expect(new TextEncoder().encode(raw ?? '').length).toBeGreaterThan(1_000_000)
+  })
+
+  it('拆到只剩一行还超过 1.9 MB：备份失败，日志只写哪张表、不写内容', async () => {
     await insertUser('u-onerow', 'u_onerow')
     await setPrefs('u-onerow', { notify: JSON.stringify(quietNotify()) })
     const marker = '秘密内容'
     await seedEvent({
       userId: 'u-onerow',
-      title: marker + '汉'.repeat(350_000),
+      title: marker + '汉'.repeat(645_000),
     })
     await runScheduled(beijing('2026-12-15', '03:05'))
     expect(await readBackup('2026-12-15')).toBeNull()
@@ -1767,6 +1783,38 @@ describe('返工 1：警告条并发、8:00 微信重试、清理保护与旧备
     expect(calls).toBe(4)
     expect((await readState()).wechatDate).toBeNull()
     expect((await readState()).wechatTryCount).toBe(4)
+  })
+
+  it('8:00 微信断线（unconfirmed）以后：没有真的发的次数不往上涨', async () => {
+    await insertUser('admin-drop', 'admin_drop', 'admin')
+    await setPrefs('admin-drop', {
+      notify: JSON.stringify(quietNotify({ system: { enabled: true } })),
+    })
+    await seedServerchan('admin-drop')
+    const base = env.BACKUP as KVNamespace
+    const failingKv = makeKv({
+      put: async (key, value, options) => {
+        if (key.startsWith('backup/')) throw new Error('kv fail')
+        await base.put(key, value, options)
+      },
+    })
+    const envValue = testEnv({ BACKUP: failingKv })
+    let calls = 0
+    const fetchImpl: FetchLike = async () => {
+      calls += 1
+      throw new Error('网络断了')
+    }
+    await runScheduled(beijing('2026-12-15', '07:55'), envValue, fetchImpl)
+    await runScheduled(beijing('2026-12-15', '08:00'), envValue, fetchImpl)
+    expect(calls).toBe(1)
+    expect((await readState()).wechatDate).toBeNull()
+    expect((await readState()).wechatTryCount).toBe(1)
+    for (const time of ['08:05', '08:10', '08:15']) {
+      await runScheduled(beijing('2026-12-15', time), envValue, fetchImpl)
+    }
+    expect(calls).toBe(1)
+    expect((await readState()).wechatDate).toBeNull()
+    expect((await readState()).wechatTryCount).toBe(1)
   })
 
   it('8:00 没有一个管理员要收：不算失败、直接记为发过，不再重试', async () => {
