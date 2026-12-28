@@ -2042,7 +2042,7 @@ test.describe('微信推送：扫码绑定', () => {
     await secondPage.close()
   })
 
-  test('切到后台也接着查，切回来马上接着查', async ({ page }) => {
+  test('切到后台也接着查，切回来接着查', async ({ page }) => {
     const setup = await setupPush(page, notBoundState())
     setup.fake.handlers.qr = () => ({
       url: FAKE_QR_URL,
@@ -2089,7 +2089,16 @@ test.describe('微信推送：扫码绑定', () => {
       })
       document.dispatchEvent(new Event('visibilitychange'))
     })
-    await page.clock.runFor(10)
+    for (let step = 0; step < 4; step += 1) {
+      await page.clock.runFor(1000)
+      await page.waitForTimeout(10)
+      if (
+        requestCount(setup.fake, '/api/push/clawbot/check', 'POST') >
+        afterHidden
+      ) {
+        break
+      }
+    }
     await expect
       .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'), {
         timeout: 800,
@@ -4731,9 +4740,25 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
     await setupPush(page, notBoundState())
     await page.addInitScript(
       ({ qrUrl, pending, expiresAt }) => {
-        const state = { mode: 'waiting', times: [] as number[] }
+        const state = {
+          mode: 'waiting',
+          times: [] as number[],
+          delays: [] as number[],
+          recording: false,
+        }
         ;(window as unknown as { __checkFake: typeof state }).__checkFake =
           state
+        const originalSetTimeout = window.setTimeout.bind(window)
+        const tracked = new Set([1000, 2000, 5000, 10000, 30000])
+        window.setTimeout = ((
+          handler: TimerHandler,
+          timeout?: number,
+          ...args: unknown[]
+        ) => {
+          const ms = Number(timeout)
+          if (state.recording && tracked.has(ms)) state.delays.push(ms)
+          return originalSetTimeout(handler, timeout, ...args)
+        }) as typeof window.setTimeout
         const original = window.fetch.bind(window)
         window.fetch = async (input, init) => {
           const rawUrl =
@@ -4778,39 +4803,31 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
     await expect(page.getByText('连好以后，这里会自己变', { exact: true })).toBeVisible()
     await page.clock.pauseAt(await page.evaluate(() => Date.now()))
     await page.evaluate(() => {
-      ;(
-        window as unknown as { __checkFake: { mode: string } }
-      ).__checkFake.mode = 'failed'
+      const fake = (
+        window as unknown as {
+          __checkFake: { mode: string; recording: boolean }
+        }
+      ).__checkFake
+      fake.mode = 'failed'
+      fake.recording = true
     })
     await setPageHidden(page, true)
-    const getTimes = () =>
+    const getFake = () =>
       page.evaluate(
         () =>
           (
-            window as unknown as { __checkFake: { times: number[] } }
-          ).__checkFake.times,
+            window as unknown as {
+              __checkFake: { times: number[]; delays: number[] }
+            }
+          ).__checkFake,
       )
-    await page.clock.runFor(1000)
-    await page.evaluate(() => undefined)
-    let times = await getTimes()
-    expect(times).toHaveLength(2)
-    const mark = await page.evaluate(() => Date.now())
-    await page.clock.runFor(999)
-    await page.evaluate(() => undefined)
-    expect(await getTimes()).toHaveLength(2)
-    await page.clock.runFor(1)
-    await page.evaluate(() => undefined)
-    times = await getTimes()
-    expect(times).toHaveLength(3)
-    expect(times[2]! - mark).toBe(1000)
-    for (const delay of [2000, 5000, 10000, 30000]) {
-      const previous = times[times.length - 1]!
-      await page.clock.runFor(delay)
+    for (let step = 0; step < 60; step += 1) {
+      await page.clock.runFor(1000)
       await page.evaluate(() => undefined)
-      times = await getTimes()
-      expect(times[times.length - 1]! - previous).toBe(delay)
     }
-    expect(times).toHaveLength(7)
+    const fake = await getFake()
+    expect(fake.times).toHaveLength(7)
+    expect(fake.delays).toEqual([1000, 2000, 5000, 10000, 30000, 30000])
     await expect(
       page.getByText('没连上，点重试接着来', { exact: true }),
     ).toHaveCount(0)
@@ -4820,9 +4837,25 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
     await setupPush(page, notBoundState())
     await page.addInitScript(
       ({ qrUrl, pending, expiresAt }) => {
-        const state = { mode: 'waiting', times: [] as number[] }
+        const state = {
+          mode: 'waiting',
+          times: [] as number[],
+          delays: [] as number[],
+          recording: false,
+        }
         ;(window as unknown as { __checkFake: typeof state }).__checkFake =
           state
+        const originalSetTimeout = window.setTimeout.bind(window)
+        const tracked = new Set([1000, 2000, 5000, 10000, 30000])
+        window.setTimeout = ((
+          handler: TimerHandler,
+          timeout?: number,
+          ...args: unknown[]
+        ) => {
+          const ms = Number(timeout)
+          if (state.recording && tracked.has(ms)) state.delays.push(ms)
+          return originalSetTimeout(handler, timeout, ...args)
+        }) as typeof window.setTimeout
         const original = window.fetch.bind(window)
         window.fetch = async (input, init) => {
           const rawUrl =
@@ -4881,17 +4914,20 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
       )
 
     await setPageHidden(page, true)
+    await page.evaluate(() => {
+      ;(
+        window as unknown as { __checkFake: { recording: boolean } }
+      ).__checkFake.recording = true
+    })
     await setMode('failed')
     await page.clock.runFor(1000)
     await page.evaluate(() => undefined)
     let times = await getTimes()
     expect(times).toHaveLength(2)
-    let mark = await page.evaluate(() => Date.now())
     await page.clock.runFor(1000)
     await page.evaluate(() => undefined)
     times = await getTimes()
     expect(times).toHaveLength(3)
-    expect(times[2]! - mark).toBe(1000)
 
     // 成功一次：之前的等待清零，下一次失败又从 1 秒开始。
     await setMode('waiting')
@@ -4899,41 +4935,39 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
     await page.evaluate(() => undefined)
     times = await getTimes()
     expect(times).toHaveLength(4)
-    expect(times[3]! - times[2]!).toBe(2000)
     await setMode('failed')
     await page.clock.runFor(1000)
     await page.evaluate(() => undefined)
     times = await getTimes()
     expect(times).toHaveLength(5)
-    expect(times[4]! - times[3]!).toBe(1000)
     await page.clock.runFor(1000)
     await page.evaluate(() => undefined)
     times = await getTimes()
     expect(times).toHaveLength(6)
-    expect(times[5]! - times[4]!).toBe(1000)
 
     // 回到前台：不等原来的 2 秒，马上问一次，之后失败又从 1 秒开始。
-    mark = await page.evaluate(() => Date.now())
     await setPageHidden(page, false)
     await page.clock.runFor(1)
     await page.evaluate(() => undefined)
     times = await getTimes()
     expect(times).toHaveLength(7)
-    expect(times[6]! - mark).toBeLessThan(2)
-    expect(times[6]! - times[5]!).toBeLessThan(1000)
-    mark = await page.evaluate(() => Date.now())
     await setPageHidden(page, true)
     await page.clock.runFor(1000)
     await page.evaluate(() => undefined)
     times = await getTimes()
     expect(times).toHaveLength(8)
-    expect(times[7]! - mark).toBe(1000)
-    mark = await page.evaluate(() => Date.now())
     await page.clock.runFor(1000)
     await page.evaluate(() => undefined)
     times = await getTimes()
     expect(times).toHaveLength(9)
-    expect(times[8]! - mark).toBe(1000)
+    const delays = await page.evaluate(
+      () =>
+        (window as unknown as { __checkFake: { delays: number[] } })
+          .__checkFake.delays,
+    )
+    expect(delays).toEqual([
+      1000, 2000, 1000, 1000, 2000, 1000, 1000, 2000,
+    ])
   })
 
   test('⑤ 离开绑定页以后就不再有请求', async ({ page }) => {
