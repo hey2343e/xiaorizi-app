@@ -184,6 +184,8 @@ interface PileFrame extends PileMeasure {
   oldPileLeft: number
   oldLooseLeft: number
   running: number
+  /** 每条边上的堆积各自的值（按边记），用来确认已有的堆积没有变。 */
+  pileBlocks: Record<string, number>
 }
 
 interface PileRecorderState {
@@ -215,24 +217,37 @@ async function startPileRecorder(
     state.__pileStopped = false
     state.__pileMark = 0
     state.__pileQueued = false
+    const hostIds = new WeakMap<Element, number>()
+    let nextHostId = 1
     const record = (): void => {
       const piles = document.querySelectorAll<HTMLElement>('.hd-fest-pile')
       let landed = 0
-      for (const pile of piles) {
-        landed += pile.querySelectorAll(':scope > i').length
-      }
       let height = 0
-      if (kind === 'snow') {
-        for (const pile of piles) {
+      const pileBlocks: Record<string, number> = {}
+      for (const pile of piles) {
+        const count = pile.querySelectorAll(':scope > i').length
+        landed += count
+        let pileHeight = 0
+        if (kind === 'snow') {
           const line = pile.querySelector<SVGGraphicsElement>('svg path')
-          if (!line) continue
-          try {
-            // 只把浮点抖动归一，真在动的高度变化远大于 0.001px
-            height = Math.max(height, Math.round(line.getBBox().height * 1000) / 1000)
-          } catch {
-            // 空线没有盒子，高度就是 0。
+          if (line) {
+            try {
+              // 只把浮点抖动归一，真在动的高度变化远大于 0.001px
+              pileHeight = Math.round(line.getBBox().height * 1000) / 1000
+            } catch {
+              // 空线没有盒子，高度就是 0。
+            }
           }
+          height = Math.max(height, pileHeight)
         }
+        const host = pile.parentElement
+        let hostId = host ? hostIds.get(host) : undefined
+        if (host && hostId === undefined) {
+          hostId = nextHostId
+          nextHostId += 1
+          hostIds.set(host, hostId)
+        }
+        pileBlocks[String(hostId ?? 0)] = kind === 'snow' ? pileHeight : count
       }
       // 只在换到新路径以后检查老页面留下的东西，换页前不查。
       const oldPath = state.__oldPath
@@ -260,6 +275,7 @@ async function startPileRecorder(
         oldPileLeft: oldPile.filter((el) => el.isConnected).length,
         oldLooseLeft: oldLoose.filter((el) => el.isConnected).length,
         running,
+        pileBlocks,
       })
     }
     // 堆积自己有一个 MutationObserver，换页那一下它的 rAF 先跑；我们的排在它后面，
@@ -2102,15 +2118,32 @@ test.describe('节日装扮', () => {
           expect(frame.oldPileLeft).toBe(0)
           expect(frame.oldLooseLeft).toBe(0)
         }
+        const firstSeen: Record<string, number> = {}
+        const baseIds = Object.keys(content.pileBlocks)
+        for (const frame of segment.slice(contentIndex)) {
+          for (const hostId of baseIds) {
+            expect(
+              frame.pileBlocks[hostId],
+              `${kind} 堆积不见了`,
+            ).toBeDefined()
+          }
+          for (const [hostId, value] of Object.entries(frame.pileBlocks)) {
+            const previous = firstSeen[hostId]
+            if (previous === undefined) {
+              firstSeen[hostId] = value
+              continue
+            }
+            expect(
+              Math.abs(value - previous),
+              `${kind} 堆积在动`,
+            ).toBeLessThan(1e-6)
+          }
+        }
         for (const frame of segment.slice(contentIndex)) {
           expect(frame.running, `${kind} 还有东西在动`).toBe(0)
           expect(frame.loose, `${kind} 还有东西在落`).toBe(0)
           expect(frame.oldPileLeft).toBe(0)
           expect(frame.oldLooseLeft).toBe(0)
-          expect(
-            Math.abs(pileValue(frame, kind) - base),
-            `${kind} 堆积在动`,
-          ).toBeLessThan(1e-6)
         }
       }
       expect(sawCards, `${kind} 没有看到卡片和堆积一起出现`).toBe(true)
