@@ -5,7 +5,11 @@
 import { useState } from 'react'
 import { addDays, parseDateParts } from '../../../shared/logic/dateTime'
 import { getHoliday, isMakeupWorkday } from '../../../shared/logic/holidays'
-import type { ListStyle } from '../../../shared/schemas/effects'
+import type {
+  HolidayInk,
+  HolidayPen,
+  ListStyle,
+} from '../../../shared/schemas/effects'
 import { Card } from '../../components/ui/Card'
 import { Icon } from '../../components/ui/Icon'
 import { highlight } from '../../design/assets/highlighter'
@@ -75,9 +79,13 @@ function dateHeading(date: string, today: string): {
 export function ListSample({
   style,
   strike,
+  holidayPen = 'wide',
+  holidayInk = 'green',
 }: {
   style: ListStyle
   strike: StrikeKind
+  holidayPen?: HolidayPen
+  holidayInk?: HolidayInk
 }) {
   const { today } = useLocalToday()
   const tomorrow = addDays(today, 1)
@@ -141,7 +149,7 @@ export function ListSample({
           side && getHoliday(date)
             ? highlight(
                 { days: 1, seed: Number(date.replaceAll('-', '')) },
-                'wide',
+                holidayPen,
               )
             : null
         return (
@@ -160,7 +168,7 @@ export function ListSample({
                   {hl ? (
                     <svg
                       className="hd-hl"
-                      data-ink="green"
+                      data-ink={holidayInk}
                       viewBox={hl.viewBox}
                       preserveAspectRatio="none"
                       aria-hidden="true"

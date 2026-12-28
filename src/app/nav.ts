@@ -177,7 +177,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '放假标记',
     parent: 'schedule',
     icon: 'calendar',
-    soon: true,
   },
   account: {
     id: 'account',

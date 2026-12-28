@@ -376,7 +376,12 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
           {preview === 'list' ? (
             <>
               {listStyleRadio}
-              <ListSample style={effects.listStyle} strike={effects.strike} />
+              <ListSample
+                style={effects.listStyle}
+                strike={effects.strike}
+                holidayPen={effects.holidayPen}
+                holidayInk={effects.holidayInk}
+              />
             </>
           ) : null}
         </div>
