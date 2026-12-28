@@ -27,6 +27,10 @@ import {
   reminderDateRange,
   type ReminderSentKey,
 } from '../../shared/logic/reminders.ts'
+import {
+  isValidDailyReminderValue,
+  parseDailyReminderKey,
+} from '../../shared/logic/dailyReminder.ts'
 import { hasWishFestival } from '../../shared/logic/wish.ts'
 import type { RecurrenceRule } from '../../shared/logic/recurrence.ts'
 import {
@@ -342,6 +346,15 @@ function dueAtForSkippedKey(
       timeZone,
     )
   }
+  if (key.startsWith('daily:')) {
+    const parsed = parseDailyReminderKey(key)
+    if (parsed === null) return null
+    return zonedDateTimeToInstant(
+      parsed.sendDate,
+      parsed.time,
+      timeZone,
+    )
+  }
   const item = itemsByKey.get(key)
   if (!item) return null
   if (key.startsWith('deadline:')) {
@@ -383,7 +396,9 @@ function dueAtForSkippedKey(
       timeZone,
     )
   }
-  if (remind < 0 || item.startTime === null) return null
+  if (remind < 0 || remind > ALL_DAY_REMINDER_MAX || item.startTime === null) {
+    return null
+  }
   if (remind === 1440) {
     return zonedDateTimeToInstant(
       shiftLocalDate(item.date, -1),
@@ -520,6 +535,7 @@ interface CandidateTarget {
   dstAround: boolean
   item: boolean
   deadline: boolean
+  daily: boolean
 }
 
 /**
@@ -542,6 +558,7 @@ async function loadCandidateRows(
       tomorrow: shiftLocalDate(user.clock.date, 1),
       item: user.item ? 1 : 0,
       deadline: user.deadline ? 1 : 0,
+      daily: user.daily ? 1 : 0,
     })),
   )
   const startMin = (alias: string): string =>
@@ -550,6 +567,8 @@ async function loadCandidateRows(
     `(CAST(substr(${column}, 1, 2) AS INTEGER) * 60 + CAST(substr(${column}, 4, 2) AS INTEGER))`
   const modDiff = (nowColumn: string, dueColumn: string): string =>
     `(((((${nowColumn}) - (${dueColumn})) % 1440) + 1440) % 1440)`
+  const dailyValue = (column: string): string =>
+    `(${column} IS NOT NULL AND ${column} = CAST(${column} AS INTEGER) AND ${column} BETWEEN 4320 AND 528479 AND CAST(${column} / 1440 AS INTEGER) IN (3, 7, 30, 366))`
   return queryRaw<FullCalendarRow>(
     db,
     `WITH target AS (
@@ -560,7 +579,8 @@ async function loadCandidateRows(
               json_extract(value, '$.yesterday') AS yesterday,
               json_extract(value, '$.tomorrow') AS tomorrow,
               CAST(json_extract(value, '$.item') AS INTEGER) AS item_flag,
-              CAST(json_extract(value, '$.deadline') AS INTEGER) AS deadline_flag
+              CAST(json_extract(value, '$.deadline') AS INTEGER) AS deadline_flag,
+              CAST(json_extract(value, '$.daily') AS INTEGER) AS daily_flag
          FROM json_each(?)
      ),
      base AS (
@@ -568,7 +588,7 @@ async function loadCandidateRows(
               e.start_time, e.remind_minutes, e.rule_type, e.completed_at,
               t.now_min AS now_min, t.dst AS dst,
               t.today AS today, t.yesterday AS yesterday,
-              t.tomorrow AS tomorrow, t.item_flag, t.deadline_flag,
+              t.tomorrow AS tomorrow, t.item_flag, t.deadline_flag, t.daily_flag,
               (CASE
                 WHEN e.all_day = 1 THEN
                   CASE WHEN e.remind_minutes BETWEEN -1439 AND 1440
@@ -719,6 +739,29 @@ async function loadCandidateRows(
                )
              )
            )
+           OR (
+             b.daily_flag = 1
+             AND (
+               (
+                 b.kind = 'deadline'
+                 AND ${dailyValue('b.remind_minutes')}
+                 AND (
+                   b.dst = 1
+                   OR ${modDiff('b.now_min', '(b.remind_minutes % 1440)')} <= ${LATE_SKIP_MINUTES}
+                 )
+               )
+               OR EXISTS (
+                 SELECT 1 FROM mods m
+                  WHERE m.event_id = b.id AND m.user_id = b.user_id
+                    AND m.p_kind = 'deadline'
+                    AND ${dailyValue('m.p_remind')}
+                    AND (
+                      b.dst = 1
+                      OR ${modDiff('b.now_min', '(m.p_remind % 1440)')} <= ${LATE_SKIP_MINUTES}
+                    )
+               )
+             )
+           )
        )
      SELECT 'e' AS row_type, inc.user_id, e.id, e.title, e.note, e.kind,
             e.category_id, e.date, e.all_day, e.start_time, e.end_time,
@@ -849,6 +892,7 @@ function buildCalendar(
 function kindForKey(key: string): PushLogKind {
   if (key.startsWith('summary:')) return 'summary'
   if (key.startsWith('event:')) return 'event'
+  if (key.startsWith('daily:')) return 'deadline'
   if (key.startsWith('deadline:')) return 'deadline'
   if (key.startsWith('habit:')) return 'habit'
   if (key.startsWith('holiday-data:')) return 'holiday'
@@ -1089,11 +1133,114 @@ function safeItemsFor(expanded: ReturnType<typeof expandCalendar>) {
   )
 }
 
+/** 哪些日程可能开着每天提醒（系列本身，或某一次单独改动）。 */
+function collectDailyEventIds(
+  rows: readonly FullCalendarRow[],
+): Set<string> {
+  const baseById = new Map<string, FullCalendarRow>()
+  for (const row of rows) {
+    if (row.row_type === 'e' && row.id !== null) {
+      baseById.set(row.id, row)
+    }
+  }
+  const ids = new Set<string>()
+  for (const base of baseById.values()) {
+    if (
+      base.id !== null &&
+      base.kind === 'deadline' &&
+      isValidDailyReminderValue(base.remind_minutes)
+    ) {
+      ids.add(base.id)
+    }
+  }
+  for (const row of rows) {
+    if (
+      row.row_type !== 'o' ||
+      row.event_id === null ||
+      row.action !== 'modify'
+    ) {
+      continue
+    }
+    const base = baseById.get(row.event_id)
+    if (!base) continue
+    const value = parseJsonValue(row.patch)
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      Array.isArray(value)
+    ) {
+      continue
+    }
+    const patch = value as Record<string, unknown>
+    const kind =
+      patch.kind === 'event' || patch.kind === 'deadline'
+        ? patch.kind
+        : base.kind
+    let remind = base.remind_minutes
+    if (Object.prototype.hasOwnProperty.call(patch, 'remindMinutes')) {
+      if (patch.remindMinutes === null) {
+        remind = null
+      } else if (typeof patch.remindMinutes === 'number') {
+        remind = patch.remindMinutes
+      }
+    }
+    if (kind === 'deadline' && isValidDailyReminderValue(remind)) {
+      ids.add(row.event_id)
+    }
+  }
+  return ids
+}
+
+function hasDailyRows(
+  rows: readonly FullCalendarRow[],
+  dailyIds: ReadonlySet<string>,
+): boolean {
+  if (dailyIds.size === 0) return false
+  for (const row of rows) {
+    const id = row.row_type === 'e' ? row.id : row.event_id
+    if (id !== null && dailyIds.has(id)) return true
+  }
+  return false
+}
+
+function partitionRowsByDaily(
+  rows: readonly FullCalendarRow[],
+  dailyIds: ReadonlySet<string>,
+): {
+  dailyRows: FullCalendarRow[]
+  normalRows: FullCalendarRow[]
+} {
+  const dailyRows: FullCalendarRow[] = []
+  const normalRows: FullCalendarRow[] = []
+  for (const row of rows) {
+    const id = row.row_type === 'e' ? row.id : row.event_id
+    if (id !== null && dailyIds.has(id)) {
+      dailyRows.push(row)
+    } else {
+      normalRows.push(row)
+    }
+  }
+  return { dailyRows, normalRows }
+}
+
+function expandRows(
+  rows: readonly FullCalendarRow[],
+  from: string,
+  to: string,
+): CalendarItem[] {
+  if (rows.length === 0) return []
+  const cal = buildCalendar(rows)
+  return expandCalendar(cal.events, cal.overrides, from, to)
+}
+
+const DAILY_EXPAND_DAYS = 366
+
 /** 已经发过或勾掉的不重复日程，不必再交给展开计算。 */
 function pruneCandidateRows(
   rows: readonly FullCalendarRow[],
   settled: ReadonlySet<string>,
 ): FullCalendarRow[] {
+  const dailyIds = collectDailyEventIds(rows)
   const keptIds = new Set<string>()
   const kept: FullCalendarRow[] = []
   for (const row of rows) {
@@ -1117,7 +1264,13 @@ function pruneCandidateRows(
           row.remind_minutes,
         )
       }
-      if (key !== null && settled.has(key)) continue
+      if (
+        key !== null &&
+        !dailyIds.has(row.id) &&
+        settled.has(key)
+      ) {
+        continue
+      }
     }
     keptIds.add(row.id)
     kept.push(row)
@@ -1267,15 +1420,6 @@ export async function runReminderJob(
       (dstAround ||
         clockDiff(clock.nowMin, deadlineMinutes) <= LATE_SKIP_MINUTES)
     const itemReminderEnabled = notify.itemReminder.enabled
-    if (
-      summaryKeys.length === 0 &&
-      holidayKeys.length === 0 &&
-      wishKeys.length === 0 &&
-      !deadlinePossible &&
-      !itemReminderEnabled
-    ) {
-      continue
-    }
     preUsers.push({
       userId: row.user_id,
       role: row.role ?? 'user',
@@ -1299,15 +1443,14 @@ export async function runReminderJob(
 
   // 单独提醒：只查钟点碰得上的那几条日程和它们的单次改动；
   // 截止：只查截止那一类；每日汇总才在选中后读全部日程。
-  const candidateTargets = preUsers
-    .filter((user) => user.itemReminderEnabled || user.deadlinePossible)
-    .map((user) => ({
-      userId: user.userId,
-      clock: user.clock,
-      dstAround: user.dstAround,
-      item: user.itemReminderEnabled,
-      deadline: user.deadlinePossible,
-    }))
+  const candidateTargets = preUsers.map((user) => ({
+    userId: user.userId,
+    clock: user.clock,
+    dstAround: user.dstAround,
+    item: user.itemReminderEnabled,
+    deadline: user.deadlinePossible,
+    daily: true,
+  }))
   let candidateRows: FullCalendarRow[] = []
   if (candidateTargets.length > 0) {
     cpuPause()
@@ -1415,20 +1558,35 @@ export async function runReminderJob(
       rows.length > 0 &&
       user.deadlinePossible &&
       user.notify.deadline.enabled
-    if (wantsItem || wantsDeadline) {
+    const dailyIds = collectDailyEventIds(rows)
+    const hasDaily = hasDailyRows(rows, dailyIds)
+    if (wantsItem || wantsDeadline || hasDaily) {
       const from = shiftLocalDate(user.clock.date, -1)
-      let to = shiftLocalDate(user.clock.date, 1)
+      let normalTo = shiftLocalDate(user.clock.date, 1)
       if (wantsDeadline) {
         const deadlineRange = reminderDateRange(
           now,
           narrowNotify(user.notify, { deadline: true }),
         )
-        if (deadlineRange.to > to) to = deadlineRange.to
+        if (deadlineRange.to > normalTo) normalTo = deadlineRange.to
       }
-      const cal = buildCalendar(rows)
-      const expanded = safeItemsFor(
-        expandCalendar(cal.events, cal.overrides, from, to),
-      )
+      let expandedRaw: CalendarItem[] = []
+      if (hasDaily) {
+        const parts = partitionRowsByDaily(rows, dailyIds)
+        const dailyToRaw = shiftLocalDate(
+          user.clock.date,
+          DAILY_EXPAND_DAYS,
+        )
+        const dailyTo =
+          dailyToRaw > normalTo ? dailyToRaw : normalTo
+        expandedRaw.push(
+          ...expandRows(parts.dailyRows, from, dailyTo),
+          ...expandRows(parts.normalRows, from, normalTo),
+        )
+      } else {
+        expandedRaw = expandRows(rows, from, normalTo)
+      }
+      const expanded = safeItemsFor(expandedRaw)
       if (wantsItem) {
         const itemNotify = narrowNotify(user.notify, {
           itemReminder: true,
@@ -1444,7 +1602,7 @@ export async function runReminderJob(
         })
         addResult(result, false, itemNotify, itemItems)
       }
-      if (wantsDeadline) {
+      if (wantsDeadline || hasDaily) {
         const deadlineNotify = narrowNotify(user.notify, {
           deadline: true,
         })
@@ -1601,14 +1759,25 @@ export async function runReminderJob(
           to: shiftLocalDate(user.clock.date, toShift),
         }
       }
-      const cal = buildCalendar(rows)
-      const expanded = expandCalendar(
-        cal.events,
-        cal.overrides,
-        range.from,
-        range.to,
-      )
-      const safeItems = safeItemsFor(expanded)
+      const dailyIds = collectDailyEventIds(rows)
+      const hasDaily = hasDailyRows(rows, dailyIds)
+      let expandedRaw: CalendarItem[] = []
+      if (hasDaily) {
+        const parts = partitionRowsByDaily(rows, dailyIds)
+        const dailyToRaw = shiftLocalDate(
+          user.clock.date,
+          DAILY_EXPAND_DAYS,
+        )
+        const dailyTo = dailyToRaw > range.to ? dailyToRaw : range.to
+        expandedRaw = [
+          ...expandRows(parts.dailyRows, range.from, dailyTo),
+          ...expandRows(parts.normalRows, range.from, range.to),
+        ]
+      } else {
+        expandedRaw = expandRows(rows, range.from, range.to)
+      }
+      const expanded = safeItemsFor(expandedRaw)
+      const safeItems = expanded
       const result = computeReminders({
         now,
         notify: user.notify,
