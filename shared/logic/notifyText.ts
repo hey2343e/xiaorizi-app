@@ -162,18 +162,136 @@ export function notifyTextLength(raw: string): number {
   return raw.split(NOTIFY_NOTE_TOKEN).join('').length
 }
 
-/** 输入框用同一个上限算法，超出时像浏览器 maxlength 一样从末尾截掉。 */
+/** 把一个字符串分成不切开的单元：表情算一个，`{…}` 记号也算一个。 */
+function splitClampUnits(text: string): string[] {
+  const graphemes = Array.from(noteGraphemes(text))
+  const units: string[] = []
+  let index = 0
+  while (index < graphemes.length) {
+    const grapheme = graphemes[index] ?? ''
+    if (grapheme.startsWith('{')) {
+      let joined = grapheme
+      let end = index
+      while (!joined.includes('}') && end + 1 < graphemes.length) {
+        end += 1
+        joined += graphemes[end] ?? ''
+      }
+      const close = joined.indexOf('}')
+      if (close > 0) {
+        units.push(joined.slice(0, close + 1))
+        if (close + 1 < joined.length) {
+          units.push(...splitClampUnits(joined.slice(close + 1)))
+        }
+        index = end + 1
+        continue
+      }
+    }
+    units.push(grapheme)
+    index += 1
+  }
+  return units
+}
+
+/** 输入框用同一个上限算法，超出时从末尾截掉，不把表情或 `{…}` 记号切开。 */
 export function clampNotifyTextLength(raw: string, maxLength: number): string {
   if (notifyTextLength(raw) <= maxLength) return raw
-  let result = raw
-  while (result.length > 0 && notifyTextLength(result) > maxLength) {
-    result = result.slice(0, -1)
+  const units = splitClampUnits(raw)
+  while (units.length > 0 && notifyTextLength(units.join('')) > maxLength) {
+    units.pop()
   }
-  return result
+  return units.join('')
+}
+
+export function notifyTextLineCount(raw: string): number {
+  return normalizeNewlines(raw).split('\n').length
+}
+
+export interface NotifyEditClampOptions {
+  maxLength: number
+  /** 字数算法，默认按原始长度。 */
+  lengthOf?: (value: string) => number
+  /** 最多几行；不传不限行。 */
+  maxLines?: number
+  /** 输入进来先做的整理（换行统一、不能换行的去掉换行等）。 */
+  normalize?: (value: string) => string
+}
+
+export interface NotifyEditClampResult {
+  value: string
+  /** 截短或整理以后光标应该停在哪（新内容后面）。 */
+  caret: number
+}
+
+/**
+ * 处理一次输入框改动：只截这次新打进去或粘进去的那一段，
+ * 原来的字、原来的 `{…}` 记号和表情都保留，光标停在新内容后面。
+ */
+export function clampNotifyTextEdit(
+  previous: string,
+  next: string,
+  options: NotifyEditClampOptions,
+): NotifyEditClampResult {
+  const normalize = options.normalize ?? ((value: string) => value)
+  const lengthOf = options.lengthOf ?? ((value: string) => value.length)
+  const prev = normalize(previous)
+  const candidateNext = normalize(next)
+  const prevUnits = splitClampUnits(prev)
+  const nextUnits = splitClampUnits(candidateNext)
+  let prefixCount = 0
+  while (
+    prefixCount < prevUnits.length &&
+    prefixCount < nextUnits.length &&
+    prevUnits[prefixCount] === nextUnits[prefixCount]
+  ) {
+    prefixCount += 1
+  }
+  let suffixCount = 0
+  while (
+    suffixCount < prevUnits.length - prefixCount &&
+    suffixCount < nextUnits.length - prefixCount &&
+    prevUnits[prevUnits.length - 1 - suffixCount] ===
+      nextUnits[nextUnits.length - 1 - suffixCount]
+  ) {
+    suffixCount += 1
+  }
+  const prefix = prevUnits.slice(0, prefixCount).join('')
+  const suffix = prevUnits.slice(prevUnits.length - suffixCount).join('')
+  const insertedUnits = nextUnits.slice(
+    prefixCount,
+    nextUnits.length - suffixCount,
+  )
+  const fits = (value: string): boolean => {
+    if (lengthOf(value) > options.maxLength) return false
+    if (
+      options.maxLines !== undefined &&
+      notifyTextLineCount(value) > options.maxLines
+    ) {
+      return false
+    }
+    return true
+  }
+  const kept: string[] = []
+  for (const unit of insertedUnits) {
+    const merged = `${prefix}${kept.join('')}${unit}`
+    if (!fits(`${merged}${suffix}`)) break
+    kept.push(unit)
+  }
+  const keptInserted = kept.join('')
+  return {
+    value: `${prefix}${keptInserted}${suffix}`,
+    caret: prefix.length + keptInserted.length,
+  }
 }
 
 export function hasLineBreak(raw: string): boolean {
   return LINE_BREAK_PATTERN.test(raw)
+}
+
+/** 把各种换行统一成 \n：\r\n、\r、U+2028、U+2029 都算一个换行。 */
+export function normalizeNewlines(raw: string): string {
+  return typeof raw === 'string'
+    ? raw.replace(/\r\n?/g, '\n').replace(/[\u2028\u2029]/g, '\n')
+    : ''
 }
 
 /** 整理用户写的文字：去掉换行和首尾空白。 */

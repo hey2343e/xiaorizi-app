@@ -324,6 +324,7 @@ export const ACCOUNT_ALLOCATIONS = {
   'migrateUsers:7': { spec: 'prefs.spec.ts', title: '登录过期时也写标记：搬失败后甲真过期，不刷新换乙登录是默认值且没替乙保存' },
   'prefsUsers:13': { spec: 'prefs.spec.ts', title: '时区悄悄存：登录后和切回来时只改时区、别的设置不变、断网不发、没存上不打扰' },
   'prefsUsers:14': { spec: 'prefs.spec.ts', title: '旧浏览器没有 Intl.Segmenter：首页和「自己写」都能用' },
+  'prefsUsers:15': { spec: 'prefs.spec.ts', title: '自己写输入：组字不吞字、粘贴不切表情、{备注} 不被吃掉' },
   'dayViewUsers:0': { spec: 'day-view.spec.ts', title: '1. 日视图：标题小字、日期条、跨半夜、并排、全天截止' },
   'dayViewUsers:1': { spec: 'day-view.spec.ts', title: '2. 日视图换天：按钮模式箭头换天，左右滑只拖画布绝不换天' },
   'dayViewUsers:2': { spec: 'day-view.spec.ts', title: '3. 日视图换天：翻页模式没到头不换天，到头才换' },

@@ -1807,6 +1807,149 @@ test('旧浏览器没有 Intl.Segmenter：首页照常打开，「自己写」�
   )
 })
 
+test('自己写输入：组字不吞字、粘贴不切表情、{备注} 不被吃掉', async ({
+  page,
+}, testInfo) => {
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 15))
+  await page.goto('/settings/notifications')
+  const dialog = await openNotificationRow(page, '截止日期')
+  await dialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const write = page.getByRole('dialog', { name: '自己写' })
+  const textarea = write.locator('textarea')
+
+  const compose = async (
+    start: number,
+    pinyin: string,
+    commit: string,
+    order: 'input-first' | 'end-first',
+  ): Promise<void> => {
+    await textarea.evaluate(
+      (element, args) => {
+        const ta = element as HTMLTextAreaElement
+        const original = ta.value
+        const end = args.start
+        const setValue = (value: string): void => {
+          const setter = Object.getOwnPropertyDescriptor(
+            HTMLTextAreaElement.prototype,
+            'value',
+          )?.set
+          if (setter) setter.call(ta, value)
+          else ta.value = value
+        }
+        ta.focus()
+        ta.setSelectionRange(args.start, end)
+        ta.dispatchEvent(
+          new CompositionEvent('compositionstart', { bubbles: true, data: '' }),
+        )
+        setValue(
+          `${original.slice(0, end)}${args.pinyin}${original.slice(end)}`,
+        )
+        ta.setSelectionRange(
+          args.start + args.pinyin.length,
+          args.start + args.pinyin.length,
+        )
+        ta.dispatchEvent(
+          new InputEvent('input', {
+            bubbles: true,
+            data: args.pinyin,
+            inputType: 'insertCompositionText',
+            isComposing: true,
+          }),
+        )
+        const finalValue = `${original.slice(0, end)}${args.commit}${original.slice(end)}`
+        const dispatchFinalInput = (): void => {
+          setValue(finalValue)
+          ta.setSelectionRange(
+            args.start + args.commit.length,
+            args.start + args.commit.length,
+          )
+          ta.dispatchEvent(
+            new InputEvent('input', {
+              bubbles: true,
+              data: args.commit,
+              inputType: 'insertCompositionText',
+              isComposing: true,
+            }),
+          )
+        }
+        if (args.order === 'input-first') {
+          dispatchFinalInput()
+          ta.dispatchEvent(
+            new CompositionEvent('compositionend', {
+              bubbles: true,
+              data: args.commit,
+            }),
+          )
+        } else {
+          setValue(finalValue)
+          ta.setSelectionRange(
+            args.start + args.commit.length,
+            args.start + args.commit.length,
+          )
+          ta.dispatchEvent(
+            new CompositionEvent('compositionend', {
+              bubbles: true,
+              data: args.commit,
+            }),
+          )
+          ta.dispatchEvent(
+            new InputEvent('input', {
+              bubbles: true,
+              data: args.commit,
+              inputType: 'insertText',
+              isComposing: false,
+            }),
+          )
+        }
+      },
+      { start, pinyin, commit, order },
+    )
+  }
+
+  // 40 字加 {备注}，光标在中间打拼音选「你」：原来的内容一个不少。
+  await textarea.fill('a'.repeat(40))
+  await write.getByRole('button', { name: '＋ 备注', exact: true }).click()
+  await expect(textarea).toHaveValue(`${'a'.repeat(40)}{备注}`)
+  await compose(20, 'ni', '你', 'input-first')
+  await expect(textarea).toHaveValue(`${'a'.repeat(40)}{备注}`)
+  expect(
+    await textarea.evaluate((element) => {
+      const ta = element as HTMLTextAreaElement
+      return { start: ta.selectionStart, end: ta.selectionEnd }
+    }),
+  ).toEqual({ start: 20, end: 20 })
+
+  // 39 字加拼音选「张」：正好 40 字，能写进去。
+  await textarea.fill('a'.repeat(39))
+  await write.getByRole('button', { name: '＋ 备注', exact: true }).click()
+  await compose(39, 'zhang', '张', 'end-first')
+  await expect(textarea).toHaveValue(`${'a'.repeat(39)}张{备注}`)
+
+  // 粘贴 39 字加一个表情：表情不切成半个。
+  await textarea.fill('')
+  await textarea.focus()
+  await page.keyboard.insertText(`${'a'.repeat(39)}😀`)
+  await expect(textarea).toHaveValue('a'.repeat(39))
+
+  // 粘贴到一半满：只截粘进来的那段，后面的原来的字不动，光标停在新内容后。
+  await textarea.fill(`${'a'.repeat(10)}${'b'.repeat(10)}`)
+  await textarea.evaluate((element) => {
+    const ta = element as HTMLTextAreaElement
+    ta.focus()
+    ta.setSelectionRange(10, 10)
+  })
+  await page.keyboard.insertText('c'.repeat(30))
+  await expect(textarea).toHaveValue(
+    `${'a'.repeat(10)}${'c'.repeat(20)}${'b'.repeat(10)}`,
+  )
+  expect(
+    await textarea.evaluate((element) => {
+      const ta = element as HTMLTextAreaElement
+      return { start: ta.selectionStart, end: ta.selectionEnd }
+    }),
+  ).toEqual({ start: 30, end: 30 })
+})
+
 test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向溢出', async ({
   page,
 }, testInfo) => {

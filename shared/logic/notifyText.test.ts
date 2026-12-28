@@ -8,6 +8,7 @@ import {
   NOTIFY_TEXT_META,
   NOTIFY_TEXT_PREFIX,
   clampNotifyTextLength,
+  clampNotifyTextEdit,
   findBannedWord,
   normalizeNotifyText,
   notifyMessageSample,
@@ -392,6 +393,92 @@ describe('备注 {备注}', () => {
         40,
       ),
     ).toBe('a'.repeat(40))
+  })
+})
+
+describe('输入框截短：只截新输入的一段', () => {
+  it('40 字加 {备注}，光标在中间打「你」：原来的字和 {备注} 一个不少', () => {
+    const before = `${'a'.repeat(20)}${'b'.repeat(20)}`
+    const previous = `${before}${NOTIFY_NOTE_TOKEN}`
+    const next = `${'a'.repeat(20)}你${'b'.repeat(20)}${NOTIFY_NOTE_TOKEN}`
+    expect(
+      clampNotifyTextEdit(previous, next, {
+        maxLength: 40,
+        lengthOf: notifyTextLength,
+      }),
+    ).toEqual({ value: previous, caret: 20 })
+  })
+
+  it('39 字加拼音选「张」能写进去，刚好 40 字', () => {
+    const previous = `${'a'.repeat(39)}${NOTIFY_NOTE_TOKEN}`
+    const next = `${'a'.repeat(39)}张${NOTIFY_NOTE_TOKEN}`
+    expect(
+      clampNotifyTextEdit(previous, next, {
+        maxLength: 40,
+        lengthOf: notifyTextLength,
+      }),
+    ).toEqual({ value: next, caret: 40 })
+  })
+
+  it('粘贴 39 字加一个表情：表情不切成半个，只留放得下的字', () => {
+    const previous = ''
+    const next = `${'a'.repeat(39)}😀`
+    expect(
+      clampNotifyTextEdit(previous, next, {
+        maxLength: 40,
+        lengthOf: notifyTextLength,
+      }),
+    ).toEqual({ value: 'a'.repeat(39), caret: 39 })
+    const fits = `${'a'.repeat(38)}😀`
+    expect(
+      clampNotifyTextEdit('', fits, {
+        maxLength: 40,
+        lengthOf: notifyTextLength,
+      }),
+    ).toEqual({ value: fits, caret: fits.length })
+    // 本来就放不下的表情不会留下半个代理对。
+    const half = clampNotifyTextEdit('', 'a'.repeat(39) + '😀', {
+      maxLength: 40,
+      lengthOf: notifyTextLength,
+    })
+    expect(half.value).toBe('a'.repeat(39))
+    expect(half.value).not.toMatch(/[\uD800-\uDFFF]$/)
+  })
+
+  it('粘贴到一半满：只截粘进来的那段，后面的原来的字不动，光标停在新内容后', () => {
+    const previous = `${'a'.repeat(10)}${'b'.repeat(10)}`
+    const next = `${'a'.repeat(10)}${'c'.repeat(30)}${'b'.repeat(10)}`
+    expect(
+      clampNotifyTextEdit(previous, next, {
+        maxLength: 40,
+        lengthOf: notifyTextLength,
+      }),
+    ).toEqual({
+      value: `${'a'.repeat(10)}${'c'.repeat(20)}${'b'.repeat(10)}`,
+      caret: 30,
+    })
+  })
+
+  it('不会把已有的 {备注} 从末尾切掉，也不会切开表情', () => {
+    const previous = `${'a'.repeat(40)}${NOTIFY_NOTE_TOKEN}`
+    const next = `${'a'.repeat(20)}x${'a'.repeat(20)}${NOTIFY_NOTE_TOKEN}`
+    expect(
+      clampNotifyTextEdit(previous, next, {
+        maxLength: 40,
+        lengthOf: notifyTextLength,
+      }),
+    ).toEqual({ value: previous, caret: 20 })
+    const emojiPrev = `${'a'.repeat(38)}${NOTIFY_NOTE_TOKEN}`
+    const emojiNext = `${'a'.repeat(38)}😀${NOTIFY_NOTE_TOKEN}`
+    expect(
+      clampNotifyTextEdit(emojiPrev, emojiNext, {
+        maxLength: 40,
+        lengthOf: notifyTextLength,
+      }),
+    ).toEqual({ value: emojiNext, caret: 40 })
+    expect(clampNotifyTextLength(`${'a'.repeat(38)}😀`, 39)).toBe(
+      'a'.repeat(38),
+    )
   })
 })
 
