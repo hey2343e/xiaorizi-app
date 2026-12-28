@@ -1,5 +1,5 @@
 // E2E 测试账号集中登记与校验。
-// 每个会改数据的用例占一个独立槽位，--repeat-each=3 时三轮各用槽位里的一个账号；
+// 每个会改数据的用例占一个独立槽位，每轮重复各用槽位里的一个账号（默认三轮，dayDragUsers 五轮）；
 // 同一账号池里同一个槽位只能登记给一条测试，撞了会在导入时和 tsc 阶段报错。
 import { readFileSync } from 'node:fs'
 import type { TestInfo } from '@playwright/test'
@@ -35,13 +35,19 @@ export type AccountPool =
   | 'expireBUsers'
   | 'reloginUsers'
 
-// 每个槽位按「角色 × 3 轮重复」连续存放；普通账号池每个槽位 3 个账号，
-// 节日装扮有些用例一次要 2～3 个账号，每个槽位留 9 个。
+// 每个槽位按「角色 × 重复轮数」连续存放；普通账号池每个槽位 3 个账号，
+// 节日装扮有些用例一次要 2～3 个账号，每个槽位留 9 个；
+// 按住的日子拖动测试要用 --repeat-each=5，每个槽位留 5 个账号。
+// 每个槽位预留几轮 repeat-each；不写的按 3 轮算。
+const POOL_REPEATS: Partial<Record<AccountPool, number>> = {
+  dayDragUsers: 5,
+}
+
 const POOL_STRIDE: Record<AccountPool, number> = {
   calendarUsers: 3,
   agendaUsers: 3,
   calendarEditUsers: 3,
-  dayDragUsers: 3,
+  dayDragUsers: 5,
   dayViewUsers: 3,
   weekViewUsers: 3,
   topsPullUsers: 3,
@@ -184,6 +190,8 @@ export const ACCOUNT_ALLOCATIONS = {
   'dayDragUsers:17': { spec: 'day-drag.spec.ts', title: '18. 拖着时切到别的视图：先取消拖动，切回月视图没有残留' },
   'dayDragUsers:18': { spec: 'day-drag.spec.ts', title: '19. 拖起来以后各种取消再松手：不点开改日程、不勾选、不发请求；返回次数照旧' },
   'dayDragUsers:19': { spec: 'day-drag.spec.ts', title: '20. 放下和反复开关以后：不冒出改日程、不勾选，小纸片不越积越多' },
+  'dayDragUsers:20': { spec: 'day-drag.spec.ts', title: '21. 拖完放下 100 毫秒内点那天就收起；松手那下不点东西' },
+  'dayDragUsers:21': { spec: 'day-drag.spec.ts', title: '22. 撤销提示条盖着最下一行时还能把日程拖过去，放完还能撤销' },
   'categoryUsers:0': { spec: 'categories.spec.ts', title: '从「我的」功能格子进入：8 个预设顺序、颜色、「其他」最后，右上角返回' },
   'categoryUsers:1': { spec: 'categories.spec.ts', title: '新增分类排在「其他」前面，刷新还在；改名、改颜色刷新还在' },
   'categoryUsers:2': { spec: 'categories.spec.ts', title: '名字校验：空的、只有空格、重名、10 和 11 个字、输入法不吞字不提前报错；颜色重复只提醒' },
@@ -355,6 +363,8 @@ export const ACCOUNT_ALLOCATIONS = {
   'topsPullUsers:6': { spec: 'tops-pull.spec.ts', title: '7. 当地时区换了以后现在的线跟着变' },
   'topsPullUsers:7': { spec: 'tops-pull.spec.ts', title: '8. 拖短横线不翻页不改日程，勾选、点开和上下还有几个照旧能用' },
   'topsPullUsers:8': { spec: 'tops-pull.spec.ts', title: '9. 320 宽、125% 字号、浅色和夜间没有横向滚动；翻书的复印件里短横线和线都在，翻完清干净' },
+  'topsPullUsers:9': { spec: 'tops-pull.spec.ts', title: '10. 125% 字号 320 宽三条截止：第一次就露三条，点最后一条正中间打开改日程' },
+  'topsPullUsers:10': { spec: 'tops-pull.spec.ts', title: '11. 字号从 100% 改到 125% 不刷新：还是露三条；拉过的高度不变' },
   'holidayMarkUsers:0': { spec: 'holiday-mark.spec.ts', title: '1. 设置页：默认宽笔绿、两行、小样和读屏文字，刚进来没有重涂' },
   'holidayMarkUsers:1': { spec: 'holiday-mark.spec.ts', title: '2. 换画法或颜色：小样重新涂，第二行等第一行涂完' },
   'holidayMarkUsers:2': { spec: 'holiday-mark.spec.ts', title: '3. 连着快点几次：最后停在最后选的那个，服务器也是最后的' },
@@ -462,16 +472,17 @@ function accountIndex(
   roleIndex: number,
 ): number {
   const stride = POOL_STRIDE[pool]
-  const maxRole = stride / 3;
+  const repeats = POOL_REPEATS[pool] ?? 3
+  const maxRole = stride / repeats;
   if (roleIndex < 0 || roleIndex >= maxRole) {
     throw new Error(`账号池 ${pool} 每个槽位最多 ${maxRole} 个角色，传了 ${roleIndex}`)
   }
-  if (repeatEachIndex < 0 || repeatEachIndex > 2) {
+  if (repeatEachIndex < 0 || repeatEachIndex >= repeats) {
     throw new Error(
-      `账号槽位只预留了 3 轮重复（repeat-each=3），收到 repeatEachIndex=${repeatEachIndex}`,
+      `账号槽位只预留了 ${repeats} 轮重复（repeat-each=${repeats}），收到 repeatEachIndex=${repeatEachIndex}`,
     )
   }
-  return slot * stride + roleIndex * 3 + repeatEachIndex
+  return slot * stride + roleIndex * repeats + repeatEachIndex
 }
 
 const infoCache = new Map<string, Record<string, unknown>>();

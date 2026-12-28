@@ -60,7 +60,7 @@ const AGENDA_USERNAMES = Array.from(
 )
 // 按住的日子拖动测试专用。
 const DAY_DRAG_USERNAMES = Array.from(
-  { length: 60 },
+  { length: 110 },
   (_, index) => `daydrag${index}`,
 )
 // 日视图测试专用。
@@ -75,7 +75,7 @@ const WEEK_VIEW_USERNAMES = Array.from(
 )
 // 最上面几条能上下拉测试专用。
 const TOPS_PULL_USERNAMES = Array.from(
-  { length: 27 },
+  { length: 33 },
   (_, index) => `topspull${index}`,
 )
 // 放假标记设置页测试专用。

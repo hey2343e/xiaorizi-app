@@ -192,7 +192,6 @@ async function dropAtCell(
     )
   }
   await page.mouse.up()
-  await page.waitForTimeout(380)
 }
 
 function bodyInput(item: CapturedRequest): Record<string, unknown> {
@@ -1599,7 +1598,6 @@ test('15. 拖着时按系统返回：展开着也只取消拖动，之后返回�
     '',
   )
   await page.mouse.up()
-  await page.waitForTimeout(380)
   await expect(cell(page, '2026-12-24')).toHaveAttribute(
     'aria-expanded',
     'true',
@@ -1662,7 +1660,6 @@ test('15. 拖着时按系统返回：展开着也只取消拖动，之后返回�
   await expect(dayCard(page)).toHaveAttribute('data-date', '2026-12-24')
   await expect(page.locator('.hd-drag')).toHaveCount(0)
   await page.mouse.up()
-  await page.waitForTimeout(380)
   expect(patches(requests)).toHaveLength(0)
   await page.goBack()
   await expect(cell(page, '2026-12-24')).toHaveAttribute(
@@ -1698,6 +1695,8 @@ test('16. 同一天有两条同一个安排：拖的是按到的那一次，各�
   await expect(cell(page, '2026-12-22').locator('.hd-bar[data-placed]')).toHaveCount(1)
   await expect(cell(page, '2026-12-22').locator('.hd-bar[data-placed]')).toContainText('喝水（改）')
   await expect.poll(() => patches(requests).length).toBe(1)
+  // 等 22 日展开动画停稳，再长按另一条。
+  await waitDaySettled(page)
 
   // 再把改过标题的那一条拖走：变淡、幽灵、小纸片、实际挪走的都只能是它。
   const target = row(page, '喝水（改）')
@@ -1727,7 +1726,6 @@ test('16. 同一天有两条同一个安排：拖的是按到的那一次，各�
   await expect(dayCard(page).locator('[data-ghost]')).toHaveCount(1)
   await expect(dayCard(page).locator('[data-ghost]')).toContainText('喝水（改）')
   await page.mouse.up()
-  await page.waitForTimeout(380)
   await expect.poll(() => patches(requests).length).toBe(2)
   expect(patches(requests)[1]!.body).toMatchObject({
     scope: 'one',
@@ -1835,7 +1833,6 @@ test('18. 拖着时切到别的视图：先取消拖动，切回月视图没有�
   await expect(page.locator('.hd-agenda')).toBeVisible()
   await expect(page.locator('.hd-page')).toHaveCount(0)
   await page.mouse.up()
-  await page.waitForTimeout(380)
   expect(patches(requests)).toHaveLength(0)
 
   // 切回月视图：没有变淡的行、虚线框、小纸片或拖动层残留。
@@ -2035,8 +2032,7 @@ test('19. 拖起来以后各种取消再松手：不点开改日程、不勾选�
   await expectQuiet()
   await expectBackOpen()
 
-  // 2 秒以后正常点一下照样能点开修改。
-  await page.waitForTimeout(2100)
+  // 正常点一下照样能点开修改。
   await row(page, '拖动取消')
     .getByRole('button', { name: '拖动取消，点开修改' })
     .click()
@@ -2133,6 +2129,116 @@ test('20. 放下和反复开关以后：不冒出改日程、不勾选，小纸�
   await startDrag('拖动取消')
   await expect(page.locator('.hd-drag')).toHaveCount(1)
   await pointer.up()
-  await page.waitForTimeout(380)
   await expect(page.locator('.hd-drag')).toHaveCount(0)
+})
+
+test('21. 拖完放下 100 毫秒内点那天就收起；松手那下不点东西', async ({
+  page,
+}, testInfo) => {
+  await prepareDragUser(page, testInfo, 20)
+  await createEvent(page, {
+    title: '马上点',
+    date: '2026-12-24',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  await gotoCalendar(page)
+  const requests = trackRequests(page)
+
+  await openDay(page, '2026-12-24')
+  await beginDrag(page, '马上点')
+  await moveToCell(page, '2026-12-19')
+  await expect(cell(page, '2026-12-19')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+    { timeout: 4000 },
+  )
+  await expect(dayCard(page)).toHaveAttribute('data-date', '2026-12-19')
+  await expect(dayCard(page).locator('[data-ghost]')).toContainText('马上点')
+  const targetBox = await cell(page, '2026-12-19').boundingBox()
+  if (!targetBox) throw new Error('找不到 19 日的日期格')
+  const x = targetBox.x + targetBox.width / 2
+  const y = targetBox.y + targetBox.height / 2
+
+  // 松手放下；松手那一下自己不能点到东西（否则后面再点一下会把它又打开）。
+  await page.mouse.up()
+  const releasedAt = Date.now()
+  // 放下后 100 毫秒内，在 19 日正中间的真实坐标新点一下，那天收起。
+  await page.mouse.click(x, y)
+  expect(Date.now() - releasedAt).toBeLessThan(100)
+  await expect(cell(page, '2026-12-19')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  )
+  await expect(page.locator('.hd-sheet')).toHaveCount(0)
+  await expect.poll(() => patches(requests).length).toBe(1)
+  expect(bodyInput(patches(requests)[0]!).date).toBe('2026-12-19')
+})
+
+test('22. 撤销提示条盖着最下一行时还能把日程拖过去，放完还能撤销', async ({
+  page,
+}, testInfo) => {
+  await prepareDragUser(page, testInfo, 21)
+  await createEvent(page, {
+    title: '先挪',
+    date: '2026-12-24',
+    startTime: '09:00',
+    endTime: '10:00',
+  })
+  await createEvent(page, {
+    title: '盖住也拖',
+    date: '2026-12-24',
+    startTime: '11:00',
+    endTime: '12:00',
+  })
+  await gotoCalendar(page)
+  const requests = trackRequests(page)
+
+  // 先挪一条，让「撤销」提示条出来。
+  await openDay(page, '2026-12-24')
+  await dropAtCell(page, '先挪', '2026-12-19')
+  await expect(undoToast(page)).toContainText('已挪到 12月19日')
+  await expect(undoToast(page).getByRole('button', { name: '撤销' })).toBeVisible()
+  await expect.poll(() => patches(requests).length).toBe(1)
+
+  // 提示条还在，长按另一条拖起来以后原日卡收起，最下一行的 31 日露在提示条下面。
+  await openDay(page, '2026-12-24')
+  await beginDrag(page, '盖住也拖')
+  const toastBox = await undoToast(page).boundingBox()
+  const target = cell(page, '2026-12-31')
+  const targetBox = await target.boundingBox()
+  if (!toastBox || !targetBox) throw new Error('找不到提示条或 31 日')
+  const x = targetBox.x + targetBox.width / 2
+  // 31 日正中间差一点没被盖住，取提示条正中间、31 日里面那一点
+  const y = toastBox.y + toastBox.height / 2
+  expect(x).toBeGreaterThanOrEqual(toastBox.x)
+  expect(x).toBeLessThanOrEqual(toastBox.x + toastBox.width)
+  expect(y).toBeGreaterThanOrEqual(toastBox.y)
+  expect(y).toBeLessThanOrEqual(toastBox.y + toastBox.height)
+  expect(x).toBeGreaterThanOrEqual(targetBox.x)
+  expect(x).toBeLessThanOrEqual(targetBox.x + targetBox.width)
+  expect(y).toBeGreaterThanOrEqual(targetBox.y)
+  expect(y).toBeLessThanOrEqual(targetBox.y + targetBox.height)
+
+  // 拖到被提示条盖住的 31 日：那天展开、能放下。
+  await page.mouse.move(x, y, { steps: 8 })
+  await expect(target).toHaveAttribute('aria-expanded', 'true', {
+    timeout: 4000,
+  })
+  await expect(dayCard(page)).toHaveAttribute('data-date', '2026-12-31')
+  await expect(dayCard(page).locator('[data-ghost]')).toContainText('盖住也拖')
+  await expect(undoToast(page)).toContainText('已挪到 12月19日')
+  await page.mouse.up()
+  await expect.poll(() => patches(requests).length).toBe(2)
+  expect(bodyInput(patches(requests)[1]!).date).toBe('2026-12-31')
+
+  // 放下以后提示条还能点「撤销」。
+  await expect(undoToast(page)).toContainText('已挪到 12月31日')
+  await undoToast(page).getByRole('button', { name: '撤销' }).click()
+  await expect.poll(() => patches(requests).length).toBe(3)
+  expect(bodyInput(patches(requests)[2]!).date).toBe('2026-12-24')
+  await closeDay(page, '2026-12-31')
+  await expect(bar(page, '2026-12-24', '盖住也拖')).toBeVisible()
+  await expect(bar(page, '2026-12-31', '盖住也拖')).toHaveCount(0)
+  await expect(bar(page, '2026-12-19', '先挪')).toBeVisible()
 })

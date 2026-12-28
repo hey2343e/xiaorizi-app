@@ -1107,3 +1107,138 @@ test('9. 320 宽、125% 字号、浅色和夜间没有横向滚动；翻书的�
   await expect(page.locator('[data-leaf]')).toHaveCount(0)
   await expect(mainPages(page)).toHaveCount(3)
 })
+
+test('10. 125% 字号 320 宽三条截止：第一次就露三条，点最后一条正中间打开改日程', async ({
+  page,
+}, testInfo) => {
+  await prepareTopsUser(page, testInfo, 9)
+  await createTops(page, '2026-12-24', 3)
+  await page.setViewportSize({ width: 320, height: 720 })
+  // 在第一次打开日视图之前把字号调到 125%
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '125%'
+  })
+  await viewGroup(page)
+    .getByRole('radio', { name: '日', exact: true })
+    .click()
+  await expect(
+    page.locator('.hd-cal.hd-time[data-kind="day"]'),
+  ).toBeVisible()
+  await expect(nowScroll(page)).toBeVisible()
+
+  // 125% 字号：三条 2.25rem 加 16px 间隙，第一次打开正好露 151px
+  await expect(nowPage(page).locator('.hd-top')).toHaveCount(3)
+  await expect(timeRoot(page).locator('.hd-grip')).toHaveCount(1)
+  await expect(nowPage(page).locator('.hd-grip')).toHaveAttribute(
+    'aria-label',
+    '全天的和截止的，3 条都露着',
+  )
+  await expect(nowPage(page).locator('.hd-grip')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  )
+  await expect(gripSpan(page)).toHaveText('')
+  await expect.poll(() => foldProp(page)).toBe('151px')
+  await expect
+    .poll(() =>
+      nowPage(page)
+        .locator('.hd-fold')
+        .evaluate((element) => element.clientHeight),
+    )
+    .toBe(151)
+
+  const lastTop = nowPage(page).locator('.hd-top').last()
+  await expect(lastTop).toContainText('顶3')
+  const lastBox = await lastTop.boundingBox()
+  const foldBox = await nowPage(page).locator('.hd-fold').boundingBox()
+  if (!lastBox || !foldBox) throw new Error('找不到最后一条截止或折叠区域')
+  // 第三条整个在折叠区域里露着
+  expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(
+    foldBox.y + foldBox.height + 0.5,
+  )
+  // 在最后一条正中间的真实坐标点一下，打开改日程
+  await page.mouse.click(
+    lastBox.x + lastBox.width / 2,
+    lastBox.y + lastBox.height / 2,
+  )
+  const sheet = dialog(page, '改日程')
+  await waitSheetIn(sheet)
+  await expect(sheet.getByLabel('标题', { exact: true })).toHaveValue('顶3')
+  await sheet.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+})
+
+test('11. 字号从 100% 改到 125% 不刷新：还是露三条；拉过的高度不变', async ({
+  page,
+}, testInfo) => {
+  await prepareTopsUser(page, testInfo, 10)
+  await createTops(page, '2026-12-24', 3)
+  await page.setViewportSize({ width: 320, height: 720 })
+  await gotoDay(page)
+
+  // 100% 时第一次打开露 124px，三条都露着
+  await expect(nowPage(page).locator('.hd-top')).toHaveCount(3)
+  await expect.poll(() => foldProp(page)).toBe('124px')
+  await expect
+    .poll(() =>
+      nowPage(page)
+        .locator('.hd-fold')
+        .evaluate((element) => element.clientHeight),
+    )
+    .toBe(124)
+  await expect(nowPage(page).locator('.hd-grip')).toHaveAttribute(
+    'aria-label',
+    '全天的和截止的，3 条都露着',
+  )
+  await expect(gripSpan(page)).toHaveText('')
+
+  // 页面开着改到 125%，不刷新，按三条重算成 151px
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '125%'
+  })
+  await expect.poll(() => foldProp(page)).toBe('151px')
+  await expect
+    .poll(() =>
+      nowPage(page)
+        .locator('.hd-fold')
+        .evaluate((element) => element.clientHeight),
+    )
+    .toBe(151)
+  await expect(nowPage(page).locator('.hd-top')).toHaveCount(3)
+  await expect(nowPage(page).locator('.hd-grip')).toHaveAttribute(
+    'aria-label',
+    '全天的和截止的，3 条都露着',
+  )
+  await expect(nowPage(page).locator('.hd-grip')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  )
+  await expect(gripSpan(page)).toHaveText('')
+
+  // 100% 时拉过的高度存成 84px；改到 125% 后存着和露着都还是 84px
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '100%'
+  })
+  await expect.poll(() => foldProp(page)).toBe('124px')
+  await dragGrip(page, { dy: -40 })
+  await expect.poll(() => foldProp(page)).toBe('84px')
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('xiaorizi.dayTops')))
+    .toBe('84')
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '125%'
+  })
+  await expect.poll(() => foldProp(page)).toBe('84px')
+  await expect
+    .poll(() =>
+      nowPage(page)
+        .locator('.hd-fold')
+        .evaluate((element) => element.clientHeight),
+    )
+    .toBe(84)
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('xiaorizi.dayTops')))
+    .toBe('84')
+})
