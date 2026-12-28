@@ -49,11 +49,13 @@ export type EditableValue =
 function textFromDraft(def: EditDef, draft: NotifyDraft): {
   text?: string
   noNote?: true
+  full?: true
 } {
   const key = def.textKey
   if (!key || draft.text === undefined) return {}
   return resolveNotifyTextEntry(key, draft.text, {
     writeNoNote: supportsNotifyNote(key),
+    writeFull: true,
   })
 }
 
@@ -252,7 +254,7 @@ export function NotifyEditSheet({
             onInsert={insertField}
             onReset={resetToDefault}
           />
-          <WechatPreviewCard>{previewText}</WechatPreviewCard>
+          <WechatPreviewCard withPrefix={false}>{previewText}</WechatPreviewCard>
         </div>
       </BottomSheet>
     )
@@ -370,6 +372,7 @@ export function NotifyEditSheet({
               </div>
             ) : null}
             <WechatPreviewCard
+              withPrefix={def.key === 'wish'}
               action={
                 def.key === 'wish' ? (
                   <Button

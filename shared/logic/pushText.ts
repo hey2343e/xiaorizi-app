@@ -6,6 +6,8 @@
 import {
   NOTIFY_TEXT_PREFIX,
   findBannedWord,
+  hasNotifyTextPrefix,
+  mergeNotifyLines,
 } from './notifyText.ts'
 
 export const PUSH_TITLE_MAX_LENGTH = 32
@@ -90,10 +92,6 @@ function normalizeLine(line: string): string {
     .replace(/[\u2028\u2029]/g, '\n')
     .split('\n')
     .map((part) => part.trim())
-  if (lines[0]?.startsWith(NOTIFY_TEXT_PREFIX)) {
-    const first = lines[0].slice(NOTIFY_TEXT_PREFIX.length).trim()
-    lines[0] = first
-  }
   while (lines.length > 0 && lines[0] === '') lines.shift()
   while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
   return lines.join('\n')
@@ -109,6 +107,29 @@ function prepareLine(line: string, escape: boolean): string {
   if (!escape) return normalized
   const escaped = escapePushMarkdown(normalized)
   return escaped.replace(/\n+/g, '\n\n')
+}
+
+export interface ComposePushTextOptions {
+  escapeMarkdown?: boolean
+  /** 只给还没换到「内容自己带开头」的系统调用兼容用：整段最前面补一次开头。 */
+  legacyPrefix?: boolean
+}
+
+function applyPrefixRules(
+  lines: readonly string[],
+  legacyPrefix: boolean,
+): string[] {
+  if (legacyPrefix) {
+    // 兼容以前的调用方：每条开头的【小日子】去掉，整段最前面补一次。
+    const stripped = lines.map((line) =>
+      hasNotifyTextPrefix(line)
+        ? line.slice(NOTIFY_TEXT_PREFIX.length)
+        : line,
+    )
+    if (stripped.length === 0) return [NOTIFY_TEXT_PREFIX]
+    return [`${NOTIFY_TEXT_PREFIX}${stripped[0]}`, ...stripped.slice(1)]
+  }
+  return mergeNotifyLines(lines)
 }
 
 /**
@@ -186,27 +207,28 @@ function moreHint(count: number): string {
  */
 export function composePushText(
   lines: readonly string[],
-  options: { escapeMarkdown?: boolean } = {},
+  options: ComposePushTextOptions = {},
 ): PushTextResult {
   const rawLines = lines.filter((line) => typeof line === 'string')
   if (hasBannedOutgoingText(rawLines)) {
     return { ok: false, error: PUSH_BANNED_ERROR }
   }
   const escape = options.escapeMarkdown === true
-  const normalized = rawLines
+  const legacyPrefix = options.legacyPrefix === true
+  const prepared = rawLines
     .map((line) => prepareLine(line, escape))
     .filter((line) => line.length > 0)
+  const normalized = applyPrefixRules(prepared, legacyPrefix).filter(
+    (line) => line.length > 0,
+  )
   const separator = escape ? '\n\n' : '\n'
   const body = normalized.join(separator)
-  const full = `${NOTIFY_TEXT_PREFIX}${body}`
-  if (full.length <= PUSH_TEXT_MAX_LENGTH) {
-    return { ok: true, text: full }
+  if (body.length <= PUSH_TEXT_MAX_LENGTH) {
+    return { ok: true, text: body }
   }
   const total = normalized.length
   for (let keep = total - 1; keep >= 1; keep -= 1) {
-    const keptText = `${NOTIFY_TEXT_PREFIX}${normalized
-      .slice(0, keep)
-      .join(separator)}`
+    const keptText = normalized.slice(0, keep).join(separator)
     const candidate = `${keptText}${separator}${moreHint(total - keep)}`
     if (candidate.length <= PUSH_TEXT_MAX_LENGTH) {
       return { ok: true, text: candidate }
@@ -214,7 +236,7 @@ export function composePushText(
   }
   // 没有一条能完整放下时，留第一条开头，再写还有 N 条。
   const suffix = moreHint(total)
-  const fixed = `${NOTIFY_TEXT_PREFIX}${total > 0 ? separator : ''}${suffix}`
+  const fixed = `${total > 0 ? separator : ''}${suffix}`
   const budget = PUSH_TEXT_MAX_LENGTH - fixed.length
   if (total > 0 && budget > 0) {
     const first = takePreparedWithinLength(
@@ -225,7 +247,7 @@ export function composePushText(
     if (first.length > 0) {
       return {
         ok: true,
-        text: `${NOTIFY_TEXT_PREFIX}${first}${separator}${suffix}`,
+        text: `${first}${separator}${suffix}`,
       }
     }
   }
@@ -244,7 +266,7 @@ export function composePushText(
 export function composePushTextWithHints(
   lines: readonly string[],
   hints: readonly string[],
-  options: { escapeMarkdown?: boolean } = {},
+  options: ComposePushTextOptions = {},
 ): PushTextResult {
   const rawLines = lines.filter((line) => typeof line === 'string')
   const rawHints = hints.filter((hint) => typeof hint === 'string')
@@ -252,24 +274,26 @@ export function composePushTextWithHints(
     return { ok: false, error: PUSH_BANNED_ERROR }
   }
   const escape = options.escapeMarkdown === true
-  const normalized = rawLines
+  const legacyPrefix = options.legacyPrefix === true
+  const prepared = rawLines
     .map((line) => prepareLine(line, escape))
     .filter((line) => line.length > 0)
+  const normalized = applyPrefixRules(prepared, legacyPrefix).filter(
+    (line) => line.length > 0,
+  )
   const normalizedHints = rawHints
     .map((line) => prepareLine(line, escape))
     .filter((line) => line.length > 0)
   const separator = escape ? '\n\n' : '\n'
   const suffix = normalizedHints.map((line) => `${separator}${line}`).join('')
   const body = normalized.join(separator)
-  const full = `${NOTIFY_TEXT_PREFIX}${body}${suffix}`
+  const full = `${body}${suffix}`
   if (full.length <= PUSH_TEXT_MAX_LENGTH) {
     return { ok: true, text: full }
   }
   const total = normalized.length
   for (let keep = total - 1; keep >= 1; keep -= 1) {
-    const keptText = `${NOTIFY_TEXT_PREFIX}${normalized
-      .slice(0, keep)
-      .join(separator)}`
+    const keptText = normalized.slice(0, keep).join(separator)
     const candidate = `${keptText}${separator}${moreHint(total - keep)}${suffix}`
     if (candidate.length <= PUSH_TEXT_MAX_LENGTH) {
       return { ok: true, text: candidate }
@@ -281,8 +305,7 @@ export function composePushTextWithHints(
   // 没有一条能完整放下时，留第一条开头，再写还有 N 条和提示。
   const more = moreHint(total)
   const tail = `${separator}${more}${suffix}`
-  const budget =
-    PUSH_TEXT_MAX_LENGTH - NOTIFY_TEXT_PREFIX.length - tail.length
+  const budget = PUSH_TEXT_MAX_LENGTH - tail.length
   if (budget > 0) {
     const first = takePreparedWithinLength(
       normalized[0] ?? '',
@@ -292,17 +315,17 @@ export function composePushTextWithHints(
     if (first.length > 0) {
       return {
         ok: true,
-        text: `${NOTIFY_TEXT_PREFIX}${first}${tail}`,
+        text: `${first}${tail}`,
       }
     }
   }
-  return { ok: true, text: `${NOTIFY_TEXT_PREFIX}${tail}` }
+  return { ok: true, text: tail }
 }
 
 export function composePushTextWithHint(
   lines: readonly string[],
   hint: string,
-  options: { escapeMarkdown?: boolean } = {},
+  options: ComposePushTextOptions = {},
 ): PushTextResult {
   return composePushTextWithHints(
     lines,
@@ -322,26 +345,106 @@ export type PushPayloadResult =
  * 并按 Server酱 规则转义（默认开启转义）。
  * 标题或正文命中拦词时返回不能发，不返回原文。
  */
+function buildPushPayloadInternal(
+  input: {
+    title: string
+    lines: readonly string[]
+    escapeMarkdown?: boolean
+    legacyPrefix?: boolean
+    keepTitleLine?: boolean
+  },
+  hint: string | null,
+): PushPayloadResult {
+  const rawTitle = typeof input.title === 'string' ? input.title : ''
+  const rawLines = input.lines.filter((line) => typeof line === 'string')
+  const rawHint = hint ?? ''
+  if (hasBannedOutgoingText([rawTitle, ...rawLines, rawHint])) {
+    return { ok: false, error: PUSH_BANNED_ERROR }
+  }
+  const escape = input.escapeMarkdown !== false
+  const legacyPrefix = input.legacyPrefix === true
+  const fitted = fitPushTitle(rawTitle)
+  let seenPrefix = hasNotifyTextPrefix(rawTitle)
+  const mergedRawLines =
+    legacyPrefix || input.keepTitleLine === true
+    ? rawLines
+    : rawLines.map((line) => {
+        if (!hasNotifyTextPrefix(line)) return line
+        if (seenPrefix) {
+          return line.slice(NOTIFY_TEXT_PREFIX.length).trim()
+        }
+        seenPrefix = true
+        return line
+      })
+  let title = fitted.title
+  let lines = fitted.overflow
+    ? [
+        fitted.overflow.replace(/[\r\n\u2028\u2029]+/g, ' '),
+        ...mergedRawLines,
+      ]
+    : mergedRawLines
+  if (title === '') {
+    const next: string[] = []
+    let pulled: string | null = null
+    for (const line of lines) {
+      if (pulled !== null) {
+        next.push(line)
+        continue
+      }
+      const parts = line
+        .replace(/\r\n?/g, '\n')
+        .replace(/[\u2028\u2029]/g, '\n')
+        .split('\n')
+      while (parts.length > 0 && (parts[0] ?? '').trim() === '') parts.shift()
+      if (parts.length === 0) continue
+      pulled = (parts[0] ?? '').trim()
+      const rest = parts.slice(1).join('\n').trim()
+      if (rest !== '') next.push(rest)
+    }
+    lines = next
+    if (pulled === null) {
+      title = NOTIFY_TEXT_PREFIX
+    } else {
+      const pulledFit = fitPushTitle(pulled)
+      title = pulledFit.title
+      if (pulledFit.overflow) {
+        lines = [
+          pulledFit.overflow.replace(/[\r\n\u2028\u2029]+/g, ' '),
+          ...lines,
+        ]
+      }
+    }
+  }
+  const composed =
+    rawHint === ''
+      ? composePushText(lines, {
+          escapeMarkdown: escape,
+          legacyPrefix,
+        })
+      : composePushTextWithHint(lines, rawHint, {
+          escapeMarkdown: escape,
+          legacyPrefix,
+        })
+  if (!composed.ok) return composed
+  return { ok: true, title, desp: composed.text }
+}
+
+/**
+ * 生成 Server酱 用的标题和正文：
+ * 标题是第一行，按 32 个可见字符截短，放不下时完整原文放进正文第一行；
+ * 正文合并多条、开头只留最前面出现的一个「【小日子】」、1500 字封顶，
+ * 并按 Server酱 规则转义（默认开启转义）。
+ * 标题或正文命中拦词时返回不能发，不返回原文。
+ */
 export function buildPushPayload(input: {
   title: string
   lines: readonly string[]
   escapeMarkdown?: boolean
+  keepTitleLine?: boolean
 }): PushPayloadResult {
-  const rawTitle = typeof input.title === 'string' ? input.title : ''
-  const rawLines = input.lines.filter((line) => typeof line === 'string')
-  if (hasBannedOutgoingText([rawTitle, ...rawLines])) {
-    return { ok: false, error: PUSH_BANNED_ERROR }
-  }
-  const fitted = fitPushTitle(rawTitle)
-  const lines = fitted.overflow
-    ? [fitted.overflow.replace(/[\r\n\u2028\u2029]+/g, ' '), ...rawLines]
-    : rawLines
-  const composed = composePushText(lines, {
-    escapeMarkdown: input.escapeMarkdown !== false,
-  })
-  if (!composed.ok) return composed
-  return { ok: true, title: fitted.title, desp: composed.text }
+  return buildPushPayloadInternal(input, null)
 }
+
 /**
  * 和 buildPushPayload 一样生成 Server酱 的标题和正文，但先在正文最后留出一行
  * 完整的提示（改用 Server酱 时提醒用户去跟 ClawBot 说话或重新绑）。
@@ -353,20 +456,27 @@ export function buildPushPayloadWithHint(input: {
   lines: readonly string[]
   hint: string
   escapeMarkdown?: boolean
+  keepTitleLine?: boolean
 }): PushPayloadResult {
-  const rawTitle = typeof input.title === 'string' ? input.title : ''
-  const rawLines = input.lines.filter((line) => typeof line === 'string')
   const hint = typeof input.hint === 'string' ? input.hint : ''
-  if (hasBannedOutgoingText([rawTitle, ...rawLines, hint])) {
-    return { ok: false, error: PUSH_BANNED_ERROR }
-  }
-  const fitted = fitPushTitle(rawTitle)
-  const lines = fitted.overflow
-    ? [fitted.overflow.replace(/[\r\n\u2028\u2029]+/g, ' '), ...rawLines]
-    : rawLines
-  const composed = composePushTextWithHint(lines, hint, {
-    escapeMarkdown: input.escapeMarkdown !== false,
-  })
-  if (!composed.ok) return composed
-  return { ok: true, title: fitted.title, desp: composed.text }
+  return buildPushPayloadInternal(input, hint)
+}
+
+/** 给推送服务里还没改成内容自带开头的旧调用方兼容用。 */
+export function buildLegacyPushPayload(input: {
+  title: string
+  lines: readonly string[]
+  escapeMarkdown?: boolean
+}): PushPayloadResult {
+  return buildPushPayloadInternal({ ...input, legacyPrefix: true }, null)
+}
+
+export function buildLegacyPushPayloadWithHint(input: {
+  title: string
+  lines: readonly string[]
+  hint: string
+  escapeMarkdown?: boolean
+}): PushPayloadResult {
+  const hint = typeof input.hint === 'string' ? input.hint : ''
+  return buildPushPayloadInternal({ ...input, legacyPrefix: true }, hint)
 }

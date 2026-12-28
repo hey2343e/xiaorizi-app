@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   computeReminders,
   reminderDateRange,
+  renderCourseReminderText,
   type ReminderDateRange,
   type ReminderInput,
   type ReminderKind,
@@ -18,14 +19,21 @@ import {
   findBannedWord,
   NOTIFY_BANNED_WORDS,
   NOTIFY_TEXT_PREFIX,
+  parseNotifyTextEntry,
+  resolveNotifyTextEntry,
 } from './notifyText.ts'
 import {
   addDays,
   parseDateParts,
   parseTimeParts,
 } from './dateTime.ts'
-import { zonedLocalTime } from './timezone.ts'
-import { encodeDailyReminder } from './dailyReminder.ts'
+import { zonedLocalDate, zonedLocalTime } from './timezone.ts'
+import {
+  dailyReminderDueAt,
+  dailyReminderSchedule,
+  encodeDailyReminder,
+  parseDailyReminderKey,
+} from './dailyReminder.ts'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const MINUTE_MS = 60 * 1000
@@ -59,6 +67,7 @@ interface NotifyPatch {
   summary?: Partial<Notify['summary']>
   deadline?: Partial<Notify['deadline']>
   itemReminder?: Partial<Notify['itemReminder']>
+  course?: Partial<Notify['course']>
   habit?: Partial<Notify['habit']>
   period?: Partial<Notify['period']>
   backup?: Partial<Notify['backup']>
@@ -75,6 +84,7 @@ function makeNotify(patch: NotifyPatch = {}): Notify {
     summary: { ...DEFAULT_NOTIFY.summary, ...patch.summary },
     deadline: { ...DEFAULT_NOTIFY.deadline, ...patch.deadline },
     itemReminder: { ...DEFAULT_NOTIFY.itemReminder, ...patch.itemReminder },
+    course: { ...DEFAULT_NOTIFY.course, ...patch.course },
     habit: { ...DEFAULT_NOTIFY.habit, ...patch.habit },
     period: { ...DEFAULT_NOTIFY.period, ...patch.period },
     backup: { ...DEFAULT_NOTIFY.backup, ...patch.backup },
@@ -179,7 +189,7 @@ describe('docs/07 第 5 节 N1–N17', () => {
     const item = result.due[0]
     expect(item.kind).toBe('summary')
     expect(item.dueAt).toBe(Date.parse('2026-12-14T23:30:00Z'))
-    expect(item.text).toBe('今天没有安排')
+    expect(item.text).toBe('【小日子】今天没有安排')
     expect(result.message).toBe('【小日子】今天没有安排')
     expect(result.skipped).toEqual([])
   })
@@ -219,7 +229,7 @@ describe('docs/07 第 5 节 N1–N17', () => {
     const item = dueByKey(result, 'deadline:dl1:2026-12-16')
     expect(item).toBeDefined()
     expect(item?.kind).toBe('deadline')
-    expect(item?.text).toBe('📌 明天截止：高数作业')
+    expect(item?.text).toBe('【小日子】📌 明天截止：高数作业')
     expect(result.message).toContain('【小日子】')
     expect(result.message).toContain('📌 明天截止：高数作业')
   })
@@ -239,7 +249,7 @@ describe('docs/07 第 5 节 N1–N17', () => {
     const item = dueByKey(result, 'event:ev1:2026-12-15@2026-12-15T10:00-15')
     expect(item).toBeDefined()
     expect(item?.kind).toBe('event')
-    expect(item?.text).toBe('⏰ 15 分钟后：大学英语')
+    expect(item?.text).toBe('【小日子】⏰ 15 分钟后：大学英语')
   })
 
   it('N8 21:00 提醒未打卡的习惯', () => {
@@ -249,7 +259,7 @@ describe('docs/07 第 5 节 N1–N17', () => {
     const item = dueByKey(result, 'habit:2026-12-15')
     expect(item).toBeDefined()
     expect(item?.kind).toBe('habit')
-    expect(item?.text).toBe('🌙 还有 2 个习惯未打卡：背单词、刷题')
+    expect(item?.text).toBe('【小日子】🌙 还有 2 个习惯未打卡：背单词、刷题')
   })
 
   it('N9 全部已打卡不发打卡提醒', () => {
@@ -315,7 +325,7 @@ describe('docs/07 第 5 节 N1–N17', () => {
       habitsPending: ['背单词', '刷题', '跑步'],
     })
     expect(dueByKey(result, 'summary:2026-12-15')?.text).toBe(
-      '今天：2 节课 · 1 个截止 · 3 个习惯待打卡',
+      '【小日子】今天：2 节课 · 1 个截止 · 3 个习惯待打卡',
     )
   })
 
@@ -333,7 +343,7 @@ describe('docs/07 第 5 节 N1–N17', () => {
       habitsPending: ['背单词', '刷题', '跑步'],
     })
     expect(dueByKey(result, 'summary:2026-12-15')?.text).toBe(
-      '今天：2 节课 · 3 个日程 · 1 个截止 · 1 个过期没做 · 3 个习惯待打卡',
+      '【小日子】今天：2 节课 · 3 个日程 · 1 个截止 · 1 个过期没做 · 3 个习惯待打卡',
     )
   })
 
@@ -343,7 +353,7 @@ describe('docs/07 第 5 节 N1–N17', () => {
     )
     const result = run(Date.parse('2026-12-14T23:30:00Z'), { items })
     expect(dueByKey(result, 'summary:2026-12-15')?.text).toBe(
-      '今天：3 个日程',
+      '【小日子】今天：3 个日程',
     )
   })
 
@@ -358,7 +368,7 @@ describe('docs/07 第 5 节 N1–N17', () => {
     })
     const item = dueByKey(result, 'summary:2026-12-15')
     expect(item).toBeDefined()
-    expect(item?.text).toBe('今天：1 个截止')
+    expect(item?.text).toBe('【小日子】今天：1 个截止')
     expect(dueByKey(result, 'summary:2026-12-16')).toBeUndefined()
   })
 
@@ -419,7 +429,7 @@ describe('docs/07 第 5.6 节 Z1–Z7（按当地时间的提醒）', () => {
     })
     const item = dueByKey(result, 'event:ev1:2026-12-16@2026-12-16T09:00-15')
     expect(item?.kind).toBe('event')
-    expect(item?.text).toBe('⏰ 15 分钟后：早课')
+    expect(item?.text).toBe('【小日子】⏰ 15 分钟后：早课')
   })
 
   it('Z5 洛杉矶汇总设在 02:30（那天没有 02:30），03:30 发', () => {
@@ -624,7 +634,7 @@ describe('规则 2、3：总开关、补发窗口与去重', () => {
 describe('规则 4：每日汇总', () => {
   it('全是 0：默认文字是「今天没有安排」', () => {
     const result = run(Date.parse('2026-12-14T23:30:00Z'))
-    expect(dueByKey(result, 'summary:2026-12-15')?.text).toBe('今天没有安排')
+    expect(dueByKey(result, 'summary:2026-12-15')?.text).toBe('【小日子】今天没有安排')
   })
 
   it('全是 0 且自己写过文字：大括号换成「没有安排」', () => {
@@ -634,7 +644,7 @@ describe('规则 4：每日汇总', () => {
       }),
     })
     expect(dueByKey(result, 'summary:2026-12-15')?.text).toBe(
-      '今天安排：没有安排，看看',
+      '【小日子】今天安排：没有安排，看看',
     )
   })
 
@@ -647,7 +657,7 @@ describe('规则 4：每日汇总', () => {
       habitsPending: ['背单词'],
     })
     expect(dueByKey(result, 'summary:2026-12-15')?.text).toBe(
-      '今天有：2 节课 · 1 个习惯待打卡！',
+      '【小日子】今天有：2 节课 · 1 个习惯待打卡！',
     )
   })
 
@@ -692,7 +702,7 @@ describe('规则 4：每日汇总', () => {
     ]
     const result = run(Date.parse('2026-12-14T23:30:00Z'), { items })
     expect(dueByKey(result, 'summary:2026-12-15')?.text).toBe(
-      '今天：2 个日程',
+      '【小日子】今天：2 个日程',
     )
   })
 
@@ -708,7 +718,7 @@ describe('规则 4：每日汇总', () => {
       items: [toMidnight],
     })
     expect(dueByKey(onlyMidnight, 'summary:2026-12-16')?.text).toBe(
-      '今天没有安排',
+      '【小日子】今天没有安排',
     )
 
     const items = [
@@ -737,7 +747,7 @@ describe('规则 4：每日汇总', () => {
     ]
     const result = run(Date.parse('2026-12-15T23:30:00Z'), { items })
     expect(dueByKey(result, 'summary:2026-12-16')?.text).toBe(
-      '今天：2 个日程',
+      '【小日子】今天：2 个日程',
     )
   })
 
@@ -785,7 +795,7 @@ describe('规则 4：每日汇总', () => {
     ]
     const result = run(bj(today, '07:30'), { items })
     expect(dueByKey(result, 'summary:2026-12-15')?.text).toBe(
-      '今天：1 个截止 · 3 个过期没做',
+      '【小日子】今天：1 个截止 · 3 个过期没做',
     )
   })
 })
@@ -796,7 +806,7 @@ describe('规则 5：截止日期', () => {
       items: [deadlineItem({ date: '2026-12-16', title: '高数作业' })],
     })
     expect(dueByKey(oneDay, 'deadline:dl1:2026-12-16')?.text).toBe(
-      '📌 明天截止：高数作业',
+      '【小日子】📌 明天截止：高数作业',
     )
 
     const threeDays = run(bj('2026-12-15', '09:00'), {
@@ -806,7 +816,7 @@ describe('规则 5：截止日期', () => {
       items: [deadlineItem({ date: '2026-12-18', title: '实验报告' })],
     })
     expect(dueByKey(threeDays, 'deadline:dl1:2026-12-18')?.text).toBe(
-      '📌 3 天后截止：实验报告',
+      '【小日子】📌 3 天后截止：实验报告',
     )
   })
 
@@ -863,7 +873,7 @@ describe('规则 5：截止日期', () => {
       items: [deadlineItem({ date: '2026-12-16', title: '英语作文' })],
     })
     expect(dueByKey(result, 'deadline:dl1:2026-12-16')?.text).toBe(
-      '记得明天要交：英语作文',
+      '【小日子】记得明天要交：英语作文',
     )
   })
 })
@@ -879,25 +889,25 @@ describe('规则 6：单独提醒', () => {
       {
         minutes: 15,
         now: '2026-12-15 09:45',
-        text: '⏰ 15 分钟后：复习',
+        text: '【小日子】⏰ 15 分钟后：复习',
         dueDate: '2026-12-15',
       },
       {
         minutes: 60,
         now: '2026-12-15 09:00',
-        text: '⏰ 1 小时后：复习',
+        text: '【小日子】⏰ 1 小时后：复习',
         dueDate: '2026-12-15',
       },
       {
         minutes: 1440,
         now: '2026-12-14 10:00',
-        text: '⏰ 1 天后：复习',
+        text: '【小日子】⏰ 1 天后：复习',
         dueDate: '2026-12-15',
       },
       {
         minutes: 0,
         now: '2026-12-15 10:00',
-        text: '⏰ 现在：复习',
+        text: '【小日子】⏰ 现在：复习',
         dueDate: '2026-12-15',
       },
     ]
@@ -932,7 +942,7 @@ describe('规则 6：单独提醒', () => {
       ],
     })
     expect(dueByKey(previous, 'event:ev1:2026-12-16@2026-12-16Tday-240')?.text).toBe(
-      '⏰ 明天：比赛',
+      '【小日子】⏰ 明天：比赛',
     )
     expect(
       dueByKey(previous, 'event:ev1:2026-12-16@2026-12-16Tday-240')?.dueAt,
@@ -951,7 +961,7 @@ describe('规则 6：单独提醒', () => {
       ],
     })
     expect(dueByKey(same, 'event:ev1:2026-12-16@2026-12-16Tday--480')?.text).toBe(
-      '⏰ 今天：比赛',
+      '【小日子】⏰ 今天：比赛',
     )
     expect(dueByKey(same, 'event:ev1:2026-12-16@2026-12-16Tday--480')?.dueAt).toBe(
       bj('2026-12-16', '08:00'),
@@ -975,7 +985,7 @@ describe('规则 6：单独提醒', () => {
       ],
     })
     expect(dueByKey(timed, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text).toBe(
-      '提醒：15 分钟后要做数学',
+      '【小日子】提醒：15 分钟后要做数学',
     )
 
     const zero = run(bj('2026-12-15', '10:00'), {
@@ -991,7 +1001,7 @@ describe('规则 6：单独提醒', () => {
       ],
     })
     expect(dueByKey(zero, 'event:ev1:2026-12-15@2026-12-15T10:00-0')?.text).toBe(
-      '提醒：现在要做数学',
+      '【小日子】提醒：现在要做数学',
     )
 
     const allDayPrev = run(bj('2026-12-15', '20:00'), {
@@ -1008,7 +1018,7 @@ describe('规则 6：单独提醒', () => {
       ],
     })
     expect(dueByKey(allDayPrev, 'event:ev1:2026-12-16@2026-12-16Tday-240')?.text).toBe(
-      '提醒：明天要做数学',
+      '【小日子】提醒：明天要做数学',
     )
 
     const allDaySame = run(bj('2026-12-16', '08:00'), {
@@ -1025,7 +1035,7 @@ describe('规则 6：单独提醒', () => {
       ],
     })
     expect(dueByKey(allDaySame, 'event:ev1:2026-12-16@2026-12-16Tday--480')?.text).toBe(
-      '提醒：今天要做数学',
+      '【小日子】提醒：今天要做数学',
     )
 
     const standalone = run(bj('2026-12-15', '09:00'), {
@@ -1043,7 +1053,7 @@ describe('规则 6：单独提醒', () => {
       ],
     })
     expect(dueByKey(standalone, 'event:ev1:2026-12-15@2026-12-15T10:00-60')?.text).toBe(
-      '还有1 小时：数学',
+      '【小日子】还有1 小时：数学',
     )
   })
 
@@ -1111,7 +1121,7 @@ describe('规则 6：单独提醒', () => {
       ],
     })
     expect(dueByKey(result, 'event:ev1:2027-03-01@2027-03-01Tday-240')?.text).toBe(
-      '⏰ 明天：开学',
+      '【小日子】⏰ 明天：开学',
     )
   })
 })
@@ -1126,7 +1136,7 @@ describe('规则 7、8、9：更新放假安排、备份、同一时间合成一
     })
     const item = dueByKey(result, 'holiday-data:2026')
     expect(item?.kind).toBe('holiday')
-    expect(item?.text).toBe('📅 明年的放假安排该更新了')
+    expect(item?.text).toBe('【小日子】📅 明年的放假安排该更新了')
 
     const otherDay = run(bj('2026-12-02', '18:00'), {
       notify: customTime,
@@ -1147,7 +1157,7 @@ describe('规则 7、8、9：更新放假安排、备份、同一时间合成一
     const ready = run(bj('2026-12-01', '07:30'), { backupReady: true })
     const item = dueByKey(ready, 'backup:2026-12')
     expect(item?.kind).toBe('backup')
-    expect(item?.text).toBe('💾 本月该导出一次备份了')
+    expect(item?.text).toBe('【小日子】💾 本月该导出一次备份了')
 
     const off = run(bj('2026-12-01', '07:30'), {
       notify: makeNotify({ backup: { enabled: false } }),
@@ -1229,7 +1239,7 @@ describe('规则 10：打卡', () => {
       habitsPending: ['背单词', '刷题'],
     })
     expect(dueByKey(due, 'habit:2026-12-15')?.text).toBe(
-      '🌙 还有 2 个习惯未打卡：背单词、刷题',
+      '【小日子】🌙 还有 2 个习惯未打卡：背单词、刷题',
     )
     const empty = run(bj('2026-12-15', '21:00'), { habitsPending: [] })
     expect(empty.due).toEqual([])
@@ -1244,7 +1254,7 @@ describe('规则 10：打卡', () => {
       habitsPending: ['背单词', '刷题'],
     })
     expect(dueByKey(result, 'habit:2026-12-15')?.text).toBe(
-      '还差2个：背单词、刷题',
+      '【小日子】还差2个：背单词、刷题',
     )
   })
 })
@@ -1279,7 +1289,7 @@ describe('规则 12：拦词', () => {
         ],
       })
       const deadlineDue = dueByKey(deadline, 'deadline:dl1:2026-12-16')
-      expect(deadlineDue?.text).toBe('📌 明天有一个截止')
+      expect(deadlineDue?.text).toBe('【小日子】📌 明天有一个截止')
       expect(findBannedWord(deadlineDue?.text ?? '')).toBeNull()
       expect(findBannedWord(deadline.message ?? '')).toBeNull()
 
@@ -1295,7 +1305,7 @@ describe('规则 12：拦词', () => {
         ],
       })
       const reminderDue = dueByKey(reminder, 'event:ev1:2026-12-15@2026-12-15T10:00-15')
-      expect(reminderDue?.text).toBe('⏰ 15 分钟后有一个日程')
+      expect(reminderDue?.text).toBe('【小日子】⏰ 15 分钟后有一个日程')
       expect(findBannedWord(reminderDue?.text ?? '')).toBeNull()
       expect(findBannedWord(reminder.message ?? '')).toBeNull()
 
@@ -1303,7 +1313,7 @@ describe('规则 12：拦词', () => {
         habitsPending: ['背单词', `刷题${word}`],
       })
       const habitDue = dueByKey(habit, 'habit:2026-12-15')
-      expect(habitDue?.text).toBe('🌙 还有 2 个习惯未打卡')
+      expect(habitDue?.text).toBe('【小日子】🌙 还有 2 个习惯未打卡')
       expect(findBannedWord(habitDue?.text ?? '')).toBeNull()
       expect(findBannedWord(habit.message ?? '')).toBeNull()
     }
@@ -1316,7 +1326,7 @@ describe('规则 12：拦词', () => {
       }),
     })
     expect(dueByKey(summary, 'summary:2026-12-15')?.text).toBe(
-      '今天没有安排',
+      '【小日子】今天没有安排',
     )
     expect(findBannedWord(summary.message ?? '')).toBeNull()
 
@@ -1335,7 +1345,7 @@ describe('规则 12：拦词', () => {
       ],
     })
     expect(dueByKey(reminder, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text).toBe(
-      '⏰ 15 分钟后有一个日程',
+      '【小日子】⏰ 15 分钟后有一个日程',
     )
   })
 })
@@ -1373,7 +1383,7 @@ describe('规则 13、14：坏数据不抛错、长标题不截断', () => {
       habitsPending: ['背单词'],
     })
     expect(dueByKey(result, 'habit:2026-12-15')?.text).toBe(
-      '🌙 还有 1 个习惯未打卡：背单词',
+      '【小日子】🌙 还有 1 个习惯未打卡：背单词',
     )
   })
 
@@ -1395,7 +1405,7 @@ describe('规则 13、14：坏数据不抛错、长标题不截断', () => {
       ],
     })
     expect(dueByKey(result, 'deadline:good:2026-12-16')?.text).toBe(
-      '📌 明天截止：好截止',
+      '【小日子】📌 明天截止：好截止',
     )
   })
 
@@ -1412,7 +1422,7 @@ describe('规则 13、14：坏数据不抛错、长标题不截断', () => {
       items: [deadlineItem({ date: '2026-12-16', title: longTitle })],
     })
     expect(dueByKey(deadline, 'deadline:dl1:2026-12-16')?.text).toBe(
-      `📌 明天截止：${longTitle}`,
+      `【小日子】📌 明天截止：${longTitle}`,
     )
     const reminder = run(bj('2026-12-15', '09:45'), {
       items: [
@@ -1426,7 +1436,7 @@ describe('规则 13、14：坏数据不抛错、长标题不截断', () => {
       ],
     })
     expect(dueByKey(reminder, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text).toBe(
-      `⏰ 15 分钟后：${longTitle}`,
+      `【小日子】⏰ 15 分钟后：${longTitle}`,
     )
   })
 })
@@ -1483,7 +1493,7 @@ describe('单次改动：按改过以后的来，key 用原来那天', () => {
     const movedItem = dueByKey(moved, 'event:r1:2026-12-16@2026-12-23T10:00-15')
     expect(movedItem).toBeDefined()
     expect(movedItem?.dueAt).toBe(bj('2026-12-23', '09:45'))
-    expect(movedItem?.text).toBe('⏰ 15 分钟后：重复日程')
+    expect(movedItem?.text).toBe('【小日子】⏰ 15 分钟后：重复日程')
 
     const timeChanged = run(bj('2026-12-18', '14:45'), { items })
     const changedItem = dueByKey(timeChanged, 'event:r1:2026-12-18@2026-12-18T15:00-15')
@@ -1536,7 +1546,7 @@ describe('单次改动：按改过以后的来，key 用原来那天', () => {
     })
     const item = dueByKey(moved, 'deadline:d1:2026-12-22@2026-12-29')
     expect(item).toBeDefined()
-    expect(item?.text).toBe('📌 明天截止：改过的截止')
+    expect(item?.text).toBe('【小日子】📌 明天截止：改过的截止')
 
     const canceled = run(bj('2026-12-28', '20:00'), {
       items,
@@ -1588,7 +1598,7 @@ describe('reminderDateRange：展开范围够用，少一天会漏', () => {
     const fullItems = expandCalendar([overdue], [], range.from, range.to)
     const full = run(now, { notify, items: fullItems })
     expect(dueByKey(full, 'summary:2026-12-15')?.text).toBe(
-      '今天：1 个过期没做',
+      '【小日子】今天：1 个过期没做',
     )
 
     const missingFirst = expandCalendar(
@@ -1599,7 +1609,7 @@ describe('reminderDateRange：展开范围够用，少一天会漏', () => {
     )
     const missing = run(now, { notify, items: missingFirst })
     expect(dueByKey(missing, 'summary:2026-12-15')?.text).toBe(
-      '今天没有安排',
+      '【小日子】今天没有安排',
     )
     expect(fullItems.length).toBeGreaterThan(missingFirst.length)
   })
@@ -1814,7 +1824,9 @@ function expectedSummaryText(
   if (habitsPending.length > 0) {
     parts.push(`${habitsPending.length} 个习惯待打卡`)
   }
-  return parts.length > 0 ? `今天：${parts.join(' · ')}` : '今天没有安排'
+  return parts.length > 0
+    ? `【小日子】今天：${parts.join(' · ')}`
+    : '【小日子】今天没有安排'
 }
 
 function failRandom(message: string): never {
@@ -1957,7 +1969,7 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
             `habit:${date}`,
             'habit',
             bj(date, notify.habit.time),
-            `🌙 还有 ${habitsPending.length} 个习惯未打卡：${habitsPending.join('、')}`,
+            `【小日子】🌙 还有 ${habitsPending.length} 个习惯未打卡：${habitsPending.join('、')}`,
           )
         }
         if (notify.holiday.enabled && date.endsWith('-12-01')) {
@@ -1965,7 +1977,7 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
             `holiday-data:${date.slice(0, 4)}`,
             'holiday',
             bj(date, notify.summary.time),
-            '📅 明年的放假安排该更新了',
+            '【小日子】📅 明年的放假安排该更新了',
           )
         }
         if (notify.backup.enabled && date.endsWith('-01')) {
@@ -1973,7 +1985,7 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
             `backup:${date.slice(0, 7)}`,
             'backup',
             bj(date, notify.summary.time),
-            '💾 本月该导出一次备份了',
+            '【小日子】💾 本月该导出一次备份了',
           )
         }
       }
@@ -1992,7 +2004,7 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
             `deadline:${item.eventId}:${item.originalDate}`,
             'deadline',
             bj(triggerDate, notify.deadline.time),
-            `📌 ${when}截止：${item.title}`,
+            `【小日子】📌 ${when}截止：${item.title}`,
           )
         } else if (
           item.kind === 'event' &&
@@ -2005,14 +2017,14 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
           if (item.allDay) {
             dueAt = bj(item.date, '00:00') - remind * MINUTE_MS
             const label = remind > 0 ? '明天' : '今天'
-            text = `⏰ ${label}：${item.title}`
+            text = `【小日子】⏰ ${label}：${item.title}`
           } else if (item.startTime !== null) {
             dueAt =
               bj(item.date, item.startTime) - remind * MINUTE_MS
             if (remind === 0) {
-              text = `⏰ 现在：${item.title}`
+              text = `【小日子】⏰ 现在：${item.title}`
             } else {
-              text = `⏰ ${durationText(remind)}后：${item.title}`
+              text = `【小日子】⏰ ${durationText(remind)}后：${item.title}`
             }
           } else {
             continue
@@ -2148,9 +2160,17 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
             failRandom(`没有 due 但 message 不是 null：组 ${group}`)
           }
         } else {
-          const expectedMessage = `${NOTIFY_TEXT_PREFIX}${result.due
-            .map((item) => item.text)
-            .join('\n')}`
+          let seenPrefix = false
+          const expectedMessage = result.due
+            .map((item) => {
+              if (!item.text.startsWith(NOTIFY_TEXT_PREFIX)) return item.text
+              if (seenPrefix) {
+                return item.text.slice(NOTIFY_TEXT_PREFIX.length).trim()
+              }
+              seenPrefix = true
+              return item.text
+            })
+            .join('\n')
           if (result.message !== expectedMessage) {
             failRandom(
               `message 不对：应「${expectedMessage}」，实「${result.message}」`,
@@ -2420,7 +2440,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(event, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
-    ).toBe('⏰ 15 分钟后：交材料\n带身份证和两张照片')
+    ).toBe('【小日子】⏰ 15 分钟后：交材料\n带身份证和两张照片')
     expect(event.message).toBe(
       '【小日子】⏰ 15 分钟后：交材料\n带身份证和两张照片',
     )
@@ -2436,7 +2456,7 @@ describe('提醒里带上备注', () => {
       ],
     })
     expect(dueByKey(deadline, 'deadline:dl1:2026-12-16')?.text).toBe(
-      '📌 明天截止：高数作业\n写在第 3 页',
+      '【小日子】📌 明天截止：高数作业\n写在第 3 页',
     )
 
     const allDay = run(bj('2026-12-15', '20:00'), {
@@ -2455,7 +2475,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(allDay, 'event:ev1:2026-12-16@2026-12-16Tday-240')?.text,
-    ).toBe('⏰ 明天：比赛\n记得带伞')
+    ).toBe('【小日子】⏰ 明天：比赛\n记得带伞')
 
     const noNote = run(bj('2026-12-15', '09:45'), {
       notify: onlyItems,
@@ -2471,7 +2491,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(noNote, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
-    ).toBe('⏰ 15 分钟后：交材料')
+    ).toBe('【小日子】⏰ 15 分钟后：交材料')
 
     const blankNote = run(bj('2026-12-15', '09:45'), {
       notify: onlyItems,
@@ -2487,7 +2507,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(blankNote, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
-    ).toBe('⏰ 15 分钟后：交材料')
+    ).toBe('【小日子】⏰ 15 分钟后：交材料')
   })
 
   it('备注里的换行和连着的空白换成一个空格，去掉头尾空白', () => {
@@ -2505,7 +2525,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(result, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
-    ).toBe('⏰ 15 分钟后：测试\n第一行 第二行 三 四')
+    ).toBe('【小日子】⏰ 15 分钟后：测试\n第一行 第二行 三 四')
   })
 
   it('超过 60 个字留前 60 个再加省略号，表情算一个，不切成半个', () => {
@@ -2527,16 +2547,16 @@ describe('提醒里带上备注', () => {
       )?.text
 
     expect(make('甲'.repeat(60))).toBe(
-      `⏰ 15 分钟后：测试\n${'甲'.repeat(60)}`,
+      `【小日子】⏰ 15 分钟后：测试\n${'甲'.repeat(60)}`,
     )
     expect(make('乙'.repeat(61))).toBe(
-      `⏰ 15 分钟后：测试\n${'乙'.repeat(60)}…`,
+      `【小日子】⏰ 15 分钟后：测试\n${'乙'.repeat(60)}…`,
     )
     expect(make(`${'丙'.repeat(59)}👨‍👩‍👧‍👦`)).toBe(
-      `⏰ 15 分钟后：测试\n${'丙'.repeat(59)}👨‍👩‍👧‍👦`,
+      `【小日子】⏰ 15 分钟后：测试\n${'丙'.repeat(59)}👨‍👩‍👧‍👦`,
     )
     expect(make(`${'丁'.repeat(59)}👨‍👩‍👧‍👦戊`)).toBe(
-      `⏰ 15 分钟后：测试\n${'丁'.repeat(59)}👨‍👩‍👧‍👦…`,
+      `【小日子】⏰ 15 分钟后：测试\n${'丁'.repeat(59)}👨‍👩‍👧‍👦…`,
     )
   })
 
@@ -2560,7 +2580,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(result, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
-    ).toBe('提醒：15 分钟后要做数学\n备注里有{名字}和{多久}')
+    ).toBe('【小日子】提醒：15 分钟后要做数学\n备注里有{名字}和{多久}')
   })
 
   it('几条合成一条时每条备注跟在自己那句下面；每日汇总不带备注', () => {
@@ -2606,11 +2626,11 @@ describe('提醒里带上备注', () => {
       'event',
     ])
     expect(dueByKey(summary, 'summary:2026-12-15')?.text).toBe(
-      '今天：1 个日程',
+      '【小日子】今天：1 个日程',
     )
     expect(
       dueByKey(summary, 'event:ev1:2026-12-15@2026-12-15T07:45-15')?.text,
-    ).toBe('⏰ 15 分钟后：早课\n教室在二楼')
+    ).toBe('【小日子】⏰ 15 分钟后：早课\n教室在二楼')
     expect(summary.message).toBe(
       '【小日子】今天：1 个日程\n⏰ 15 分钟后：早课\n教室在二楼',
     )
@@ -2631,7 +2651,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(forbidden, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
-    ).toBe('⏰ 15 分钟后：交材料')
+    ).toBe('【小日子】⏰ 15 分钟后：交材料')
 
     const afterSixty = run(bj('2026-12-15', '09:45'), {
       notify: onlyItems,
@@ -2649,7 +2669,7 @@ describe('提醒里带上备注', () => {
       afterSixty,
       'event:ev1:2026-12-15@2026-12-15T10:00-15',
     )?.text
-    expect(afterSixtyText).toBe('⏰ 15 分钟后：交材料')
+    expect(afterSixtyText).toBe('【小日子】⏰ 15 分钟后：交材料')
     expect(findBannedWord(afterSixty.message ?? '')).toBeNull()
 
     const bannedTitle = run(bj('2026-12-15', '09:45'), {
@@ -2666,7 +2686,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(bannedTitle, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
-    ).toBe('⏰ 15 分钟后有一个日程')
+    ).toBe('【小日子】⏰ 15 分钟后有一个日程')
 
     const bannedDeadline = run(bj('2026-12-15', '20:00'), {
       notify: makeNotify({ summary: { enabled: false } }),
@@ -2679,7 +2699,7 @@ describe('提醒里带上备注', () => {
       ],
     })
     expect(dueByKey(bannedDeadline, 'deadline:dl1:2026-12-16')?.text).toBe(
-      '📌 明天有一个截止',
+      '【小日子】📌 明天有一个截止',
     )
   })
 
@@ -2698,7 +2718,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(crossEvent, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
-    ).toBe('⏰ 15 分钟后：已经')
+    ).toBe('【小日子】⏰ 15 分钟后：已经')
 
     const crossDeadline = run(bj('2026-12-15', '20:00'), {
       notify: makeNotify({ summary: { enabled: false } }),
@@ -2712,7 +2732,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(crossDeadline, 'deadline:dl1:2026-12-16')?.text,
-    ).toBe('📌 明天截止：已经')
+    ).toBe('【小日子】📌 明天截止：已经')
 
     const crossCustom = run(bj('2026-12-15', '09:45'), {
       notify: makeNotify({
@@ -2733,7 +2753,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(crossCustom, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
-    ).toBe('提醒：15 分钟后要做已经')
+    ).toBe('【小日子】提醒：15 分钟后要做已经')
 
     const crossLongNote = run(bj('2026-12-15', '09:45'), {
       notify: onlyItems,
@@ -2750,7 +2770,7 @@ describe('提醒里带上备注', () => {
     expect(
       dueByKey(crossLongNote, 'event:ev1:2026-12-15@2026-12-15T10:00-15')
         ?.text,
-    ).toBe('⏰ 15 分钟后：已经')
+    ).toBe('【小日子】⏰ 15 分钟后：已经')
   })
 
   it('{备注} 放最前、中间、最后、写两个、删掉，各配有备注和没备注', () => {
@@ -2808,60 +2828,60 @@ describe('提醒里带上备注', () => {
       )?.text
 
     const front = '{备注}{多久}后：{名字}'
-    expect(eventWith(front, '带听力耳机')).toBe('带听力耳机\n15 分钟后：数学')
-    expect(eventWith(front, '')).toBe('15 分钟后：数学')
-    expect(eventWith(front, '   \n ')).toBe('15 分钟后：数学')
+    expect(eventWith(front, '带听力耳机')).toBe('【小日子】\n带听力耳机\n15 分钟后：数学')
+    expect(eventWith(front, '')).toBe('【小日子】15 分钟后：数学')
+    expect(eventWith(front, '   \n ')).toBe('【小日子】15 分钟后：数学')
     expect(deadlineWith('{备注}{几天后}截止：{名字}', '写完第三章习题')).toBe(
-      '写完第三章习题\n明天截止：高数作业',
+      '【小日子】\n写完第三章习题\n明天截止：高数作业',
     )
     expect(deadlineWith('{备注}{几天后}截止：{名字}', '')).toBe(
-      '明天截止：高数作业',
+      '【小日子】明天截止：高数作业',
     )
 
     const middle = '提醒{备注}{多久}后：{名字}'
     expect(eventWith(middle, '带听力耳机')).toBe(
-      '提醒\n带听力耳机\n15 分钟后：数学',
+      '【小日子】提醒\n带听力耳机\n15 分钟后：数学',
     )
-    expect(eventWith(middle, '')).toBe('提醒15 分钟后：数学')
+    expect(eventWith(middle, '')).toBe('【小日子】提醒15 分钟后：数学')
     expect(
       deadlineWith('记得{备注}{几天后}截止：{名字}', '写完第三章习题'),
-    ).toBe('记得\n写完第三章习题\n明天截止：高数作业')
+    ).toBe('【小日子】记得\n写完第三章习题\n明天截止：高数作业')
     expect(deadlineWith('记得{备注}{几天后}截止：{名字}', '')).toBe(
-      '记得明天截止：高数作业',
+      '【小日子】记得明天截止：高数作业',
     )
 
     const end = '{多久}后：{名字}{备注}'
-    expect(eventWith(end, '带听力耳机')).toBe('15 分钟后：数学\n带听力耳机')
-    expect(eventWith(end, '')).toBe('15 分钟后：数学')
+    expect(eventWith(end, '带听力耳机')).toBe('【小日子】15 分钟后：数学\n带听力耳机')
+    expect(eventWith(end, '')).toBe('【小日子】15 分钟后：数学')
     expect(deadlineWith('{几天后}截止：{名字}{备注}', '写完第三章习题')).toBe(
-      '明天截止：高数作业\n写完第三章习题',
+      '【小日子】明天截止：高数作业\n写完第三章习题',
     )
     expect(deadlineWith('{几天后}截止：{名字}{备注}', '')).toBe(
-      '明天截止：高数作业',
+      '【小日子】明天截止：高数作业',
     )
 
     const two = '{备注}{多久}后：{名字}{备注}'
     expect(eventWith(two, '带听力耳机')).toBe(
-      '带听力耳机\n15 分钟后：数学',
+      '【小日子】\n带听力耳机\n15 分钟后：数学',
     )
-    expect(eventWith(two, '')).toBe('15 分钟后：数学')
+    expect(eventWith(two, '')).toBe('【小日子】15 分钟后：数学')
     expect(deadlineWith('{备注}{几天后}截止：{名字}{备注}', '写完第三章习题')).toBe(
-      '写完第三章习题\n明天截止：高数作业',
+      '【小日子】\n写完第三章习题\n明天截止：高数作业',
     )
     expect(deadlineWith('{备注}{几天后}截止：{名字}{备注}', '')).toBe(
-      '明天截止：高数作业',
+      '【小日子】明天截止：高数作业',
     )
 
     const without = '{多久}后：{名字}'
-    expect(eventWith(without, '带听力耳机', true)).toBe('15 分钟后：数学')
+    expect(eventWith(without, '带听力耳机', true)).toBe('【小日子】15 分钟后：数学')
     expect(eventWith(without, '带听力耳机')).toBe(
-      '15 分钟后：数学\n带听力耳机',
+      '【小日子】15 分钟后：数学\n带听力耳机',
     )
     expect(deadlineWith('{几天后}截止：{名字}', '写完第三章习题', true)).toBe(
-      '明天截止：高数作业',
+      '【小日子】明天截止：高数作业',
     )
     expect(deadlineWith('{几天后}截止：{名字}', '写完第三章习题')).toBe(
-      '明天截止：高数作业\n写完第三章习题',
+      '【小日子】明天截止：高数作业\n写完第三章习题',
     )
   })
 
@@ -2885,7 +2905,7 @@ describe('提醒里带上备注', () => {
     })
     expect(
       dueByKey(frontEvent, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
-    ).toBe('经')
+    ).toBe('【小日子】经')
 
     const frontDeadline = run(bj('2026-12-15', '20:00'), {
       notify: makeNotify({
@@ -2901,7 +2921,7 @@ describe('提醒里带上备注', () => {
       ],
     })
     expect(dueByKey(frontDeadline, 'deadline:dl1:2026-12-16')?.text).toBe(
-      '经',
+      '【小日子】经',
     )
     expect(findBannedWord(frontDeadline.message ?? '')).toBeNull()
   })
@@ -3036,7 +3056,7 @@ describe('截止的每天提醒，直到截止（computeReminders）', () => {
     ])
     const item = result.due[0]
     expect(item?.kind).toBe('deadline')
-    expect(item?.text).toBe('📌 4 天后截止：高数作业')
+    expect(item?.text).toBe('【小日子】📌 4 天后截止：高数作业')
 
     // 12-31 20:00 统一那次也到点，但开了每天提醒，只发每天那条。
     const unifiedSameMinute = run(bj('2026-12-31', '20:00'), {
@@ -3054,7 +3074,7 @@ describe('截止的每天提醒，直到截止（computeReminders）', () => {
       'daily:dl1:2027-01-01@2026-12-31T20:00',
     ])
     expect(unifiedSameMinute.due[0]?.text).toBe(
-      '📌 明天截止：高数作业',
+      '【小日子】📌 明天截止：高数作业',
     )
   })
 
@@ -3148,7 +3168,7 @@ describe('截止的每天提醒，直到截止（computeReminders）', () => {
     expect(result.due.map((due) => due.key)).toEqual([
       'daily:dl-daily:2026-12-30@2026-12-30T20:00',
     ])
-    expect(result.due[0]?.text).toBe('📌 今天 23:59 截止：高数作业')
+    expect(result.due[0]?.text).toBe('【小日子】📌 今天 23:59 截止：高数作业')
   })
 
   it('和每日汇总同一分钟：合成一条发，条数按提醒条数算', () => {
@@ -3232,4 +3252,342 @@ describe('截止的每天提醒，直到截止（computeReminders）', () => {
       'daily:dl1:2027-01-01@2026-12-28T21:00',
     ])
   })
+})
+
+
+describe('开头能自己改、日程和课程分开的文字例子（2026-12-28）', () => {
+  const onlyItem = (itemReminder: Partial<Notify['itemReminder']>) =>
+    makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+      habit: { enabled: false },
+      period: { enabled: false },
+      itemReminder: { enabled: true, ...itemReminder },
+    })
+  const eventAt = () => [
+    eventItem({
+      date: '2026-12-15',
+      title: '交材料',
+      startTime: '10:00',
+      endTime: '10:30',
+      remindMinutes: 15,
+    }),
+  ]
+  const textOf = (notify: Notify) =>
+    dueByKey(
+      run(bj('2026-12-15', '09:45'), { notify, items: eventAt() }),
+      'event:ev1:2026-12-15@2026-12-15T10:00-15',
+    )?.text
+
+  it('没写过、删掉开头、改成别的开头、以前存的文字，逐项对照', () => {
+    expect(textOf(onlyItem({}))).toBe('【小日子】⏰ 15 分钟后：交材料')
+    expect(
+      textOf(
+        onlyItem({
+          text: '⏰ {多久}后：{名字}',
+          full: true,
+          noNote: true,
+        }),
+      ),
+    ).toBe('⏰ 15 分钟后：交材料')
+    expect(
+      textOf(
+        onlyItem({
+          text: '小本本 ⏰ {多久}后：{名字}',
+          full: true,
+          noNote: true,
+        }),
+      ),
+    ).toBe('小本本 ⏰ 15 分钟后：交材料')
+    expect(textOf(onlyItem({ text: '别忘了 {名字}' }))).toBe(
+      '【小日子】别忘了 交材料',
+    )
+
+    // 同一段以前存的文字，新版里删掉开头再存，再打开也没有开头。
+    const legacy = parseNotifyTextEntry('itemReminder', '别忘了 {名字}')
+    expect(legacy).toEqual({
+      text: '【小日子】别忘了 {名字}{备注}',
+    })
+    const rewritten = resolveNotifyTextEntry(
+      'itemReminder',
+      '别忘了 {名字}',
+      { writeNoNote: true, writeFull: true },
+    )
+    expect(rewritten).toEqual({
+      text: '别忘了 {名字}',
+      noNote: true,
+      full: true,
+    })
+    expect(
+      parseNotifyTextEntry(
+        'itemReminder',
+        rewritten.text,
+        rewritten.noNote,
+        rewritten.full === true,
+      ),
+    ).toEqual(rewritten)
+    expect(textOf(onlyItem(rewritten))).toBe('别忘了 交材料')
+  })
+
+  it('只有 {备注} 又没备注时用回默认文字，不发空消息', () => {
+    expect(
+      textOf(
+        onlyItem({
+          text: '{备注}',
+          full: true,
+          noNote: true,
+        }),
+      ),
+    ).toBe('【小日子】⏰ 15 分钟后：交材料')
+  })
+
+  it('合成一条：开头只留最前面出现的一个，节日祝福跟汇总下面不带', () => {
+    const summaryOnly = (summaryPatch: Partial<Notify['summary']>) =>
+      makeNotify({
+        summary: { enabled: true, time: '09:45', ...summaryPatch },
+        deadline: { enabled: false },
+        habit: { enabled: false },
+        period: { enabled: false },
+        itemReminder: { enabled: true },
+      })
+    const both = run(bj('2026-12-15', '09:45'), {
+      notify: summaryOnly({}),
+      items: eventAt(),
+    })
+    expect(both.message).toBe(
+      '【小日子】今天：1 个日程\n⏰ 15 分钟后：交材料',
+    )
+    expect(both.message?.match(/【小日子】/g)?.length).toBe(1)
+
+    const deletedSummary = run(bj('2026-12-15', '09:45'), {
+      notify: summaryOnly({
+        text: '今天：{今天的安排}',
+        full: true,
+      }),
+      items: eventAt(),
+    })
+    expect(deletedSummary.message).toBe(
+      '今天：1 个日程\n【小日子】⏰ 15 分钟后：交材料',
+    )
+
+    const bothCustom = run(bj('2026-12-15', '09:45'), {
+      notify: makeNotify({
+        summary: {
+          enabled: true,
+          time: '09:45',
+          text: '小本本汇总',
+          full: true,
+        },
+        deadline: { enabled: false },
+        habit: { enabled: false },
+        period: { enabled: false },
+        itemReminder: {
+          enabled: true,
+          text: '小本本日程 {名字}',
+          full: true,
+        },
+      }),
+      items: eventAt(),
+    })
+    expect(bothCustom.message).toBe(
+      '小本本汇总\n小本本日程 交材料',
+    )
+
+    // 节日祝福跟每日汇总下面时不带开头；单独发时带。
+    const holiday = bj('2026-12-25', '09:45')
+    const withSummary = run(holiday, {
+      notify: makeNotify({
+        summary: { enabled: true, time: '09:45' },
+        deadline: { enabled: false },
+        habit: { enabled: false },
+        period: { enabled: false },
+        itemReminder: { enabled: false },
+        wish: { enabled: true, kinds: ['traditional', 'modern'] },
+      }),
+      userId: 'u-wish-prefix',
+      items: [],
+    })
+    const wishLine = withSummary.due.find((item) => item.key.startsWith('wish:'))
+    expect(wishLine?.text.startsWith('【小日子】')).toBe(false)
+    expect(withSummary.message?.match(/【小日子】/g)?.length).toBe(1)
+
+    const alone = run(holiday, {
+      notify: makeNotify({
+        summary: { enabled: false, time: '09:45' },
+        deadline: { enabled: false },
+        habit: { enabled: false },
+        period: { enabled: false },
+        itemReminder: { enabled: false },
+        wish: { enabled: true, kinds: ['traditional', 'modern'] },
+      }),
+      userId: 'u-wish-prefix',
+      items: [],
+    })
+    expect(alone.message?.startsWith('【小日子】')).toBe(true)
+    expect(alone.message?.match(/【小日子】/g)?.length).toBe(1)
+  })
+
+  it('课程默认文字、字段、去掉 {备注}', () => {
+    expect(
+      renderCourseReminderText('大学英语', '@B205', '15 分钟', '15 分钟后', undefined),
+    ).toBe('【小日子】⏰ 15 分钟后：大学英语 @B205')
+    expect(
+      renderCourseReminderText(
+        '大学英语',
+        '@B205',
+        '15 分钟',
+        '15 分钟后',
+        '【小日子】去{地点}上{名字} {备注}',
+      ),
+    ).toBe('【小日子】去@B205上大学英语')
+  })
+})
+
+describe('每天提醒：截止过了就不再补发', () => {
+  it('截止当天 12:00、每天 11:55，12:04 才跑不再发；11:55 正常发', () => {
+    const daily = encodeDailyReminder(366, '11:55')
+    const item = deadlineItem({
+      eventId: 'dl-past',
+      date: '2026-12-15',
+      startTime: '12:00',
+      remindMinutes: daily,
+    })
+    const notify = makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+      habit: { enabled: false },
+      period: { enabled: false },
+      itemReminder: { enabled: false },
+    })
+    const onTime = run(bj('2026-12-15', '11:55'), {
+      notify,
+      items: [item],
+    })
+    expect(onTime.due.map((entry) => entry.key)).toEqual([
+      'daily:dl-past:2026-12-15@2026-12-15T11:55',
+    ])
+    const late = run(bj('2026-12-15', '12:04'), {
+      notify,
+      items: [item],
+    })
+    expect(late.due).toEqual([])
+  })
+})
+
+
+describe('每天提醒弹窗和定时任务同一个判断（随机 1000 组）', () => {
+  it('弹窗写的从哪天、共几条，逐分钟按定时任务的判断算出来一模一样', () => {
+    const rng = mulberry32(0x1a16d417)
+    const MINUTE_MS = 60 * 1000
+    const formatTime = (minutes: number): string =>
+      `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(
+        minutes % 60,
+      ).padStart(2, '0')}`
+    const zones = ['Asia/Shanghai', 'America/Los_Angeles'] as const
+    const base = Date.parse('2026-12-20T00:00:00Z')
+    let compared = 0
+    for (let group = 0; group < 1000; group += 1) {
+      const timeZone = pick(rng, zones)
+      const startDays = pick(rng, [3, 7, 366] as const)
+      const dailyMinute = randomInt(rng, 0, 1439)
+      const value = startDays * 1440 + dailyMinute
+      const deadlineMinute = pick(rng, [
+        0,
+        11 * 60,
+        11 * 60 + 55,
+        12 * 60,
+        20 * 60,
+        23 * 60 + 59,
+      ])
+      const deadlineTime = formatTime(deadlineMinute)
+      const now = base + randomInt(rng, 0, 15 * 1440) * MINUTE_MS
+      const todayDate = zonedLocalDate(now, timeZone)
+      const deadlineDate = addDays(todayDate, randomInt(rng, -1, 3))
+      const notify = makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false, time: '20:00' },
+        itemReminder: { enabled: false },
+        habit: { enabled: false },
+        period: { enabled: false },
+        backup: { enabled: false },
+        holiday: { enabled: false },
+        wish: { enabled: false },
+        tz: timeZone,
+      })
+      const item = deadlineItem({
+        eventId: `dl-rand-${group}`,
+        originalDate: deadlineDate,
+        date: deadlineDate,
+        title: '随机截止',
+        startTime: deadlineTime,
+        remindMinutes: value,
+      })
+      const schedule = dailyReminderSchedule({
+        deadlineDate,
+        deadlineTime,
+        value,
+        now,
+        timeZone,
+      })
+
+      const sent = new Set<string>()
+      const observed: string[] = []
+      const nowFloor = Math.floor(now / MINUTE_MS) * MINUTE_MS
+      const lastDate =
+        deadlineDate >= todayDate ? deadlineDate : todayDate
+      let cursorDate = todayDate
+      while (cursorDate <= lastDate) {
+        const dueAt = dailyReminderDueAt(
+          cursorDate,
+          formatTime(dailyMinute),
+          timeZone,
+        )
+        const windowStart = Math.max(nowFloor, dueAt)
+        const windowEnd = dueAt + 10 * MINUTE_MS
+        if (windowStart <= windowEnd) {
+          for (
+            let minute = windowStart;
+            minute <= windowEnd;
+            minute += MINUTE_MS
+          ) {
+            const result = computeReminders({
+              now: minute,
+              notify,
+              items: [item],
+              sentKeys: sent,
+            })
+            for (const entry of result.due) {
+              sent.add(entry.key)
+              const parsed = parseDailyReminderKey(entry.key)
+              if (parsed !== null) observed.push(parsed.sendDate)
+            }
+            for (const key of result.skipped) sent.add(key)
+          }
+        }
+        cursorDate = addDays(cursorDate, 1)
+      }
+      compareSchedule(group, schedule.dates, schedule.firstDate, schedule.count, observed)
+      compared += 1
+    }
+    expect(compared).toBe(1000)
+  }, 30_000)
+
+  function compareSchedule(
+    group: number,
+    expectedDates: readonly string[],
+    expectedFirst: string | null,
+    expectedCount: number,
+    observed: readonly string[],
+  ): void {
+    const actual = [...new Set(observed)].sort()
+    if (
+      JSON.stringify(actual) !== JSON.stringify(expectedDates) ||
+      (actual[0] ?? null) !== expectedFirst ||
+      actual.length !== expectedCount
+    ) {
+      throw new Error(
+        `组 ${group}：弹窗 ${JSON.stringify(expectedDates)}（从 ${expectedFirst} 起 ${expectedCount} 条），定时任务 ${JSON.stringify(actual)}`,
+      )
+    }
+  }
 })

@@ -179,6 +179,61 @@ describe('还会发的那几天（期望值写死）', () => {
     expect(afterDeadline.sendsToday).toBe(false)
   })
 
+  it('刚过 10 分钟以内的今天算进去；过了截止时刻今天不算', () => {
+    const value = encodeDailyReminder(366, '20:00')
+    const fiveAfter = dailyReminderSchedule({
+      deadlineDate: DEADLINE_DATE,
+      deadlineTime: DEADLINE_TIME,
+      value,
+      now: Date.parse('2026-12-28T20:05:00+08:00'),
+      timeZone: 'Asia/Shanghai',
+    })
+    expect(fiveAfter.firstDate).toBe('2026-12-28')
+    expect(fiveAfter.count).toBe(5)
+    expect(fiveAfter.sendsToday).toBe(true)
+
+    const tenAfter = dailyReminderSchedule({
+      deadlineDate: DEADLINE_DATE,
+      deadlineTime: DEADLINE_TIME,
+      value,
+      now: Date.parse('2026-12-28T20:10:00+08:00'),
+      timeZone: 'Asia/Shanghai',
+    })
+    expect(tenAfter.sendsToday).toBe(true)
+    expect(tenAfter.count).toBe(5)
+
+    const elevenAfter = dailyReminderSchedule({
+      deadlineDate: DEADLINE_DATE,
+      deadlineTime: DEADLINE_TIME,
+      value,
+      now: Date.parse('2026-12-28T20:10:01+08:00'),
+      timeZone: 'Asia/Shanghai',
+    })
+    expect(elevenAfter.sendsToday).toBe(false)
+    expect(elevenAfter.firstDate).toBe('2026-12-29')
+    expect(elevenAfter.count).toBe(4)
+
+    const daily1155 = encodeDailyReminder(366, '11:55')
+    const beforeDeadline = dailyReminderSchedule({
+      deadlineDate: '2026-12-28',
+      deadlineTime: '12:00',
+      value: daily1155,
+      now: Date.parse('2026-12-28T11:55:00+08:00'),
+      timeZone: 'Asia/Shanghai',
+    })
+    expect(beforeDeadline.dates).toEqual(['2026-12-28'])
+    const afterDeadline = dailyReminderSchedule({
+      deadlineDate: '2026-12-28',
+      deadlineTime: '12:00',
+      value: daily1155,
+      now: Date.parse('2026-12-28T12:04:00+08:00'),
+      timeZone: 'Asia/Shanghai',
+    })
+    expect(afterDeadline.dates).toEqual([])
+    expect(afterDeadline.count).toBe(0)
+    expect(afterDeadline.sendsToday).toBe(false)
+  })
+
   it('离截止超过 366 天的，从提前 366 天那天开始', () => {
     const farDeadline = '2028-06-01'
     const result = schedule(encodeDailyReminder(366, '20:00'), farDeadline)
@@ -333,7 +388,7 @@ describe('某一天发的文字', () => {
         deadlineDate: DEADLINE_DATE,
         deadlineTime: '23:59',
       }),
-    ).toBe('📌 4 天后截止：高数作业\n写在第 3 页')
+    ).toBe('【小日子】📌 4 天后截止：高数作业\n写在第 3 页')
     expect(
       renderDailyReminderText({
         title: '高数作业',
@@ -342,7 +397,7 @@ describe('某一天发的文字', () => {
         deadlineDate: DEADLINE_DATE,
         deadlineTime: '23:59',
       }),
-    ).toBe('📌 今天 23:59 截止：高数作业')
+    ).toBe('【小日子】📌 今天 23:59 截止：高数作业')
     expect(
       renderDailyReminderText({
         title: '英语作文',
@@ -369,7 +424,7 @@ describe('某一天发的文字', () => {
         deadlineDate: DEADLINE_DATE,
         deadlineTime: '23:59',
       }),
-    ).toBe('📌 明天有一个截止')
+    ).toBe('【小日子】📌 明天有一个截止')
   })
 })
 

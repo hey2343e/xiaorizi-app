@@ -6,7 +6,10 @@ import {
   type Notify,
 } from '../../shared/schemas/notify.ts'
 import { DEFAULT_TIME_ZONE } from '../../shared/logic/timezone.ts'
-import { encodeDailyReminder } from '../../shared/logic/dailyReminder.ts'
+import {
+  dailyReminderSchedule,
+  encodeDailyReminder,
+} from '../../shared/logic/dailyReminder.ts'
 import { encryptText } from '../platform/crypto.ts'
 import { createDb } from '../platform/db.ts'
 import { getEncryptionKey } from '../platform/secrets.ts'
@@ -949,5 +952,87 @@ describe('每天提醒的补充场景', () => {
       logSpy.mockRestore()
     }
     expect(solo.sends).toHaveLength(1)
+  })
+})
+
+
+describe('截止过了不补发、弹窗条数和定时任务一致（真的 runReminderJob 逐分钟）', () => {
+  it('截止当天 12:00、每天 11:55：11:55 发；12:00 到 12:10 逐分钟跑都不再发', async () => {
+    const onTime = await seedUser('u-dl-ontime', makeNotify())
+    await seedEvent({
+      id: 'dl-ontime',
+      userId: onTime.userId,
+      kind: 'deadline',
+      title: '过了不补',
+      date: '2026-12-28',
+      startTime: '12:00',
+      endTime: null,
+      remindMinutes: encodeDailyReminder(366, '11:55'),
+    })
+    await runAt(onTime, bj('2026-12-28', '11:55'))
+    expect(onTime.sends).toHaveLength(1)
+
+    const late = await seedUser('u-dl-late', makeNotify())
+    await seedEvent({
+      id: 'dl-late-deadline',
+      userId: late.userId,
+      kind: 'deadline',
+      title: '过了不补',
+      date: '2026-12-28',
+      startTime: '12:00',
+      endTime: null,
+      remindMinutes: encodeDailyReminder(366, '11:55'),
+    })
+    // 12:01（截止钟点过了）到 12:10 逐分钟走一遍：一条都不发。
+    for (let minute = 1; minute <= 10; minute += 1) {
+      await runAt(late, bj('2026-12-28', `12:${String(minute).padStart(2, '0')}`))
+    }
+    expect(late.sends).toEqual([])
+  })
+
+  it('20:05 新加、每天 20:00、现在就开始：弹窗从今天起共 3 条，逐分钟跑也只发 3 条', async () => {
+    const user = await seedUser('u-dl-popup', makeNotify())
+    const value = encodeDailyReminder(366, '20:00')
+    const deadlineDate = '2026-12-30'
+    const deadlineTime = '23:59'
+    await seedEvent({
+      id: 'dl-popup-job-match',
+      userId: user.userId,
+      kind: 'deadline',
+      title: '弹窗和发送一致',
+      date: deadlineDate,
+      startTime: deadlineTime,
+      endTime: null,
+      remindMinutes: value,
+    })
+    const now = bj('2026-12-28', '20:05')
+    const schedule = dailyReminderSchedule({
+      deadlineDate,
+      deadlineTime,
+      value,
+      now,
+      timeZone: DEFAULT_TIME_ZONE,
+    })
+    expect(schedule.firstDate).toBe('2026-12-28')
+    expect(schedule.count).toBe(3)
+
+    const dates = ['2026-12-28', '2026-12-29', '2026-12-30']
+    for (const date of dates) {
+      const startMinute = date === '2026-12-28' ? 5 : 0
+      for (let offset = 0; offset <= 10; offset += 1) {
+        const minute = startMinute + offset
+        if (minute > 59) break
+        await runAt(
+          user,
+          bj(date, `20:${String(minute).padStart(2, '0')}`),
+        )
+      }
+    }
+    expect(user.sends).toHaveLength(schedule.count)
+    expect(user.sends).toEqual([
+      '【小日子】📌 2 天后截止：弹窗和发送一致',
+      '【小日子】📌 明天截止：弹窗和发送一致',
+      '【小日子】📌 今天 23:59 截止：弹窗和发送一致',
+    ])
   })
 })

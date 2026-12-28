@@ -51,6 +51,7 @@ describe('默认值', () => {
       summary: { enabled: true, time: '07:30' },
       deadline: { enabled: true, daysBefore: 1, time: '20:00' },
       itemReminder: { enabled: true },
+      course: { enabled: true },
       habit: { enabled: true, time: '21:00' },
       period: { enabled: true, daysBefore: 2 },
       backup: { enabled: true },
@@ -157,6 +158,7 @@ describe('读取容错', () => {
       summary: { enabled: false, time: '07:30' },
       deadline: { enabled: true, daysBefore: 1, time: '19:15' },
       itemReminder: { enabled: true },
+      course: { enabled: true },
       habit: { enabled: true, time: '22:00' },
       period: { enabled: true, daysBefore: 5 },
       backup: { enabled: false },
@@ -461,7 +463,7 @@ describe('读取容错', () => {
     expect(parsed.habit).toEqual({
       enabled: true,
       time: '21:00',
-      text: '你好',
+      text: '【小日子】你好',
     })
     expect(parsed.deadline).toEqual({
       enabled: true,
@@ -470,7 +472,7 @@ describe('读取容错', () => {
     })
     expect(parsed.itemReminder).toEqual({
       enabled: true,
-      text: '先{名字}\n后{备注}',
+      text: '【小日子】先{名字}\n后{备注}',
     })
     expect(parsed.period).toEqual({ enabled: true, daysBefore: 2 })
   })
@@ -511,27 +513,27 @@ describe('读取容错', () => {
       enabled: true,
       daysBefore: 1,
       time: '20:00',
-      text: '记得{几天后}交{名字}{备注}',
+      text: '【小日子】记得{几天后}交{名字}{备注}',
     })
     expect(parsed.itemReminder).toEqual({
       enabled: true,
-      text: '提醒{名字}',
+      text: '【小日子】提醒{名字}',
       noNote: true,
     })
     expect(parsed.summary).toEqual({
       enabled: true,
       time: '07:30',
-      text: '今天{今天的安排}',
+      text: '【小日子】今天{今天的安排}',
     })
     expect(parsed.habit).toEqual({
       enabled: true,
       time: '21:00',
-      text: '还有{几个}',
+      text: '【小日子】还有{几个}',
     })
     expect(parsed.period).toEqual({
       enabled: true,
       daysBefore: 2,
-      text: '还差{几天}',
+      text: '【小日子】还差{几天}',
     })
     // 旧默认（新默认去掉 {备注}）补上后正好等于新默认，当作没改过。
     expect(
@@ -813,5 +815,114 @@ describe('写入严格校验', () => {
     })
     expect(parsed.deadline.daysBefore).toBe(DEFAULT_NOTIFY.deadline.daysBefore)
     expect(parsed.period.daysBefore).toBe(DEFAULT_NOTIFY.period.daysBefore)
+  })
+})
+
+describe('提醒开头、日程和课程分开（2026-12-28 规则）', () => {
+  it('以前共用的 itemReminder 读成日程和课程两份，逐行对照', () => {
+    const shared = '{多久}后去 {名字} {地点}{备注}'
+    const parsed = parseNotify({
+      summary: { enabled: false, time: '07:30' },
+      itemReminder: { enabled: true, text: shared },
+      course: undefined,
+      deadline: { enabled: false, daysBefore: 1, time: '20:00' },
+      habit: { enabled: false, time: '21:00' },
+      period: { enabled: false, daysBefore: 2 },
+    })
+    expect(parsed.itemReminder).toEqual({
+      enabled: true,
+      text: '【小日子】{多久}后去 {名字}{备注}',
+    })
+    expect(parsed.course).toEqual({
+      enabled: true,
+      text: '【小日子】{多久}后去 {名字} {地点}',
+    })
+
+    const oldDefaultNoNote = parseNotify({
+      itemReminder: {
+        enabled: false,
+        text: '⏰ {多久}后：{名字} {地点}',
+        noNote: true,
+      },
+    })
+    expect(oldDefaultNoNote.itemReminder).toEqual({
+      enabled: false,
+      text: '【小日子】⏰ {多久}后：{名字}',
+      noNote: true,
+    })
+    expect(oldDefaultNoNote.course).toEqual({ enabled: false })
+
+    const onlyPlace = parseNotify({
+      itemReminder: { enabled: true, text: '{地点}' },
+    })
+    expect(onlyPlace.itemReminder).toEqual({ enabled: true })
+    expect(onlyPlace.course).toEqual({
+      enabled: true,
+      text: '【小日子】{地点}',
+    })
+  })
+
+  it('以前存的文字没有 full 记号自动补开头；有 full 的删掉开头也保留；等于默认当没写过', () => {
+    expect(
+      parseNotify({
+        summary: { enabled: true, time: '07:30', text: '别忘了 {名字}' },
+      }).summary,
+    ).toEqual({
+      enabled: true,
+      time: '07:30',
+      text: '【小日子】别忘了 {名字}',
+    })
+    expect(
+      parseNotify({
+        summary: {
+          enabled: true,
+          time: '07:30',
+          text: '别忘了 {名字}',
+          full: true,
+        },
+      }).summary,
+    ).toEqual({
+      enabled: true,
+      time: '07:30',
+      text: '别忘了 {名字}',
+      full: true,
+    })
+    expect(
+      parseNotify({
+        summary: {
+          enabled: true,
+          time: '07:30',
+          text: '【小日子】今天：{今天的安排}',
+        },
+      }).summary,
+    ).toEqual({ enabled: true, time: '07:30' })
+  })
+
+  it('写入时日程去掉 {地点}，课程去掉 {备注}，不报错', () => {
+    const parsed = notifySchema.parse({
+      ...DEFAULT_NOTIFY,
+      itemReminder: {
+        enabled: true,
+        text: '【小日子】{多久}后：{名字} {地点}{备注}',
+        full: true,
+      },
+      course: {
+        enabled: true,
+        text: '【小日子】{多久}后：{名字} {地点}',
+      },
+    })
+    expect(parsed.itemReminder.text).toBe('【小日子】{多久}后：{名字}{备注}')
+    expect(parsed.course).toEqual({
+      enabled: true,
+      text: '【小日子】{多久}后：{名字} {地点}',
+    })
+    const course = notifySchema.parse({
+      ...DEFAULT_NOTIFY,
+      course: {
+        enabled: true,
+        text: '【小日子】{多久}后：{名字} {地点} {备注}',
+      },
+    })
+    expect(course.course.text).toBe('【小日子】{多久}后：{名字} {地点}')
   })
 })

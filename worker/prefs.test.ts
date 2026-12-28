@@ -521,7 +521,7 @@ describe('提醒文字', () => {
         ck,
       )
       expect(newline.status, key).toBe(200)
-      const expectedTwo = '第一行\n第二行'
+      const expectedTwo = '【小日子】第一行\n第二行'
       const expectedTwoWithNote =
         key === 'deadline' || key === 'itemReminder'
           ? `${expectedTwo}{备注}`
@@ -536,7 +536,7 @@ describe('提醒文字', () => {
         ck,
       )
       expect(fiveLines.status, key).toBe(200)
-      const expectedFive = '一\n二\n三\n四\n五'
+      const expectedFive = '【小日子】一\n二\n三\n四\n五'
       const expectedFiveWithNote =
         key === 'deadline' || key === 'itemReminder'
           ? `${expectedFive}{备注}`
@@ -561,7 +561,7 @@ describe('提醒文字', () => {
         ck,
       )
       expect(blankLines.status, key).toBe(200)
-      const expectedBlank = '一\n\n二'
+      const expectedBlank = '【小日子】一\n\n二'
       const expectedBlankWithNote =
         key === 'deadline' || key === 'itemReminder'
           ? `${expectedBlank}{备注}`
@@ -588,7 +588,7 @@ describe('提醒文字', () => {
     expect(fortyWithBreaks.status).toBe(200)
     expect(
       (await json<typeof DEFAULT_CLIENT_PREFS>(fortyWithBreaks)).notify.deadline,
-    ).toMatchObject({ text: `${'a'.repeat(40)}\n\n{备注}` })
+    ).toMatchObject({ text: `【小日子】${'a'.repeat(40)}\n\n{备注}` })
   })
 
   it('刚好 40 字可以；空、空白和默认文字都当作没写过；不带 text 就是清掉', async () => {
@@ -604,7 +604,7 @@ describe('提醒文字', () => {
     expect((await json<typeof DEFAULT_CLIENT_PREFS>(forty)).notify.summary).toEqual({
       enabled: true,
       time: '07:30',
-      text: 'a'.repeat(40),
+      text: `【小日子】${'a'.repeat(40)}`,
     })
 
     const cleaned = await request(
@@ -679,8 +679,8 @@ describe('提醒文字', () => {
       expect(saved.status, key).toBe(200)
       const expectedText =
         key === 'deadline' || key === 'itemReminder'
-          ? `旧文字${key}{备注}`
-          : `旧文字${key}`
+          ? `【小日子】旧文字${key}{备注}`
+          : `【小日子】旧文字${key}`
       expect(
         (await json<typeof DEFAULT_CLIENT_PREFS>(saved)).notify[key],
       ).toEqual({ ...value, text: expectedText })
@@ -718,7 +718,7 @@ describe('提醒文字', () => {
       const body = await json<typeof DEFAULT_CLIENT_PREFS>(res)
       expect(body.notify[key], key).toEqual({
         ...value,
-        text: '以前写的文字{备注}',
+        text: '【小日子】以前写的文字{备注}',
       })
       expect(
         'noNote' in (body.notify[key] as Record<string, unknown>),
@@ -729,7 +729,7 @@ describe('提醒文字', () => {
       )
       expect(read.notify[key], key).toEqual({
         ...value,
-        text: '以前写的文字{备注}',
+        text: '【小日子】以前写的文字{备注}',
       })
     }
   })
@@ -756,7 +756,7 @@ describe('提醒文字', () => {
       const body = await json<typeof DEFAULT_CLIENT_PREFS>(saved)
       expect(body.notify[key], key).toEqual({
         ...value,
-        text: '故意不带备注',
+        text: '【小日子】故意不带备注',
         noNote: true,
       })
       const read = await json<typeof DEFAULT_CLIENT_PREFS>(
@@ -764,7 +764,7 @@ describe('提醒文字', () => {
       )
       expect(read.notify[key], key).toEqual({
         ...value,
-        text: '故意不带备注',
+        text: '【小日子】故意不带备注',
         noNote: true,
       })
 
@@ -782,7 +782,7 @@ describe('提醒文字', () => {
       expect(
         (await json<typeof DEFAULT_CLIENT_PREFS>(withToken)).notify[key],
         key,
-      ).toEqual({ ...value, text: '带{备注}' })
+      ).toEqual({ ...value, text: '【小日子】带{备注}' })
 
       const cleared = await request(
         'PATCH',
@@ -831,7 +831,7 @@ describe('提醒文字', () => {
       expect(
         (await json<typeof DEFAULT_CLIENT_PREFS>(forty)).notify[key],
         key,
-      ).toEqual({ ...value, text: `${'a'.repeat(40)}{备注}` })
+      ).toEqual({ ...value, text: `【小日子】${'a'.repeat(40)}{备注}` })
 
       const front = await request(
         'PATCH',
@@ -884,7 +884,7 @@ describe('提醒文字', () => {
       enabled: true,
       daysBefore: 1,
       time: '20:00',
-      text: `${'x'.repeat(40)}{备注}`,
+      text: `【小日子】${'x'.repeat(40)}{备注}`,
     })
   })
 })
@@ -1658,7 +1658,7 @@ describe('省条数和时区', () => {
     expect(body.notify.summary).toEqual({
       enabled: true,
       time: '09:00',
-      text: '早起',
+      text: '【小日子】早起',
     })
 
     for (const bad of ['Mars/Nowhere', 'Asia/Shanghai ', '+08:00', '']) {
@@ -1840,5 +1840,270 @@ describe('省条数和时区', () => {
     )
     expect(old.notify.clawbot).toEqual(care)
     expect(old.notify.tz).toBe('Asia/Shanghai')
+  })
+})
+
+describe('提醒开头、日程和课程分开：存取顺序与并发', () => {
+  async function prefsOf(res: Response): Promise<typeof DEFAULT_CLIENT_PREFS> {
+    return json<typeof DEFAULT_CLIENT_PREFS>(res)
+  }
+
+  it('第一次保存日程：同一条 SQL 先把旧 itemReminder 抄进 course，再写新日程', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    await execSql(
+      `INSERT INTO user_prefs (user_id, notify) VALUES ('u1', ?)`,
+      [
+        JSON.stringify({
+          master: true,
+          summary: { enabled: false, time: '07:30' },
+          itemReminder: {
+            enabled: true,
+            text: '{多久}后去 {名字} {地点}{备注}',
+          },
+        }),
+      ],
+    )
+    const before = await prefsOf(
+      await request('GET', '/api/prefs', undefined, ck),
+    )
+    expect(before.notify.itemReminder).toEqual({
+      enabled: true,
+      text: '【小日子】{多久}后去 {名字}{备注}',
+    })
+    expect(before.notify.course).toEqual({
+      enabled: true,
+      text: '【小日子】{多久}后去 {名字} {地点}',
+    })
+
+    const patch = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          itemReminder: {
+            enabled: true,
+            text: '新写的：{名字}',
+            full: true,
+            noNote: true,
+          },
+        },
+      },
+      ck,
+    )
+    expect(patch.status).toBe(200)
+    const after = await prefsOf(patch)
+    expect(after.notify.itemReminder).toEqual({
+      enabled: true,
+      text: '新写的：{名字}',
+      full: true,
+      noNote: true,
+    })
+    expect(after.notify.course).toEqual({
+      enabled: true,
+      text: '【小日子】{多久}后去 {名字} {地点}',
+    })
+  })
+
+  it('只存别的设置时，不改写旧日程/课程文字，也不顺手补 course', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const legacyItem = {
+      enabled: true,
+      text: '别忘了 {名字}',
+    }
+    await execSql(
+      `INSERT INTO user_prefs (user_id, notify) VALUES ('u1', ?)`,
+      [
+        JSON.stringify({
+          master: true,
+          summary: { enabled: true, time: '07:30' },
+          itemReminder: legacyItem,
+        }),
+      ],
+    )
+    const patch = await request(
+      'PATCH',
+      '/api/prefs',
+      { notify: { summary: { enabled: true, time: '18:00' } } },
+      ck,
+    )
+    expect(patch.status).toBe(200)
+    const body = await prefsOf(patch)
+    expect(body.notify.summary.time).toBe('18:00')
+    expect(body.notify.itemReminder).toEqual({
+      enabled: true,
+      text: '【小日子】别忘了 {名字}{备注}',
+    })
+    expect(body.notify.course).toEqual({
+      enabled: true,
+      text: '【小日子】别忘了 {名字}',
+    })
+    const rows = await queryAll<{ notify: string }>(
+      `SELECT notify FROM user_prefs WHERE user_id = 'u1'`,
+    )
+    const stored = JSON.parse(rows[0]?.notify ?? '{}') as {
+      itemReminder?: { text?: string }
+      course?: unknown
+    }
+    expect(stored.itemReminder?.text).toBe('别忘了 {名字}')
+    expect(stored.course).toBeUndefined()
+  })
+
+  it('两个标签页同时各改一条，互不覆盖', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    await execSql(
+      `INSERT INTO user_prefs (user_id, notify) VALUES ('u1', ?)`,
+      [JSON.stringify({ master: true, itemReminder: { enabled: true } })],
+    )
+    const [a, b, c] = await Promise.all([
+      request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { summary: { enabled: true, time: '19:30' } } },
+        ck,
+      ),
+      request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            itemReminder: {
+              enabled: true,
+              text: '【小日子】日程自己写',
+              full: true,
+              noNote: true,
+            },
+          },
+        },
+        ck,
+      ),
+      request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            course: {
+              enabled: true,
+              text: '【小日子】课程自己写',
+              full: true,
+            },
+          },
+        },
+        ck,
+      ),
+    ])
+    expect([a.status, b.status, c.status]).toEqual([200, 200, 200])
+    const after = await prefsOf(
+      await request('GET', '/api/prefs', undefined, ck),
+    )
+    expect(after.notify.summary.time).toBe('19:30')
+    expect(after.notify.itemReminder).toEqual({
+      enabled: true,
+      text: '【小日子】日程自己写',
+      full: true,
+      noNote: true,
+    })
+    expect(after.notify.course).toEqual({
+      enabled: true,
+      text: '【小日子】课程自己写',
+      full: true,
+    })
+  })
+
+  it('full 记号：删掉开头能存住；旧版页面存来的没有记号按以前补开头', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const savedNew = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          habit: {
+            enabled: true,
+            time: '21:00',
+            text: '新的打卡文字',
+            full: true,
+          },
+        },
+      },
+      ck,
+    )
+    expect(savedNew.status).toBe(200)
+    expect((await prefsOf(savedNew)).notify.habit).toEqual({
+      enabled: true,
+      time: '21:00',
+      text: '新的打卡文字',
+      full: true,
+    })
+
+    // 旧版页面不带 full 存来的文字，按以前写的文字算，读出来自动补开头。
+    const savedOld = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          habit: {
+            enabled: true,
+            time: '21:00',
+            text: '旧页面改的文字',
+          },
+        },
+      },
+      ck,
+    )
+    expect(savedOld.status).toBe(200)
+    expect((await prefsOf(savedOld)).notify.habit).toEqual({
+      enabled: true,
+      time: '21:00',
+      text: '【小日子】旧页面改的文字',
+    })
+
+    // 新版自己删掉开头再存，再打开也没有开头。
+    const deleted = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          habit: {
+            enabled: true,
+            time: '21:00',
+            text: '删了开头',
+            full: true,
+          },
+        },
+      },
+      ck,
+    )
+    expect(deleted.status).toBe(200)
+    expect((await prefsOf(deleted)).notify.habit).toEqual({
+      enabled: true,
+      time: '21:00',
+      text: '删了开头',
+      full: true,
+    })
+
+    // 整框清空/和默认一样 -> 用回原来的（带开头）。
+    const cleared = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          habit: {
+            enabled: true,
+            time: '21:00',
+            text: '【小日子】🌙 还有 {几个} 个习惯未打卡：{习惯}',
+            full: true,
+          },
+        },
+      },
+      ck,
+    )
+    expect(cleared.status).toBe(200)
+    expect((await prefsOf(cleared)).notify.habit).toEqual({
+      enabled: true,
+      time: '21:00',
+    })
   })
 })

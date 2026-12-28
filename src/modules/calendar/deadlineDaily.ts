@@ -13,7 +13,6 @@ import {
   type DailyReminderStartDays,
 } from '../../../shared/logic/dailyReminder.ts'
 import { parseDateParts, addDays } from '../../../shared/logic/dateTime.ts'
-import { NOTIFY_TEXT_PREFIX } from '../../../shared/logic/notifyText.ts'
 import { DEFAULT_NOTIFY, type Notify } from '../../../shared/schemas/index.ts'
 import type { EventFormState } from './eventForm.ts'
 
@@ -150,7 +149,7 @@ export function dailyWechatPreview(params: {
     deadlineTime: form.deadlineTime,
     customText: notify?.deadline.text,
   })
-  return `${NOTIFY_TEXT_PREFIX}${text}`
+  return text
 }
 
 /** 开了每天提醒但还没有选过时，用默认设置。 */

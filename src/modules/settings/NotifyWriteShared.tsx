@@ -476,9 +476,12 @@ export function NotifyWriteChips({
 export function WechatPreviewCard({
   children,
   action,
+  withPrefix = true,
 }: {
   children: ReactNode
   action?: ReactNode
+  /** 能自己写开头的六条内容自己带开头，不再由卡片补。 */
+  withPrefix?: boolean
 }) {
   return (
     <Card>
@@ -487,7 +490,7 @@ export function WechatPreviewCard({
         {action}
       </div>
       <p className="hd-text-body whitespace-pre-line wrap-anywhere">
-        {NOTIFY_TEXT_PREFIX}
+        {withPrefix ? NOTIFY_TEXT_PREFIX : null}
         {children}
       </p>
     </Card>

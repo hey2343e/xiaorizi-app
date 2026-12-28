@@ -20,6 +20,8 @@ import {
 import { parseNotify, type Notify } from '../../../shared/schemas/notify.ts'
 import {
   CLAWBOT_FALLBACK_HINTS,
+  buildLegacyPushPayload,
+  buildLegacyPushPayloadWithHint,
   buildPushPayload,
   buildPushPayloadWithHint,
   composePushText,
@@ -1455,6 +1457,8 @@ export interface DeliverInput {
    * 一条好几行也照旧保住换行，「还有 N 条」也按提醒条数算。
    */
   items?: readonly string[]
+  /** 提醒的文字自己带「【小日子】」（能自己写的提醒）：程序不再另外补开头。 */
+  ownPrefix?: boolean
   kind: PushLogKind
   dedupeKey?: string
   /** 同一分钟合并成一条时，按顺序列出所有 dedupe_key；第一条作为主 key。 */
@@ -1739,8 +1743,14 @@ async function attemptClawbotSend(
   )
   const text =
     hints.length > 0
-      ? composePushTextWithHints(bodyLines, hints, { escapeMarkdown: false })
-      : composePushText(bodyLines, { escapeMarkdown: false })
+      ? composePushTextWithHints(bodyLines, hints, {
+          escapeMarkdown: false,
+          legacyPrefix: input.ownPrefix !== true,
+        })
+      : composePushText(bodyLines, {
+          escapeMarkdown: false,
+          legacyPrefix: input.ownPrefix !== true,
+        })
   if (!text.ok) {
     return { token: 'banned', attemptedVia: null }
   }
@@ -1783,6 +1793,10 @@ async function attemptServerchanSend(
 ): Promise<AttemptOutcome> {
   // 没有单独正文时旧行为是把标题当正文；标题太长会挪进正文，避免同一行写两遍。
   const titleOverflows = fitPushTitle(input.title).overflow !== null
+  const singleOwnLine =
+    input.ownPrefix === true &&
+    input.lines.length === 0 &&
+    !titleOverflows
   const bodyLines =
     input.lines.length > 0
       ? input.lines
@@ -1790,18 +1804,33 @@ async function attemptServerchanSend(
         ? []
         : [input.title]
   const payload =
-    hint === null
-      ? buildPushPayload({
-          title: input.title,
-          lines: bodyLines,
-          escapeMarkdown: true,
-        })
-      : buildPushPayloadWithHint({
-          title: input.title,
-          lines: bodyLines,
-          hint,
-          escapeMarkdown: true,
-        })
+    input.ownPrefix === true
+      ? hint === null
+        ? buildPushPayload({
+            title: input.title,
+            lines: bodyLines,
+            escapeMarkdown: true,
+            keepTitleLine: singleOwnLine,
+          })
+        : buildPushPayloadWithHint({
+            title: input.title,
+            lines: bodyLines,
+            hint,
+            escapeMarkdown: true,
+            keepTitleLine: singleOwnLine,
+          })
+      : hint === null
+        ? buildLegacyPushPayload({
+            title: input.title,
+            lines: bodyLines,
+            escapeMarkdown: true,
+          })
+        : buildLegacyPushPayloadWithHint({
+            title: input.title,
+            lines: bodyLines,
+            hint,
+            escapeMarkdown: true,
+          })
   if (!payload.ok) {
     return { token: 'banned', attemptedVia: null }
   }
@@ -1822,7 +1851,10 @@ async function attemptAssistantSend(
   // 文字和 ClawBot 一样拼：不转义、1500 字封顶、开头【小日子】、拦词照旧；
   // 不加「还能再发几条」的提示，那是微信助理自己加的。
   const bodyLines = input.items ? [...input.items] : [input.title, ...input.lines]
-  const text = composePushText(bodyLines, { escapeMarkdown: false })
+  const text = composePushText(bodyLines, {
+    escapeMarkdown: false,
+    legacyPrefix: input.ownPrefix !== true,
+  })
   if (!text.ok) {
     return { token: 'banned', attemptedVia: null }
   }

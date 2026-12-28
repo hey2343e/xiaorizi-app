@@ -270,11 +270,17 @@ export async function getAuthPrefs(
   }
 }
 
-function cleanTextItem<T extends { text?: string; noNote?: true }>(
+function cleanTextItem<
+  T extends { text?: string; noNote?: true; full?: true },
+>(
   key: NotifyTextKey,
   item: T,
-): Omit<T, 'text' | 'noNote'> & { text?: string; noNote?: true } {
-  const { text, noNote, ...rest } = item
+): Omit<T, 'text' | 'noNote' | 'full'> & {
+  text?: string
+  noNote?: true
+  full?: true
+} {
+  const { text, noNote, full, ...rest } = item
   if (text === undefined) {
     return rest
   }
@@ -282,12 +288,14 @@ function cleanTextItem<T extends { text?: string; noNote?: true }>(
   if (error) throw invalidInput(error)
   const resolved = resolveNotifyTextEntry(key, text, {
     writeNoNote: noNote === true,
+    writeFull: full === true,
   })
   if (resolved.text === undefined) return rest
   return {
     ...rest,
     text: resolved.text,
     ...(resolved.noNote === true ? { noNote: true } : {}),
+    ...(resolved.full === true ? { full: true } : {}),
   }
 }
 
@@ -302,6 +310,9 @@ function cleanNotifyPatch(patch: NotifyPatch): Partial<Notify> {
   }
   if (patch.itemReminder !== undefined) {
     result.itemReminder = cleanTextItem('itemReminder', patch.itemReminder)
+  }
+  if (patch.course !== undefined) {
+    result.course = cleanTextItem('course', patch.course)
   }
   if (patch.habit !== undefined) {
     result.habit = cleanTextItem('habit', patch.habit)
@@ -368,6 +379,15 @@ function mergeNotifySql(patch: Partial<Notify>): SQL {
       CASE WHEN json_type(notify) = 'object' THEN notify ELSE ${defaults} END
     ELSE ${defaults} END)`
   let merged: SQL = existing
+  // 第一次保存日程时，库里还没有 course：先在同一条 SQL 里把旧的 itemReminder
+  // 原样抄进 course，再写新的 itemReminder，免得旧文字里的 {地点} 丢了。
+  if (patch.itemReminder !== undefined) {
+    merged = sql`CASE
+      WHEN json_type(${merged}, '$.course') IS NULL
+        AND json_type(${merged}, '$.itemReminder') = 'object'
+      THEN json_set(${merged}, '$.course', json_extract(${merged}, '$.itemReminder'))
+      ELSE ${merged} END`
+  }
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue
     const path = sql.raw(`'$.${key.replace(/[^a-zA-Z0-9_]/g, '')}'`)

@@ -16,6 +16,8 @@ import {
 } from './dateTime.ts'
 import {
   NOTIFY_TEXT_META,
+  NOTIFY_TEXT_PREFIX,
+  ensureNotifyTextPrefix,
   findBannedWord,
   renderNotifyTextWithNote,
 } from './notifyText.ts'
@@ -242,29 +244,34 @@ export function dailyReminderSchedule(params: {
   const deadlineEligible = decoded.minuteOfDay < deadlineMinutes
   const sendsOnDeadlineDay =
     deadlineEligible && deadlineDate >= todayDate
-  const todayMinutes = todayClock.hour * 60 + todayClock.minute
   const todayInRange =
     todayDate >= startDate && todayDate <= deadlineDate
   const scheduledToday =
     todayInRange && (todayDate !== deadlineDate || deadlineEligible)
-  let todayDueMinute = decoded.minuteOfDay
+  let todayDueAt: number | null = null
   if (scheduledToday) {
-    const todayDueAt = zonedDateTimeToInstant(
+    todayDueAt = zonedDateTimeToInstant(
       todayDate,
       decoded.time,
       timeZone,
     )
-    const mapped = zonedLocalDateTime(todayDueAt, timeZone)
-    todayDueMinute = mapped.hour * 60 + mapped.minute
   }
-  const todayPassed =
-    scheduledToday && todayMinutes > todayDueMinute
+  // 弹窗和定时任务用同一个判断：刚过提醒钟点 10 分钟以内的今天还算；
+  // 截止时刻过了就不算。
+  const deadlineAtToday =
+    todayDate === deadlineDate
+      ? zonedDateTimeToInstant(todayDate, deadlineTime, timeZone)
+      : Number.POSITIVE_INFINITY
+  const todaySkipped =
+    scheduledToday &&
+    todayDueAt !== null &&
+    now > Math.min(todayDueAt + GRACE_MS, deadlineAtToday)
 
   const dates: string[] = []
   let cursor = laterDate(startDate, todayDate)
   while (cursor <= deadlineDate) {
     if (cursor === deadlineDate && !deadlineEligible) break
-    if (cursor === todayDate && todayPassed) {
+    if (cursor === todayDate && todaySkipped) {
       cursor = addDays(cursor, 1)
       continue
     }
@@ -399,13 +406,20 @@ export function renderDailyReminderText(params: {
   )
   const template =
     params.customText ?? NOTIFY_TEXT_META.deadline.defaultText
-  const rendered = renderNotifyTextWithNote(
-    template,
-    { 几天后: when, 名字: params.title },
-    params.note,
-  )
+  const vars = { 几天后: when, 名字: params.title }
+  let rendered = renderNotifyTextWithNote(template, vars, params.note)
+  if (rendered.text.trim() === '') {
+    rendered = renderNotifyTextWithNote(
+      NOTIFY_TEXT_META.deadline.defaultText,
+      vars,
+      params.note,
+    )
+  }
   if (findBannedWord(rendered.base) !== null) {
-    return `📌 ${when}有一个截止`
+    const fallback = `📌 ${when}有一个截止`
+    return template.includes(NOTIFY_TEXT_PREFIX)
+      ? ensureNotifyTextPrefix(fallback)
+      : fallback
   }
   return rendered.text
 }

@@ -1815,9 +1815,9 @@ export async function runReminderJob(
         firstBreak < 0 ? firstText : firstText.slice(0, firstBreak)
       const firstRest =
         firstBreak < 0 ? '' : firstText.slice(firstBreak + 1)
-      // 标题还是第一行的非空文字；Server酱 正文从第一行下面开始。
+      // 标题还是第一行的非空文字（开头由内容自己带）；Server酱 正文从第一行下面开始。
       // 「还有 N 条」靠 items（一条提醒一项）来数，不会把一行算成一条。
-      const title = `${NOTIFY_TEXT_PREFIX}${firstLine}`
+      const title = firstLine || NOTIFY_TEXT_PREFIX
       const lines =
         firstRest.length > 0 ? [firstRest, ...items.slice(1)] : items.slice(1)
       const userDeps: PushServiceDeps = {
@@ -1832,6 +1832,7 @@ export async function runReminderJob(
           title,
           lines,
           items,
+          ownPrefix: true,
           kind: result.due[0].kind as PushLogKind,
           dedupeKey: keys[0],
           dedupeKeys: keys,

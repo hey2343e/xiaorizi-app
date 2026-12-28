@@ -11,10 +11,13 @@ import type { CalendarItem } from './calendarItems.ts'
 import {
   NOTIFY_TEXT_META,
   NOTIFY_TEXT_PREFIX,
+  ensureNotifyTextPrefix,
   findBannedWord,
+  mergeNotifyLines,
   parseNotifyTextEntry,
   renderNotifyText,
   renderNotifyTextWithNote,
+  stripUnsupportedNotifyTokens,
 } from './notifyText.ts'
 import type { NotifyTextKey } from './notifyText.ts'
 import type { Notify } from '../schemas/notify.ts'
@@ -54,7 +57,7 @@ export interface ReminderDueItem {
   kind: ReminderKind
   /** 应发时刻（毫秒时间戳） */
   dueAt: number
-  /** 正文，不含固定开头「【小日子】」 */
+  /** 正文（能自己写的文字由内容自己带「【小日子】」，系统文字也带在默认文字里） */
   text: string
 }
 
@@ -123,8 +126,8 @@ const PRIORITY_HABIT = 4
 const PRIORITY_HOLIDAY = 5
 const PRIORITY_BACKUP = 6
 
-const HOLIDAY_TEXT = '📅 明年的放假安排该更新了'
-const BACKUP_TEXT = '💾 本月该导出一次备份了'
+const HOLIDAY_TEXT = `${NOTIFY_TEXT_PREFIX}📅 明年的放假安排该更新了`
+const BACKUP_TEXT = `${NOTIFY_TEXT_PREFIX}💾 本月该导出一次备份了`
 
 const MAX_CACHE_SIZE = 20000
 const dateToDayCache = new Map<string, number | null>()
@@ -397,9 +400,23 @@ function readWishKinds(section: unknown): WishKind[] {
 function readText(key: NotifyTextKey, section: unknown): string | undefined {
   const record = asRecord(section)
   if (record === null) return undefined
-  return parseNotifyTextEntry(key, record.text, record.noNote, {
-    validate: false,
-  }).text
+  return parseNotifyTextEntry(
+    key,
+    record.text,
+    record.noNote,
+    record.full === true ? true : undefined,
+    { validate: false },
+  ).text
+}
+
+/** 用户文字里带了「【小日子】」时，换成通用那句也带；用户删掉了就不带。 */
+function prefixIfTemplateHas(
+  template: string,
+  text: string,
+): string {
+  return template.includes(NOTIFY_TEXT_PREFIX)
+    ? ensureNotifyTextPrefix(text)
+    : text
 }
 
 function countPendingHabits(raw: unknown): number {
@@ -708,13 +725,17 @@ function renderDeadlineText(
 ): string {
   const when = daysBefore === 1 ? '明天' : `${daysBefore} 天后`
   const template = customText ?? NOTIFY_TEXT_META.deadline.defaultText
-  const rendered = renderNotifyTextWithNote(
-    template,
-    { 几天后: when, 名字: title },
-    rawNote,
-  )
+  const vars = { 几天后: when, 名字: title }
+  let rendered = renderNotifyTextWithNote(template, vars, rawNote)
+  if (rendered.text.trim() === '') {
+    rendered = renderNotifyTextWithNote(
+      NOTIFY_TEXT_META.deadline.defaultText,
+      vars,
+      rawNote,
+    )
+  }
   if (findBannedWord(rendered.base) !== null) {
-    return `📌 ${when}有一个截止`
+    return prefixIfTemplateHas(template, `📌 ${when}有一个截止`)
   }
   return rendered.text
 }
@@ -729,19 +750,47 @@ function renderItemReminderText(
   const template = customText ?? NOTIFY_TEXT_META.itemReminder.defaultText
   // 「{多久}后」先整个换掉，0 分钟、全天分别换成「现在」「明天」「今天」。
   const prepared = template.split('{多久}后').join(labelAfter)
-  const rendered = renderNotifyTextWithNote(
-    prepared,
-    {
-      多久: labelBase,
-      名字: title,
-      地点: '',
-    },
-    rawNote,
-  )
+  const vars = { 多久: labelBase, 名字: title }
+  let rendered = renderNotifyTextWithNote(prepared, vars, rawNote)
+  if (cleanSpaces(rendered.text) === '') {
+    rendered = renderNotifyTextWithNote(
+      NOTIFY_TEXT_META.itemReminder.defaultText.split('{多久}后').join(labelAfter),
+      vars,
+      rawNote,
+    )
+  }
   if (findBannedWord(cleanSpaces(rendered.base)) !== null) {
-    return `⏰ ${labelAfter}有一个日程`
+    return prefixIfTemplateHas(template, `⏰ ${labelAfter}有一个日程`)
   }
   return cleanSpaces(rendered.text)
+}
+
+/** 渲染课程提醒文字（课程没有备注，地点由课程带进来）。 */
+export function renderCourseReminderText(
+  title: string,
+  location: string,
+  labelBase: string,
+  labelAfter: string,
+  customText: string | undefined,
+): string {
+  const template = stripUnsupportedNotifyTokens(
+    'course',
+    customText ?? NOTIFY_TEXT_META.course.defaultText,
+  )
+  const prepared = template.split('{多久}后').join(labelAfter)
+  const vars = { 多久: labelBase, 名字: title, 地点: location }
+  let rendered = renderNotifyText(prepared, vars)
+  if (rendered.trim() === '') {
+    rendered = renderNotifyText(
+      NOTIFY_TEXT_META.course.defaultText.split('{多久}后').join(labelAfter),
+      vars,
+    )
+  }
+  const text = cleanSpaces(rendered)
+  if (findBannedWord(text) !== null) {
+    return prefixIfTemplateHas(template, `⏰ ${labelAfter}有一节课`)
+  }
+  return text
 }
 
 function renderHabitText(
@@ -750,12 +799,16 @@ function renderHabitText(
 ): string {
   const count = names.length
   const template = customText ?? NOTIFY_TEXT_META.habit.defaultText
-  let text = renderNotifyText(template, {
-    几个: String(count),
-    习惯: names.join('、'),
-  })
+  const vars = { 几个: String(count), 习惯: names.join('、') }
+  let text = renderNotifyText(template, vars)
+  if (text.trim() === '') {
+    text = renderNotifyText(NOTIFY_TEXT_META.habit.defaultText, vars)
+  }
   if (findBannedWord(text) !== null) {
-    text = `🌙 还有 ${count} 个习惯未打卡`
+    text = prefixIfTemplateHas(
+      template,
+      `🌙 还有 ${count} 个习惯未打卡`,
+    )
   }
   return text
 }
@@ -817,18 +870,23 @@ function renderSummaryText(
   const joined = parts.join(' · ')
   const allZero = parts.length === 0
   const customText = readText('summary', summarySection)
+  const template = customText ?? NOTIFY_TEXT_META.summary.defaultText
+  const vars = { 今天的安排: allZero ? '没有安排' : joined }
   let text: string
-  if (allZero) {
-    text =
-      customText === undefined
-        ? '今天没有安排'
-        : renderNotifyText(customText, { 今天的安排: '没有安排' })
+  if (allZero && customText === undefined) {
+    text = `${NOTIFY_TEXT_PREFIX}今天没有安排`
   } else {
-    const template = customText ?? NOTIFY_TEXT_META.summary.defaultText
-    text = renderNotifyText(template, { 今天的安排: joined })
+    text = renderNotifyText(template, vars)
+    if (text.trim() === '') {
+      text = renderNotifyText(NOTIFY_TEXT_META.summary.defaultText, vars)
+      if (allZero) text = `${NOTIFY_TEXT_PREFIX}今天没有安排`
+    }
   }
   if (findBannedWord(text) !== null) {
-    text = allZero ? '今天没有安排' : `今天：${joined}`
+    text = prefixIfTemplateHas(
+      template,
+      allZero ? '今天没有安排' : `今天：${joined}`,
+    )
   }
   return text
 }
@@ -979,7 +1037,9 @@ export function computeReminders(input: ReminderInput): ReminderResult {
           key,
           kind: 'holiday',
           dueAt,
-          text: wish.text,
+          // 跟在每日汇总下面时不带开头；单独发时带开头。
+          text:
+            summaryDue.length > 0 ? wish.text : `${NOTIFY_TEXT_PREFIX}${wish.text}`,
         })
         if (emitted === null) emitted = new Set<string>()
         emitted.add(key)
@@ -1190,7 +1250,18 @@ export function computeReminders(input: ReminderInput): ReminderResult {
         if (emitted !== null && emitted.has(key)) continue
         const lag = now - dueAt
         if (lag < 0 || lag >= LOOKBACK_MS) continue
-        if (lag <= GRACE_MS) {
+        // 截止过了就不再发：补发只到「提醒时刻后 10 分钟」和「截止时刻」里早的那个。
+        const deadlineMinutes = parseMinutes(selected.startTime) ?? (23 * 60 + 59)
+        const deadlineDay = parseDayNumber(selected.date)
+        const deadlineAt =
+          deadlineDay === null
+            ? dueAt + GRACE_MS
+            : epochAt(deadlineDay, deadlineMinutes, timeZone)
+        const catchupEnd =
+          sendDate === selected.date
+            ? Math.min(dueAt + GRACE_MS, deadlineAt)
+            : dueAt + GRACE_MS
+        if (now <= catchupEnd) {
           const text = renderDailyReminderText({
             title: selected.title,
             note: selected.note,
@@ -1414,7 +1485,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   const message =
     due.length === 0
       ? null
-      : `${NOTIFY_TEXT_PREFIX}${due.map((item) => item.text).join('\n')}`
+      : mergeNotifyLines(due.map((item) => item.text)).join('\n')
   return { due, skipped, message }
 }
 

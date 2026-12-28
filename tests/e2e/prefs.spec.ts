@@ -1382,7 +1382,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   await page.keyboard.insertText('！')
   await expect(textarea).toHaveValue('{今天的安排}！')
   await expect(writeDialog.locator('.hd-card')).toContainText(
-    '【小日子】2 节课 · 1 个截止 · 3 个习惯待打卡！',
+    '2 节课 · 1 个截止 · 3 个习惯待打卡！',
   )
 
   // 刚好 40 字可以；会超过 40 就不插。
@@ -1396,7 +1396,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
 
   // 用回原来的。
   await writeDialog.getByRole('button', { name: '用回原来的' }).click()
-  await expect(textarea).toHaveValue('今天：{今天的安排}')
+  await expect(textarea).toHaveValue('【小日子】今天：{今天的安排}')
   await writeDialog.getByRole('button', { name: '写好了', exact: true }).click()
   await expect(page.getByRole('dialog', { name: '自己写' })).toHaveCount(0)
   await expect(summaryDialog.locator('.hd-card')).toContainText(
@@ -1450,7 +1450,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   )
   await habitWrite.getByRole('button', { name: '写好了', exact: true }).click()
   await expect(habitDialog.locator('.hd-card')).toContainText(
-    '【小日子】新的打卡文字',
+    '新的打卡文字',
   )
   // 「写好了」以后再「取消」不存。
   await habitDialog.getByRole('button', { name: '取消', exact: true }).click()
@@ -1514,7 +1514,9 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   await expect(noteWrite).toBeVisible()
   const noteTextarea = noteWrite.locator('textarea')
   const noteCardWrite = noteWrite.locator('.hd-card p.hd-text-body')
-  await expect(noteTextarea).toHaveValue('📌 {几天后}截止：{名字}{备注}')
+  await expect(noteTextarea).toHaveValue(
+    '【小日子】📌 {几天后}截止：{名字}{备注}',
+  )
   expect((await noteCardWrite.innerText()).split('\n')).toEqual([
     '【小日子】📌 明天截止：高数作业',
     '写完第三章习题',
@@ -1535,13 +1537,13 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     }),
   ).toEqual({ start: 7, end: 7 })
   expect((await noteCardWrite.innerText()).split('\n')).toEqual([
-    '【小日子】记得：',
+    '记得：',
     '写完第三章习题',
     '高数作业',
   ])
 
   await noteTextarea.fill('记得：{名字}')
-  expect(await noteCardWrite.innerText()).toBe('【小日子】记得：高数作业')
+  expect(await noteCardWrite.innerText()).toBe('记得：高数作业')
 
   // 写满 40 字时还能插 {备注}，不能插别的；41 字被输入框的同一个算法截住。
   await noteTextarea.fill('a'.repeat(40))
@@ -1556,7 +1558,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   await noteTextarea.fill('记得：{名字}')
   await noteWrite.getByRole('button', { name: '写好了', exact: true }).click()
   await expect(page.getByRole('dialog', { name: '自己写' })).toHaveCount(0)
-  expect(await noteCard.innerText()).toBe('【小日子】记得：高数作业')
+  expect(await noteCard.innerText()).toBe('记得：高数作业')
   await noteDialog.getByRole('button', { name: '确定', exact: true }).click()
   await expect(noteDialog).toHaveCount(0)
   await expectServerPrefs(page, {
@@ -1577,7 +1579,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   ).toBeVisible()
   const reopenedNote = await openNotificationRow(page, '截止日期')
   expect(await reopenedNote.locator('.hd-card p.hd-text-body').innerText()).toBe(
-    '【小日子】记得：高数作业',
+    '记得：高数作业',
   )
   await reopenedNote
     .getByRole('button', { name: '自己写', exact: true })
@@ -1602,7 +1604,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
         .locator('.hd-card p.hd-text-body')
         .innerText()
     ).split('\n'),
-  ).toEqual(['【小日子】记得：高数作业', '写完第三章习题'])
+  ).toEqual(['记得：高数作业', '写完第三章习题'])
   await reopenedWrite
     .getByRole('button', { name: '写好了', exact: true })
     .click()
@@ -1626,6 +1628,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     daysBefore: 1,
     time: '20:00',
     text: '记得：{名字}{备注}',
+    full: true,
   })
 
   await page.reload()
@@ -1637,7 +1640,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     (
       await reopenedAgain.locator('.hd-card p.hd-text-body').innerText()
     ).split('\n'),
-  ).toEqual(['【小日子】记得：高数作业', '写完第三章习题'])
+  ).toEqual(['记得：高数作业', '写完第三章习题'])
   await reopenedAgain
     .getByRole('button', { name: '自己写', exact: true })
     .click()
@@ -1652,13 +1655,13 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     .getByRole('button', { name: '取消', exact: true })
     .click()
 
-  // 日程和课程也有 ＋ 备注，示例写「带听力耳机」。
+  // 日程也有 ＋ 备注，示例写「交材料」加备注。
   const eventDialog = await openNotificationRow(page, '日程和课程')
   expect(
     (
       await eventDialog.locator('.hd-card p.hd-text-body').innerText()
     ).split('\n'),
-  ).toEqual(['【小日子】⏰ 15 分钟后：大学英语 @B205', '带听力耳机'])
+  ).toEqual(['【小日子】⏰ 15 分钟后：交材料', '带身份证和两张照片'])
   await eventDialog
     .getByRole('button', { name: '自己写', exact: true })
     .click()
@@ -1667,13 +1670,13 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     eventWrite.getByRole('button', { name: '＋ 备注', exact: true }),
   ).toBeVisible()
   await expect(eventWrite.locator('textarea')).toHaveValue(
-    '⏰ {多久}后：{名字} {地点}{备注}',
+    '【小日子】⏰ {多久}后：{名字}{备注}',
   )
   expect(
     (
       await eventWrite.locator('.hd-card p.hd-text-body').innerText()
     ).split('\n'),
-  ).toEqual(['【小日子】⏰ 15 分钟后：大学英语 @B205', '带听力耳机'])
+  ).toEqual(['【小日子】⏰ 15 分钟后：交材料', '带身份证和两张照片'])
   await eventWrite
     .getByRole('button', { name: '取消', exact: true })
     .click()
@@ -1805,7 +1808,7 @@ test('旧浏览器没有 Intl.Segmenter：首页照常打开，「自己写」�
   ).toBeVisible()
   const reopened = await openNotificationRow(page, '每日汇总')
   await expect(reopened.locator('.hd-card')).toContainText(
-    '【小日子】没有分段器也能保存',
+    '没有分段器也能保存',
   )
 })
 
@@ -2057,7 +2060,7 @@ test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 
   await page.keyboard.insertText('第二行')
   await expect(textarea).toHaveValue('第一行\n第二行')
   expect((await preview.innerText()).split('\n')).toEqual([
-    '【小日子】第一行',
+    '第一行',
     '第二行',
   ])
 
@@ -2065,7 +2068,7 @@ test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 
   await textarea.fill('第一行\n\n\n第二行')
   await expect(textarea).toHaveValue('第一行\n\n\n第二行')
   expect((await preview.innerText()).split('\n')).toEqual([
-    '【小日子】第一行',
+    '第一行',
     '',
     '第二行',
   ])
@@ -2146,7 +2149,7 @@ test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 
   await expect(write).toHaveCount(0)
   expect(
     (await dialog.locator('.hd-card p.hd-text-body').innerText()).split('\n'),
-  ).toEqual(['【小日子】第一行', '', '第二行'])
+  ).toEqual(['第一行', '', '第二行'])
   await dialog.getByRole('button', { name: '确定', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expectServerPrefs(page, {
@@ -2161,7 +2164,7 @@ test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 
     (
       await reopened.locator('.hd-card p.hd-text-body').innerText()
     ).split('\n'),
-  ).toEqual(['【小日子】第一行', '', '第二行'])
+  ).toEqual(['第一行', '', '第二行'])
   await reopened.getByRole('button', { name: '自己写', exact: true }).click()
   const reopenedWrite = page.getByRole('dialog', { name: '自己写' })
   await expect(reopenedWrite.locator('textarea')).toHaveValue(
@@ -2852,7 +2855,7 @@ test('时区悄悄存：登录后和切回来时只改时区、别的设置不�
   await expectServerPrefs(pageB, {
     notify: {
       tz: 'America/Los_Angeles',
-      summary: { enabled: true, time: '09:15', text: '早起' },
+      summary: { enabled: true, time: '09:15', text: '【小日子】早起' },
       clawbot: customCare,
     },
   })
@@ -2892,7 +2895,7 @@ test('时区悄悄存：登录后和切回来时只改时区、别的设置不�
   const after = await readServerPrefs(pageB)
   expect(after.notify).toMatchObject({
     tz: 'Asia/Tokyo',
-    summary: { enabled: true, time: '09:15', text: '早起' },
+    summary: { enabled: true, time: '09:15', text: '【小日子】早起' },
     clawbot: customCare,
   })
   await expect(pageB.locator('.hd-toast')).toHaveCount(0)

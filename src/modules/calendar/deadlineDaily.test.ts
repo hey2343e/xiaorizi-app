@@ -232,7 +232,7 @@ describe('每天提醒弹窗里的小字和微信里会看到', () => {
             enabled: true,
             daysBefore: 1,
             time: '20:00',
-            text: '记得{几天后}要交：{名字}',
+            text: '【小日子】记得{几天后}要交：{名字}',
           },
         }),
         schedule: scheduleFor(form),
@@ -249,6 +249,44 @@ describe('每天提醒弹窗里的小字和微信里会看到', () => {
         notify: notifyWith(),
         schedule: scheduleFor(none, Date.parse('2026-12-28T13:00:00+08:00')),
       }),
+    ).toBeNull()
+  })
+})
+
+describe('弹窗的条数、从哪天、微信里会看到和定时任务同一个判断', () => {
+  it('今天 20:05 新加、每天 20:00、现在就开始：今天算进去，从今天起共 3 条', () => {
+    const now = Date.parse('2026-12-28T20:05:00+08:00')
+    const form = deadlineForm({
+      date: '2026-12-30',
+      deadlineTime: '23:59',
+      deadlineRemindMinutes: 366 * 1440 + 1200,
+    })
+    const schedule = scheduleFor(form, now)
+    expect(schedule.firstDate).toBe('2026-12-28')
+    expect(schedule.count).toBe(3)
+    expect(
+      dailyOnSubtitle({ form, notify: notifyWith(), schedule }),
+    ).toBe('从今天到 12月30日，共 3 条，勾了完成就停')
+    expect(
+      dailyWechatPreview({ form, notify: notifyWith(), schedule }),
+    ).toBe('【小日子】📌 2 天后截止：高数作业')
+  })
+
+  it('截止当天 11:55 提醒、12:04 才看：截止过了今天不算，也不能补发', () => {
+    const now = Date.parse('2026-12-28T12:04:00+08:00')
+    const form = deadlineForm({
+      date: '2026-12-28',
+      deadlineTime: '12:00',
+      deadlineRemindMinutes: 366 * 1440 + 11 * 60 + 55,
+    })
+    const schedule = scheduleFor(form, now)
+    expect(schedule.firstDate).toBeNull()
+    expect(schedule.count).toBe(0)
+    expect(
+      dailyOnSubtitle({ form, notify: notifyWith(), schedule }),
+    ).toBe('到截止前没有能提醒的时间了，换个早点的钟点')
+    expect(
+      dailyWechatPreview({ form, notify: notifyWith(), schedule }),
     ).toBeNull()
   })
 })

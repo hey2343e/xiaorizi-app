@@ -14,13 +14,14 @@ export const NOTIFY_TEXT_KEYS = [
   'habit',
   'deadline',
   'itemReminder',
+  'course',
   'period',
 ] as const
 
 export type NotifyTextKey = (typeof NOTIFY_TEXT_KEYS)[number]
 
 export interface NotifyTextMeta {
-  /** 默认文字（不含固定开头「【小日子】」） */
+  /** 默认文字（自己带开头「【小日子】」） */
   defaultText: string
   /** 插入按钮上的名字，也就是大括号里的字段名 */
   fields: readonly string[]
@@ -28,23 +29,27 @@ export interface NotifyTextMeta {
 
 export const NOTIFY_TEXT_META: Record<NotifyTextKey, NotifyTextMeta> = {
   summary: {
-    defaultText: '今天：{今天的安排}',
+    defaultText: `${NOTIFY_TEXT_PREFIX}今天：{今天的安排}`,
     fields: ['今天的安排'],
   },
   habit: {
-    defaultText: '🌙 还有 {几个} 个习惯未打卡：{习惯}',
+    defaultText: `${NOTIFY_TEXT_PREFIX}🌙 还有 {几个} 个习惯未打卡：{习惯}`,
     fields: ['几个', '习惯'],
   },
   deadline: {
-    defaultText: '📌 {几天后}截止：{名字}{备注}',
+    defaultText: `${NOTIFY_TEXT_PREFIX}📌 {几天后}截止：{名字}{备注}`,
     fields: ['几天后', '名字', '备注'],
   },
   itemReminder: {
-    defaultText: '⏰ {多久}后：{名字} {地点}{备注}',
-    fields: ['多久', '名字', '地点', '备注'],
+    defaultText: `${NOTIFY_TEXT_PREFIX}⏰ {多久}后：{名字}{备注}`,
+    fields: ['多久', '名字', '备注'],
+  },
+  course: {
+    defaultText: `${NOTIFY_TEXT_PREFIX}⏰ {多久}后：{名字} {地点}`,
+    fields: ['多久', '名字', '地点'],
   },
   period: {
-    defaultText: '🌸 特殊日子预计 {几天}后到来',
+    defaultText: `${NOTIFY_TEXT_PREFIX}🌸 特殊日子预计 {几天}后到来`,
     fields: ['几天'],
   },
 }
@@ -157,9 +162,47 @@ export function hasNotifyNoteToken(raw: string): boolean {
   return raw.includes(NOTIFY_NOTE_TOKEN)
 }
 
-/** 40 字上限的算法：换行和 {备注} 这四个字（算一个可插入项）都不算在里面。 */
+/** 文字开头有没有「【小日子】」。 */
+export function hasNotifyTextPrefix(raw: string): boolean {
+  return raw.startsWith(NOTIFY_TEXT_PREFIX)
+}
+
+/** 没有开头就补上；已经有了就原样留着。 */
+export function ensureNotifyTextPrefix(raw: string): string {
+  return hasNotifyTextPrefix(raw) ? raw : `${NOTIFY_TEXT_PREFIX}${raw}`
+}
+
+/** 去掉开头的一个「【小日子】」；没有就原样。 */
+export function stripNotifyTextPrefix(raw: string): string {
+  return hasNotifyTextPrefix(raw)
+    ? raw.slice(NOTIFY_TEXT_PREFIX.length)
+    : raw
+}
+
+/**
+ * 几条合成一条时，只留最前面出现的那一个「【小日子】」：
+ * 前面已经出现过，后面的去掉；前面没有出现过，后面第一次出现的留着。
+ * 用户自己写的别的开头不动。
+ */
+export function mergeNotifyLines(lines: readonly string[]): string[] {
+  let seen = false
+  return lines.map((line) => {
+    if (!hasNotifyTextPrefix(line)) return line
+    if (seen) return line.slice(NOTIFY_TEXT_PREFIX.length).trim()
+    seen = true
+    return line
+  })
+}
+
+/**
+ * 40 字上限的算法：开头的一个「【小日子】」、换行和 {备注} 这四个字
+ * （算一个可插入项）都不算在里面。
+ */
 export function notifyTextLength(raw: string): number {
-  return raw
+  const withoutPrefix = hasNotifyTextPrefix(raw)
+    ? raw.slice(NOTIFY_TEXT_PREFIX.length)
+    : raw
+  return withoutPrefix
     .split(NOTIFY_NOTE_TOKEN)
     .join('')
     .replace(/[\r\n\u2028\u2029]/g, '').length
@@ -651,43 +694,67 @@ function removeExtraNoteTokens(raw: string): string {
   return result
 }
 
+/**
+ * 去掉这条文字里不支持的记号（连同它前面多出来的空格）：
+ * 日程没有 {地点}，课程没有 {备注}。
+ */
+export function stripUnsupportedNotifyTokens(
+  key: NotifyTextKey,
+  raw: string,
+): string {
+  if (typeof raw !== 'string') return ''
+  if (key === 'itemReminder') {
+    return raw.replace(/[ \t]*\{地点\}/g, '')
+  }
+  if (key === 'course') {
+    return raw.replace(/[ \t]*\{备注\}/g, '')
+  }
+  return raw
+}
+
 function cleanTextForKey(key: NotifyTextKey, normalized: string): string {
-  if (!supportsNotifyNote(key)) return normalized
-  const first = normalized.indexOf(NOTIFY_NOTE_TOKEN)
-  if (first < 0) return normalized
-  const before = normalized.slice(0, first)
+  const stripped = stripUnsupportedNotifyTokens(key, normalized)
+  if (!supportsNotifyNote(key)) return stripped
+  const first = stripped.indexOf(NOTIFY_NOTE_TOKEN)
+  if (first < 0) return stripped
+  const before = stripped.slice(0, first)
   const after = removeExtraNoteTokens(
-    normalized.slice(first + NOTIFY_NOTE_TOKEN.length),
+    stripped.slice(first + NOTIFY_NOTE_TOKEN.length),
   )
   return `${before}${NOTIFY_NOTE_TOKEN}${after}`
 }
 
 export interface NotifyTextEntry {
   text?: string
+  /** 文字是完整保存的（包括用户有意删掉开头），读取时不再自动补「【小日子】」 */
+  full?: true
   noNote?: true
 }
 
 /**
  * 保存文字：整理、去重、去掉空的/等于默认的。
  * options.writeNoNote 只给新版界面/调用方用：删掉 {备注} 是有意的，写 noNote 记号。
+ * options.writeFull 给新版界面/调用方用：这次写的是完整文字，记下 full 记号。
  */
 export function resolveNotifyTextEntry(
   key: NotifyTextKey,
   raw: string,
-  options: { writeNoNote?: boolean } = {},
+  options: { writeNoNote?: boolean; writeFull?: boolean } = {},
 ): NotifyTextEntry {
   const normalized = normalizeNotifyText(raw)
   const cleaned = cleanTextForKey(key, normalized)
   if (!cleaned) return {}
   if (cleaned === NOTIFY_TEXT_META[key].defaultText) return {}
-  if (
+  const noNote =
     supportsNotifyNote(key) &&
     options.writeNoNote === true &&
     !hasNotifyNoteToken(cleaned)
-  ) {
-    return { text: cleaned, noNote: true }
+  const full = options.writeFull === true
+  return {
+    text: cleaned,
+    ...(noNote ? { noNote: true as const } : {}),
+    ...(full ? { full: true as const } : {}),
   }
-  return { text: cleaned }
 }
 
 /**
@@ -705,29 +772,42 @@ export function resolveNotifyText(
  * 读取数据库里的 text 时容错：
  * - 不合格、空的或等于默认文字，都当作没写过；
  * - 没有 noNote 记号又没有 {备注} 的，当成以前改过的文字，自动在末尾补 {备注}；
- * - 补上以后正好等于新默认的，当作没改过。
+ * - 没有 full 记号（以前存的数据，或旧版页面存的）当成以前写的文字，
+ *   自动在最前面补「【小日子】」；补完等于默认的当作没写过；
+ * - 有 full 记号的照原样读，用户删掉开头也不会补回来。
  */
 export function parseNotifyTextEntry(
   key: NotifyTextKey,
   raw: unknown,
   rawNoNote?: unknown,
-  options: { validate?: boolean } = {},
+  rawFullOrOptions?: unknown,
+  maybeOptions?: { validate?: boolean },
 ): NotifyTextEntry {
   if (typeof raw !== 'string') return {}
+  const isOptionsObject =
+    typeof rawFullOrOptions === 'object' &&
+    rawFullOrOptions !== null &&
+    !Array.isArray(rawFullOrOptions)
+  const options = isOptionsObject
+    ? (rawFullOrOptions as { validate?: boolean })
+    : (maybeOptions ?? {})
+  const rawFull =
+    typeof rawFullOrOptions === 'boolean' ? rawFullOrOptions : undefined
   if (options.validate !== false && validateNotifyText(raw) !== null) return {}
   const cleaned = cleanTextForKey(key, normalizeNotifyText(raw))
   if (!cleaned) return {}
+  const full = rawFull === true
+  let text = full ? cleaned : ensureNotifyTextPrefix(cleaned)
   const noteKey = supportsNotifyNote(key)
   const markedNoNote = noteKey && rawNoNote === true
-  let text = cleaned
-  if (noteKey && !markedNoNote && !hasNotifyNoteToken(cleaned)) {
-    text = `${cleaned}${NOTIFY_NOTE_TOKEN}`
+  if (noteKey && !markedNoNote && !hasNotifyNoteToken(text)) {
+    text = `${text}${NOTIFY_NOTE_TOKEN}`
   }
   if (text === NOTIFY_TEXT_META[key].defaultText) return {}
   if (noteKey && markedNoNote && !hasNotifyNoteToken(text)) {
-    return { text, noNote: true }
+    return { text, noNote: true, ...(full ? { full: true as const } : {}) }
   }
-  return { text }
+  return { text, ...(full ? { full: true as const } : {}) }
 }
 
 /** 读取数据库里的 text 时容错：返回整理好的文字（旧文字会补上 {备注}）。 */
@@ -936,7 +1016,7 @@ export const NOTIFY_TEXT_SAMPLE_NOTES: Partial<
   Record<NotifyTextKey, string>
 > = {
   deadline: '写完第三章习题',
-  itemReminder: '带听力耳机',
+  itemReminder: '带身份证和两张照片',
 }
 
 /** 示例里每个可插入名字对应的真内容（与 docs/02 第 8.3 节、原型一致）。 */
@@ -957,19 +1037,28 @@ export function notifyTextVariables(
         名字: '高数作业',
       }
     case 'itemReminder':
+      return { 多久: '15 分钟', 名字: '交材料' }
+    case 'course':
       return { 多久: '15 分钟', 名字: '大学英语', 地点: '@B205' }
     case 'period':
       return { 几天: `${periodDays} 天` }
   }
 }
 
-/** 示例文字（不含固定开头「【小日子】」）。 */
+/** 示例文字（默认文字自己带「【小日子】」，用户删掉就没有）。 */
 export function notifyTextSample(
   key: NotifyTextKey,
   options: NotifyTextSampleOptions = {},
 ): string {
   const raw = options.text === undefined ? undefined : normalizeNotifyText(options.text)
-  const template = raw || NOTIFY_TEXT_META[key].defaultText
+  let template = raw || NOTIFY_TEXT_META[key].defaultText
+  if (key === 'itemReminder') {
+    template = stripUnsupportedNotifyTokens('itemReminder', template)
+    if (!template) template = NOTIFY_TEXT_META.itemReminder.defaultText
+  } else if (key === 'course') {
+    template = stripUnsupportedNotifyTokens('course', template)
+    if (!template) template = NOTIFY_TEXT_META.course.defaultText
+  }
   const vars = notifyTextVariables(key, options)
   if (!supportsNotifyNote(key)) return renderNotifyText(template, vars)
   return renderNotifyTextWithNote(
@@ -979,10 +1068,10 @@ export function notifyTextSample(
   ).text
 }
 
-/** 完整的推送示例（含固定开头「【小日子】」）。 */
+/** 完整的推送示例（和真的发出去一样，开头在文字里）。 */
 export function notifyMessageSample(
   key: NotifyTextKey,
   options: NotifyTextSampleOptions = {},
 ): string {
-  return `${NOTIFY_TEXT_PREFIX}${notifyTextSample(key, options)}`
+  return notifyTextSample(key, options)
 }
