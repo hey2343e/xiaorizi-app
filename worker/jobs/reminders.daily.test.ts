@@ -58,6 +58,7 @@ function makeNotify(
     ...DEFAULT_NOTIFY,
     master: patch.master ?? DEFAULT_NOTIFY.master,
     summary: {
+      ...DEFAULT_NOTIFY.summary,
       enabled: false,
       ...patch.summary,
     },
