@@ -30,6 +30,7 @@ import {
   type EventSubName,
 } from './EventSheetSubSheets.tsx'
 import { scrollToFirstFieldError } from './eventUi.ts'
+import { currentTimeZone } from '../../../shared/logic/dateTime.ts'
 import {
   runEventSave,
   type EventSaveHost,
@@ -55,6 +56,8 @@ function hasMoreContent(
 export interface EventSheetProps {
   mode: 'add' | 'edit'
   date: string
+  /** 点空白加日程时定好的开始时间 */
+  startTime?: string
   item: CalendarItem | null
   today: string
   online: boolean
@@ -66,6 +69,7 @@ export interface EventSheetProps {
 export function EventSheet({
   mode,
   date,
+  startTime,
   item,
   today,
   online,
@@ -82,6 +86,7 @@ export function EventSheet({
   const editItem = isEdit ? item : null
   const openedNowRef = useRef(Date.now())
   const [localInfo] = useState(() => {
+    const timeZone = currentTimeZone()
     if (isEdit && editItem) {
       const event = calendarStore.getEvent(editItem.eventId)
       const override = calendarStore.getOverride(
@@ -98,6 +103,7 @@ export function EventSheet({
             categories,
             today,
             now: openedNowRef.current,
+            timeZone,
           }),
           eventFirstDate: event.date,
           recurring: event.repeat.type !== 'none',
@@ -111,6 +117,7 @@ export function EventSheet({
           date: editItem.date,
           today,
           now: openedNowRef.current,
+          timeZone,
           categoryId: resolveActiveCategoryId(null, categories),
         }),
         eventFirstDate: editItem.date,
@@ -125,7 +132,9 @@ export function EventSheet({
         date,
         today,
         now: openedNowRef.current,
+        timeZone,
         categoryId: resolveActiveCategoryId(null, categories),
+        startTime,
       }),
       eventFirstDate: date,
       recurring: false,
@@ -223,6 +232,7 @@ export function EventSheet({
           categories: categoriesRef.current,
           today: todayRef.current,
           now: openedNowRef.current,
+          timeZone: currentTimeZone(),
         })
         const decision = decideFetchedEdit({
           localForm: localInfo.form,

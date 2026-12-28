@@ -4,6 +4,8 @@ import type { ReactNode } from 'react'
 import { useBackLayer } from '../../lib/backLayers'
 
 const MOVE_THRESHOLD = 8
+// 按住超过这么久算长按（可能在选字或弹出系统菜单），不当作点击收键盘。
+const LONG_PRESS_MS = 500
 
 type DragSource = 'handle' | 'body'
 
@@ -92,6 +94,78 @@ export function BottomSheet({
           body.scrollTop -= bodyRect.top - activeRect.top
         }
       }
+    }
+
+    let tapStart: {
+      x: number
+      y: number
+      startedAt: number
+      moved: boolean
+      cancelled: boolean
+    } | null = null
+    const beginTap = (x: number, y: number): void => {
+      tapStart = {
+        x,
+        y,
+        startedAt: performance.now(),
+        moved: false,
+        cancelled: false,
+      }
+    }
+    const moveTap = (x: number, y: number): void => {
+      if (!tapStart) return
+      if (
+        Math.abs(x - tapStart.x) > MOVE_THRESHOLD ||
+        Math.abs(y - tapStart.y) > MOVE_THRESHOLD
+      ) {
+        tapStart.moved = true
+      }
+    }
+    const isInteractiveTarget = (target: EventTarget | null): boolean => {
+      const element = target instanceof Element ? target : null
+      if (!element) return false
+      return Boolean(
+        element.closest(
+          'input, textarea, select, button, a, label, [contenteditable="true"], ' +
+            '[role="button"], [role="radio"], [role="switch"], [role="checkbox"], ' +
+            '[role="option"], [role="tab"], [role="menuitem"], [role="listbox"], ' +
+            '[tabindex]:not([tabindex="-1"])',
+        ),
+      )
+    }
+    const isEditableElement = (element: Element | null): element is HTMLElement => {
+      if (!(element instanceof HTMLElement)) return false
+      if (element instanceof HTMLInputElement) {
+        return !element.disabled && !element.readOnly
+      }
+      if (element instanceof HTMLTextAreaElement) {
+        return !element.disabled && !element.readOnly
+      }
+      if (element instanceof HTMLSelectElement) {
+        return !element.disabled
+      }
+      return element.isContentEditable
+    }
+    const isTapToDismiss = (event: MouseEvent): void => {
+      const started = tapStart
+      tapStart = null
+      if (!started || started.moved || started.cancelled) return
+      if (performance.now() - started.startedAt > LONG_PRESS_MS) return
+      if (event.detail === 0) return
+      // 按钮、选项、开关、另一个输入框：不提前收键盘，保证一次点中；
+      // 点另一个输入框时焦点直接转过去，键盘不会先收再弹。
+      if (isInteractiveTarget(event.target)) return
+      const selection = window.getSelection()
+      if (selection && !selection.isCollapsed) return
+      const active = document.activeElement
+      if (
+        !active ||
+        !sheet.contains(active) ||
+        !isEditableElement(active)
+      ) {
+        return
+      }
+      active.blur()
     }
 
     updateKeyboard()
@@ -220,12 +294,14 @@ export function BottomSheet({
 
     const onTouchStart = (event: TouchEvent): void => {
       if (event.touches.length !== 1) {
+        tapStart = null
         const drag = dragRef.current
         if (drag && drag.touch) finishDrag(true)
         return
       }
       const touch = event.touches[0]
       if (!touch) return
+      beginTap(touch.clientX, touch.clientY)
       const source = sourceForTarget(event.target)
       if (!source) return
       const target = event.target instanceof Element ? event.target : null
@@ -233,13 +309,18 @@ export function BottomSheet({
     }
 
     const onTouchMove = (event: TouchEvent): void => {
+      const touch = event.touches[0] ?? event.changedTouches[0]
+      if (event.touches.length !== 1) {
+        if (tapStart) tapStart.moved = true
+      } else if (touch) {
+        moveTap(touch.clientX, touch.clientY)
+      }
       const drag = dragRef.current
       if (!drag || !drag.touch) return
       if (event.touches.length !== 1) {
         finishDrag(true)
         return
       }
-      const touch = event.touches[0] ?? event.changedTouches[0]
       if (!touch) return
       if (
         updateDrag(drag, touch.clientX, touch.clientY) &&
@@ -260,6 +341,7 @@ export function BottomSheet({
     }
 
     const onTouchCancel = (): void => {
+      tapStart = null
       const drag = dragRef.current
       if (!drag || !drag.touch) return
       finishDrag(true)
@@ -267,7 +349,11 @@ export function BottomSheet({
 
     const onPointerDown = (event: PointerEvent): void => {
       if (event.pointerType === 'touch') return
-      if (event.button !== 0) return
+      if (event.button !== 0) {
+        tapStart = null
+        return
+      }
+      beginTap(event.clientX, event.clientY)
       const source = sourceForTarget(event.target)
       if (!source) return
       const target = event.target instanceof Element ? event.target : null
@@ -290,6 +376,9 @@ export function BottomSheet({
     }
 
     const onPointerMove = (event: PointerEvent): void => {
+      if (event.pointerType !== 'touch') {
+        moveTap(event.clientX, event.clientY)
+      }
       const drag = dragRef.current
       if (!drag || drag.touch || drag.pointerId !== event.pointerId) return
       updateDrag(drag, event.clientX, event.clientY)
@@ -306,7 +395,23 @@ export function BottomSheet({
         event.preventDefault()
         event.stopPropagation()
         suppressClickUntilRef.current = 0
+        tapStart = null
+        return
       }
+      isTapToDismiss(event)
+    }
+
+    // 长按弹出系统菜单、选中文字时，后面松手产生的 click 都不算点。
+    const onContextMenu = (): void => {
+      if (tapStart) tapStart.cancelled = true
+    }
+    const onSelectionChange = (): void => {
+      if (!tapStart) return
+      const selection = window.getSelection()
+      if (selection && !selection.isCollapsed) tapStart.cancelled = true
+    }
+    const onSelectStart = (): void => {
+      if (tapStart) tapStart.cancelled = true
     }
 
     sheet.addEventListener('touchstart', onTouchStart, { passive: true })
@@ -318,6 +423,9 @@ export function BottomSheet({
     window.addEventListener('pointerup', onPointerUp)
     window.addEventListener('pointercancel', onPointerUp)
     sheet.addEventListener('click', onClickCapture, true)
+    sheet.addEventListener('contextmenu', onContextMenu)
+    document.addEventListener('selectionchange', onSelectionChange)
+    document.addEventListener('selectstart', onSelectStart)
 
     return () => {
       viewport?.removeEventListener('resize', updateKeyboard)
@@ -332,6 +440,9 @@ export function BottomSheet({
       window.removeEventListener('pointerup', onPointerUp)
       window.removeEventListener('pointercancel', onPointerUp)
       sheet.removeEventListener('click', onClickCapture, true)
+      sheet.removeEventListener('contextmenu', onContextMenu)
+      document.removeEventListener('selectionchange', onSelectionChange)
+      document.removeEventListener('selectstart', onSelectStart)
       sheet.style.removeProperty('--hd-keyboard')
       sheet.removeAttribute('data-dragging')
       dragRef.current = null

@@ -10,6 +10,7 @@ import {
   DEFAULT_EFFECTS,
   DEFAULT_NOTIFY,
   DEFAULT_THEME,
+  parseEffects,
   type Effects,
   type Notify,
   type Theme,
@@ -19,7 +20,11 @@ import {
   type CustomDate,
 } from '../../../shared/logic/dateTime.ts'
 import { STORAGE_KEY } from '../../../shared/logic/theme.ts'
-import { ApiError, api } from '../../lib/api.ts'
+import {
+  DEFAULT_TIME_ZONE,
+  isValidTimeZone,
+} from '../../../shared/logic/timezone.ts'
+import { ApiError, api, apiFetch } from '../../lib/api.ts'
 import { applyUserTheme, loadTheme, saveTheme } from '../../design/themes.ts'
 import {
   STICKY_NOTE_FLAT_KEY,
@@ -81,6 +86,10 @@ export interface PrefsStoreDeps {
   applyTheme: (theme: Theme) => void
   getPrefs: () => Promise<PrefsResponse>
   patchPrefs: (patch: PrefsPatch) => Promise<PrefsResponse>
+  /** 悄悄存时区用：401 不触发整页登录过期，别的和 getPrefs / patchPrefs 一样。 */
+  getPrefsSilent?: () => Promise<PrefsResponse>
+  patchPrefsSilent?: (patch: PrefsPatch) => Promise<PrefsResponse>
+  isOnline?: () => boolean
   timeoutMs?: number
 }
 
@@ -112,6 +121,22 @@ const defaultDeps: PrefsStoreDeps = {
   applyTheme: (theme) => applyUserTheme(theme),
   getPrefs: () => api.prefs(),
   patchPrefs: (patch) => api.patchPrefs(patch),
+  getPrefsSilent: () =>
+    apiFetch<PrefsResponse>('/api/prefs', undefined, {
+      handleUnauthorized: false,
+    }),
+  patchPrefsSilent: (patch) =>
+    apiFetch<PrefsResponse>(
+      '/api/prefs',
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(patch),
+      },
+      { handleUnauthorized: false },
+    ),
+  isOnline: () =>
+    typeof navigator === 'undefined' || navigator.onLine !== false,
   timeoutMs: PREFS_SAVE_TIMEOUT_MS,
 }
 
@@ -120,6 +145,7 @@ interface QueueItem {
   patch: PrefsPatch
   generation: number
   silentFailure: boolean
+  silentRequest?: boolean
   migration?: boolean
   inlineFailure?: () => boolean
   onInlineFailure?: () => void
@@ -135,6 +161,8 @@ export interface PrefsStore {
   loadRemote: () => Promise<PrefsResponse>
   setLoadedPrefs: (response: PrefsResponse) => void
   updateNotify: <K extends keyof Notify>(key: K, value: Notify[K]) => void
+  /** 登录后、切回来时：手机时区和存着的不一样就悄悄改一次；失败不打扰。 */
+  syncTimezone: (timeZone: string) => Promise<void>
   updateCustomTimes: (
     times: string[],
     options?: CustomTimesUpdateOptions,
@@ -150,8 +178,26 @@ export interface PrefsStore {
 export function createPrefsStore(
   overrides: Partial<PrefsStoreDeps> = {},
 ): PrefsStore {
-  const deps: PrefsStoreDeps = { ...defaultDeps, ...overrides }
+  // 测试或调用方只换了普通 getPrefs / patchPrefs 时，悄悄存时区也走他们换的这一份；
+  // 只有默认实现才用不会触发整页登录过期的 apiFetch。
+  const deps: PrefsStoreDeps = {
+    ...defaultDeps,
+    ...overrides,
+    getPrefsSilent:
+      overrides.getPrefsSilent ??
+      (overrides.getPrefs !== undefined
+        ? overrides.getPrefs
+        : defaultDeps.getPrefsSilent),
+    patchPrefsSilent:
+      overrides.patchPrefsSilent ??
+      (overrides.patchPrefs !== undefined
+        ? overrides.patchPrefs
+        : defaultDeps.patchPrefsSilent),
+  }
   const timeoutMs = deps.timeoutMs ?? PREFS_SAVE_TIMEOUT_MS
+  const isOnline =
+    deps.isOnline ??
+    (() => typeof navigator === 'undefined' || navigator.onLine !== false)
   const listeners = new Set<() => void>()
 
   const cachedTheme = deps.readThemeCache()
@@ -179,6 +225,7 @@ export function createPrefsStore(
   let inFlight: QueueItem | null = null
   let toastSeq = 0
   let toastBlocked = false
+  let timezoneSyncBusy = false
 
   const emit = (): void => {
     snapshot = { ...snapshot }
@@ -199,7 +246,10 @@ export function createPrefsStore(
     return { notify: partial as Partial<Notify> }
   }
 
-  const sendWithTimeout = (patch: PrefsPatch): Promise<PrefsResponse> => {
+  const sendWithTimeout = (
+    patch: PrefsPatch,
+    silentRequest = false,
+  ): Promise<PrefsResponse> => {
     return new Promise((resolve, reject) => {
       let settled = false
       const timer = setTimeout(() => {
@@ -207,7 +257,45 @@ export function createPrefsStore(
         settled = true
         reject(new Error('prefs-timeout'))
       }, timeoutMs)
-      deps.patchPrefs(patch).then(
+      const sender =
+        silentRequest && deps.patchPrefsSilent
+          ? deps.patchPrefsSilent
+          : deps.patchPrefs
+      sender(patch).then(
+        (result) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve(result)
+        },
+        (error: unknown) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          reject(error)
+        },
+      )
+    })
+  }
+
+  const getPrefsWithTimeout = (): Promise<PrefsResponse> => {
+    const getter = deps.getPrefsSilent ?? deps.getPrefs
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        reject(new Error('prefs-timeout'))
+      }, timeoutMs)
+      let pending: Promise<PrefsResponse>
+      try {
+        pending = getter()
+      } catch (error) {
+        clearTimeout(timer)
+        reject(error)
+        return
+      }
+      pending.then(
         (result) => {
           if (settled) return
           settled = true
@@ -402,7 +490,7 @@ export function createPrefsStore(
     if (!item) return
     inFlight = item
     const gen = item.generation
-    void sendWithTimeout(item.patch).then(
+    void sendWithTimeout(item.patch, item.silentRequest === true).then(
       (response) => {
         if (gen !== generation) return
         inFlight = null
@@ -423,6 +511,7 @@ export function createPrefsStore(
     patch: PrefsPatch,
     options: {
       silentFailure?: boolean
+      silentRequest?: boolean
       migration?: boolean
       inlineFailure?: () => boolean
       onInlineFailure?: () => void
@@ -434,6 +523,7 @@ export function createPrefsStore(
       patch,
       generation,
       silentFailure: options.silentFailure === true,
+      silentRequest: options.silentRequest === true,
       migration: options.migration === true,
       inlineFailure: options.inlineFailure,
       onInlineFailure: options.onInlineFailure,
@@ -456,6 +546,7 @@ export function createPrefsStore(
     if (authActive && currentUserKey === userKey) return
     currentUserKey = userKey
     generation += 1
+    timezoneSyncBusy = false
     queue = []
     inFlight = null
     authActive = true
@@ -510,7 +601,8 @@ export function createPrefsStore(
     }
 
     if (prefs.effects !== null) {
-      effects = prefs.effects
+      // 旧版本服务器/旧数据可能缺新格子或不认识，读的时候统一补成默认值。
+      effects = parseEffects(prefs.effects)
     } else if (!synced && flatStored !== null) {
       effects = { ...DEFAULT_EFFECTS, noteFlat: flatStored }
       migratePatch.effects = { noteFlat: flatStored }
@@ -554,6 +646,8 @@ export function createPrefsStore(
     if (migrating) {
       enqueue('__migration', migratePatch, {
         silentFailure: true,
+        // 刚登录时自动搬旧值，不是用户点的保存：401 不该把恢复码页换走。
+        silentRequest: true,
         migration: true,
       })
     } else {
@@ -566,6 +660,7 @@ export function createPrefsStore(
     if (serverReturnedPrefs) deps.markSynced()
     serverReturnedPrefs = false
     generation += 1
+    timezoneSyncBusy = false
     authActive = false
     currentUserKey = null
     queue = []
@@ -605,8 +700,9 @@ export function createPrefsStore(
       enqueue(`effects.${field}`, {
         effects: { [field]: patch[field] },
       }, {
-        // 跨年那一下是悄悄存的：没存上不弹提示条，这次打开期间也不重放。
+        // 跨年那一下是自动悄悄存的：401 不换走页面，没存上不弹提示条，这次打开期间也不重放。
         silentFailure: field === 'festivalNewYear',
+        silentRequest: field === 'festivalNewYear',
       })
     }
   }
@@ -637,6 +733,43 @@ export function createPrefsStore(
     }
     emit()
     enqueue(`notify.${key}`, notifyPatch(key, value))
+  }
+
+  const syncTimezone = async (timeZone: string): Promise<void> => {
+    if (!authActive) return
+    if (typeof timeZone !== 'string' || !isValidTimeZone(timeZone)) return
+    if (!isOnline()) return
+    if (timezoneSyncBusy) return
+    const gen = generation
+    timezoneSyncBusy = true
+    try {
+      if (snapshot.notify === null) {
+        try {
+          const response = await getPrefsWithTimeout()
+          if (gen !== generation || !authActive) return
+          setLoadedPrefs(response)
+        } catch {
+          // 没取到不打扰，下次再试。
+          return
+        }
+      }
+      const stored = snapshot.notify?.tz ?? DEFAULT_TIME_ZONE
+      if (stored === timeZone) return
+      if (
+        inFlight?.key === 'notify.tz' ||
+        queue.some((item) => item.key === 'notify.tz')
+      ) {
+        return
+      }
+      // 只带 tz，不碰别的提醒设置；悄悄存，没存上不弹提示、不先改界面。
+      enqueue(
+        'notify.tz',
+        { notify: { tz: timeZone } },
+        { silentFailure: true, silentRequest: true },
+      )
+    } finally {
+      if (gen === generation) timezoneSyncBusy = false
+    }
   }
 
   const updateCustomTimes = (
@@ -698,6 +831,7 @@ export function createPrefsStore(
     loadRemote,
     setLoadedPrefs,
     updateNotify,
+    syncTimezone,
     updateCustomTimes,
     updateCustomDates,
     setToastBlocked,

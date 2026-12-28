@@ -65,15 +65,6 @@ export const EDIT_DEFS: Record<EditableKey, EditDef> = {
   },
 }
 
-/** 节日祝福示例（只用原型的 5 句，不自己编）。 */
-export const WISH_SAMPLES = [
-  '🎄 圣诞快乐！今天也要吃点热乎的',
-  '🎄 圣诞快乐，愿你被温柔地对待',
-  '🎄 圣诞快乐！记得给自己准备一份小礼物',
-  '🏮 元宵快乐，汤圆要吃甜的那碗',
-  '🧧 春节快乐，新的一年慢慢来，都会好',
-] as const
-
 export const WISH_KIND_OPTIONS = [
   { value: 'traditional', label: '春节、中秋这些' },
   { value: 'modern', label: '元旦、圣诞这些' },

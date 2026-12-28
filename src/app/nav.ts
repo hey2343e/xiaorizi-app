@@ -10,6 +10,7 @@ export type PageId =
   | 'me'
   | 'categories'
   | 'appearance'
+  | 'install'
   | 'festival'
   | 'reminders'
   | 'schedule'
@@ -97,6 +98,13 @@ export const PAGES: Record<PageId, PageDef> = {
     parent: 'me',
     icon: 'palette',
   },
+  install: {
+    id: 'install',
+    path: '/settings/install',
+    title: '添加到桌面',
+    parent: 'appearance',
+    icon: 'to-desktop',
+  },
   festival: {
     id: 'festival',
     path: '/settings/festival',
@@ -147,7 +155,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '微信推送',
     parent: 'reminders',
     icon: 'send',
-    soon: true,
   },
   notifications: {
     id: 'notifications',
@@ -178,7 +185,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '放假标记',
     parent: 'schedule',
     icon: 'calendar',
-    soon: true,
   },
   account: {
     id: 'account',
@@ -201,7 +207,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '邀请码和用户',
     parent: 'admin',
     icon: 'friends',
-    soon: true,
     admin: true,
   },
   design: {

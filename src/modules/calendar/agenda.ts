@@ -8,6 +8,10 @@ import {
   parseDateParts,
   parseTimeParts,
 } from '../../../shared/logic/dateTime'
+import {
+  DEFAULT_TIME_ZONE,
+  zonedDateTimeToInstant,
+} from '../../../shared/logic/timezone'
 import type { CalendarItem } from './types'
 import { dateMonthSerial, sortCalendarItems } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
@@ -38,6 +42,71 @@ export function agendaOccurrenceKey(item: CalendarItem): string {
 /** 列表里的唯一键：同一次可能被挪过日期，也可能以昨天跨半夜的样子出现。 */
 export function agendaEntryKey(entry: AgendaEntry): string {
   return `${agendaOccurrenceKey(entry.item)}|${entry.date}|${entry.tail ? 'tail' : 'day'}`
+}
+
+/** 「日期在左」里安排下面那一行时间，和卡片里的意思一样：14:00–15:30、到第二天、昨天到今天、全天、截止。 */
+export function agendaSideTimeText(
+  item: CalendarItem,
+  options: { late?: boolean; tail?: boolean } = {},
+): string {
+  const start = item.startTime ?? ''
+  const end = item.endTime ?? ''
+  if (options.late) {
+    const parts = parseDateParts(item.date)
+    const date = parts ? `${parts.month}月${parts.day}日` : item.date
+    return `${date} ${item.allDay ? '23:59' : (item.startTime ?? '23:59')}`
+  }
+  if (options.tail) return `昨天 ${start} 到今天 ${end}`
+  if (item.allDay) return '全天'
+  if (item.kind === 'deadline') return start
+  if (end !== '' && end < start) return `${start} 到第二天 ${end}`
+  if (end !== '') return `${start}–${end}`
+  return start
+}
+
+/** 「日期在左」换月时中间那一行：今年的只写月份，不是今年的写年份。 */
+export function agendaMonthHeading(date: string, today: string): string {
+  const parts = parseDateParts(date)
+  const todayParts = parseDateParts(today)
+  if (!parts) return date
+  const year = todayParts && parts.year !== todayParts.year ? `${parts.year}年` : ''
+  return `${year}${parts.month}月`
+}
+
+/** 「日期在左」：哪些日子是换月后的第一天（第一个列出来的日子不写月份行）。 */
+export function agendaMonthStartDates(dates: readonly string[]): string[] {
+  const starts: string[] = []
+  for (let index = 1; index < dates.length; index += 1) {
+    const current = parseDateParts(dates[index] ?? '')
+    const previous = parseDateParts(dates[index - 1] ?? '')
+    if (
+      current &&
+      previous &&
+      (current.year !== previous.year || current.month !== previous.month)
+    ) {
+      starts.push(dates[index]!)
+    }
+  }
+  return starts
+}
+
+/**
+ * 「日期在左」换月那一行用的 Set：内容没变时给回上一次的同一个，
+ * 勾一条时列表分块不会因为新 Set 全部重算。
+ */
+export function agreeMonthStarts(
+  previous: Set<string> | null,
+  dates: readonly string[],
+): Set<string> {
+  const starts = agendaMonthStartDates(dates)
+  if (
+    previous !== null &&
+    previous.size === starts.length &&
+    starts.every((date) => previous.has(date))
+  ) {
+    return previous
+  }
+  return new Set(starts)
 }
 
 /** 非全天、非截止，结束时间比开始时间早（到第二天）。 */
@@ -191,23 +260,15 @@ export function nextTailEnd(
   yesterdayItems: readonly CalendarItem[],
   today: string,
   nowMs: number,
+  timeZone: string = DEFAULT_TIME_ZONE,
 ): number | null {
-  const dateParts = parseDateParts(today)
-  if (!dateParts) return null
+  if (!parseDateParts(today)) return null
   let next: number | null = null
   for (const item of yesterdayItems) {
     if (!isCrossMidnight(item) || item.endTime === null) continue
     const time = parseTimeParts(item.endTime)
     if (!time) continue
-    const endMs =
-      Date.UTC(
-        dateParts.year,
-        dateParts.month - 1,
-        dateParts.day,
-        time.hour,
-        time.minute,
-      ) -
-      8 * 60 * 60 * 1000
+    const endMs = zonedDateTimeToInstant(today, item.endTime, timeZone)
     if (endMs <= nowMs) continue
     if (next === null || endMs < next) next = endMs
   }

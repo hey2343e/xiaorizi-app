@@ -1,19 +1,19 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
-import type { ChangeEvent, KeyboardEvent } from 'react'
+import { useId, useRef, useState } from 'react'
 import type { Notify, NotifyWish } from '../../../shared/schemas/index.ts'
 import {
   NOTIFY_TEXT_MAX_LENGTH,
+  NOTIFY_TEXT_MAX_LINES,
   NOTIFY_TEXT_META,
-  NOTIFY_TEXT_PREFIX,
+  notifyTextLength,
   notifyTextSample,
   resolveNotifyText,
+  resolveNotifyTextEntry,
+  supportsNotifyNote,
   validateNotifyText,
 } from '../../../shared/logic/notifyText.ts'
 import type { NotifyTextKey } from '../../../shared/logic/notifyText.ts'
 import { BottomSheet } from '../../components/ui/BottomSheet'
 import { Button } from '../../components/ui/Button'
-import { Card } from '../../components/ui/Card'
-import { Icon } from '../../components/ui/Icon'
 import { ListRow } from '../../components/ui/List'
 import { RadioOptions } from '../../components/ui/RadioOptions'
 import { Switch } from '../../components/ui/Switch'
@@ -21,9 +21,17 @@ import { TimePanel } from '../../components/ui/TimePanel'
 import type { TimePanelHandle } from '../../components/ui/TimePanel'
 import { ToggleOptions } from '../../components/ui/ToggleOptions'
 import {
+  NotifyWriteChips,
+  NotifyWriteTextarea,
+  WechatPreviewCard,
+  insertWriteToken,
+  useCaretTarget,
+  usePendingCaret,
+} from './NotifyWriteShared'
+import { wishSampleSentences } from '../../../shared/logic/wishTexts.ts'
+import {
   EDIT_DEFS,
   WISH_KIND_OPTIONS,
-  WISH_SAMPLES,
   defaultNotifyTime,
   draftFromNotify,
   textKeyOf,
@@ -38,11 +46,15 @@ export type EditableValue =
   | Notify['period']
   | NotifyWish
 
-function textFromDraft(def: EditDef, draft: NotifyDraft): { text?: string } {
+function textFromDraft(def: EditDef, draft: NotifyDraft): {
+  text?: string
+  noNote?: true
+} {
   const key = def.textKey
   if (!key || draft.text === undefined) return {}
-  const cleaned = resolveNotifyText(key, draft.text)
-  return cleaned === undefined ? {} : { text: cleaned }
+  return resolveNotifyTextEntry(key, draft.text, {
+    writeNoNote: supportsNotifyNote(key),
+  })
 }
 
 function valueFromDraft(def: EditDef, draft: NotifyDraft): EditableValue {
@@ -85,7 +97,7 @@ function sampleFor(
   text: string | undefined,
 ): string {
   const key = textKeyOf(def)
-  if (!key) return WISH_SAMPLES[0]
+  if (!key) return ''
   return notifyTextSample(key, {
     deadlineDays: draft.daysBefore,
     periodDays: draft.daysBefore,
@@ -127,20 +139,10 @@ export function NotifyEditSheet({
   const [sampleIndex, setSampleIndex] = useState(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const panelRef = useRef<TimePanelHandle>(null)
-  const pendingCaretRef = useRef<number | null>(null)
-  const errorId = useId()
-  const noteId = useId()
+  const pendingCaretRef = useCaretTarget()
   const textareaId = useId()
 
-  useLayoutEffect(() => {
-    const caret = pendingCaretRef.current
-    if (caret === null) return
-    const textarea = textareaRef.current
-    if (!textarea) return
-    pendingCaretRef.current = null
-    textarea.setSelectionRange(caret, caret)
-    textarea.focus({ preventScroll: true })
-  }, [write])
+  usePendingCaret(textareaRef, pendingCaretRef, write ?? '')
 
   const flushTime = (): void => {
     if (!panelRef.current) return
@@ -155,16 +157,8 @@ export function NotifyEditSheet({
     setWrite(draft.text ?? defaultText)
   }
 
-  const handleWriteChange = (event: ChangeEvent<HTMLTextAreaElement>): void => {
-    setWrite(event.target.value.replace(/[\r\n]+/g, ''))
-  }
-
-  const handleWriteKeyDown = (
-    event: KeyboardEvent<HTMLTextAreaElement>,
-  ): void => {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-      event.preventDefault()
-    }
+  const handleWriteChange = (value: string): void => {
+    setWrite(value)
   }
 
   const insertField = (name: string): void => {
@@ -173,10 +167,17 @@ export function NotifyEditSheet({
     const start = textarea?.selectionStart ?? write.length
     const end = textarea?.selectionEnd ?? start
     const token = `{${name}}`
-    const next = `${write.slice(0, start)}${token}${write.slice(end)}`
-    if (next.length > NOTIFY_TEXT_MAX_LENGTH) return
-    pendingCaretRef.current = start + token.length
-    setWrite(next)
+    const result = insertWriteToken(
+      write,
+      start,
+      end,
+      token,
+      NOTIFY_TEXT_MAX_LENGTH,
+      notifyTextLength,
+    )
+    if (!result) return
+    pendingCaretRef.current = result.caret
+    setWrite(result.value)
   }
 
   const resetToDefault = (): void => {
@@ -227,70 +228,40 @@ export function NotifyEditSheet({
         }
       >
         <div className="flex min-w-0 flex-col gap-4">
-          <div className="hd-field">
-            <label className="hd-field__label" htmlFor={textareaId}>
-              {def.title}发什么
-            </label>
-            <textarea
-              ref={textareaRef}
-              id={textareaId}
-              className="hd-input"
-              maxLength={NOTIFY_TEXT_MAX_LENGTH}
-              value={write}
-              placeholder={defaultText}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? errorId : noteId}
-              onChange={handleWriteChange}
-              onKeyDown={handleWriteKeyDown}
-            />
-            {error ? (
-              <div id={errorId} className="hd-field__error" role="alert">
-                <Icon name="alert" />
-                {error}
-              </div>
-            ) : (
-              <div id={noteId} className="hd-field__note">
-                大括号里的会自动换成真的内容
-              </div>
-            )}
-          </div>
-          <div
-            className="flex min-w-0 flex-wrap items-center gap-2"
-            role="group"
-            aria-label="插入会变的内容"
-          >
-            {NOTIFY_TEXT_META[textKey].fields.map((name) => (
-              <button
-                key={name}
-                type="button"
-                className="hd-chip"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => insertField(name)}
-              >
-                ＋ {name}
-              </button>
-            ))}
-            {write !== defaultText ? (
-              <Button variant="text" onClick={resetToDefault}>
-                用回原来的
-              </Button>
-            ) : null}
-          </div>
-          <Card>
-            <p className="hd-text-sub">微信里会看到</p>
-            <p className="hd-text-body wrap-anywhere">
-              {NOTIFY_TEXT_PREFIX}
-              {previewText}
-            </p>
-          </Card>
+          <NotifyWriteTextarea
+            textareaRef={textareaRef}
+            label={`${def.title}发什么`}
+            id={textareaId}
+            value={write}
+            placeholder={defaultText}
+            maxLength={NOTIFY_TEXT_MAX_LENGTH}
+            lengthOf={notifyTextLength}
+            maxLines={NOTIFY_TEXT_MAX_LINES}
+            allowNewline
+            error={error ?? undefined}
+            note="大括号里的会自动换成真的内容"
+            onChange={handleWriteChange}
+          />
+          <NotifyWriteChips
+            fields={NOTIFY_TEXT_META[textKey].fields}
+            value={write}
+            defaultText={defaultText}
+            onInsert={insertField}
+            onReset={resetToDefault}
+          />
+          <WechatPreviewCard>{previewText}</WechatPreviewCard>
         </div>
       </BottomSheet>
     )
   }
 
+  const wishPool =
+    def.key === 'wish' ? wishSampleSentences(draft.kinds) : []
   const previewText =
     def.key === 'wish'
-      ? WISH_SAMPLES[sampleIndex % WISH_SAMPLES.length]
+      ? wishPool.length > 0
+        ? (wishPool[sampleIndex % wishPool.length] ?? '')
+        : ''
       : sampleFor(def, draft, draft.text)
 
   return (
@@ -371,6 +342,7 @@ export function NotifyEditSheet({
                         ...previous,
                         kinds: valid,
                       }))
+                      setSampleIndex(0)
                     }
                   }}
                 />
@@ -394,14 +366,17 @@ export function NotifyEditSheet({
                 />
               </div>
             ) : null}
-            <Card>
-              <div className="flex min-w-0 items-center justify-between gap-2">
-                <p className="hd-text-sub">微信里会看到</p>
-                {def.key === 'wish' ? (
+            <WechatPreviewCard
+              action={
+                def.key === 'wish' ? (
                   <Button
                     variant="text"
                     onClick={() =>
-                      setSampleIndex((index) => (index + 1) % WISH_SAMPLES.length)
+                      setSampleIndex((index) =>
+                        wishPool.length > 0
+                          ? (index + 1) % wishPool.length
+                          : 0,
+                      )
                     }
                   >
                     换一句
@@ -410,13 +385,11 @@ export function NotifyEditSheet({
                   <Button variant="text" onClick={openWrite}>
                     自己写
                   </Button>
-                )}
-              </div>
-              <p className="hd-text-body wrap-anywhere">
-                {NOTIFY_TEXT_PREFIX}
-                {previewText}
-              </p>
-            </Card>
+                )
+              }
+            >
+              {previewText}
+            </WechatPreviewCard>
           </>
         )}
       </div>

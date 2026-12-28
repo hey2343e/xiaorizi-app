@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router'
 import type { Base } from '../../../shared/logic/theme'
 import { isMarker } from '../../../shared/logic/theme'
@@ -17,8 +17,12 @@ import { RadioOptions } from '../../components/ui/RadioOptions'
 import type { RadioOption } from '../../components/ui/RadioOptions'
 import { Switch } from '../../components/ui/Switch'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
+import { api } from '../../lib/api'
 import { usePrefs } from '../prefs/prefs-context'
+import { useInstallState } from '../install/useInstallState'
 import { MonthSample } from './MonthSample'
+import { ListSample } from './ListSample'
+import type { DayTurn, ListStyle } from '../../../shared/schemas/effects'
 
 const BASE_OPTIONS: readonly RadioOption[] = [
   { value: 'light', label: '浅色纸' },
@@ -43,6 +47,17 @@ const TURN_OPTIONS: readonly RadioOption[] = [
   { value: 'slide', label: '平移' },
 ]
 
+const DAY_TURN_OPTIONS: readonly RadioOption[] = [
+  { value: 'button', label: '按钮' },
+  { value: 'turn', label: '翻页' },
+  { value: 'slide', label: '平移' },
+]
+
+const LIST_STYLE_OPTIONS: readonly RadioOption[] = [
+  { value: 'card', label: '卡片' },
+  { value: 'side', label: '日期在左' },
+]
+
 const SAMPLE_HABITS = [
   '背单词',
   '晨跑',
@@ -61,6 +76,16 @@ function parseStrike(value: string): StrikeKind | null {
 
 function parseTurn(value: string): PagerKind | null {
   return value === 'turn' || value === 'slide' ? value : null
+}
+
+function parseDayTurn(value: string): DayTurn | null {
+  return value === 'button' || value === 'turn' || value === 'slide'
+    ? value
+    : null
+}
+
+function parseListStyle(value: string): ListStyle | null {
+  return value === 'card' || value === 'side' ? value : null
 }
 
 function HabitSample({
@@ -97,8 +122,33 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
   const def = getSettingsCategory(category)
   const online = useBrowserOnline()
   const { theme, effects, setTheme, updateEffects } = usePrefs()
-  const [preview, setPreview] = useState<'strike' | 'turn' | null>(null)
+  const standalone = useInstallState().standalone
+  const [preview, setPreview] = useState<
+    'strike' | 'turn' | 'list' | null
+  >(null)
+  const [pushTag, setPushTag] = useState<string | null>(null)
   const from = { from: location.pathname }
+
+  useEffect(() => {
+    if (category !== 'reminders') return
+    let cancelled = false
+    Promise.all([
+      api.getPush({ handleUnauthorized: false }),
+      import('../push/pushLogic'),
+    ])
+      .then(([status, pushLogic]) => {
+        if (cancelled) return
+        setPushTag(
+          status.ready ? pushLogic.reminderTag(status) : null,
+        )
+      })
+      .catch(() => {
+        // 没取到就空着，不挡住别的行，也不写「还没绑定」。
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [category])
 
   const updateTheme = (patch: { base?: Base; marker?: typeof theme.marker }): void => {
     setTheme({
@@ -108,7 +158,10 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
     })
   }
 
-  const previewButton = (kind: 'strike' | 'turn', name: string) => (
+  const previewButton = (
+    kind: 'strike' | 'turn' | 'list',
+    name: string,
+  ) => (
     <button
       type="button"
       className="hd-row__more"
@@ -135,13 +188,31 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
 
   const turnRadio = (
     <RadioOptions
-      label="换月效果"
+      label="翻页效果"
       value={effects.monthTurn}
       options={TURN_OPTIONS}
       disabled={!online}
       onValueChange={(value) => {
         const monthTurn = parseTurn(value)
         if (monthTurn) updateEffects({ monthTurn })
+      }}
+    />
+  )
+
+  const dayTurnHint =
+    effects.dayTurn === 'button'
+      ? '点右下角的箭头，左右滑只动画布'
+      : '左右滑，画布到头了再滑一次就换天'
+
+  const listStyleRadio = (
+    <RadioOptions
+      label="列表样子"
+      value={effects.listStyle}
+      options={LIST_STYLE_OPTIONS}
+      disabled={!online}
+      onValueChange={(value) => {
+        const listStyle = parseListStyle(value)
+        if (listStyle) updateEffects({ listStyle })
       }}
     />
   )
@@ -189,10 +260,31 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
               </div>
             </div>
             <div className="hd-row hd-row--pick">
-              <span className="hd-text-strong">换月效果</span>
+              <span className="hd-text-strong">翻页效果</span>
               <div className="hd-row__pick">
                 {turnRadio}
-                {previewButton('turn', '换月效果')}
+                {previewButton('turn', '翻页效果')}
+              </div>
+            </div>
+            <div className="hd-row hd-row--pick">
+              <span className="hd-text-strong">日视图换天</span>
+              <RadioOptions
+                label="日视图换天"
+                value={effects.dayTurn}
+                options={DAY_TURN_OPTIONS}
+                disabled={!online}
+                onValueChange={(value) => {
+                  const dayTurn = parseDayTurn(value)
+                  if (dayTurn) updateEffects({ dayTurn })
+                }}
+              />
+              <p className="hd-text-sub">{dayTurnHint}</p>
+            </div>
+            <div className="hd-row hd-row--pick">
+              <span className="hd-text-strong">列表样子</span>
+              <div className="hd-row__pick">
+                {listStyleRadio}
+                {previewButton('list', '列表样子')}
               </div>
             </div>
           </>
@@ -200,6 +292,7 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
 
         {def.items.map((pageId) => {
           const page = PAGES[pageId]
+          const offlineBlocked = pageId === 'push' && !online
           return (
             <ListRow
               key={pageId}
@@ -207,13 +300,17 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
               icon={page.icon}
               title={page.title}
               end={
-                page.soon ? (
+                pageId === 'push' ? (
+                  pushTag ? (
+                    <span className="hd-text-sub">{pushTag}</span>
+                  ) : undefined
+                ) : page.soon ? (
                   <span className="hd-text-sub">即将推出</span>
                 ) : undefined
               }
-              arrow
-              href={page.path}
-              state={from}
+              arrow={!offlineBlocked}
+              href={offlineBlocked ? undefined : page.path}
+              state={offlineBlocked ? undefined : from}
             />
           )
         })}
@@ -235,6 +332,17 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
             }
           />
         ) : null}
+
+        {category === 'appearance' && !standalone ? (
+          <ListRow
+            setting
+            icon="to-desktop"
+            title="添加到桌面"
+            arrow
+            href={PAGES.install.path}
+            state={from}
+          />
+        ) : null}
       </List>
 
       <BottomSheet
@@ -242,7 +350,13 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
         onOpenChange={(open) => {
           if (!open) setPreview(null)
         }}
-        title={preview === 'turn' ? '换月效果' : '打卡横线'}
+        title={
+          preview === 'turn'
+            ? '翻页效果'
+            : preview === 'list'
+              ? '列表样子'
+              : '打卡横线'
+        }
         footer={
           <Button variant="primary" block onClick={() => setPreview(null)}>
             好了
@@ -270,6 +384,17 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
                   />
                 ))}
               </List>
+            </>
+          ) : null}
+          {preview === 'list' ? (
+            <>
+              {listStyleRadio}
+              <ListSample
+                style={effects.listStyle}
+                strike={effects.strike}
+                holidayPen={effects.holidayPen}
+                holidayInk={effects.holidayInk}
+              />
             </>
           ) : null}
         </div>

@@ -185,3 +185,40 @@ describe('ESLint 数据库边界限制', () => {
     ).toEqual([])
   })
 })
+
+describe('ESLint 时区边界限制', () => {
+  const TIMEZONE_RULE_ID = 'local/timezone-boundary'
+  const TIMEZONE_FIXTURE = 'worker/services/__eslint_timezone_fixture__.ts'
+
+  async function timezoneMessages(code: string): Promise<string[]> {
+    const [result] = await eslint.lintText(code, {
+      filePath: TIMEZONE_FIXTURE,
+    })
+    return result.messages
+      .filter((message) => message.ruleId === TIMEZONE_RULE_ID)
+      .map((message) => message.message)
+  }
+
+  it('拦截写死时区、加号拼接、偏移数字和乘法', async () => {
+    for (const code of [
+      "export const tz = 'Asia/Shanghai'",
+      "export const tz = 'Asia/' + 'Shanghai'",
+      "export const tz = 'Asia' + '/Shanghai'",
+      'export const offset = 28800000',
+      'export const offset = 28_800_000',
+      'export const offset = 8 * 60 * 60 * 1000',
+    ]) {
+      const messages = await timezoneMessages(code)
+      expect(messages.length, code).toBeGreaterThan(0)
+    }
+  })
+
+  it('别的时区和普通数字不误伤', async () => {
+    const code =
+      "export const tz = 'America/Los_Angeles'\n" +
+      "export const joined = ['Asia', 'Shanghai'].join('/')\n" +
+      'export const offset = 3600000\n' +
+      'export const count = 288'
+    expect(await timezoneMessages(code)).toEqual([])
+  })
+})

@@ -16,6 +16,9 @@
       media="(prefers-color-scheme: dark)"
       content="#22211E"
     />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="小日子" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <script>
       ;(function () {
         var MARKERS = ['yellow', 'pink', 'blue', 'green']
@@ -58,7 +61,18 @@
         }
       })()
     </script>
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link
+      rel="icon"
+      type="image/png"
+      sizes="48x48"
+      href="__PWA_ICON_FAVICON__"
+    />
+    <link
+      rel="apple-touch-icon"
+      sizes="180x180"
+      href="__PWA_ICON_APPLE_TOUCH__"
+    />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/src/index.css" />
     <title>小日子</title>
   </head>

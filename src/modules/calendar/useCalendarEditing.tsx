@@ -34,7 +34,7 @@ export interface UseCalendarEditingOptions {
 }
 
 export interface UseCalendarEditingResult {
-  requestAdd: (date: string) => void
+  requestAdd: (date: string, startTime?: string) => void
   requestEdit: (item: CalendarItem) => void
   requestDelete: (item: CalendarItem) => void
   showLocationToast: (date: string, moved: boolean) => void
@@ -44,6 +44,7 @@ export interface UseCalendarEditingResult {
 interface EditingState {
   mode: 'add' | 'edit'
   date: string
+  startTime?: string
   item: CalendarItem | null
 }
 
@@ -95,9 +96,9 @@ export function useCalendarEditing({
     setWent(null)
   }, [storeToast])
 
-  const requestAdd = useCallback((date: string) => {
+  const requestAdd = useCallback((date: string, startTime?: string) => {
     if (!onlineRef.current) return
-    setEditing({ mode: 'add', date, item: null })
+    setEditing({ mode: 'add', date, startTime, item: null })
   }, [])
 
   const requestEdit = useCallback((item: CalendarItem) => {
@@ -177,6 +178,7 @@ export function useCalendarEditing({
           key={`${editing.mode}-${editing.item?.eventId ?? 'new'}-${editing.item?.originalDate ?? editing.date}`}
           mode={editing.mode}
           date={editing.date}
+          startTime={editing.startTime}
           item={editing.item}
           today={today}
           online={online}

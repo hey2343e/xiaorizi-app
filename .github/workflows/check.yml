@@ -34,17 +34,30 @@ jobs:
       - run: npx vitest run shared
         env:
           TZ: America/Los_Angeles
-      - run: npm run test:worker
+      # 提醒的随机对照和算力测试很吃机器，和别的一起跑会把别的挤到超时，分开跑
+      - run: npm run test:worker -- --exclude '**/reminders.random.test.ts' --exclude '**/reminders.perf.test.ts'
+      - run: npm run test:worker -- worker/jobs/reminders.random.test.ts worker/jobs/reminders.perf.test.ts --passWithNoTests
       - run: npm run pack:pages
 
-  # 两个浏览器分开跑，省一半时间
+  # 安卓分三份、一份里两条一起跑；苹果的慢，两条一起跑会时过时不过，分六份、一条一条跑。
+  # 一份约 10 分钟
   e2e:
+    name: e2e (${{ matrix.project }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        project: [android-chromium, iphone-webkit]
+        include:
+          - { project: android-chromium, shard: 1/3, workers: 2 }
+          - { project: android-chromium, shard: 2/3, workers: 2 }
+          - { project: android-chromium, shard: 3/3, workers: 2 }
+          - { project: iphone-webkit, shard: 1/6, workers: 1 }
+          - { project: iphone-webkit, shard: 2/6, workers: 1 }
+          - { project: iphone-webkit, shard: 3/6, workers: 1 }
+          - { project: iphone-webkit, shard: 4/6, workers: 1 }
+          - { project: iphone-webkit, shard: 5/6, workers: 1 }
+          - { project: iphone-webkit, shard: 6/6, workers: 1 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,4 +68,7 @@ jobs:
       - run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
       - run: npx playwright install-deps chromium webkit
       - run: npm run e2e:install
-      - run: npm run e2e -- --project=${{ matrix.project }}
+      - run: npm run e2e -- --project=${{ matrix.project }} --shard=${{ matrix.shard }} --workers=${{ matrix.workers }}
+      # 失败时把当时页面上有什么写进日志，方便查原因（都是测试用的假数据）
+      - if: failure()
+        run: find test-results -name error-context.md -exec head -c 4000 {} \;

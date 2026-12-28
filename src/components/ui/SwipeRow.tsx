@@ -222,6 +222,34 @@ export function SwipeRow({
     }
   }, [finishDrag])
 
+  // 左右滑归我们管以后，要拦掉 touchmove 的默认行为；否则 Chrome 会当成页面还在惯性滑动，
+  // 滑完约 1 秒里点哪里都没反应。React 的 onTouchMove 拦不住，必须用原生监听。
+  useEffect(() => {
+    const content = contentRef.current
+    if (!content) return
+    const onTouchMove = (event: TouchEvent): void => {
+      const drag = dragRef.current
+      if (!drag || drag.cancelled || !event.cancelable) return
+      if (!drag.dragging) {
+        // pointermove 可能比 touchmove 晚一步，这里先按同样的阈值判方向：
+        // 还没认定方向、或认定是上下滑，都不拦。
+        const touch = event.touches[0]
+        if (!touch) return
+        const dx = touch.clientX - drag.startX
+        const dy = touch.clientY - drag.startY
+        if (Math.abs(dx) < MOVE_THRESHOLD && Math.abs(dy) < MOVE_THRESHOLD) {
+          return
+        }
+        if (Math.abs(dy) >= Math.abs(dx)) return
+      }
+      event.preventDefault()
+    }
+    content.addEventListener('touchmove', onTouchMove, { passive: false })
+    return () => {
+      content.removeEventListener('touchmove', onTouchMove)
+    }
+  }, [])
+
   const actionName = (label: string): string =>
     title ? `${label}：${title}` : label
 

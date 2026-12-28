@@ -17,7 +17,9 @@ const MAX = 180;
 const ZOOM_MS = 260;
 const AIR = 14; // 停在最上面时留一点空，钟点的字才不会被切掉
 const DAY = 24 * 60;
-const LOCK = 8; // 和 monthPager.ts 一样：手指移动超过它，才决定是左右还是上下
+const LOCK = 6; // 和 monthPager.ts 一样：手指左右移动超过它，就算左右拖
+const STEEP = 0.7; // 也和 monthPager.ts 一样：斜着拖也算，左右至少有上下的这么多
+const UPRIGHT = 24; // 也一样：上下已经滑了这么多还不够斜，就不再等了
 const SPARE = 120; // 画布只宽出这么多以内，算「只多一小列」
 const EDGE = 12; // 离头只剩这么一点，就当已经到头
 const THROW = 180; // 松手时还有速度，就顺着多滑一段：速度（px/毫秒）乘它
@@ -50,14 +52,15 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
   let raf = 0;
   let target = hour; // 正在缩放时要去的那一档
   let pinch: { gap: number; hour: number; minute: number } | null = null;
-  let quietUntil = 0;
+  let quietUntil = 0; // 到这一刻之前的点击不算
+  let leaving = false; // 捏完了，还有手指没抬起来
   let hidden = '0,0';
   let known: HTMLElement | null = null; // 上一次的那一页
   let last = 0; // 它滚到了哪
   const fingers = new Map<number, [number, number]>();
   let pan: { id: number; x: number; y: number; view: HTMLElement; left: number; on: boolean; lastX: number; lastT: number; speed: number } | null = null;
 
-  const views = (): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('.hd-scroll')];
+  const views = (): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('.hd-page[data-at] .hd-scroll')];
   const now = (): HTMLElement | null => root.querySelector<HTMLElement>('.hd-page[data-at="now"] .hd-scroll');
   const still = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   /** 0 点离滚动内容顶上多远 */
@@ -179,23 +182,21 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     const dx = e.clientX - pan.x;
     if (!pan.on) {
       const dy = Math.abs(e.clientY - pan.y);
-      if (Math.max(Math.abs(dx), dy) < LOCK) return false;
-      if (dy >= Math.abs(dx)) {
-        pan = null; // 上下滑，交给滚动
-        return false;
-      }
+      const flat = Math.abs(dx) >= dy * STEEP;
+      if (e.buttons === 0 || (!flat && dy > UPRIGHT)) pan = null; // 上下滑，交给滚动
+      if (!pan || !flat || dx === 0) return false;
       const { view } = pan;
       const room = dx > 0 ? view.scrollLeft : view.scrollWidth - view.clientWidth - view.scrollLeft;
       if (room <= EDGE && options.swipe?.()) {
         pan = null; // 按下时画布已经到头：交给翻页，换一天
         return false;
       }
+      if (Math.abs(dx) < LOCK) return true; // 多半要拖画布，先别让翻页动
       options.before();
+      // 从按下的地方算起，认出是左右拖之前挪的那一点也算上，画布才不会落在手指后面
       pan.on = true;
-      pan.x = e.clientX;
       pan.left = pan.view.scrollLeft;
       pan.view.setPointerCapture(e.pointerId);
-      return true;
     }
     const dt = e.timeStamp - pan.lastT;
     if (dt > 0) pan.speed = 0.6 * ((e.clientX - pan.lastX) / dt) + 0.4 * pan.speed;
@@ -220,6 +221,11 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
   };
 
   const down = (e: PointerEvent): void => {
+    if (e.isPrimary) {
+      leaving = false;
+      // 重新按在画布外面（换天的箭头、日期条、最上面几条）：这是新的一下，照常能点
+      if (!(e.target as Element).closest('.hd-cols')) quietUntil = 0;
+    }
     touch(e);
     if (e.pointerType === 'mouse') return;
     if (e.isPrimary) fingers.clear();
@@ -250,20 +256,22 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     const view = now();
     const y = view ? middle(view) : 0;
     fingers.delete(e.pointerId);
+    if (leaving) quietUntil = e.timeStamp + 350;
     if (!pinch) return;
     e.stopPropagation();
     quietUntil = e.timeStamp + 350;
     const { minute } = pinch;
     pinch = null;
+    leaving = true;
     // 停在最近的一档。按倍数比，不按差多少
     const near = HOUR_HEIGHTS.reduce((a, b) => (Math.abs(Math.log(b / hour)) < Math.abs(Math.log(a / hour)) ? b : a));
     animate(near, minute, y);
   };
-  // 捏的时候不让浏览器自己滚动或放大网页
+  // 捏的时候不让浏览器自己滚动或放大网页。拖画布时也要说一声，不然 Chrome 以为还在惯性滑动，约 1 秒里点哪里都没反应
   const hold = (e: TouchEvent): void => {
-    if ((pinch || e.touches.length > 1) && e.cancelable) e.preventDefault();
+    if ((pinch || pan?.on || e.touches.length > 1) && e.cancelable) e.preventDefault();
   };
-  // 捏完松手不算点
+  // 拖完、捏完松手的那一下不算点，不管手指落在哪；紧接着点画布也不算
   const click = (e: MouseEvent): void => {
     if (e.detail === 0 || (!pinch && e.timeStamp > quietUntil)) return;
     e.preventDefault();

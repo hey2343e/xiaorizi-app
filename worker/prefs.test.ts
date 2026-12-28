@@ -500,7 +500,7 @@ describe('提醒文字', () => {
     }
   })
 
-  it('五条各自都拦超长和换行', async () => {
+  it('五条各自都拦超长和超过 5 行；两行和 5 行能存', async () => {
     const token = await createSession('u1')
     const ck = { cookie: cookieHeader(token) }
     for (const [key, value] of keys) {
@@ -520,11 +520,75 @@ describe('提醒文字', () => {
         { notify: { [key]: { ...value, text: '第一行\n第二行' } } },
         ck,
       )
-      expect(newline.status, key).toBe(400)
+      expect(newline.status, key).toBe(200)
+      const expectedTwo = '第一行\n第二行'
+      const expectedTwoWithNote =
+        key === 'deadline' || key === 'itemReminder'
+          ? `${expectedTwo}{备注}`
+          : expectedTwo
       expect(
-        (await json<{ error: { message: string } }>(newline)).error.message,
-      ).toContain('换行')
+        (await json<typeof DEFAULT_CLIENT_PREFS>(newline)).notify[key],
+      ).toMatchObject({ text: expectedTwoWithNote })
+      const fiveLines = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { [key]: { ...value, text: '一\n二\n三\n四\n五' } } },
+        ck,
+      )
+      expect(fiveLines.status, key).toBe(200)
+      const expectedFive = '一\n二\n三\n四\n五'
+      const expectedFiveWithNote =
+        key === 'deadline' || key === 'itemReminder'
+          ? `${expectedFive}{备注}`
+          : expectedFive
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(fiveLines)).notify[key],
+      ).toMatchObject({ text: expectedFiveWithNote })
+      const sixLines = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { [key]: { ...value, text: '一\n二\n三\n四\n五\n六' } } },
+        ck,
+      )
+      expect(sixLines.status, key).toBe(400)
+      expect(
+        (await json<{ error: { message: string } }>(sixLines)).error.message,
+      ).toBe('最多 5 行')
+      const blankLines = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { [key]: { ...value, text: '一\n\n\n二\n ' } } },
+        ck,
+      )
+      expect(blankLines.status, key).toBe(200)
+      const expectedBlank = '一\n\n二'
+      const expectedBlankWithNote =
+        key === 'deadline' || key === 'itemReminder'
+          ? `${expectedBlank}{备注}`
+          : expectedBlank
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(blankLines)).notify[key],
+      ).toMatchObject({ text: expectedBlankWithNote })
     }
+    const fortyWithBreaks = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          deadline: {
+            enabled: true,
+            daysBefore: 1,
+            time: '20:00',
+            text: `${'a'.repeat(40)}\n\n\n\n{备注}`,
+          },
+        },
+      },
+      ck,
+    )
+    expect(fortyWithBreaks.status).toBe(200)
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(fortyWithBreaks)).notify.deadline,
+    ).toMatchObject({ text: `${'a'.repeat(40)}\n\n{备注}` })
   })
 
   it('刚好 40 字可以；空、空白和默认文字都当作没写过；不带 text 就是清掉', async () => {
@@ -613,9 +677,13 @@ describe('提醒文字', () => {
         ck,
       )
       expect(saved.status, key).toBe(200)
+      const expectedText =
+        key === 'deadline' || key === 'itemReminder'
+          ? `旧文字${key}{备注}`
+          : `旧文字${key}`
       expect(
         (await json<typeof DEFAULT_CLIENT_PREFS>(saved)).notify[key],
-      ).toEqual({ ...value, text: `旧文字${key}` })
+      ).toEqual({ ...value, text: expectedText })
 
       const cleared = await request(
         'PATCH',
@@ -630,6 +698,194 @@ describe('提醒文字', () => {
       expect(item, key).toEqual(value)
       expect('text' in item, key).toBe(false)
     }
+  })
+
+  it('旧版页面没有记号和 {备注} 存进来：200，读出来备注照带', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    for (const key of ['deadline', 'itemReminder'] as const) {
+      const value =
+        key === 'deadline'
+          ? { enabled: true, daysBefore: 1, time: '20:00' }
+          : { enabled: true }
+      const res = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { [key]: { ...value, text: '以前写的文字' } } },
+        ck,
+      )
+      expect(res.status, key).toBe(200)
+      const body = await json<typeof DEFAULT_CLIENT_PREFS>(res)
+      expect(body.notify[key], key).toEqual({
+        ...value,
+        text: '以前写的文字{备注}',
+      })
+      expect(
+        'noNote' in (body.notify[key] as Record<string, unknown>),
+        key,
+      ).toBe(false)
+      const read = await json<typeof DEFAULT_CLIENT_PREFS>(
+        await request('GET', '/api/prefs', undefined, ck),
+      )
+      expect(read.notify[key], key).toEqual({
+        ...value,
+        text: '以前写的文字{备注}',
+      })
+    }
+  })
+
+  it('新版删掉 {备注} 再存写 noNote；带 {备注} 或默认不写', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    for (const key of ['deadline', 'itemReminder'] as const) {
+      const value =
+        key === 'deadline'
+          ? { enabled: true, daysBefore: 1, time: '20:00' }
+          : { enabled: true }
+      const saved = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: { ...value, text: '故意不带备注', noNote: true },
+          },
+        },
+        ck,
+      )
+      expect(saved.status, key).toBe(200)
+      const body = await json<typeof DEFAULT_CLIENT_PREFS>(saved)
+      expect(body.notify[key], key).toEqual({
+        ...value,
+        text: '故意不带备注',
+        noNote: true,
+      })
+      const read = await json<typeof DEFAULT_CLIENT_PREFS>(
+        await request('GET', '/api/prefs', undefined, ck),
+      )
+      expect(read.notify[key], key).toEqual({
+        ...value,
+        text: '故意不带备注',
+        noNote: true,
+      })
+
+      const withToken = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: { ...value, text: '带{备注}', noNote: true },
+          },
+        },
+        ck,
+      )
+      expect(withToken.status, key).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(withToken)).notify[key],
+        key,
+      ).toEqual({ ...value, text: '带{备注}' })
+
+      const cleared = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: {
+              ...value,
+              text:
+                key === 'deadline'
+                  ? '📌 {几天后}截止：{名字}{备注}'
+                  : '⏰ {多久}后：{名字} {地点}{备注}',
+              noNote: true,
+            },
+          },
+        },
+        ck,
+      )
+      expect(cleared.status, key).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(cleared)).notify[key],
+        key,
+      ).toEqual(value)
+    }
+  })
+
+  it('字数：去掉 {备注} 正好 40 字能存，41 字不能', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    for (const key of ['deadline', 'itemReminder'] as const) {
+      const value =
+        key === 'deadline'
+          ? { enabled: true, daysBefore: 1, time: '20:00' }
+          : { enabled: true }
+      const forty = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: { ...value, text: `${'a'.repeat(40)}{备注}` },
+          },
+        },
+        ck,
+      )
+      expect(forty.status, key).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(forty)).notify[key],
+        key,
+      ).toEqual({ ...value, text: `${'a'.repeat(40)}{备注}` })
+
+      const front = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: { ...value, text: `{备注}${'b'.repeat(40)}` },
+          },
+        },
+        ck,
+      )
+      expect(front.status, key).toBe(200)
+
+      const tooMany = await request(
+        'PATCH',
+        '/api/prefs',
+        {
+          notify: {
+            [key]: { ...value, text: `${'a'.repeat(41)}{备注}` },
+          },
+        },
+        ck,
+      )
+      expect(tooMany.status, key).toBe(400)
+      expect(
+        (await json<{ error: { message: string } }>(tooMany)).error.message,
+      ).toContain('40')
+    }
+
+    // 以前写满 40 字、旧版没有 {备注} 的，也补得上、存得下。
+    const legacyForty = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          deadline: {
+            enabled: true,
+            daysBefore: 1,
+            time: '20:00',
+            text: 'x'.repeat(40),
+          },
+        },
+      },
+      ck,
+    )
+    expect(legacyForty.status).toBe(200)
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(legacyForty)).notify.deadline,
+    ).toEqual({
+      enabled: true,
+      daysBefore: 1,
+      time: '20:00',
+      text: `${'x'.repeat(40)}{备注}`,
+    })
   })
 })
 
@@ -787,6 +1043,10 @@ describe('节日装扮的 8 格设置', () => {
     expect((await json<typeof DEFAULT_CLIENT_PREFS>(res)).effects).toEqual({
       strike: 'marker',
       monthTurn: 'slide',
+      dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
+      listStyle: 'card',
       noteFlat: true,
       festival: false,
       festivalSway: true,
@@ -797,6 +1057,243 @@ describe('节日装扮的 8 格设置', () => {
       festivalSolo: false,
       festivalNewYear: 0,
     })
+  })
+
+  it('日视图换天：旧数据没有这一格、值不认识都读成按钮；存过的值换设备一致，别的格不受影响', async () => {
+    await execSql(
+      `INSERT INTO user_prefs (user_id, effects) VALUES ('u1', ?)`,
+      [
+        JSON.stringify({
+          strike: 'marker',
+          monthTurn: 'slide',
+          noteFlat: true,
+          festival: false,
+        }),
+      ],
+    )
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const old = await request('GET', '/api/prefs', undefined, ck)
+    const oldEffects = (await json<typeof DEFAULT_CLIENT_PREFS>(old)).effects
+    expect(oldEffects.dayTurn).toBe('button')
+    expect(oldEffects.strike).toBe('marker')
+    expect(oldEffects.monthTurn).toBe('slide')
+    expect(oldEffects.noteFlat).toBe(true)
+
+    await execSql(`UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`, [
+      JSON.stringify({ strike: 'marker', dayTurn: 'swipe' }),
+    ])
+    const unknown = await request('GET', '/api/prefs', undefined, ck)
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(unknown)).effects.dayTurn,
+    ).toBe('button')
+    const patchUnknown = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { noteFlat: true } },
+      ck,
+    )
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(patchUnknown)).effects.dayTurn,
+    ).toBe('button')
+
+    for (const value of ['turn', 'slide', 'button'] as const) {
+      const saved = await request(
+        'PATCH',
+        '/api/prefs',
+        { effects: { dayTurn: value } },
+        ck,
+      )
+      expect(saved.status).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(saved)).effects.dayTurn,
+      ).toBe(value)
+      const again = await request('GET', '/api/prefs', undefined, ck)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(again)).effects.dayTurn,
+      ).toBe(value)
+    }
+    const bad = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { dayTurn: 'swipe' } },
+      ck,
+    )
+    expect(bad.status).toBe(400)
+  })
+
+  it('放假标记：旧数据没有两格、只有一格、值不对都读成宽笔绿；只改一格别的格不变；老客户端不冲掉已存的值', async () => {
+    await execSql(
+      `INSERT INTO user_prefs (user_id, effects) VALUES ('u1', ?)`,
+      [
+        JSON.stringify({
+          strike: 'marker',
+          monthTurn: 'slide',
+          noteFlat: true,
+        }),
+      ],
+    )
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const old = (await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )).effects
+    expect(old.holidayPen).toBe('wide')
+    expect(old.holidayInk).toBe('green')
+    expect(old.strike).toBe('marker')
+    expect(old.monthTurn).toBe('slide')
+    expect(old.noteFlat).toBe(true)
+
+    await execSql(`UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`, [
+      JSON.stringify({ holidayPen: 'thin', strike: 'marker' }),
+    ])
+    const one = (await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )).effects
+    expect(one.holidayPen).toBe('thin')
+    expect(one.holidayInk).toBe('green')
+    expect(one.strike).toBe('marker')
+
+    await execSql(`UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`, [
+      JSON.stringify({
+        holidayPen: 'swipe',
+        holidayInk: 'pink',
+        strike: 'marker',
+      }),
+    ])
+    const bad = (await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )).effects
+    expect(bad.holidayPen).toBe('wide')
+    expect(bad.holidayInk).toBe('green')
+    expect(bad.strike).toBe('marker')
+
+    const pen = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { holidayPen: 'thin' } },
+      ck,
+    )
+    expect(pen.status).toBe(200)
+    const afterPen = (await json<typeof DEFAULT_CLIENT_PREFS>(pen)).effects
+    expect(afterPen.holidayPen).toBe('thin')
+    expect(afterPen.holidayInk).toBe('green')
+    expect(afterPen.strike).toBe('marker')
+
+    const ink = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { holidayInk: 'blue' } },
+      ck,
+    )
+    expect(ink.status).toBe(200)
+    const afterInk = (await json<typeof DEFAULT_CLIENT_PREFS>(ink)).effects
+    expect(afterInk.holidayPen).toBe('thin')
+    expect(afterInk.holidayInk).toBe('blue')
+    expect(afterInk.strike).toBe('marker')
+
+    // 老版本客户端只发它认识的格子：已经存的两格不能被冲回默认。
+    const oldClient = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { strike: 'pen', monthTurn: 'turn' } },
+      ck,
+    )
+    expect(oldClient.status).toBe(200)
+    const afterOld = (await json<typeof DEFAULT_CLIENT_PREFS>(oldClient))
+      .effects
+    expect(afterOld.holidayPen).toBe('thin')
+    expect(afterOld.holidayInk).toBe('blue')
+    expect(afterOld.strike).toBe('pen')
+    expect(afterOld.monthTurn).toBe('turn')
+
+    const badPatch = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { holidayInk: 'pink' } },
+      ck,
+    )
+    expect(badPatch.status).toBe(400)
+    const afterBad = (await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )).effects
+    expect(afterBad.holidayPen).toBe('thin')
+    expect(afterBad.holidayInk).toBe('blue')
+  })
+
+  it('旧数据没有列表样子、或者列表样子不认识：读成卡片，别的格原样保留；存好看的样子换设备一致', async () => {
+    await execSql(
+      `INSERT INTO user_prefs (user_id, effects) VALUES ('u1', ?)`,
+      [
+        JSON.stringify({
+          strike: 'marker',
+          monthTurn: 'slide',
+          noteFlat: true,
+          festival: false,
+        }),
+      ],
+    )
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const old = await request('GET', '/api/prefs', undefined, ck)
+    expect(old.status).toBe(200)
+    const oldEffects = (await json<typeof DEFAULT_CLIENT_PREFS>(old)).effects
+    expect(oldEffects).toEqual({
+      ...DEFAULT_EFFECTS,
+      strike: 'marker',
+      monthTurn: 'slide',
+      noteFlat: true,
+      festival: false,
+    })
+    expect(oldEffects.listStyle).toBe('card')
+
+    // 只 PATCH 别的格：旧数据没有的列表样子补成卡片，别的格不被冲掉
+    const patchOther = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { festivalSway: false } },
+      ck,
+    )
+    expect(patchOther.status).toBe(200)
+    const merged = (await json<typeof DEFAULT_CLIENT_PREFS>(patchOther)).effects
+    expect(merged.strike).toBe('marker')
+    expect(merged.listStyle).toBe('card')
+    expect(merged.festivalSway).toBe(false)
+
+    // 库里存了不认识的值：GET 读成卡片，再 PATCH 别的格也不会写回坏值
+    await execSql(`UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`, [
+      JSON.stringify({ strike: 'marker', listStyle: 'grid' }),
+    ])
+    const unknown = await request('GET', '/api/prefs', undefined, ck)
+    const unknownEffects = (await json<typeof DEFAULT_CLIENT_PREFS>(unknown)).effects
+    expect(unknownEffects.listStyle).toBe('card')
+    expect(unknownEffects.strike).toBe('marker')
+    const patchUnknown = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { noteFlat: true } },
+      ck,
+    )
+    const fixed = (await json<typeof DEFAULT_CLIENT_PREFS>(patchUnknown)).effects
+    expect(fixed.listStyle).toBe('card')
+    expect(fixed.strike).toBe('marker')
+    expect(fixed.noteFlat).toBe(true)
+
+    // 存日期在左：刷新/换设备都读到同样的值
+    const saved = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { listStyle: 'side' } },
+      ck,
+    )
+    expect(saved.status).toBe(200)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(saved)).effects.listStyle).toBe(
+      'side',
+    )
+    const again = await request('GET', '/api/prefs', undefined, ck)
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(again)).effects.listStyle).toBe(
+      'side',
+    )
   })
 
   it('festivalNewYear 只能变大，旧手机传小年份不会改小', async () => {
@@ -1120,5 +1617,228 @@ describe('effects 在数据库里用单条 SQL 合并', () => {
       ...DEFAULT_EFFECTS,
       strike: 'marker',
     })
+  })
+})
+
+describe('省条数和时区', () => {
+  const care = {
+    word: '/',
+    reply: null,
+    ten: { enabled: true, at: 8 },
+    nudge: { enabled: true },
+  } as const
+
+  it('默认值、PATCH 时区只改时区，不认识的时区 400', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const got = await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )
+    expect(got.notify.clawbot).toEqual(care)
+    expect(got.notify.tz).toBe('Asia/Shanghai')
+
+    const other = await request(
+      'PATCH',
+      '/api/prefs',
+      { notify: { summary: { enabled: true, time: '09:00', text: '早起' } } },
+      ck,
+    )
+    expect(other.status).toBe(200)
+
+    const la = await request(
+      'PATCH',
+      '/api/prefs',
+      { notify: { tz: 'America/Los_Angeles' } },
+      ck,
+    )
+    expect(la.status).toBe(200)
+    const body = await json<typeof DEFAULT_CLIENT_PREFS>(la)
+    expect(body.notify.tz).toBe('America/Los_Angeles')
+    expect(body.notify.clawbot).toEqual(care)
+    expect(body.notify.summary).toEqual({
+      enabled: true,
+      time: '09:00',
+      text: '早起',
+    })
+
+    for (const bad of ['Mars/Nowhere', 'Asia/Shanghai ', '+08:00', '']) {
+      const res = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { tz: bad } },
+        ck,
+      )
+      expect(res.status, bad).toBe(400)
+    }
+    const unchanged = await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )
+    expect(unchanged.notify.tz).toBe('America/Los_Angeles')
+  })
+
+  it('同时改省条数和时区，两种先后都不丢', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const care = {
+      word: '在',
+      reply: '收到',
+      ten: { enabled: true, at: 9, text: '还有 {几条} 条' },
+      nudge: { enabled: false },
+    }
+    for (const first of ['clawbot', 'tz'] as const) {
+      for (let round = 0; round < 20; round += 1) {
+        await execSql(`DELETE FROM user_prefs WHERE user_id = 'u1'`)
+        const carePatch = request(
+          'PATCH',
+          '/api/prefs',
+          { notify: { clawbot: care } },
+          ck,
+        )
+        const tzPatch = request(
+          'PATCH',
+          '/api/prefs',
+          { notify: { tz: 'Asia/Kolkata' } },
+          ck,
+        )
+        const results =
+          first === 'clawbot'
+            ? await Promise.all([carePatch, tzPatch])
+            : await Promise.all([tzPatch, carePatch])
+        for (const res of results) {
+          expect(res.status, `${first} 第 ${round + 1} 轮`).toBe(200)
+        }
+        const got = await request('GET', '/api/prefs', undefined, ck)
+        const notify = (await json<typeof DEFAULT_CLIENT_PREFS>(got)).notify
+        expect(notify.clawbot, `${first} 第 ${round + 1} 轮省条数`).toEqual(care)
+        expect(notify.tz, `${first} 第 ${round + 1} 轮时区`).toBe(
+          'Asia/Kolkata',
+        )
+      }
+    }
+  })
+
+  it('省条数写入整理、拦词和范围都照规范', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const saved = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          clawbot: {
+            word: ' 在 ',
+            reply: ' 收到 ',
+            ten: { enabled: false, at: 9, text: '还有 {几条} 条，回「{刷新用的话}」' },
+            nudge: { enabled: true, text: ' 快一天没说话了，回我一个「{刷新用的话}」，就能接着收提醒 ' },
+          },
+        },
+      },
+      ck,
+    )
+    expect(saved.status).toBe(200)
+    const body = await json<typeof DEFAULT_CLIENT_PREFS>(saved)
+    expect(body.notify.clawbot).toEqual({
+      word: '在',
+      reply: '收到',
+      ten: { enabled: false, at: 9, text: '还有 {几条} 条，回「{刷新用的话}」' },
+      nudge: { enabled: true },
+    })
+    expect('text' in body.notify.clawbot.nudge).toBe(false)
+
+    // 空着、超长、换行、拦词、第几条不对都 400
+    const invalids: Array<[string, unknown]> = [
+      ['空的话', { word: '  ' }],
+      ['21 字', { word: 'a'.repeat(21) }],
+      ['换行', { word: 'a\nb' }],
+      ['拦词', { word: '月经' }],
+      ['空回', { reply: '   ' }],
+      ['41 字回', { reply: 'a'.repeat(41) }],
+      ['回拦词', { reply: '姨妈' }],
+      ['第 7 条', { ten: { enabled: true, at: 7 } }],
+      ['文字 41 字', { nudge: { enabled: true, text: 'a'.repeat(41) } }],
+      ['文字换行', { nudge: { enabled: true, text: 'a\nb' } }],
+      ['文字拦词', { nudge: { enabled: true, text: '排卵' } }],
+      ['换完拦词', { word: '经', nudge: { enabled: true, text: '月{刷新用的话}' } }],
+    ]
+    for (const [name, patch] of invalids) {
+      const res = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { clawbot: { ...care, ...(patch as object) } } },
+        ck,
+      )
+      expect(res.status, name).toBe(400)
+    }
+    // 空的提醒文字 / 和默认一样 -> 存成没写过
+    const cleared = await request(
+      'PATCH',
+      '/api/prefs',
+      {
+        notify: {
+          clawbot: {
+            word: '/',
+            reply: null,
+            ten: { enabled: true, at: 10 },
+            nudge: { enabled: true, text: '快一天没说话了，回我一个「{刷新用的话}」，就能接着收提醒' },
+          },
+        },
+      },
+      ck,
+    )
+    expect(cleared.status).toBe(200)
+    expect(
+      (await json<typeof DEFAULT_CLIENT_PREFS>(cleared)).notify.clawbot,
+    ).toEqual({
+      word: '/',
+      reply: null,
+      ten: { enabled: true, at: 10 },
+      nudge: { enabled: true },
+    })
+    // 改省条数不影响时区和其他提醒
+    const after = await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('PATCH', '/api/prefs', { notify: { tz: 'Asia/Kolkata' } }, ck),
+    )
+    expect(after.notify.tz).toBe('Asia/Kolkata')
+    expect(after.notify.clawbot.ten.at).toBe(10)
+  })
+
+  it('旧数据缺 clawbot/tz 给默认；某一项坏了只退回那一项', async () => {
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    await execSql(
+      `INSERT INTO user_prefs (user_id, notify) VALUES ('u1', ?)`,
+      [
+        JSON.stringify({
+          master: true,
+          clawbot: {
+            word: '月 经',
+            reply: '收到',
+            ten: { enabled: false, at: 7, text: '还有 {几条}' },
+            nudge: { enabled: true, text: '排卵' },
+          },
+          tz: 'Mars/Nowhere',
+        }),
+      ],
+    )
+    const body = await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )
+    expect(body.notify.clawbot).toEqual({
+      word: '/',
+      reply: '收到',
+      ten: { enabled: false, at: 8, text: '还有 {几条}' },
+      nudge: { enabled: true },
+    })
+    expect(body.notify.tz).toBe('Asia/Shanghai')
+
+    // 旧版本根本没有 clawbot 和 tz
+    await execSql(`UPDATE user_prefs SET notify = ? WHERE user_id = 'u1'`, [
+      JSON.stringify({ master: true }),
+    ])
+    const old = await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )
+    expect(old.notify.clawbot).toEqual(care)
+    expect(old.notify.tz).toBe('Asia/Shanghai')
   })
 })

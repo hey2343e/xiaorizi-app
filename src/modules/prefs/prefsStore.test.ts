@@ -104,6 +104,7 @@ function createHarness() {
   const store = createStore()
   return {
     store,
+    storeDepsForTest: deps,
     reopenStore: () => createStore(),
     backend,
     storage,
@@ -387,6 +388,64 @@ describe('搬一次（浏览器旧值搬到服务器）', () => {
     expect(reopened.getSnapshot().theme).toEqual(DEFAULT_THEME)
     expect(reopened.getSnapshot().effects).toEqual(DEFAULT_EFFECTS)
     expect(h.backend.calls).toHaveLength(2)
+  })
+})
+
+describe('不是用户点的保存也悄悄来', () => {
+  it('旧主题搬到服务器用悄悄保存的请求；用户自己改颜色照旧走普通请求', async () => {
+    const h = createHarness()
+    h.seedTheme(PINK_DARK)
+    const silentCalls: PrefsPatch[] = []
+    const normalCalls: PrefsPatch[] = []
+    const store = createPrefsStore({
+      ...h.storeDepsForTest,
+      patchPrefs: (patch) => {
+        normalCalls.push(patch)
+        return Promise.resolve(h.backend.response)
+      },
+      patchPrefsSilent: (patch) => {
+        silentCalls.push(patch)
+        return Promise.resolve(h.backend.response)
+      },
+    })
+    store.setAuth('alice', NULL_PREFS)
+    await flushAsync()
+    expect(silentCalls).toEqual([{ theme: PINK_DARK }])
+    expect(normalCalls).toEqual([])
+
+    store.setTheme(GREEN_LIGHT)
+    await flushAsync()
+    expect(normalCalls).toEqual([{ theme: GREEN_LIGHT }])
+  })
+
+  it('跨年自动记下的年份用悄悄保存的请求；别的节日设置照旧', async () => {
+    const h = createHarness()
+    const silentCalls: PrefsPatch[] = []
+    const normalCalls: PrefsPatch[] = []
+    const store = createPrefsStore({
+      ...h.storeDepsForTest,
+      patchPrefs: (patch) => {
+        normalCalls.push(patch)
+        return Promise.resolve(h.backend.response)
+      },
+      patchPrefsSilent: (patch) => {
+        silentCalls.push(patch)
+        return Promise.resolve(h.backend.response)
+      },
+    })
+    store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    await flushAsync()
+    store.updateEffects({ festivalNewYear: 2027 })
+    await flushAsync()
+    expect(silentCalls).toEqual([{ effects: { festivalNewYear: 2027 } }])
+    expect(normalCalls).toEqual([])
+
+    store.updateEffects({ festivalSway: true })
+    await flushAsync()
+    expect(normalCalls).toEqual([{ effects: { festivalSway: true } }])
   })
 })
 
@@ -838,5 +897,271 @@ describe('节日装扮设置', () => {
     h.store.setAuth('bob', { theme: DEFAULT_THEME, effects: DEFAULT_EFFECTS })
     expect(h.store.getSnapshot().effects.festivalForever).toBe('none')
     expect(h.store.getSnapshot().effects.festivalSolo).toBe(false)
+  })
+})
+
+describe('列表样子设置', () => {
+  it('改成日期在左只发 listStyle；换人登录后回到默认卡片，不串', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    expect(h.store.getSnapshot().effects.listStyle).toBe('card')
+    h.store.updateEffects({ listStyle: 'side' })
+    expect(h.store.getSnapshot().effects.listStyle).toBe('side')
+    expect(h.backend.calls).toEqual([
+      { effects: { listStyle: 'side' } },
+    ])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects.listStyle).toBe('side')
+    h.store.setAuth('bob', {
+      theme: DEFAULT_THEME,
+      effects: { ...DEFAULT_EFFECTS },
+    })
+    expect(h.store.getSnapshot().effects.listStyle).toBe('card')
+  })
+})
+
+describe('日视图换天设置', () => {
+  it('改成平移只发 dayTurn；换人登录后回到默认按钮，不串', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    expect(h.store.getSnapshot().effects.dayTurn).toBe('button')
+    h.store.updateEffects({ dayTurn: 'slide' })
+    expect(h.store.getSnapshot().effects.dayTurn).toBe('slide')
+    expect(h.backend.calls).toEqual([{ effects: { dayTurn: 'slide' } }])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects.dayTurn).toBe('slide')
+    h.store.setAuth('bob', {
+      theme: DEFAULT_THEME,
+      effects: { ...DEFAULT_EFFECTS },
+    })
+    expect(h.store.getSnapshot().effects.dayTurn).toBe('button')
+  })
+})
+
+describe('放假标记设置', () => {
+  it('改画法只发 holidayPen，改颜色只发 holidayInk，另一格不变', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('wide')
+    expect(h.store.getSnapshot().effects.holidayInk).toBe('green')
+    h.store.updateEffects({ holidayPen: 'thin' })
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+    expect(h.store.getSnapshot().effects.holidayInk).toBe('green')
+    expect(h.backend.calls).toEqual([
+      { effects: { holidayPen: 'thin' } },
+    ])
+    h.backend.resolveNext()
+    await flushAsync()
+    h.store.updateEffects({ holidayInk: 'blue' })
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+    expect(h.store.getSnapshot().effects.holidayInk).toBe('blue')
+    expect(h.backend.calls).toEqual([
+      { effects: { holidayPen: 'thin' } },
+      { effects: { holidayInk: 'blue' } },
+    ])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects).toEqual({
+      ...DEFAULT_EFFECTS,
+      holidayPen: 'thin',
+      holidayInk: 'blue',
+    })
+  })
+
+  it('没存上只退回失败的那一格并提示，另一格保留', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    h.store.updateEffects({ holidayPen: 'thin' })
+    h.backend.resolveNext()
+    await flushAsync()
+    h.store.updateEffects({ holidayInk: 'blue' })
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().toast).not.toBeNull()
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+    expect(h.store.getSnapshot().effects.holidayInk).toBe('green')
+  })
+
+  it('连着快点几次同一格：最后停在最后选的，只多发一次', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    h.store.updateEffects({ holidayPen: 'thin' })
+    h.store.updateEffects({ holidayPen: 'wide' })
+    h.store.updateEffects({ holidayPen: 'thin' })
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+    expect(h.backend.calls).toEqual([
+      { effects: { holidayPen: 'thin' } },
+    ])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+    expect(h.backend.calls).toEqual([
+      { effects: { holidayPen: 'thin' } },
+      { effects: { holidayPen: 'thin' } },
+    ])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+  })
+
+  it('服务器旧数据没有这两格时读成宽笔绿，别的格不受影响', () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: {
+        ...DEFAULT_EFFECTS,
+        strike: 'marker',
+        holidayPen: undefined,
+        holidayInk: undefined,
+      } as unknown as typeof DEFAULT_EFFECTS,
+    })
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('wide')
+    expect(h.store.getSnapshot().effects.holidayInk).toBe('green')
+    expect(h.store.getSnapshot().effects.strike).toBe('marker')
+  })
+})
+
+describe('悄悄存时区', () => {
+  it('和存着的一样不发；不一样只 PATCH tz、不弹提示、别的设置不变', async () => {
+    const h = createHarness()
+    h.store.setAuth('alice', NULL_PREFS)
+    h.store.setLoadedPrefs({
+      ...h.backend.response,
+      notify: { ...DEFAULT_NOTIFY, tz: 'Asia/Shanghai', summary: { enabled: true, time: '09:30' } },
+    })
+    const callsBefore = h.backend.calls.length
+    await h.store.syncTimezone('Asia/Shanghai')
+    expect(h.backend.calls.length).toBe(callsBefore)
+
+    await h.store.syncTimezone('America/Los_Angeles')
+    expect(h.backend.calls.length).toBe(callsBefore + 1)
+    expect(h.backend.calls.at(-1)).toEqual({
+      notify: { tz: 'America/Los_Angeles' },
+    })
+    h.backend.resolveNext({
+      ...h.backend.response,
+      notify: {
+        ...h.backend.response.notify,
+        tz: 'America/Los_Angeles',
+        summary: { enabled: true, time: '09:30' },
+      },
+    })
+    await flushAsync()
+    expect(h.store.getSnapshot().notify?.tz).toBe('America/Los_Angeles')
+    expect(h.store.getSnapshot().notify?.summary.time).toBe('09:30')
+    expect(h.store.getSnapshot().toast).toBeNull()
+  })
+
+  it('没存上不弹提示、不改界面，下次再试', async () => {
+    const h = createHarness()
+    h.store.setAuth('alice', NULL_PREFS)
+    h.store.setLoadedPrefs({
+      ...h.backend.response,
+      notify: { ...DEFAULT_NOTIFY, tz: 'Asia/Shanghai' },
+    })
+    await h.store.syncTimezone('UTC')
+    expect(h.backend.calls.at(-1)).toEqual({ notify: { tz: 'UTC' } })
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().toast).toBeNull()
+    expect(h.store.getSnapshot().notify?.tz).toBe('Asia/Shanghai')
+    await h.store.syncTimezone('UTC')
+    expect(h.backend.calls).toHaveLength(2)
+  })
+
+  it('断网不发请求', async () => {
+    const h = createHarness()
+    let online = true
+    const offlineStore = createPrefsStore({
+      ...h.storeDepsForTest,
+      isOnline: () => online,
+    })
+    offlineStore.setAuth('alice', NULL_PREFS)
+    offlineStore.setLoadedPrefs({
+      ...h.backend.response,
+      notify: { ...DEFAULT_NOTIFY, tz: 'Asia/Shanghai' },
+    })
+    online = false
+    await offlineStore.syncTimezone('UTC')
+    expect(h.backend.calls).toEqual([])
+  })
+
+  it('取设置有时限：超时后清掉正在存，下次还能存时区', async () => {
+    vi.useFakeTimers()
+    const h = createHarness()
+    let hold = true
+    let gets = 0
+    const store = createPrefsStore({
+      ...h.storeDepsForTest,
+      getPrefs: () => {
+        gets += 1
+        return hold
+          ? new Promise<PrefsResponse>(() => {})
+          : Promise.resolve(h.backend.response)
+      },
+      timeoutMs: 1000,
+    })
+    store.setAuth('alice', NULL_PREFS)
+    void store.syncTimezone('UTC')
+    await flushAsync()
+    expect(gets).toBe(1)
+    expect(h.backend.calls).toEqual([])
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushAsync()
+    hold = false
+    await store.syncTimezone('UTC')
+    await flushAsync()
+    expect(gets).toBe(2)
+    expect(h.backend.calls).toEqual([{ notify: { tz: 'UTC' } }])
+  })
+
+  it('换人登录和退出时清掉正在存，前一个人的取设置不卡住新用户', async () => {
+    const h = createHarness()
+    let hold = true
+    let gets = 0
+    const store = createPrefsStore({
+      ...h.storeDepsForTest,
+      getPrefs: () => {
+        gets += 1
+        return hold
+          ? new Promise<PrefsResponse>(() => {})
+          : Promise.resolve(h.backend.response)
+      },
+    })
+    store.setAuth('alice', NULL_PREFS)
+    void store.syncTimezone('UTC')
+    await flushAsync()
+    expect(gets).toBe(1)
+
+    hold = false
+    store.signOut()
+    store.setAuth('bob', NULL_PREFS)
+    await store.syncTimezone('UTC')
+    await flushAsync()
+    expect(gets).toBe(2)
+    expect(h.backend.calls).toEqual([{ notify: { tz: 'UTC' } }])
   })
 })

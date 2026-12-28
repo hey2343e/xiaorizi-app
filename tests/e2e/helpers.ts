@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { expect, type Page } from '@playwright/test'
+import { expect, type Page, type Route } from '@playwright/test'
 import {
   DEFAULT_EFFECTS,
   DEFAULT_NOTIFY,
@@ -129,6 +129,14 @@ export async function mockPrefsApi(page: Page, fake: FakePrefs): Promise<void> {
   // 假登录的旧测试也会打开今天页：先补上一份空的日程和分类假接口，免得打到真服务器拿 401。
   // 之后显式调用 mockCalendarApi 的测试会覆盖这一份。
   await mockCalendarApi(page)
+  // 今天页的警告条也悄悄取；默认没有，避免旧测试打到真服务器拿 401。
+  await page.route('**/api/alerts', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"alerts":[]}',
+    }),
+  )
 }
 
 export interface FakeCalendarEvent {
@@ -501,4 +509,355 @@ export async function waitForFlowerImages(page: Page): Promise<void> {
 export async function gotoHarness(page: Page, scenario: string): Promise<void> {
   await page.goto(`/tests/e2e/harness.html?case=${scenario}`)
   await expect(page.locator('#root .hd-paper')).toBeVisible({ timeout: 15000 })
+}
+
+// ===== 微信推送的假接口（只给推送相关的 E2E 测试用） =====
+
+export interface FakePushRequest {
+  method: string
+  path: string
+  body: unknown
+}
+
+export interface FakePushHttp {
+  __fakeHttp: { status: number; body: unknown }
+}
+
+export interface FakePushNetworkError {
+  __fakeNetworkError: true
+}
+
+export function fakePushHttp(
+  status: number,
+  body: unknown,
+): FakePushHttp {
+  return { __fakeHttp: { status, body } }
+}
+
+export function fakePushNetworkError(): FakePushNetworkError {
+  return { __fakeNetworkError: true }
+}
+
+type FakePushHandler = (body: unknown) => unknown | Promise<unknown>
+
+export interface FakePushHandlers {
+  get?: FakePushHandler
+  qr?: FakePushHandler
+  check?: FakePushHandler
+  hello?: FakePushHandler
+  poll?: FakePushHandler
+  bindServerchan?: FakePushHandler
+  deleteClawbot?: FakePushHandler
+  deleteServerchan?: FakePushHandler
+  test?: FakePushHandler
+}
+
+export interface FakePushApi {
+  state: {
+    ready: boolean
+    clawbot: {
+      state: 'none' | 'ok' | 'paused' | 'broken'
+      boundAt: string | null
+      lastSpokeAt: string | null
+      remaining: number
+    }
+    serverchan: {
+      state: 'none' | 'ok' | 'broken'
+      boundAt: string | null
+      last4: string | null
+    }
+    assistant?: { state: 'ok' | 'paused' | 'failed' }
+  }
+  handlers: FakePushHandlers
+  requests: FakePushRequest[]
+  inflight: number
+  maxInflight: number
+}
+
+function isFakeHttp(value: unknown): value is FakePushHttp {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    '__fakeHttp' in value &&
+    typeof (value as FakePushHttp).__fakeHttp === 'object' &&
+    (value as FakePushHttp).__fakeHttp !== null
+  )
+}
+
+function isFakeNetworkError(value: unknown): value is FakePushNetworkError {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    '__fakeNetworkError' in value &&
+    (value as FakePushNetworkError).__fakeNetworkError === true
+  )
+}
+
+/**
+ * 假的 /api/push**：记住状态和收到的请求，可以按需替换某一项。
+ * 默认行为是「什么都没绑、扫码一直等着、发测试成功」。
+ */
+export async function mockPushApi(
+  page: Page,
+  initial: Partial<FakePushApi['state']> = {},
+): Promise<FakePushApi> {
+  const state: FakePushApi['state'] = {
+    ready: initial.ready ?? true,
+    clawbot: {
+      state: initial.clawbot?.state ?? 'none',
+      boundAt: initial.clawbot?.boundAt ?? null,
+      lastSpokeAt: initial.clawbot?.lastSpokeAt ?? null,
+      remaining: initial.clawbot?.remaining ?? 0,
+    },
+    serverchan: {
+      state: initial.serverchan?.state ?? 'none',
+      boundAt: initial.serverchan?.boundAt ?? null,
+      last4: initial.serverchan?.last4 ?? null,
+    },
+  }
+  if (initial.assistant) state.assistant = { state: initial.assistant.state }
+  const api: FakePushApi = {
+    state,
+    handlers: {},
+    requests: [],
+    inflight: 0,
+    maxInflight: 0,
+  }
+  let qrSeq = 0
+  // 照服务器真的规矩：每个 pending 记着它是 qr 步骤还是 hello 步骤；
+  // 拿 hello 的 pending 问 check、拿 qr 的 pending 问 hello，都算过期。
+  const pendingSteps = new Map<string, 'qr' | 'hello'>()
+
+  const rememberPending = (path: string, result: unknown): void => {
+    if (
+      result instanceof Response ||
+      isFakeHttp(result) ||
+      isFakeNetworkError(result)
+    ) {
+      return
+    }
+    if (typeof result !== 'object' || result === null) return
+    const record = result as { status?: unknown; pending?: unknown }
+    if (typeof record.pending !== 'string' || record.pending.length === 0) {
+      return
+    }
+    if (path === '/api/push/clawbot/qr') {
+      pendingSteps.set(record.pending, 'qr')
+      return
+    }
+    if (path === '/api/push/clawbot/check') {
+      if (record.status === 'hello') {
+        pendingSteps.set(record.pending, 'hello')
+      } else if (
+        record.status === 'waiting' ||
+        record.status === 'scanned' ||
+        record.status === 'needCode' ||
+        record.status === 'wrongCode'
+      ) {
+        pendingSteps.set(record.pending, 'qr')
+      }
+      return
+    }
+    if (path === '/api/push/clawbot/hello') {
+      pendingSteps.set(record.pending, 'hello')
+    }
+  }
+
+  const pendingStep = (body: unknown): 'qr' | 'hello' | null => {
+    if (typeof body !== 'object' || body === null) return null
+    const pending = (body as { pending?: unknown }).pending
+    if (typeof pending !== 'string') return null
+    return pendingSteps.get(pending) ?? null
+  }
+
+  const send = async (
+    route: Route,
+    result: unknown,
+  ): Promise<void> => {
+    try {
+      if (result instanceof Response) {
+        await route.fulfill({
+          status: result.status,
+          headers: { 'content-type': 'application/json' },
+          body: await result.text(),
+        })
+        return
+      }
+      if (isFakeHttp(result)) {
+        await route.fulfill({
+          status: result.__fakeHttp.status,
+          contentType: 'application/json',
+          body: JSON.stringify(result.__fakeHttp.body),
+        })
+        return
+      }
+      if (isFakeNetworkError(result)) {
+        await route.abort('failed')
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(result),
+      })
+    } catch {
+      // 浏览器把请求取消时（离开页面、切到后台），不再回应。
+    }
+  }
+
+  await page.route('**/api/push**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname
+    const method = request.method()
+    let body: unknown = undefined
+    if (method !== 'GET' && method !== 'HEAD') {
+      try {
+        body = request.postDataJSON()
+      } catch {
+        body = undefined
+      }
+    }
+    api.requests.push({ method, path, body })
+    api.inflight += 1
+    api.maxInflight = Math.max(api.maxInflight, api.inflight)
+    try {
+      if (method === 'GET' && path === '/api/push') {
+        const result = api.handlers.get
+          ? await api.handlers.get(body)
+          : api.state
+        await send(route, result)
+        return
+      }
+      if (method === 'POST' && path === '/api/push/clawbot/qr') {
+        let result: unknown
+        if (api.handlers.qr) {
+          result = await api.handlers.qr(body)
+        } else {
+          qrSeq += 1
+          result = {
+            url: `https://weixin.qq.com/qr/fake-${qrSeq}`,
+            pending: `FAKEPENDINGTOKENFORTEST${String(qrSeq).padStart(4, '0')}`,
+            expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          }
+        }
+        rememberPending(path, result)
+        await send(route, result)
+        return
+      }
+      if (method === 'POST' && path === '/api/push/clawbot/check') {
+        if (pendingStep(body) === 'hello') {
+          await send(route, { status: 'expired' })
+          return
+        }
+        const result = api.handlers.check
+          ? await api.handlers.check(body)
+          : {
+              status: 'waiting',
+              pending: (body as { pending?: string } | undefined)?.pending,
+            }
+        rememberPending(path, result)
+        await send(route, result)
+        return
+      }
+      if (method === 'POST' && path === '/api/push/clawbot/hello') {
+        if (pendingStep(body) === 'qr') {
+          await send(route, { status: 'expired' })
+          return
+        }
+        const result = api.handlers.hello
+          ? await api.handlers.hello(body)
+          : {
+              status: 'waiting',
+              pending: (body as { pending?: string } | undefined)?.pending,
+            }
+        rememberPending(path, result)
+        await send(route, result)
+        return
+      }
+      if (method === 'POST' && path === '/api/push/clawbot/poll') {
+        const result = api.handlers.poll
+          ? await api.handlers.poll(body)
+          : api.state
+        await send(route, result)
+        return
+      }
+      if (method === 'PUT' && path === '/api/push/serverchan') {
+        let result: unknown
+        if (api.handlers.bindServerchan) {
+          result = await api.handlers.bindServerchan(body)
+        } else {
+          const key =
+            (body as { sendKey?: string } | undefined)?.sendKey ?? ''
+          api.state.serverchan = {
+            state: 'ok',
+            boundAt: new Date().toISOString(),
+            last4: key.slice(-4) || null,
+          }
+          result = { push: api.state, result: 'sent' }
+        }
+        await send(route, result)
+        return
+      }
+      if (method === 'DELETE' && path === '/api/push/clawbot') {
+        let result: unknown
+        if (api.handlers.deleteClawbot) {
+          result = await api.handlers.deleteClawbot(body)
+        } else {
+          api.state.clawbot = {
+            state: 'none',
+            boundAt: null,
+            lastSpokeAt: null,
+            remaining: 0,
+          }
+          result = { push: api.state }
+        }
+        await send(route, result)
+        return
+      }
+      if (method === 'DELETE' && path === '/api/push/serverchan') {
+        let result: unknown
+        if (api.handlers.deleteServerchan) {
+          result = await api.handlers.deleteServerchan(body)
+        } else {
+          api.state.serverchan = {
+            state: 'none',
+            boundAt: null,
+            last4: null,
+          }
+          result = { push: api.state }
+        }
+        await send(route, result)
+        return
+      }
+      if (method === 'POST' && path === '/api/push/test') {
+        let result: unknown
+        if (api.handlers.test) {
+          result = await api.handlers.test(body)
+        } else {
+          const via =
+            api.state.clawbot.state === 'ok'
+              ? 'clawbot'
+              : api.state.serverchan.state === 'ok'
+                ? 'serverchan'
+                : null
+          result = {
+            result: via === null ? 'failed' : 'sent',
+            via,
+            fellBack: false,
+            push: api.state,
+          }
+        }
+        await send(route, result)
+        return
+      }
+      await send(route, fakePushHttp(404, {
+        error: { code: 'NOT_FOUND', message: '接口不存在' },
+      }))
+    } finally {
+      api.inflight -= 1
+    }
+  })
+
+  return api
 }

@@ -20,7 +20,7 @@ import {
 import type { ReactNode } from 'react'
 import { useLocation } from 'react-router'
 import { DEFAULT_NAV } from '../../../shared/schemas/nav'
-import { shanghaiClock } from '../../../shared/logic/dateTime'
+import { localClock } from '../../../shared/logic/dateTime'
 import type { FestivalId } from '../../../shared/logic/festival'
 import type { Effects } from '../../../shared/schemas/index'
 import type { HolidayKit } from '../../design/assets/holiday/kits'
@@ -32,7 +32,7 @@ import type {
 import { pageByPath, pageHasBottomNav } from '../../app/nav'
 import { useAuth } from '../account/auth-context'
 import { usePrefs } from '../prefs/prefs-context'
-import { useShanghaiToday } from '../../lib/useShanghaiToday'
+import { useLocalToday } from '../../lib/useLocalToday'
 import {
   getCachedKit,
   getFixedFestivalId,
@@ -80,8 +80,8 @@ export function useFestival(): FestivalContextValue {
   return useContext(FestivalContext)
 }
 
-function isNearBeijingMidnight(now: number): boolean {
-  const clock = shanghaiClock(now)
+function isNearLocalMidnight(now: number, timeZone: string): boolean {
+  const clock = localClock(now, timeZone)
   return clock.hour === 0 && clock.minute < 5
 }
 
@@ -89,7 +89,7 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
   const { state } = useAuth()
   const { effects, updateEffects } = usePrefs()
   const location = useLocation()
-  const today = useShanghaiToday()
+  const { today, timeZone } = useLocalToday()
 
   const [loaded, setLoaded] = useState<LoadedHoliday | null>(null)
   const [flowerMode, setFlowerMode] = useState(false)
@@ -366,7 +366,7 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
       today === `${year}-01-01` &&
       !wasResumed &&
       !hiddenRef.current &&
-      isNearBeijingMidnight(Date.now())
+      isNearLocalMidnight(Date.now(), timeZone)
     if (liveZero) {
       playCrossYear(sessionKey, year, planKitKey, userKey)
       return
@@ -386,6 +386,7 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
     celebrateYear,
     effects.festivalNewYear,
     playCrossYear,
+    timeZone,
   ])
 
   // 放完以后不用换：离开有装扮的页面、换节日或出了元旦那几天才清掉记住的旧套。

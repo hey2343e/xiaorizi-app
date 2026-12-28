@@ -500,7 +500,36 @@ test.describe('点开一天', () => {
 })
 
 test.describe('展示页的日历页', () => {
-  test('色条和 +N、勾选、过期、跨半夜、点勾选框不触发修改、左滑', async ({
+  test('色条和 +N，以及加号显示一行字', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await installClock(page)
+    await gotoDesign(page)
+    const section = page.locator('[data-section="calendar"]')
+    await section.scrollIntoViewIfNeeded()
+    const status = section.locator('p[role="status"]')
+
+    const day24 = section.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
+    )
+    await expect(day24.locator('.hd-bar')).toHaveCount(2)
+    await expect(day24.locator('.hd-cell__more')).toHaveText('+2')
+    await expect(day24.locator('.hd-bar[data-cat="gray"]')).toContainText(
+      '取快递',
+    )
+    const day18 = section.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-18"]',
+    )
+    await expect(day18.locator('.hd-bar > svg')).toHaveCount(1)
+
+    await section
+      .getByRole('button', { name: '添加日程', exact: true })
+      .click()
+    await expect(status).toHaveText('点了：添加 2026-12-24')
+    expect(errors).toEqual([])
+  })
+
+  test('点开一天勾选划掉再取消；点勾选框不触发修改，点一行打开修改', async ({
     page,
   }) => {
     const errors: string[] = []
@@ -510,35 +539,15 @@ test.describe('展示页的日历页', () => {
     const section = page.locator('[data-section="calendar"]')
     await section.scrollIntoViewIfNeeded()
     const status = section.locator('p[role="status"]')
-
-    // 色条和 +N
     const day24 = section.locator(
       '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
     )
-    await expect(day24.locator('.hd-bar')).toHaveCount(2)
-    await expect(day24.locator('.hd-cell__more')).toHaveText('+2')
-    await expect(
-      day24.locator('.hd-bar[data-cat="gray"]'),
-    ).toContainText('取快递')
-    const day18 = section.locator(
-      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-18"]',
-    )
-    await expect(day18.locator('.hd-bar > svg')).toHaveCount(1)
-
-    // 「+」显示一行字
-    await section
-      .getByRole('button', { name: '添加日程', exact: true })
-      .click()
-    await expect(status).toHaveText('点了：添加 2026-12-24')
-
-    // 点开 24 日：勾选划掉再取消，点勾选框不触发修改
-    await day24.click()
     const card = section.locator('.hd-dayview')
+
+    await day24.click()
     await expect(card).toBeVisible()
     await expect(card).toHaveAttribute('aria-label', '12月24日的安排')
-    const hotpot = card
-      .locator('.hd-row')
-      .filter({ hasText: '平安夜吃火锅' })
+    const hotpot = card.locator('.hd-row').filter({ hasText: '平安夜吃火锅' })
     const hotpotCheck = hotpot.getByRole('checkbox', {
       name: '完成：平安夜吃火锅',
     })
@@ -554,21 +563,30 @@ test.describe('展示页的日历页', () => {
           ),
       )
       .toBe(true)
-    await expect(status).toHaveText('点了：添加 2026-12-24')
+    await expect(status).toHaveText('')
     await hotpotCheck.click()
     await expect(hotpot).not.toHaveAttribute('data-done', '')
     await expect(hotpotCheck).toHaveAttribute('aria-checked', 'false')
-    await expect(status).toHaveText('点了：添加 2026-12-24')
+    await expect(status).toHaveText('')
 
-    // 点一行打开「改日程」的提示文字
     await hotpot.locator('button.hd-row__main').click()
     await expect(status).toHaveText('点了：修改 平安夜吃火锅')
+    expect(errors).toEqual([])
+  })
 
-    // 收起，点开 31 日：跨半夜写「到第二天」，左滑有编辑和删除
-    await day24.click()
+  test('跨半夜写「到第二天」，左滑有编辑和删除', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await installClock(page)
+    await gotoDesign(page)
+    const section = page.locator('[data-section="calendar"]')
+    await section.scrollIntoViewIfNeeded()
+    const status = section.locator('p[role="status"]')
+    const card = section.locator('.hd-dayview')
     const day31 = section.locator(
       '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-31"]',
     )
+
     await day31.click()
     await waitDaySettled(page)
     const newyear = card.locator('.hd-row').filter({ hasText: '跨年' })
@@ -615,22 +633,35 @@ test.describe('展示页的日历页', () => {
       .getByRole('button', { name: '删除：跨年', exact: true })
       .click()
     await expect(status).toHaveText('点了：删除 跨年')
-    await day31.click()
+    expect(errors).toEqual([])
+  })
 
-    // 截止过期：没勾写「过期了」，勾了消失，色条上的 alert 也去掉
+  test('截止过期：没勾写「过期了」，勾了消失，色条上的 alert 也去掉', async ({
+    page,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await installClock(page)
+    await gotoDesign(page)
+    const section = page.locator('[data-section="calendar"]')
+    await section.scrollIntoViewIfNeeded()
+    const status = section.locator('p[role="status"]')
+    const card = section.locator('.hd-dayview')
+    const day18 = section.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-18"]',
+    )
+
     await day18.click()
     const paper = card.locator('.hd-row').filter({ hasText: '交论文' })
     await expect(paper).toContainText('过期了')
     await expect(day18.locator('.hd-bar > svg')).toHaveCount(1)
-    const paperCheck = paper.getByRole('checkbox', {
-      name: '完成：交论文',
-    })
+    const paperCheck = paper.getByRole('checkbox', { name: '完成：交论文' })
     await paperCheck.click()
     await expect(paper).not.toContainText('过期了')
     await expect(paper).toContainText('截止')
     await expect(paper).toHaveAttribute('data-done', '')
     await expect(day18.locator('.hd-bar > svg')).toHaveCount(0)
-    await expect(status).toHaveText('点了：删除 跨年')
+    await expect(status).toHaveText('')
     await day18.click()
     expect(errors).toEqual([])
   })
@@ -708,7 +739,7 @@ test.describe('展示页的日历页', () => {
 })
 
 test.describe('四种视图、按需加载、适配、减少动态效果', () => {
-  test('周、日、课表写即将推出，列表显示列表；再点月回来月份和选中的日子还在', async ({
+  test('周显示周视图，课表写即将推出，日显示日视图，列表显示列表；再点月回来月份和选中的日子还在', async ({
     page,
   }) => {
     await installClock(page)
@@ -721,12 +752,20 @@ test.describe('四种视图、按需加载、适配、减少动态效果', () =>
     await expect(heading(page, '1月')).toBeVisible()
     await openDay(page, '2027-01-05')
     const viewGroup = page.getByRole('radiogroup', { name: '看哪种' })
-    for (const label of ['周', '日', '课表']) {
-      await viewGroup.getByRole('radio', { name: label, exact: true }).click()
-      await expect(heading(page, '日历')).toBeVisible()
-      await expect(page.getByText('即将推出', { exact: true })).toBeVisible()
-      await expect(page.locator('.hd-cal')).toHaveCount(0)
-    }
+    await viewGroup.getByRole('radio', { name: '周', exact: true }).click()
+    await expect(heading(page, '1月')).toBeVisible()
+    await expect(
+      page.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toBeVisible()
+    await expect(page.getByText('即将推出', { exact: true })).toHaveCount(0)
+    await viewGroup.getByRole('radio', { name: '课表', exact: true }).click()
+    await expect(heading(page, '日历')).toBeVisible()
+    await expect(page.getByText('即将推出', { exact: true })).toBeVisible()
+    await expect(page.locator('.hd-cal')).toHaveCount(0)
+    await viewGroup.getByRole('radio', { name: '日', exact: true }).click()
+    await expect(heading(page, '1月5日')).toBeVisible()
+    await expect(page.getByText('即将推出', { exact: true })).toHaveCount(0)
+    await expect(page.locator('.hd-cal.hd-time')).toHaveCount(1)
     await viewGroup.getByRole('radio', { name: '列表', exact: true }).click()
     await expect(heading(page, '12月')).toBeVisible()
     await expect(page.locator('.hd-cal.hd-agenda')).toHaveCount(1)
@@ -1199,8 +1238,11 @@ test.describe('翻到一半的其他操作', () => {
 
     await dragHorizontal(page, pages, 'left')
     await viewGroup.getByRole('radio', { name: '周', exact: true }).click()
-    await expect(heading(page, '日历')).toBeVisible()
-    await expect(section.getByText('即将推出', { exact: true })).toBeVisible()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(
+      section.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toBeVisible()
+    await expect(section.getByText('即将推出', { exact: true })).toHaveCount(0)
     await viewGroup.getByRole('radio', { name: '月', exact: true }).click()
     await expect(heading(page, '1月')).toBeVisible()
     await expect(section.locator('.hd-dayview')).toHaveAttribute(
@@ -1211,6 +1253,183 @@ test.describe('翻到一半的其他操作', () => {
       section
         .locator('.hd-page[data-at="now"] .hd-cell[data-date="2027-01-01"]'),
     ).toHaveAttribute('data-selected', '')
+  })
+})
+
+test.describe('点「今天」的翻页和乱点', () => {
+  const clickToday = async (page: Page): Promise<void> => {
+    await page.evaluate(() => {
+      const button = [...document.querySelectorAll('button')].find(
+        (item) =>
+          item.querySelector('.hd-btn__label')?.textContent?.trim() === '今天',
+      )
+      if (!button) throw new Error('找不到今天')
+      button.click()
+    })
+  }
+
+  const openCalendar = async (page: Page): Promise<void> => {
+    await installClock(page)
+    await mockCalendarAccount(page)
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await waitPagerSettled(page)
+    await waitZoomSettled(page)
+  }
+
+  const expectOnToday = async (page: Page): Promise<void> => {
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+    await waitPagerSettled(page)
+    await waitZoomSettled(page)
+    await expect(nowCell(page, '2026-12-24')).toHaveAttribute(
+      'aria-current',
+      'date',
+    )
+    // 今天没展开时只画手绘圈，不写 data-selected；别的日子不应有选中框
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-cell[data-selected]'),
+    ).toHaveCount(0)
+    await expect(page.locator('.hd-dayview')).toHaveAttribute(
+      'aria-label',
+      '12月24日的安排',
+    )
+    await expect(page.locator('.hd-leaf:not([data-idle])')).toHaveCount(0)
+  }
+
+  const goToMonth = async (
+    page: Page,
+    direction: 'left' | 'right',
+    month: string,
+  ): Promise<void> => {
+    const pages = page.locator('.hd-cal .hd-pages')
+    await dragHorizontal(page, pages, direction)
+    await waitPagerSettled(page)
+    await expect(heading(page, month)).toBeVisible({ timeout: 5000 })
+  }
+
+  test('翻到一半、连点两三下、翻完马上点、日子展开着点今天，都回到本月选中今天', async ({
+    page,
+  }) => {
+    await openCalendar(page)
+    const pages = page.locator('.hd-cal .hd-pages')
+
+    // 正翻到一半点：12 月往左滑去 1 月，还在翻就点今天
+    await dragHorizontal(page, pages, 'left')
+    await expect(pages).toHaveAttribute('data-moving', /.+/)
+    await clickToday(page)
+    await expectOnToday(page)
+
+    // 连点两三下：到 11 月，连点三下今天
+    await goToMonth(page, 'right', '11月')
+    await page.evaluate(() => {
+      const button = [...document.querySelectorAll('button')].find(
+        (item) =>
+          item.querySelector('.hd-btn__label')?.textContent?.trim() === '今天',
+      )
+      if (!button) throw new Error('找不到今天')
+      button.click()
+      button.click()
+      button.click()
+    })
+    await expectOnToday(page)
+
+    // 翻完马上点：到 1 月，翻完立刻点今天
+    await goToMonth(page, 'left', '1月')
+    await clickToday(page)
+    await expectOnToday(page)
+
+    // 日子展开着点：到 11 月展开 15 日，再点今天
+    await goToMonth(page, 'right', '11月')
+    await openDay(page, '2026-11-15')
+    await clickToday(page)
+    await expectOnToday(page)
+    await expect(page.locator('.hd-days[data-open]')).toHaveCount(0)
+  })
+
+  test('正缩放着连点今天：停在 12 月选中今天，不剩卡住的纸', async ({
+    page,
+  }) => {
+    await openCalendar(page)
+    await goToMonth(page, 'right', '11月')
+    await goToMonth(page, 'right', '10月')
+    await clickToday(page)
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('.hd-zoom')
+          ?.hasAttribute('data-zooming') === true,
+    )
+    await page.evaluate(() => {
+      const button = [...document.querySelectorAll('button')].find(
+        (item) =>
+          item.querySelector('.hd-btn__label')?.textContent?.trim() === '今天',
+      )
+      if (!button) throw new Error('找不到今天')
+      button.click()
+      button.click()
+    })
+    await expectOnToday(page)
+  })
+
+  test('翻页效果选平移时，点今天也照常回到本月选中今天', async ({
+    page,
+  }) => {
+    await installClock(page)
+    await mockCalendarAccount(page, {
+      effects: { ...DEFAULT_EFFECTS, monthTurn: 'slide', festival: false },
+    })
+    await page.goto('/calendar')
+    await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+    await waitPagerSettled(page)
+    await waitZoomSettled(page)
+    await goToMonth(page, 'right', '11月')
+    await page.evaluate(() => {
+      const pages = document.querySelector('.hd-cal .hd-pages')
+      const state = { seen: [] as string[] }
+      ;(
+        window as unknown as {
+          __todaySlide?: {
+            seen: string[]
+            stop: () => void
+          }
+        }
+      ).__todaySlide = {
+        seen: state.seen,
+        stop: () => cancelAnimationFrame(raf),
+      }
+      const tick = (): void => {
+        const moving = pages?.getAttribute('data-moving')
+        if (moving && !state.seen.includes(moving)) state.seen.push(moving)
+        raf = requestAnimationFrame(tick)
+      }
+      let raf = requestAnimationFrame(tick)
+    })
+    await clickToday(page)
+    await expectOnToday(page)
+    const seen = await page.evaluate(() => {
+      const probe = (
+        window as unknown as {
+          __todaySlide?: { seen: string[]; stop: () => void }
+        }
+      ).__todaySlide
+      probe?.stop()
+      return probe?.seen ?? []
+    })
+    expect(seen).toContain('slide')
+  })
+
+  test('开了减少动态效果时，点今天直接回到本月选中今天', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openCalendar(page)
+    await goToMonth(page, 'right', '11月')
+    await clickToday(page)
+    await expectOnToday(page)
+    await goToMonth(page, 'right', '11月')
+    await goToMonth(page, 'right', '10月')
+    await clickToday(page)
+    await expectOnToday(page)
   })
 })
 

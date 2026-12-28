@@ -7,6 +7,7 @@
 import {
   addDays,
   parseDateParts,
+  weekdayIndexMonday,
 } from '../../../shared/logic/dateTime'
 import { getHoliday, isMakeupWorkday } from '../../../shared/logic/holidays'
 import { holidayDayLabel, weekdayLabel } from './calendarPlainText'
@@ -19,6 +20,7 @@ import {
 } from '../../../shared/logic/lunar'
 import type { CalendarCellNote } from '../../../shared/logic/lunar'
 import type { CalendarItem } from './types'
+import type { CategoryDto } from './calendarApi'
 
 export {
   WEEKDAY_LABELS,
@@ -177,6 +179,71 @@ export function buildCellAriaLabel({
 }
 
 
+
+/** 周视图标题：这周星期四所在的月份，例如 12月。 */
+export function buildWeekViewTitle(date: string): string {
+  const thursday = addDays(date, -weekdayIndexMonday(date) + 3)
+  const parts = parseDateParts(thursday)
+  return parts ? `${parts.month}月` : date
+}
+
+/**
+ * 周视图标题下面的小字：周一开头那一周的日期范围。
+ * 同月写「12月21日 – 27日」；跨月写「11月30日 – 12月6日」；
+ * 跨年两边都写年份，例如「2026年12月28日 – 2027年1月3日」。
+ */
+export function buildWeekViewSubtitle(date: string, today: string): string {
+  const monday = addDays(date, -weekdayIndexMonday(date))
+  const sunday = addDays(monday, 6)
+  const first = parseDateParts(monday)
+  const last = parseDateParts(sunday)
+  if (!first || !last) return ''
+  const todayParts = parseDateParts(today)
+  const crossYear = first.year !== last.year
+  const showStartYear =
+    crossYear || (todayParts !== null && first.year !== todayParts.year)
+  return [
+    `${showStartYear ? `${first.year}年` : ''}${first.month}月${first.day}日`,
+    '–',
+    `${crossYear ? `${last.year}年` : ''}${
+      first.month !== last.month ? `${last.month}月` : ''
+    }${last.day}日`,
+  ].join(' ')
+}
+
+/** 日视图标题：12月24日 */
+export function buildDayViewTitle(date: string): string {
+  const parts = parseDateParts(date)
+  return parts ? `${parts.month}月${parts.day}日` : date
+}
+
+/**
+ * 日视图标题下面的小字：周几，后面只加一样最要紧的，
+ * 按放假、调休上班、节日或节气的顺序取；不是今年时前面加年份。
+ */
+export function buildDayViewSubtitle(date: string, today: string): string {
+  const parts = parseDateParts(date)
+  const todayParts = parseDateParts(today)
+  const holiday = getHoliday(date)
+  const note = safeCellNote(date)
+  const extra = holiday
+    ? `${holiday.name}放假${holiday.total === 1 ? '' : ` 第 ${holiday.day} 天`}`
+    : isMakeupWorkday(date)
+      ? '调休上班'
+      : note.kind !== 'lunar'
+        ? note.text
+        : ''
+  return [
+    parts && todayParts && parts.year !== todayParts.year
+      ? `${parts.year}年`
+      : '',
+    weekdayLabel(date),
+    extra,
+  ]
+    .filter((part) => part !== '')
+    .join(' · ')
+}
+
 /** 列表视图日期旁边的小字：放假、调休上班、节日、节气。 */
 export function agendaDayNote(date: string): string {
   return buildAgendaDayNote(date)
@@ -217,4 +284,35 @@ export function agendaDayHeading(
     subtitle: [near ? dateText : '', note].filter(Boolean).join(' · '),
     ariaLabel: [near, dateText, note].filter(Boolean).join('，'),
   }
+}
+
+
+/** 一条安排的分类名：按 categoryId 找，找不到或没选就用默认分类（「其他」）。 */
+export function categoryNameFor(
+  categories: readonly Pick<CategoryDto, 'id' | 'name' | 'isDefault'>[],
+  categoryId: string | null | undefined,
+): string {
+  const found =
+    (categoryId !== null && categoryId !== undefined
+      ? categories.find((category) => category.id === categoryId)
+      : undefined) ??
+    categories.find((category) => category.isDefault) ??
+    categories[0]
+  return found?.name ?? ''
+}
+
+/** 色块第三行最多写多少个字，再多就截断（换行先变成空格）。 */
+export const BLOCK_DETAIL_MAX = 30
+
+/**
+ * 色块第三行「分类 · 备注」：没备注时只写分类，备注里的换行变成空格，
+ * 太长截断。分类名是空的时候只写备注。
+ */
+export function buildBlockDetail(categoryName: string, note: string): string {
+  const flat = note.replace(/\r\n|\r|\n/g, ' ').trim()
+  const clipped =
+    flat.length > BLOCK_DETAIL_MAX
+      ? `${flat.slice(0, BLOCK_DETAIL_MAX)}…`
+      : flat
+  return [categoryName, clipped].filter((part) => part !== '').join(' · ')
 }

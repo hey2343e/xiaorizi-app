@@ -4,7 +4,11 @@
  * 这里不引用农历，直接随首页加载。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { addDays, shanghaiClock } from '../../../shared/logic/dateTime'
+import {
+  addDays,
+  currentTimeZone,
+  localClock,
+} from '../../../shared/logic/dateTime'
 import { List } from '../../components/ui/List'
 import type { StrikeKind } from '../../design/assets/strike'
 import { AgendaRows, LateRows } from '../calendar/ItemRow'
@@ -84,7 +88,8 @@ export function TodaySchedule({
     return { raw, todayOwn, yesterdayItems }
   }, [today, monthItems, dataVersion])
 
-  const nowTime = shanghaiClock(nowMs).time
+  const timeZone = currentTimeZone()
+  const nowTime = localClock(nowMs, timeZone).time
   const entries = useMemo(
     () =>
       agendaEntriesForDay({
@@ -127,13 +132,13 @@ export function TodaySchedule({
   // 昨天跨半夜的那条到点就消失。
   useEffect(() => {
     const now = Date.now()
-    const next = nextTailEnd(data.yesterdayItems, today, now)
+    const next = nextTailEnd(data.yesterdayItems, today, now, timeZone)
     if (next === null) return
     const timer = window.setTimeout(() => {
       setNowMs(Date.now())
     }, Math.max(0, next - now))
     return () => window.clearTimeout(timer)
-  }, [data.yesterdayItems, today, nowMs])
+  }, [data.yesterdayItems, today, nowMs, timeZone])
 
   const handleToggle = useCallback(
     (item: CalendarItem) => {

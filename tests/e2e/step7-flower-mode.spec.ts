@@ -139,13 +139,6 @@ test.describe('花期模式', () => {
           return originalSetItem.call(this, key, value)
         }
       }, storedRaw)
-      const apiRequests: string[] = []
-      page.on('request', (request) => {
-        // 鉴权检查不算花期切换的请求。
-        if (/\/api\//.test(request.url()) && !/\/api\/auth\/me/.test(request.url())) {
-          apiRequests.push(request.url())
-        }
-      })
       const errors: string[] = []
       page.on('pageerror', (error) => errors.push(error.message))
       page.on('console', (message) => {
@@ -153,6 +146,15 @@ test.describe('花期模式', () => {
       })
 
       await gotoDesign(page, `?marker=blue&base=${base}`)
+      // 登录后悄悄存时区的请求先走完，再开始记花期切换时有没有请求。
+      await page.waitForLoadState('networkidle')
+      const apiRequests: string[] = []
+      page.on('request', (request) => {
+        // 鉴权检查不算花期切换的请求。
+        if (/\/api\//.test(request.url()) && !/\/api\/auth\/me/.test(request.url())) {
+          apiRequests.push(request.url())
+        }
+      })
       const beforeDanger = await page.evaluate(() =>
         getComputedStyle(document.documentElement)
           .getPropertyValue('--danger')

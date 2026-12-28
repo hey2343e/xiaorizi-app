@@ -76,6 +76,7 @@
   .hd-fest-bit[data-way="rise"] { animation-direction: reverse; } /* 从下往上升 */
   .hd-fest-bit > i { animation: hd-fest-sway calc(var(--u) * 10) ease-in-out var(--d) infinite; }
   .hd-fest-bit[data-way="tumble"] > i > svg { animation: hd-fest-tumble calc(var(--v) * 5) linear var(--d) infinite; }
+  .hd-fest-bit[data-way="flutter"] > i { animation-name: hd-fest-flutter; animation-timing-function: ease-in; }
   .hd-fest-bit svg { width: 100%; height: 100%; }
 
   /* 零点最后写出来的字：一笔一笔写，停一会儿，慢慢淡掉 */
@@ -100,6 +101,12 @@
   /* 来回好几趟写在一轮里：每轮结束都要叫醒一次主线程，一轮长一点，手机更省电 */
   @keyframes hd-fest-swing { 0%, 20%, 40%, 60%, 80%, 100% { transform: rotate(calc(var(--a) * -1)); } 10%, 30%, 50%, 70%, 90% { transform: rotate(var(--a)); } }
   @keyframes hd-fest-sway { 0%, 20%, 40%, 60%, 80%, 100% { transform: translateX(calc(var(--w) * -1)) rotate(calc(var(--r) * -1)); } 10%, 30%, 50%, 70%, 90% { transform: translateX(var(--w)) rotate(var(--r)); } }
+  /* 到两头慢下来、翘起来，经过中间时放平、往下沉 */
+  @keyframes hd-fest-flutter {
+    0%, 20%, 40%, 60%, 80%, 100% { transform: translate(calc(var(--w) * -1.7), -7px) rotate(var(--r)); animation-timing-function: ease-in; }
+    5%, 15%, 25%, 35%, 45%, 55%, 65%, 75%, 85%, 95% { transform: translate(0, 5px) rotate(0deg); animation-timing-function: ease-out; }
+    10%, 30%, 50%, 70%, 90% { transform: translate(calc(var(--w) * 1.7), -7px) rotate(calc(var(--r) * -1)); animation-timing-function: ease-in; }
+  }
   @keyframes hd-fest-lit { 0%, 3%, 22%, 28%, 47%, 53%, 72%, 78%, 97%, 100% { opacity: 1; } 11%, 15%, 36%, 40%, 61%, 65%, 86%, 90% { opacity: 0; } }
   @keyframes hd-fest-write { from { stroke-dashoffset: 1.02; opacity: 0; } 12% { opacity: 1; } to { stroke-dashoffset: 0; opacity: 1; } }
   @keyframes hd-fest-bye { from { opacity: 1; } to { opacity: 0; } }

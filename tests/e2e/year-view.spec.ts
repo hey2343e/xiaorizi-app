@@ -120,6 +120,73 @@ async function waitZoomSettled(
     .toEqual({ view, near: view, zooming: false })
 }
 
+async function waitPagerSettled(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () => page.locator('.hd-cal .hd-pages').getAttribute('data-moving'),
+      { timeout: 5000 },
+    )
+    .toBeNull()
+}
+
+/** 逐帧记下点「今天」这段时间里翻页和缩放谁在动，用来区分相邻月份和隔两个月的走法。 */
+async function startTodayPathProbe(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const state = {
+      moving: false,
+      zooming: false,
+      nearYear: false,
+      viewYear: false,
+    }
+    ;(
+      window as unknown as { __todayPath?: typeof state }
+    ).__todayPath = state
+    const tick = (): void => {
+      const pages = document.querySelector('.hd-cal .hd-pages')
+      const root = document.querySelector('.hd-zoom')
+      if (pages?.hasAttribute('data-moving')) state.moving = true
+      if (root?.hasAttribute('data-zooming')) state.zooming = true
+      if (root?.getAttribute('data-near') === 'year') state.nearYear = true
+      if (root?.getAttribute('data-view') === 'year') state.viewYear = true
+      raf = requestAnimationFrame(tick)
+    }
+    let raf = requestAnimationFrame(tick)
+    ;(
+      window as unknown as { __todayPathStop?: () => void }
+    ).__todayPathStop = () => cancelAnimationFrame(raf)
+  })
+}
+
+async function readTodayPathProbe(
+  page: Page,
+): Promise<{
+  moving: boolean
+  zooming: boolean
+  nearYear: boolean
+  viewYear: boolean
+}> {
+  return page.evaluate(() => {
+    ;(
+      window as unknown as { __todayPathStop?: () => void }
+    ).__todayPathStop?.()
+    return (
+      (window as unknown as {
+        __todayPath?: {
+          moving: boolean
+          zooming: boolean
+          nearYear: boolean
+          viewYear: boolean
+        }
+      }).__todayPath ?? {
+        moving: false,
+        zooming: false,
+        nearYear: false,
+        viewYear: false,
+      }
+    )
+  })
+}
+
 async function enterYear(page: Page, expectedYear = 2026): Promise<void> {
   await yearButton(page).click()
   await expect(heading(page, `${expectedYear}年`)).toBeVisible({
@@ -999,7 +1066,7 @@ async function jumpDatePanel(page: Page, year: number, month: number): Promise<v
     ({ targetYear, targetMonth }) => {
       for (let guard = 0; guard < 240; guard += 1) {
         const sheet = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find(
-          (item) => item.querySelector('.hd-pages .hd-page') !== null,
+          (item) => item.querySelector('.hd-pages > .hd-page[data-at]') !== null,
         )
         const title = sheet?.querySelector<HTMLElement>(
           '.hd-page[data-at="now"] .hd-page__title',
@@ -1466,14 +1533,22 @@ test.describe('年视图（日历页）', () => {
     await gotoCalendar(page)
     await expect(page.locator('.hd-year')).toHaveCount(1)
     const viewGroup = page.getByRole('radiogroup', { name: '看哪种' })
-    for (const label of ['周', '日', '课表']) {
-      await viewGroup
-        .getByRole('radio', { name: label, exact: true })
-        .click()
-      await expect(heading(page, '日历')).toBeVisible()
-      await expect(page.locator('.hd-year')).toHaveCount(0)
-      await expect(page.locator('.hd-cal')).toHaveCount(0)
-    }
+    await viewGroup.getByRole('radio', { name: '周', exact: true }).click()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(page.locator('.hd-year')).toHaveCount(0)
+    await expect(
+      page.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toHaveCount(1)
+    await viewGroup.getByRole('radio', { name: '课表', exact: true }).click()
+    await expect(heading(page, '日历')).toBeVisible()
+    await expect(page.locator('.hd-year')).toHaveCount(0)
+    await expect(page.locator('.hd-cal')).toHaveCount(0)
+    await viewGroup
+      .getByRole('radio', { name: '日', exact: true })
+      .click()
+    await expect(heading(page, '12月24日')).toBeVisible()
+    await expect(page.locator('.hd-year')).toHaveCount(0)
+    await expect(page.locator('.hd-cal.hd-time')).toHaveCount(1)
     await viewGroup
       .getByRole('radio', { name: '列表', exact: true })
       .click()
@@ -1772,8 +1847,10 @@ test.describe('年视图（日历页）', () => {
     await waitZoomSettled(page, 'month')
     const active = await readCounters()
     expect(active.stage! - baseline.stage!).toBe(6)
-    expect(active.pages! - baseline.pages!).toBe(5)
-    expect(active.zoom! - baseline.zoom!).toBe(17)
+    // 多出来的两份都在 .hd-zoom 里面：monthPager 在 .hd-pages 上新挂的 touchmove，
+    // 和 dayOpen 在 .hd-days 上新挂的 touchmove（都算 pages 或 zoom）
+    expect(active.pages! - baseline.pages!).toBe(6)
+    expect(active.zoom! - baseline.zoom!).toBe(19)
 
     await clickNav(page, '今天')
     await expect(page).toHaveURL('/')
@@ -2354,9 +2431,11 @@ test.describe('年视图（日历页）', () => {
 
     await openCalendar()
     const pages = page.locator('.hd-cal .hd-pages')
-    await dragHorizontal(page, pages, 'left')
-    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
-    await expect(pages).not.toHaveAttribute('data-moving', '')
+    for (const month of ['1月', '2月', '3月']) {
+      await dragHorizontal(page, pages, 'left')
+      await expect(heading(page, month)).toBeVisible({ timeout: 5000 })
+      await expect(pages).not.toHaveAttribute('data-moving', '')
+    }
     await expect(page.locator('.hd-mini')).toHaveCount(0)
     await page.getByRole('button', { name: '今天', exact: true }).click()
     await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
@@ -2510,7 +2589,10 @@ test.describe('年视图（日历页）', () => {
     await gotoCalendar(page)
     const viewGroup = page.getByRole('radiogroup', { name: '看哪种' })
     await viewGroup.getByRole('radio', { name: '周', exact: true }).click()
-    await expect(heading(page, '日历')).toBeVisible()
+    await expect(heading(page, '12月')).toBeVisible()
+    await expect(
+      page.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toBeVisible()
     await viewGroup.getByRole('radio', { name: '月', exact: true }).click()
     await expect(heading(page, '12月')).toBeVisible()
     await waitZoomSettled(page, 'month')
@@ -2549,14 +2631,16 @@ test.describe('年视图（日历页）', () => {
     await expect(page.locator('.hd-cal')).toHaveAttribute('inert', '')
   })
 
-  test('翻到 1 月点今天后马上进年历：点年份或按 Esc 都不会把今天带到别的月份', async ({
+  test('从隔两个月的月份点今天后马上进年历：点年份或按 Esc 都不会把今天带到别的月份', async ({
     page,
   }) => {
     await gotoCalendar(page)
     const pages = page.locator('.hd-cal .hd-pages')
-    await dragHorizontal(page, pages, 'left')
-    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
-    await expect(pages).not.toHaveAttribute('data-moving', '')
+    for (const month of ['1月', '2月', '3月']) {
+      await dragHorizontal(page, pages, 'left')
+      await expect(heading(page, month)).toBeVisible({ timeout: 5000 })
+      await expect(pages).not.toHaveAttribute('data-moving', '')
+    }
     await waitZoomSettled(page, 'month')
 
     // 点今天以后 0.1 秒内点年份（同一段同步操作，动画还没走到 show）
@@ -2583,11 +2667,7 @@ test.describe('年视图（日历页）', () => {
     )
     await expectAddDefaultDate(page, /^日期：2027年3月1日/)
 
-    // 回到 1 月，再试按 Esc
-    await enterYear(page, 2027)
-    await page.locator('.hd-mini[data-ym="2027-1"]').click()
-    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
-    await waitZoomSettled(page, 'month')
+    // 还在隔两个月的 3 月，再试按 Esc
     await page.evaluate(() => {
       const today = [...document.querySelectorAll('button')].find(
         (item) =>
@@ -2613,6 +2693,76 @@ test.describe('年视图（日历页）', () => {
       '1月1日的安排',
     )
     await expectAddDefaultDate(page, /^日期：2027年1月1日/)
+  })
+
+  test('上个月、下个月、跨年相邻点今天直接翻页回来；隔两个月才缩回年历再放大', async ({
+    page,
+  }) => {
+    await gotoCalendar(page)
+    const pages = page.locator('.hd-cal .hd-pages')
+    const today = page.getByRole('button', { name: '今天', exact: true })
+    const expectTodaySelected = async (): Promise<void> => {
+      await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+      await waitPagerSettled(page)
+      await waitZoomSettled(page, 'month')
+      await expect(nowCell(page, TODAY)).toHaveAttribute('aria-current', 'date')
+      await expect(
+        page.locator('.hd-page[data-at="now"] .hd-cell[data-selected]'),
+      ).toHaveCount(0)
+      await expect(page.locator('.hd-dayview')).toHaveAttribute(
+        'aria-label',
+        '12月24日的安排',
+      )
+      await expect(page.locator('.hd-leaf:not([data-idle])')).toHaveCount(0)
+    }
+
+    // 上个月（11 月）：直接翻回 12 月
+    await dragHorizontal(page, pages, 'right')
+    await waitPagerSettled(page)
+    await expect(heading(page, '11月')).toBeVisible({ timeout: 5000 })
+    await waitZoomSettled(page, 'month')
+    await startTodayPathProbe(page)
+    await today.click()
+    await expectTodaySelected()
+    const previous = await readTodayPathProbe(page)
+    expect(previous.moving).toBe(true)
+    expect(previous.zooming).toBe(false)
+    expect(previous.nearYear).toBe(false)
+    expect(previous.viewYear).toBe(false)
+
+    // 下个月（跨年的 2027 年 1 月）：直接翻回 2026 年 12 月
+    await dragHorizontal(page, pages, 'left')
+    await waitPagerSettled(page)
+    await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+    await expect(
+      page.getByRole('button', { name: '看 2027 年的年历', exact: true }),
+    ).toBeVisible()
+    await waitZoomSettled(page, 'month')
+    await startTodayPathProbe(page)
+    await today.click()
+    await expectTodaySelected()
+    expect(
+      page.getByRole('button', { name: '看 2026 年的年历', exact: true }),
+    ).toBeVisible()
+    const next = await readTodayPathProbe(page)
+    expect(next.moving).toBe(true)
+    expect(next.zooming).toBe(false)
+    expect(next.nearYear).toBe(false)
+    expect(next.viewYear).toBe(false)
+
+    // 隔两个月（10 月）：先缩回年历，再放大进本月
+    for (const month of ['11月', '10月']) {
+      await dragHorizontal(page, pages, 'right')
+      await waitPagerSettled(page)
+      await expect(heading(page, month)).toBeVisible({ timeout: 5000 })
+    }
+    await waitZoomSettled(page, 'month')
+    await startTodayPathProbe(page)
+    await today.click()
+    await expectTodaySelected()
+    const far = await readTodayPathProbe(page)
+    expect(far.zooming).toBe(true)
+    expect(far.moving).toBe(false)
   })
 
   test('放大进 3 月还没完时点今天被忽略，放完再进年历点 5 月选 5月1日', async ({
@@ -3504,12 +3654,15 @@ test.describe('年视图（日历页）', () => {
     await expect(pages).not.toHaveAttribute('data-moving', '')
     await waitZoomSettled(page, 'month')
 
-    // 放大途中切到「周」还是原来的「即将推出」
+    // 放大途中切到「周」：切到周视图，不是原来的「即将推出」
     await enterYear(page)
     await page.locator('.hd-mini[data-ym="2026-5"]').click()
     await clickRadioDuringZoom(page, '周')
-    await expect(heading(page, '日历')).toBeVisible()
-    await expect(page.locator('.hd-empty')).toContainText('即将推出')
+    await expect(heading(page, '4月')).toBeVisible()
+    await expect(
+      page.locator('.hd-cal.hd-time[data-kind="week"]'),
+    ).toBeVisible()
+    await expect(page.locator('.hd-empty')).toHaveCount(0)
     await expect(page.locator('.hd-zoom__month')).not.toHaveAttribute(
       'inert',
       '',

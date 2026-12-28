@@ -1,0 +1,185 @@
+/* 邀请码注册：登录页的入口、朋友的注册页、恢复码、管理员的「邀请码和用户」、帮朋友重置密码。用户 2026-12-28 定稿，规范见 docs/02 第 8.7 节。名字和码都是编的。 */
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import type { FormEvent, ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router'
+import { AlertBar } from '../../xiaorizi/src/components/ui/AlertBar'
+import { BottomSheet } from '../../xiaorizi/src/components/ui/BottomSheet'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { Checkbox } from '../../xiaorizi/src/components/ui/Checkbox'
+import { ErrorState } from '../../xiaorizi/src/components/ui/ErrorState'
+import { Icon } from '../../xiaorizi/src/components/ui/Icon'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { Input } from '../../xiaorizi/src/components/ui/Input'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { OfflineBar } from '../../xiaorizi/src/components/ui/OfflineBar'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { SecretInput } from '../../xiaorizi/src/components/ui/SecretInput'
+import { Skeleton } from '../../xiaorizi/src/components/ui/Skeleton'
+import { Brand } from '../../xiaorizi/src/modules/account/Brand'
+import { LockedAlert } from '../../xiaorizi/src/modules/account/LockedAlert'
+import './invite.css'
+
+const q = new URLSearchParams(location.search)
+const INIT = { page: 'admin', reg: 'ok', from: 'link', adm: 'ok', entry: 'in', fresh: 'page', reset: 'code', paper: 'light', marker: 'yellow' }
+type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+const CODE = 'R6KW-3TYP', SITE = 'https://小日子的网址'
+const invite = `小日子的邀请码：${CODE}\n点这里注册：${SITE}/register#${CODE}\n1月4日 15:20 前有效，只能用一次。`
+const resetMsg = (n: string, o: Opt) => o.reset === 'code' ? `小日子的密码重置好了。\n打开 ${SITE}/recover\n用户名：${n}\n恢复码：H4NB-8QXD\n填好就能设新密码，恢复码只能用一次。` : `小日子的密码重置好了。\n打开 ${SITE}/login\n用户名：${n}\n临时密码：H4NB-8QXD-W7CM\n登录以后记得改成自己的。`
+
+/* 复制：好了变成「复制好了」2.5 秒；复制不了就把整段话摆出来自己选 */
+function Copy({ text, label, onDone }: { text: string; label: string; onDone?: () => void }) {
+  const [s, setS] = useState(q.get('copy') ?? '')
+  useEffect(() => { if (s !== 'ok') return; const t = setTimeout(() => setS(''), 2500); return () => clearTimeout(t) }, [s])
+  return <><Button block onClick={async () => { try { await navigator.clipboard.writeText(text); setS('ok'); onDone?.() } catch { setS('no'); onDone?.() } }}><Icon name={s === 'ok' ? 'check-small' : 'copy'} />{s === 'ok' ? '复制好了，去微信发吧' : label}</Button>
+    {s === 'no' ? <><AlertBar tone="warning">复制不了，请按住下面的字自己复制</AlertBar><p className="hd-text-body" style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'all' }}>{text}</p></> : null}</>
+}
+const Head = ({ t, children }: { t: string; children?: ReactNode }) => <div><h2 className="hd-text-title" style={{ margin: 0 }}>{t}</h2>{children ? <p className="hd-text-sub" style={{ margin: '4px 0 0' }}>{children}</p> : null}</div>
+
+/* ===== 登录页：只多一个「用邀请码注册」 ===== */
+function Login({ o, set, fresh }: { o: Opt; set: SetO; fresh: boolean }) {
+  const [n, setN] = useState(''), [p, setP] = useState(''), [tried, setT] = useState(false)
+  const reg = <Button variant="text" onClick={() => { set('from')('self'); set('reg')('ok'); set('page')('reg') }}>用邀请码注册</Button>
+  return <main className="hd-cover"><Brand />
+    <form className="hd-card hd-form" noValidate onSubmit={(e) => { e.preventDefault(); setT(true); if (n && p) set('page')('home') }}>
+      {fresh ? <AlertBar tone="success">密码改好了，请用新密码登录。恢复码用完了，登录后记得重新生成</AlertBar> : null}
+      <Input label="用户名" autoCapitalize="none" value={n} onChange={(e) => setN(e.target.value)} error={tried && !n ? '还没填用户名' : undefined} />
+      <SecretInput label="密码" value={p} onChange={(e) => setP(e.target.value)} error={tried && n && !p ? '还没填密码' : undefined} />
+      <Button type="submit" block>登录</Button>
+      {o.entry === 'in' ? <div className="hd-form__links"><Button variant="text" onClick={() => set('page')('recover')}>忘记密码</Button>{reg}</div> : <Button variant="text" onClick={() => set('page')('recover')}>忘记密码</Button>}
+    </form>
+    {o.entry === 'below' ? <p className="hd-text-body flex flex-wrap items-center justify-center gap-x-2" style={{ margin: '-12px 0 0' }}>还没有账号？{reg}</p> : null}
+  </main>
+}
+
+/* ===== 朋友的注册页 ===== */
+const CODE_ERR: Record<string, string> = { bad: '邀请码不对，看看有没有漏字', old: '这个邀请码过期了，请朋友再发一个', used: '这个邀请码用过了，请朋友再发一个' }
+function Register({ o, set }: { o: Opt; set: SetO }) {
+  const demo = o.reg !== 'ok' && o.reg !== 'off' && o.reg !== 'wx', link = o.from === 'link'
+  const [v, setV] = useState({ c: link || demo ? CODE : '', n: demo ? 'xiaoyu' : '', a: demo ? 'abcdefghij' : '', b: demo ? 'abcdefghij' : '' }), [tried, setT] = useState(q.get('tried') === '1'), [srv, setSrv] = useState(o.reg), [busy, setB] = useState(false), [left, setLeft] = useState(60), [shake, setShake] = useState(false)
+  const off = o.reg === 'off', lock = srv === 'lock' && left > 0
+  useEffect(() => { if (srv !== 'lock') return; const t = setInterval(() => setLeft((x) => Math.max(0, x - 1)), 1000); return () => clearInterval(t) }, [srv])
+  useEffect(() => { if (srv in CODE_ERR) setShake(true) }, [srv])
+  if (o.reg === 'in') return <main className="hd-cover"><Brand /><div className="hd-card hd-form"><Head t="你已经登录了">这台手机上登录的是 xiaoyu。要注册新账号，先退出登录。</Head><Button block onClick={() => set('page')('home')}>回到小日子</Button></div></main>
+  const ch = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => { setV({ ...v, [k]: e.target.value }); if (srv !== 'lock') setSrv('ok') }
+  const bad = { c: !v.c.trim(), n: !/^[a-z0-9_]{3,20}$/i.test(v.n.trim()), a: v.a.length < 10, b: v.a !== v.b }
+  const send = async (e: FormEvent) => { e.preventDefault(); if (busy || lock || off) return; setT(true); if (bad.c || bad.n || bad.a || bad.b) return
+    setSrv('ok'); setB(true); await wait(1100); setB(false)
+    if (v.c.replace(/[\s-]/g, '').toUpperCase() !== CODE.replace('-', '')) setSrv('bad'); else if (v.n.trim().toLowerCase() === 'dandan') setSrv('taken'); else set('page')('codes') }
+  return <main className="hd-cover" data-busy={busy || o.reg === 'busy' || undefined}><Brand />
+    <form className="hd-card hd-form" noValidate data-wrong={shake || undefined} onAnimationEnd={() => setShake(false)} onSubmit={send}>
+      <Head t="注册账号">有朋友发你的邀请码，才能注册</Head>
+      {o.reg === 'wx' ? <AlertBar tone="info">点右上角「···」，选「在浏览器打开」再注册，以后才好找回来</AlertBar> : null}
+      <Input label="邀请码" autoComplete="off" autoCapitalize="characters" autoCorrect="off" spellCheck={false} value={v.c} onChange={ch('c')} note={link && v.c === CODE ? '已经帮你填好了' : '8 位，大小写都行'} error={CODE_ERR[srv] ?? (tried && bad.c ? '还没填邀请码' : undefined)} />
+      <Input label="用户名" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={v.n} onChange={ch('n')} note="登录时用，3 到 20 位字母、数字或下划线" error={srv === 'taken' ? '这个用户名已经有人用了，换一个' : tried && bad.n ? v.n.trim() ? '要 3 到 20 位字母、数字或下划线' : '还没起用户名' : undefined} />
+      <SecretInput label="密码" autoComplete="new-password" value={v.a} onChange={ch('a')} note="至少 10 位" error={tried && bad.a ? `密码至少 10 位，现在 ${v.a.length} 位` : undefined} />
+      <SecretInput label="再输一遍密码" autoComplete="new-password" value={v.b} onChange={ch('b')} error={tried && bad.b ? '两次输入的密码不一样' : undefined} />
+      {lock ? <LockedAlert lockLeft={left} /> : null}
+      {srv === 'lost' ? <AlertBar tone="warning">没收到结果，账号可能已经建好了。先去登录试试，能进去的话，到「账号与安全」重新生成恢复码</AlertBar> : null}
+      <Button type="submit" block loading={busy || o.reg === 'busy'} loadingLabel="正在注册" disabled={lock || off}>注册</Button>
+      <Button variant="text" onClick={() => set('page')('login')}>已经有账号，去登录</Button>
+    </form></main>
+}
+
+/* ===== 恢复码：和第一次设置完全一样 ===== */
+const CODES = ['K7QM-4XDP', 'W3HT-9RBC', 'P6NJ-2VFY', 'D8GX-7MKA', 'T4CR-5WQH', 'F9BY-3NJE', 'H2VK-8PTD', 'M5AW-6GXR']
+function Codes({ set }: { set: SetO }) {
+  const [ok, setOk] = useState(false), [c, setC] = useState(false), id = useId()
+  useEffect(() => { if (!c) return; const t = setTimeout(() => setC(false), 2500); return () => clearTimeout(t) }, [c])
+  return <main className="hd-cover"><div className="hd-card hd-form">
+    <div><h1 className="hd-text-title" style={{ margin: 0 }}>存好这 8 个恢复码</h1><p className="hd-text-body" style={{ margin: '8px 0 0' }}>忘记密码时，用其中一个就能重新设密码。每个只能用一次。</p></div>
+    <ol className="hd-codes">{CODES.map((x) => <li key={x}>{x}</li>)}</ol>
+    <Button variant="secondary" block onClick={() => { void navigator.clipboard?.writeText(CODES.join('\n')).catch(() => {}); setC(true) }}><Icon name={c ? 'check-small' : 'copy'} />{c ? '复制好了' : '复制全部'}</Button>
+    <AlertBar tone="warning">离开这一页就再也看不到了。截图存一份，再抄一份在纸上。</AlertBar>
+    <div className="grid gap-2.5"><label className="hd-agree" htmlFor={id}><Checkbox id={id} checked={ok} onCheckedChange={(x) => setOk(x === true)} />我已经存好了</label><Button block disabled={!ok} onClick={() => set('page')('home')}>继续</Button></div>
+  </div></main>
+}
+
+/* ===== 朋友被重置以后：现有的「重设密码」页，不改 ===== */
+function Recover({ o, set, ok }: { o: Opt; set: SetO; ok: () => void }) {
+  const [a, setA] = useState(''), [b, setB] = useState('')
+  return <main className="hd-cover"><Brand /><form className="hd-card hd-form" noValidate onSubmit={(e) => { e.preventDefault(); ok(); set('page')('login') }}>
+    <Head t="重设密码">用存好的任意一个恢复码，就能设新密码</Head>
+    <Input label="用户名" defaultValue="xiaoyu" /><Input label="恢复码" defaultValue={o.reset === 'code' ? 'H4NB-8QXD' : ''} note="8 位，大小写都行" />
+    <SecretInput label="新密码" value={a} onChange={(e) => setA(e.target.value)} note="至少 10 位" /><SecretInput label="再输一遍新密码" value={b} onChange={(e) => setB(e.target.value)} />
+    <Button type="submit" block>重设密码</Button><Button variant="text" onClick={() => set('page')('login')}>返回登录</Button></form></main>
+}
+/* 今天页只示意提示条的位置 */
+function Home({ o, told, clear }: { o: Opt; told: boolean; clear: () => void }) {
+  return <main className="main" data-center=""><PageHeader title="今天" subtitle="12月28日 周一" />
+    {told ? <AlertBar tone="warning" onDismiss={clear} dismissLabel={o.reset === 'code' ? '知道了' : '去改密码'}>{o.reset === 'code' ? '你的密码已被管理员重置' : '你的密码已被管理员重置，现在用的是临时密码'}</AlertBar> : null}
+    <div className="hd-empty"><Icon name="sun" className="size-19" /><p className="hd-text-body">今天很轻松</p></div></main>
+}
+
+/* ===== 管理员：邀请码和用户 ===== */
+type Inv = { id: number; at: string; until: string; by?: string; old?: boolean }
+const INVS: Inv[] = [{ id: 1, at: '12月26日 20:41', until: '1月2日' }, { id: 2, at: '12月20日 11:05', until: '12月27日', by: 'dandan' }, { id: 3, at: '12月18日 09:30', until: '12月25日', by: 'a_very_long_user_nam' }, { id: 4, at: '12月10日 16:12', until: '12月17日', old: true }]
+const USERS: [string, string][] = [['dandan', '12月20日'], ['a_very_long_user_nam', '12月19日']]
+function Admin({ o, set, setMsg, tell }: { o: Opt; set: SetO; setMsg: (s: string) => void; tell: () => void }) {
+  const none = o.adm === 'none', off = o.adm === 'off'
+  const [inv, setInv] = useState<Inv[]>(none ? [] : INVS), [now, setNow] = useState(q.get('now') === '1'), [copied, setCopied] = useState(false), [more, setMore] = useState(q.get('more') === '1')
+  const [kill, setKill] = useState(0), [who, setWho] = useState(q.get('who') ?? ''), [done, setDone] = useState(q.get('done') === '1')
+  useEffect(() => { if (now) setMsg(invite) }, [now])
+  const make = async () => { await wait(500); setInv((x) => [{ id: Date.now(), at: '12月28日 15:20', until: '1月4日' }, ...x]); setCopied(false); setNow(true) }
+  const live = inv.filter((x) => !x.by && !x.old), past = inv.filter((x) => x.by || x.old)
+  const act = (t: string, label: string, f: () => void) => off ? undefined : <button type="button" className="hd-row__more" aria-label={label} onClick={f}><span className="hd-text-sub">{t}</span><Icon name="chevron-right" /></button>
+  const ticket = <><p className="hd-onecode">{CODE}</p><p className="hd-text-sub text-center text-balance" style={{ margin: 0 }}>1月4日 15:20 前有效，只能用一次</p></>
+  const warn = <AlertBar tone="warning">{o.fresh === 'page' ? '离开这一页就看不到这个码了' : '关掉就看不到这个码了'}</AlertBar>
+  const body = o.adm === 'load' ? <Skeleton rows={3} label="正在加载" /> : o.adm === 'err' ? <ErrorState message="没加载出来" onRetry={() => set('adm')('ok')} /> : <>
+    <section className="flex min-w-0 flex-col gap-3"><h3 className="hd-text-headline">邀请码</h3>
+      {now && o.fresh === 'page' ? <div className="hd-card grid gap-4">{ticket}<Copy text={invite} label="复制给朋友" onDone={() => setCopied(true)} />{warn}{copied ? <Button variant="text" onClick={make}>再生成一个</Button> : null}</div> : <><Button block disabled={off} loadingLabel="正在生成" onClick={make}>生成邀请码</Button>{live.length ? null : <p className="hd-text-sub" style={{ margin: 0 }}>发给朋友就能注册，用一次，7 天内有效</p>}</>}
+      {live.length || past.length ? <div className="hd-card hd-card--list">
+        {live.map((x) => <ListRow key={x.id} title="还没人用" subtitle={`${x.at} 生成，${x.until}前有效`} control={act('作废', `作废 ${x.at} 生成的邀请码`, () => setKill(x.id))} />)}
+        {past.length ? <button type="button" className="hd-row" aria-expanded={more} onClick={() => setMore(!more)}><span className="hd-row__main"><span className="hd-row__title">用过和过期的</span></span><span className="hd-row__end"><span className="hd-text-sub hd-num">{past.length} 个</span><Icon name={more ? 'chevron-up' : 'chevron-down'} /></span></button> : null}
+        {more ? past.map((x) => <ListRow key={x.id} title={x.by ? `${x.by} 用了` : '过期了，没人用'} subtitle={`${x.at} 生成`} />) : null}
+      </div> : null}
+    </section>
+    <List title="用户">
+      <ListRow icon="avatar-default" title="admin" subtitle="你自己" tag="管理员" />
+      {none ? null : USERS.map(([n, d]) => <ListRow key={n} icon="avatar-default" title={n} subtitle={`${d} 注册`} control={act('重置密码', `给 ${n} 重置密码`, () => { setDone(false); setWho(n) })} />)}
+    </List>
+    {none ? <p className="hd-text-sub" style={{ margin: '-8px 0 0' }}>还没有朋友注册</p> : null}
+  </>
+  const secret = o.reset === 'code' ? 'H4NB-8QXD' : 'H4NB-8QXD-W7CM'
+  return <main className="main"><PageHeader title="邀请码和用户" actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回" onClick={() => {}} />]} />{body}
+    <BottomSheet open={now && o.fresh === 'sheet'} onOpenChange={(x) => !x && setNow(false)} title="新的邀请码" footer={<Button variant="secondary" block onClick={() => setNow(false)}>关掉</Button>}><div className="grid gap-4">{ticket}<Copy text={invite} label="复制给朋友" />{warn}</div></BottomSheet>
+    <BottomSheet open={kill > 0} onOpenChange={(x) => !x && setKill(0)} title="作废这个邀请码？" footer={<><Button variant="secondary" block onClick={() => setKill(0)}>取消</Button><Button variant="danger" block loadingLabel="正在作废" onClick={async () => { await wait(500); const top = inv[0]?.id === kill; setInv((x) => x.filter((y) => y.id !== kill)); if (top) setNow(false); setKill(0) }}>作废</Button></>}><p className="hd-text-body" style={{ margin: 0 }}>{inv.find((x) => x.id === kill)?.at} 生成的。作废以后，拿着它的人就不能注册了。</p></BottomSheet>
+    <BottomSheet open={who !== ''} onOpenChange={(x) => !x && setWho('')} title={done ? '重置好了' : `给 ${who} 重置密码？`} footer={done ? <Button variant="secondary" block onClick={() => setWho('')}>关掉</Button> : <><Button variant="secondary" block onClick={() => setWho('')}>取消</Button><Button variant="danger" block loadingLabel="正在重置" onClick={async () => { await wait(700); setDone(true); setMsg(resetMsg(who, o)); tell() }}>重置</Button></>}>
+      {done ? <div className="grid gap-4"><p className="hd-onecode" style={o.reset === 'temp' ? { fontSize: 'var(--text-title)' } : undefined}>{secret}</p><p className="hd-text-sub text-center text-balance" style={{ margin: 0 }}>{o.reset === 'code' ? `${who} 的恢复码，只能用一次` : `${who} 的临时密码`}</p><Copy text={resetMsg(who, o)} label="复制给朋友" /><AlertBar tone="warning">关掉就看不到了。没发出去的话，再重置一次</AlertBar></div>
+        : <div className="grid gap-3"><p className="hd-text-body" style={{ margin: 0 }}>{o.reset === 'code' ? '你会拿到一个恢复码。发给朋友，对方用它自己设新密码。' : '你会拿到一个临时密码。发给朋友，对方登录以后自己改掉。'}</p><AlertBar tone="warning">旧密码和以前的恢复码马上作废，对方的手机、电脑都会退出登录</AlertBar></div>}</BottomSheet>
+  </main>
+}
+
+/* ===== 预览外壳 ===== */
+function App() {
+  const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold')), [msg, setMsg] = useState(''), [told, setTold] = useState(q.has('told')), [renew, setRenew] = useState(q.has('renew')), phone = useRef<HTMLDivElement>(null)
+  const set: SetO = (k) => (v) => setO((x) => ({ ...x, [k]: v }))
+  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper; d.marker = o.marker }, [o.paper, o.marker])
+  useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
+  useLayoutEffect(() => { phone.current!.querySelector('.scroll')!.scrollTop = 0 }, [o.page])
+  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, string][] }) =>
+    <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => set(k)(v)}>{t.replace('*', '')}{t.endsWith('*') ? <i>我的建议</i> : null}</button>)}</div></div>
+  const off = o.page === 'reg' && o.reg === 'off' || o.page === 'admin' && o.adm === 'off'
+  return <>
+    <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
+      <div className="top"><strong>小日子 · 邀请码注册</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
+      <G k="page" label="看哪一页" items={[['admin', '你：邀请码和用户'], ['login', '朋友：登录页'], ['reg', '朋友：注册'], ['codes', '朋友：恢复码'], ['recover', '朋友：重设密码'], ['home', '朋友：今天页']]} />
+      {o.page === 'admin' ? <><G k="fresh" label="新码放哪" items={[['page', '留在这一页*'], ['sheet', '弹出来']]} /><G k="reset" label="重置密码" items={[['code', '给一个恢复码*'], ['temp', '给临时密码']]} /><G k="adm" label="情况" items={[['ok', '有朋友了'], ['none', '还没有'], ['load', '加载中'], ['err', '没加载出来'], ['off', '断网']]} /></> : null}
+      {o.page === 'login' ? <G k="entry" label="注册入口" items={[['in', '在忘记密码旁边*'], ['below', '在卡片下面']]} /> : null}
+      {o.page === 'reg' ? <><G k="from" label="怎么进来" items={[['link', '点你发的链接'], ['self', '自己打开']]} /><G k="reg" label="情况" items={[['ok', '平时'], ['bad', '码不对'], ['old', '码过期'], ['used', '码用过了'], ['taken', '名字被占'], ['lock', '错太多次'], ['busy', '正在注册'], ['off', '断网'], ['lost', '没收到结果'], ['in', '已经登录'], ['wx', '在微信里打开']]} /></> : null}
+      <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
+      {msg && o.page === 'admin' ? <div className="g"><b>朋友收到</b><div className="msg">{msg}</div></div> : null}
+    </aside>
+    <div className="phone" ref={phone}>
+      <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
+      {off ? <OfflineBar online={false} message={o.page === 'reg' ? '网络已断开，暂时不能注册' : undefined} /> : null}
+      <div className="scroll"><div className="hd-paper">
+        {o.page === 'login' ? <Login o={o} set={set} fresh={renew} /> : o.page === 'reg' ? <Register key={o.reg + o.from} o={o} set={set} /> : o.page === 'codes' ? <Codes set={set} /> : o.page === 'recover' ? <Recover key={o.reset} o={o} set={set} ok={() => setRenew(true)} /> : o.page === 'home' ? <Home o={o} told={told} clear={() => setTold(false)} /> : <Admin key={o.adm} o={o} set={set} setMsg={setMsg} tell={() => setTold(true)} />}
+      </div></div>
+      <div className="home" aria-hidden="true" />
+    </div>
+  </>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><App /></MemoryRouter>)

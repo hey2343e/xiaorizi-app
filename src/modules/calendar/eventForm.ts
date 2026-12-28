@@ -3,7 +3,7 @@
  * 日期和重复的联动，以及发给接口的 EventInput。
  */
 import {
-  currentHourTimeShanghai,
+  currentHourTime,
   formatTime,
   parseTimeParts,
 } from '../../../shared/logic/dateTime.ts'
@@ -85,8 +85,9 @@ export function defaultEventTimes(
   date: string,
   today: string,
   now: number | Date,
+  timeZone: string,
 ): { startTime: string; endTime: string } {
-  const hour = Number(currentHourTimeShanghai(now).slice(0, 2))
+  const hour = Number(currentHourTime(now, timeZone).slice(0, 2))
   const startHour = date === today ? Math.min(23, hour + 1) : 9
   const startTime = `${pad2(startHour)}:00`
   return { startTime, endTime: shiftTime(startTime, 60) }
@@ -107,10 +108,22 @@ export function blankEventForm(params: {
   date: string
   today: string
   now: number | Date
+  timeZone: string
   categoryId: string | null
   kind?: EventKind
+  /** 点空白加日程时，开始就是点的那半个钟头，长 1 小时（23:30 的到第二天 00:30） */
+  startTime?: string
 }): EventFormState {
-  const times = defaultEventTimes(params.date, params.today, params.now)
+  const times = defaultEventTimes(
+    params.date,
+    params.today,
+    params.now,
+    params.timeZone,
+  )
+  const fixed =
+    params.startTime && parseTimeParts(params.startTime)
+      ? { startTime: params.startTime, endTime: shiftTime(params.startTime, 60) }
+      : times
   return {
     kind: params.kind ?? 'event',
     title: '',
@@ -118,8 +131,8 @@ export function blankEventForm(params: {
     date: params.date,
     originalDate: params.date,
     allDay: false,
-    eventStart: times.startTime,
-    eventEnd: times.endTime,
+    eventStart: fixed.startTime,
+    eventEnd: fixed.endTime,
     deadlineTime: '23:59',
     categoryId: params.categoryId,
     remindMinutes: null,
@@ -132,6 +145,7 @@ export interface EventFormFromDtoParams {
   override?: EventOverrideDto
   occurrenceDate: string
   displayDate: string
+  timeZone: string
   categories: readonly CategoryDto[]
   today: string
   now: number | Date
@@ -183,7 +197,12 @@ export function eventFormFromDto(
   const date = patchHas(patch, 'date') && typeof patch.date === 'string'
     ? patch.date
     : displayDate || occurrenceDate
-  const times = defaultEventTimes(date, params.today, params.now)
+  const times = defaultEventTimes(
+    date,
+    params.today,
+    params.now,
+    params.timeZone,
+  )
   const eventStart =
     kind === 'event' && !allDay && startTime !== null
       ? startTime
@@ -442,6 +461,7 @@ export function editBaselineFromFetched(params: {
   categories: readonly CategoryDto[]
   today: string
   now: number | Date
+  timeZone: string
 }): FetchedEditBaseline {
   const { event, overrides, originalDate, categories } = params
   const override = overrides.find(
@@ -475,6 +495,7 @@ export function editBaselineFromFetched(params: {
     categories,
     today: params.today,
     now: params.now,
+    timeZone: params.timeZone,
   })
   return {
     form,

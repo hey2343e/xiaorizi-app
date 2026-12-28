@@ -8,7 +8,104 @@ const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/i
 const DRIZZLE_D1_PATTERN = /^drizzle-orm\/d1(?:\/|$)/
 const CLOCK_MODULE_PATTERN = /(?:^|\/)clock(?:\.[cm]?[jt]s)?$/
 const PLATFORM_DIRECTORY_PATTERN = /(?:^|[\\/])worker[\\/]platform[\\/]/
-const SECRET_ENV_NAMES = new Set(['SESSION_PEPPER', 'SETUP_TOKEN'])
+const SECRET_ENV_NAMES = new Set([
+  'SESSION_PEPPER',
+  'SETUP_TOKEN',
+  'ENCRYPTION_KEY',
+  'ASSISTANT_SEND_URL',
+  'ASSISTANT_SEND_KEY',
+])
+const TIMEZONE_ALLOWED_PATTERN =
+  /(?:^|\/)(?:shared\/logic\/timezone\.ts|worker\/platform\/schema\.ts|worker\/services\/events\.ts)$/
+const BACKUP_FILE_PATTERN =
+  /(?:^|\/)worker\/(?:jobs|services)\/[^/]*backup[^/]*\.[cm]?[jt]sx?$/i
+const TIMEZONE_TEST_FILES = /(?:^|\/)(?:tests\/|.*\.(?:test|spec)\.[cm]?[jt]sx?$|.*TestUtils\.[cm]?[jt]sx?$)/i
+// 写成字符串再由 Number 转，免得这条规则把它自己拦下来。
+const SHANGHAI_OFFSET_MS = Number('28800000')
+const SHANGHAI_TIME_ZONE = ['Asia', 'Shanghai'].join('/')
+
+function numericValue(node) {
+  if (!node) return null
+  if (
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSSatisfiesExpression' ||
+    node.type === 'TSNonNullExpression' ||
+    node.type === 'ParenthesizedExpression'
+  ) {
+    return numericValue(node.expression)
+  }
+  if (node.type === 'Literal' && typeof node.value === 'number') {
+    return node.value
+  }
+  if (node.type === 'BinaryExpression' && node.operator === '*') {
+    const left = numericValue(node.left)
+    const right = numericValue(node.right)
+    if (left === null || right === null) return null
+    return left * right
+  }
+  return null
+}
+
+const timezoneBoundaryRule = {
+  meta: {
+    type: 'problem',
+    docs: { description: '时区换算只能走 shared/logic/timezone.ts，禁止写死时区或偏移' },
+    schema: [],
+    messages: {
+      noTimeZoneLiteral:
+        "不要在别处写死 'Asia/Shanghai'；换算时间请用 shared/logic/timezone.ts 并传进时刻和时区。",
+      noOffsetExpression:
+        '不要在别处用 8 * 60 * 60 * 1000 算时区偏移；换算时间请用 shared/logic/timezone.ts。',
+    },
+  },
+  create(context) {
+    const filename = context.filename.replace(/\\/g, '/')
+    if (
+      TIMEZONE_ALLOWED_PATTERN.test(filename) ||
+      BACKUP_FILE_PATTERN.test(filename) ||
+      TIMEZONE_TEST_FILES.test(filename)
+    ) {
+      return {}
+    }
+    const checkString = (node, value) => {
+      if (value === SHANGHAI_TIME_ZONE) {
+        context.report({ node, messageId: 'noTimeZoneLiteral' })
+      }
+    }
+    return {
+      Literal(node) {
+        if (typeof node.value === 'string') checkString(node, node.value)
+        else if (
+          typeof node.value === 'number' &&
+          node.value === SHANGHAI_OFFSET_MS
+        ) {
+          context.report({ node, messageId: 'noOffsetExpression' })
+        }
+      },
+      TemplateLiteral(node) {
+        if (node.expressions.length > 0) return
+        const value = node.quasis
+          .map((quasi) => quasi.value.cooked ?? quasi.value.raw)
+          .join('')
+        checkString(node, value)
+      },
+      BinaryExpression(node) {
+        if (node.operator === '*') {
+          if (numericValue(node) === SHANGHAI_OFFSET_MS) {
+            context.report({ node, messageId: 'noOffsetExpression' })
+          }
+          return
+        }
+        if (node.operator === '+') {
+          const value = staticString(node, context)
+          if (value === SHANGHAI_TIME_ZONE) {
+            context.report({ node, messageId: 'noTimeZoneLiteral' })
+          }
+        }
+      },
+    }
+  },
+}
 
 function staticString(node, context, seen = new Set()) {
   let current = node
@@ -30,6 +127,12 @@ function staticString(node, context, seen = new Set()) {
     return current.quasis
       .map((quasi) => quasi.value.cooked ?? quasi.value.raw)
       .join('')
+  }
+  if (current.type === 'BinaryExpression' && current.operator === '+') {
+    const left = staticString(current.left, context, seen)
+    const right = staticString(current.right, context, seen)
+    if (left !== null && right !== null) return left + right
+    return null
   }
   if (current.type === 'Identifier') {
     const scope = context.sourceCode.getScope(current)
@@ -75,7 +178,7 @@ const platformBoundaryRule = {
         'Drizzle 的 D1 驱动只能在 worker/platform/ 中引用（包括 import、import() 和再导出）。',
       noTestClock: 'setClock 和 resetClock 只允许测试文件引入。',
       noSecret:
-        '密钥 SESSION_PEPPER、SETUP_TOKEN 只能通过 worker/platform/secrets.ts 读取。',
+        '密钥 SESSION_PEPPER、SETUP_TOKEN、ENCRYPTION_KEY、ASSISTANT_SEND_URL、ASSISTANT_SEND_KEY 只能通过 worker/platform/secrets.ts 读取。',
     },
   },
   create(context) {
@@ -231,11 +334,13 @@ export default tseslint.config(
       local: {
         rules: {
           'platform-boundary': platformBoundaryRule,
+          'timezone-boundary': timezoneBoundaryRule,
         },
       },
     },
     rules: {
       'local/platform-boundary': 'error',
+      'local/timezone-boundary': 'error',
     },
   },
 )

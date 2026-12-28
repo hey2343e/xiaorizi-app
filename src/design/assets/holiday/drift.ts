@@ -11,8 +11,8 @@ export interface DriftOptions {
   size: readonly [number, number]
   /** 走完一屏要几秒，从最快到最慢 */
   seconds: readonly [number, number]
-  /** fall 落下来，tumble 边落边翻，rise 从下往上升 */
-  way?: 'fall' | 'tumble' | 'rise'
+  /** fall 落下来，tumble 边落边翻，flutter 像叶子左右荡着落，rise 从下往上升 */
+  way?: 'fall' | 'tumble' | 'flutter' | 'rise'
 }
 
 export const drift = ({ arts, count, size, seconds, way = 'fall' }: DriftOptions): Effect => ({
@@ -24,7 +24,7 @@ export const drift = ({ arts, count, size, seconds, way = 'fall' }: DriftOptions
       const box = { width: `${(s * a.w).toFixed(1)}px`, height: `${(s * a.h).toFixed(1)}px` }
       const out = node('hd-fest-bit', { ...box, '--x': `${x.toFixed(0)}px`, '--t': `${t.toFixed(1)}s`, '--d': once ? `${rand(0, 2.6).toFixed(1)}s` : `${(-Math.random() * t).toFixed(1)}s` })
       out.dataset.way = way
-      out.append(node('', { ...box, '--w': `${rand(5, 9 + k * 13).toFixed(0)}px`, '--r': `${(way === 'rise' ? rand(3, 8) : rand(20, 90)).toFixed(0)}deg`, '--u': `${rand(2.8, 5.2).toFixed(1)}s`, '--v': `${rand(2.2, 4.4).toFixed(1)}s` }, a.svg))
+      out.append(node('', { ...box, '--w': `${rand(5, 9 + k * 13).toFixed(0)}px`, '--r': `${(way === 'rise' ? rand(3, 8) : way === 'flutter' ? rand(18, 34) : rand(20, 90)).toFixed(0)}deg`, '--u': `${rand(2.8, 5.2).toFixed(1)}s`, '--v': `${rand(2.2, 4.4).toFixed(1)}s` }, a.svg))
       return out
     }
     let bits: HTMLElement[] = []

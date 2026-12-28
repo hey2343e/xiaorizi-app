@@ -69,6 +69,7 @@ function formOf(
     date: displayDate,
     today: '2026-12-24',
     now: new Date('2026-12-24T09:00:00+08:00'),
+    timeZone: 'Asia/Shanghai',
     categoryId: null,
   })
   return {

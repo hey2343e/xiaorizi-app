@@ -10,6 +10,11 @@ import {
 } from 'react'
 import type { Dispatch, Ref, SetStateAction } from 'react'
 import { addDays } from '../../../shared/logic/dateTime'
+import type {
+  HolidayInk,
+  HolidayPen,
+  ListStyle,
+} from '../../../shared/schemas/effects'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { Skeleton } from '../../components/ui/Skeleton'
 import type { StrikeKind } from '../../design/assets/strike'
@@ -17,6 +22,7 @@ import {
   AGENDA_LATE_DAYS,
   AGENDA_MAX_DAYS,
   AGENDA_STEP,
+  agreeMonthStarts,
   agendaDayGroups,
   agendaMonths,
   agendaOccurrenceKey,
@@ -32,7 +38,10 @@ import { sameCalendarItems } from './calendarData'
 import { dateMonthSerial, sortCalendarItems } from './calendarMath'
 import { prefersReducedMotion } from './inkDeferral'
 import { useDeadlineClock } from './useDeadlineClock'
-import { shanghaiClock } from '../../../shared/logic/dateTime'
+import {
+  currentTimeZone,
+  localClock,
+} from '../../../shared/logic/dateTime'
 import type { CalendarItem } from './types'
 
 export interface AgendaHandle {
@@ -53,6 +62,18 @@ export interface AgendaViewProps {
   dataVersion?: number
   online: boolean
   strike: StrikeKind
+  /** 外观 → 列表样子，默认卡片 */
+  listStyle?: ListStyle
+  /** 放假标记：画法（默认宽笔）和颜色（默认绿） */
+  holidayPen?: HolidayPen
+  holidayInk?: HolidayInk
+  /** 今天的圈用第几个，和月视图共用 */
+  which?: number
+  /** 从外观回来：停在原来那一天 */
+  initialScrollDate?: string
+  /** 「以前没做完的」展开状态（从外观回来不收起） */
+  lateExpanded?: boolean
+  onLateExpandedChange?: (expanded: boolean) => void
   onToggle: (item: CalendarItem) => void
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void
@@ -98,6 +119,13 @@ function AgendaViewInner({
   dataVersion,
   online,
   strike,
+  listStyle = 'card',
+  holidayPen = 'wide',
+  holidayInk = 'green',
+  which = 0,
+  initialScrollDate,
+  lateExpanded,
+  onLateExpandedChange,
   onToggle,
   onEdit,
   onDelete,
@@ -108,8 +136,9 @@ function AgendaViewInner({
   onFlushHeavy,
   onShortFirstScreen,
 }: AgendaViewProps) {
+  const side = listStyle === 'side'
   const boxRef = useRef<HTMLDivElement>(null)
-  const pendingScrollRef = useRef<string | null>(null)
+  const pendingScrollRef = useRef<string | null>(initialScrollDate ?? null)
   const dayCacheRef = useRef(new Map<string, readonly CalendarItem[]>())
   const chunkCacheRef = useRef(new Map<string, AgendaDayChunkData>())
   const yesterdayRef = useRef<readonly CalendarItem[]>(NO_ITEMS)
@@ -265,6 +294,12 @@ function AgendaViewInner({
       }),
     [data.lateCandidates, today, kept],
   )
+  const monthStartsRef = useRef<Set<string> | null>(null)
+  const monthStarts = useMemo(() => {
+    const next = agreeMonthStarts(monthStartsRef.current, data.visibleDates)
+    monthStartsRef.current = next
+    return next
+  }, [data.visibleDates])
 
   const targetChunks =
     status === 'ready' ? data.dayChunks.length : 0
@@ -383,7 +418,8 @@ function AgendaViewInner({
   const clockDate = clock.date
   const clockTime = clock.time
 
-  const nowTime = shanghaiClock(nowMs).time
+  const timeZone = currentTimeZone()
+  const nowTime = localClock(nowMs, timeZone).time
 
   // 新数据取回来时，用取到的这一刻重新算「现在」，不能沿用打开页面时的时间
   useLayoutEffect(() => {
@@ -415,13 +451,13 @@ function AgendaViewInner({
 
   useEffect(() => {
     const now = Date.now()
-    const next = nextTailEnd(data.yesterdayItems, today, now)
+    const next = nextTailEnd(data.yesterdayItems, today, now, timeZone)
     if (next === null) return
     const timer = window.setTimeout(() => {
       setNowMs(Date.now())
     }, Math.max(0, next - now))
     return () => window.clearTimeout(timer)
-  }, [data.yesterdayItems, today, nowMs])
+  }, [data.yesterdayItems, today, nowMs, timeZone])
 
   const handleToggle = useCallback(
     (item: CalendarItem) => {
@@ -609,7 +645,7 @@ function AgendaViewInner({
   }, [data, renderLimit, targetChunks, status, scrollToDate])
 
   if (status === 'error') {
-    return <div className="hd-cal hd-agenda" data-style="card" />
+    return <div className="hd-cal hd-agenda" data-style={listStyle} />
   }
   const showSkeleton =
     status === 'loading' ||
@@ -617,7 +653,7 @@ function AgendaViewInner({
     (!failed && stillPending && nothing)
   if (showSkeleton && late.length === 0) {
     return (
-      <div className="hd-cal hd-agenda" data-style="card">
+      <div className="hd-cal hd-agenda" data-style={listStyle}>
         <div className="hd-agenda__scroll">
           <Skeleton rows={4} label="正在加载安排" />
         </div>
@@ -626,7 +662,7 @@ function AgendaViewInner({
   }
   if (nothing && !failed) {
     return (
-      <div className="hd-cal hd-agenda" data-style="card">
+      <div className="hd-cal hd-agenda" data-style={listStyle}>
         <EmptyState
           className="flex-1 justify-center"
           description={
@@ -643,7 +679,7 @@ function AgendaViewInner({
     )
   }
   if (nothing && failed) {
-    return <div className="hd-cal hd-agenda" data-style="card" />
+    return <div className="hd-cal hd-agenda" data-style={listStyle} />
   }
   const atEnd =
     status === 'ready' &&
@@ -655,7 +691,7 @@ function AgendaViewInner({
     !effectiveDefer
 
   return (
-    <div className="hd-cal hd-agenda" data-style="card">
+    <div className="hd-cal hd-agenda" data-style={listStyle}>
       <hr className="hd-divider" />
       <div
         className="hd-agenda__scroll"
@@ -674,6 +710,9 @@ function AgendaViewInner({
             clockTime="00:00"
             strike={strike}
             online={online}
+            side={side}
+            lateExpanded={lateExpanded}
+            onLateExpandedChange={onLateExpandedChange}
             onToggle={handleToggle}
             onEdit={onEdit}
             onDelete={onDelete}
@@ -699,6 +738,11 @@ function AgendaViewInner({
                 clockTime={hasToday ? clockTime : ''}
                 strike={strike}
                 online={online}
+                side={side}
+                which={which}
+                holidayPen={holidayPen}
+                holidayInk={holidayInk}
+                monthStarts={monthStarts}
                 onToggle={handleToggle}
                 onEdit={onEdit}
                 onDelete={onDelete}

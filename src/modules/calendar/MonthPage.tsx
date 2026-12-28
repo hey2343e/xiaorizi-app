@@ -2,8 +2,16 @@ import { memo, useMemo } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { getHoliday } from '../../../shared/logic/holidays'
+import type {
+  HolidayInk,
+  HolidayPen,
+} from '../../../shared/schemas/effects'
 import { Icon } from '../../components/ui/Icon'
 import { highlight } from '../../design/assets/highlighter'
+import {
+  CIRCLE_VIEW_BOX,
+  todayCircle,
+} from '../../design/assets/todayCircle'
 import {
   buildMonthWeeks,
   calcRowHeight,
@@ -20,7 +28,7 @@ import {
   safeCellNote,
   safeIsoWeekNumber,
 } from './calendarText'
-import type { CalendarItem } from './types'
+import type { CalendarItem, LiftedMark, PlacedMark } from './types'
 
 export interface MonthPageProps {
   month: number
@@ -30,8 +38,14 @@ export interface MonthPageProps {
   selected: string
   open: boolean
   today: string
+  /** 今天的圈用第几个 */
+  which?: number
+  holidayPen?: HolidayPen
+  holidayInk?: HolidayInk
   items: readonly CalendarItem[]
   onPick: (date: string, week: number) => void
+  lifted?: LiftedMark | null
+  placed?: PlacedMark | null
   children?: ReactNode
 }
 
@@ -44,8 +58,13 @@ export const MonthPage = memo(function MonthPage({
   selected,
   open,
   today,
+  which = 0,
+  holidayPen = 'wide',
+  holidayInk = 'green',
   items,
   onPick,
+  lifted,
+  placed,
   children,
 }: MonthPageProps) {
   const itemsByDate = useMemo(() => groupItemsByDate(items), [items])
@@ -108,13 +127,13 @@ export const MonthPage = memo(function MonthPage({
                       fromPrevious: segment.fromPrevious,
                       toNext: segment.toNext,
                     },
-                    'wide',
+                    holidayPen,
                   )
                   return (
                     <svg
                       key={`${segment.startIndex}-${segment.seed}`}
                       className="hd-hl"
-                      data-ink="green"
+                      data-ink={holidayInk}
                       viewBox={paths.viewBox}
                       preserveAspectRatio="none"
                       aria-hidden="true"
@@ -149,7 +168,9 @@ export const MonthPage = memo(function MonthPage({
                       className="hd-cell"
                       data-date={date}
                       data-selected={selectedCell ? '' : undefined}
-                      data-holiday={getHoliday(date) ? 'wide' : undefined}
+                      data-holiday={
+                        getHoliday(date) ? holidayPen : undefined
+                      }
                       aria-current={date === today ? 'date' : undefined}
                       aria-expanded={isNow && open && date === selected}
                       aria-label={buildCellAriaLabel({
@@ -164,10 +185,19 @@ export const MonthPage = memo(function MonthPage({
                         <span className="hd-cell__num">
                           {day}
                           {date === today ? (
-                            <Icon
-                              name="today-circle"
+                            <svg
                               className="hd-cell__circle"
-                            />
+                              data-drawn=""
+                              viewBox={CIRCLE_VIEW_BOX}
+                              aria-hidden="true"
+                            >
+                              <path
+                                d={todayCircle(
+                                  Number(date.replaceAll('-', '')),
+                                  which,
+                                )}
+                              />
+                            </svg>
                           ) : null}
                         </span>
                         <span
@@ -180,20 +210,36 @@ export const MonthPage = memo(function MonthPage({
                         </span>
                       </span>
                       <span className="hd-cell__bars">
-                        {items.slice(0, show).map((item) => (
-                          <span
-                            key={itemKey(item)}
-                            className="hd-bar"
-                            data-cat={item.color}
-                            data-done={item.completed ? '' : undefined}
-                          >
-                            {item.kind === 'deadline' &&
-                            !item.completed ? (
-                              <Icon name="alert" />
-                            ) : null}
-                            {item.title}
-                          </span>
-                        ))}
+                        {items.slice(0, show).map((item) => {
+                          const isLifted =
+                            lifted !== null &&
+                            lifted !== undefined &&
+                            item.eventId === lifted.eventId &&
+                            item.originalDate === lifted.occurrenceDate &&
+                            date === lifted.from
+                          const isPlaced =
+                            placed !== null &&
+                            placed !== undefined &&
+                            item.eventId === placed.eventId &&
+                            item.originalDate === placed.originalDate &&
+                            item.date === placed.date
+                          return (
+                            <span
+                              key={itemKey(item)}
+                              className="hd-bar"
+                              data-cat={item.color}
+                              data-done={item.completed ? '' : undefined}
+                              data-lifted={isLifted ? '' : undefined}
+                              data-placed={isPlaced ? '' : undefined}
+                            >
+                              {item.kind === 'deadline' &&
+                              !item.completed ? (
+                                <Icon name="alert" />
+                              ) : null}
+                              {item.title}
+                            </span>
+                          )
+                        })}
                         {items.length > show ? (
                           <span className="hd-cell__more">
                             +{items.length - show}

@@ -23,6 +23,15 @@ export interface DeleteOverlay {
   scope: DeleteScope
 }
 
+/** 长按拖动后在界面上先挪到新日期，还没存好（或撤销时先挪回去）的临时改动。 */
+export interface MoveOverlay {
+  eventId: string
+  occurrenceDate: string
+  from: string
+  to: string
+  recurring: boolean
+}
+
 export function isCategoryColor(value: string): value is CategoryColor {
   return (CATEGORY_COLORS as readonly string[]).includes(value)
 }
@@ -127,6 +136,7 @@ export interface MonthItemsInput {
   categories: readonly CategoryDto[]
   completionOverlay: ReadonlyMap<string, boolean>
   deletes: readonly (DeleteOverlay & { status?: string })[]
+  moves?: readonly MoveOverlay[]
   serial: number
 }
 
@@ -161,6 +171,8 @@ function toViewItem(
     kind: item.kind,
     title: item.title,
     color: categoryColorFor(input.categories, item.categoryId),
+    note: item.note,
+    categoryId: item.categoryId,
     allDay: item.allDay,
     startTime: item.startTime,
     endTime: item.endTime,
@@ -173,9 +185,50 @@ function toViewItem(
 export function computeMonthItems(input: MonthItemsInput): CalendarItem[] {
   const from = firstDateOfMonth(input.serial)
   const to = lastDateOfMonth(input.serial)
+  let events = input.events
+  let overrides = input.overrides
+  if (input.moves && input.moves.length > 0) {
+    const nextEvents = new Map(input.events)
+    const nextOverrides = new Map(input.overrides)
+    for (const move of input.moves) {
+      const event = nextEvents.get(move.eventId)
+      if (!event) continue
+      if (event.rule.type === 'none' || !move.recurring) {
+        nextEvents.set(event.id, { ...event, date: move.to })
+        continue
+      }
+      let existing: EventOverrideDto | undefined
+      for (const override of nextOverrides.values()) {
+        if (
+          override.eventId === move.eventId &&
+          override.occurrenceDate === move.occurrenceDate
+        ) {
+          existing = override
+        }
+      }
+      if (existing?.action === 'cancel') continue
+      const patch =
+        existing?.action === 'modify'
+          ? { ...(existing.patch ?? {}), date: move.to }
+          : { date: move.to }
+      setOverride(nextOverrides, {
+        id:
+          existing?.id ??
+          `move:${move.eventId}:${move.occurrenceDate}`,
+        eventId: move.eventId,
+        occurrenceDate: move.occurrenceDate,
+        action: 'modify',
+        patch,
+        completedAt:
+          existing?.action === 'modify' ? (existing.completedAt ?? null) : null,
+      })
+    }
+    events = nextEvents
+    overrides = nextOverrides
+  }
   const expanded = expandCalendar(
-    [...input.events.values()],
-    [...input.overrides.values()],
+    [...events.values()],
+    [...overrides.values()],
     from,
     to,
   )
@@ -195,6 +248,8 @@ export function sameCalendarItem(a: CalendarItem, b: CalendarItem): boolean {
     a.kind === b.kind &&
     a.title === b.title &&
     a.color === b.color &&
+    (a.note ?? '') === (b.note ?? '') &&
+    (a.categoryId ?? null) === (b.categoryId ?? null) &&
     a.allDay === b.allDay &&
     a.startTime === b.startTime &&
     a.endTime === b.endTime &&

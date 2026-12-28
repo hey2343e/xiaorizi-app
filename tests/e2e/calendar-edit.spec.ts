@@ -48,6 +48,22 @@ async function gotoCalendar(page: Page, month = '12月'): Promise<void> {
   await expect(heading(page, month)).toBeVisible({ timeout: 15000 })
 }
 
+/** 等返回层把多余的备用历史记录退干净（回到基础记录）再按下一次返回。 */
+async function waitHistoryBase(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const state = window.history.state as Record<string, unknown> | null
+        return (
+          state === null ||
+          typeof state !== 'object' ||
+          !('__hdBackGuard' in state)
+        )
+      }),
+    )
+    .toBe(true)
+}
+
 async function saveMain(sheet: Locator): Promise<void> {
   await sheet.getByRole('button', { name: '保存', exact: true }).click()
 }
@@ -87,13 +103,62 @@ async function openDayAfterSwipe(page: Page, date: string): Promise<void> {
   await waitDaySettled(page)
 }
 
+/**
+ * 等日历自己把选中日期和展开日期挪到位：
+ * 保存改日期后页面会异步把选中切到新日期并收起旧日期，
+ * 连续两次读到同样的状态才继续，避免拿着转瞬即逝的展开日期去点。
+ */
+async function waitDayStateStable(page: Page): Promise<void> {
+  let previous = ''
+  await expect
+    .poll(async () => {
+      const state = await page.locator('.hd-cal').evaluate((root) => {
+        const selected =
+          root
+            .querySelector('.hd-page[data-at] .hd-cell[data-selected]')
+            ?.getAttribute('data-date') ?? ''
+        const expanded = Array.from(
+          root.querySelectorAll(
+            '.hd-page[data-at] .hd-cell[aria-expanded="true"]',
+          ),
+          (element) => element.getAttribute('data-date') ?? '',
+        ).join(',')
+        return `${selected}|${expanded}`
+      })
+      const stable = state === previous
+      previous = state
+      return stable
+    })
+    .toBe(true)
+}
+
 async function showDay(page: Page, date: string): Promise<void> {
-  const expanded = page.locator('.hd-cell[aria-expanded="true"]')
-  if ((await expanded.count()) > 0) {
-    await expanded.first().click()
-    await expect(
-      page.locator('.hd-cell[aria-expanded="true"]'),
-    ).toHaveCount(0)
+  await waitDayStateStable(page)
+  if ((await cell(page, date).getAttribute('aria-expanded')) === 'true') {
+    await waitDaySettled(page)
+    return
+  }
+  const expanded = page.locator(
+    '.hd-cal .hd-page[data-at] .hd-cell[aria-expanded="true"]',
+  )
+  const openDate = await page.locator('.hd-cal').evaluate((root) => {
+    return (
+      root
+        .querySelector('.hd-page[data-at] .hd-cell[aria-expanded="true"]')
+        ?.getAttribute('data-date') ?? null
+    )
+  })
+  if (openDate !== null) {
+    const openCell = page.locator(
+      `.hd-cal .hd-page[data-at="now"] .hd-cell[data-date="${openDate}"]`,
+    )
+    // 只在它确实还开着时同步点一下；如果刚好被页面自己收起，不会再把它点开。
+    await openCell.evaluate((element) => {
+      if (element.getAttribute('aria-expanded') === 'true') {
+        ;(element as HTMLElement).click()
+      }
+    })
+    await expect(expanded).toHaveCount(0)
   }
   await openDay(page, date)
 }
@@ -136,6 +201,176 @@ test('1. 从右上角 + 三步添加日程：月历马上看到、颜色对、�
   await openDay(page, '2026-12-24')
   await expect(dayRow(page, '开会')).toContainText('10:00')
   await expect(dayRow(page, '开会')).toContainText('11:00')
+
+  // 输入法：标题点「完成」只收键盘，不保存、不关弹窗、不改内容；拼音选字时不能收。
+  let eventPosts = 0
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/events'
+    ) {
+      eventPosts += 1
+    }
+  })
+  const imeSheet = await openAdd(page)
+  const imeTitle = imeSheet.getByLabel('标题', { exact: true })
+  await imeTitle.fill('输入法')
+  await imeTitle.focus()
+  await imeTitle.evaluate((input) => {
+    input.dispatchEvent(
+      new CompositionEvent('compositionstart', { bubbles: true }),
+    )
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+        isComposing: true,
+      }),
+    )
+    input.dispatchEvent(
+      new CompositionEvent('compositionend', { bubbles: true }),
+    )
+  })
+  await expect(imeTitle).toBeFocused()
+  await expect(imeTitle).toHaveValue('输入法')
+  await imeTitle.evaluate((input) => {
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(event, 'keyCode', { value: 229 })
+    input.dispatchEvent(event)
+  })
+  await expect(imeTitle).toBeFocused()
+  await imeTitle.press('Enter')
+  await expect(imeTitle).not.toBeFocused()
+  await expect(imeTitle).toHaveValue('输入法')
+  await expect(imeSheet).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  expect(eventPosts).toBe(0)
+
+  // 点标题、标签旁边空白收键盘，弹窗不关。
+  await imeTitle.focus()
+  await imeSheet.locator('.hd-text-title').click()
+  await expect(imeTitle).not.toBeFocused()
+  await expect(imeSheet).toBeVisible()
+  await imeTitle.focus()
+  const imeSheetBox = await imeSheet.boundingBox()
+  expect(imeSheetBox).not.toBeNull()
+  await imeSheet
+    .locator('.hd-sheet__head')
+    .click({ position: { x: 6, y: 6 } })
+  await expect(imeTitle).not.toBeFocused()
+  await expect(imeSheet).toBeVisible()
+
+  // 上下滑动、横向拖动不算点，不收起键盘。
+  await imeTitle.focus()
+  const imeHeadBox = await imeSheet.locator('.hd-sheet__head').boundingBox()
+  expect(imeHeadBox).not.toBeNull()
+  await page.mouse.move(
+    imeHeadBox!.x + imeHeadBox!.width / 2,
+    imeHeadBox!.y + imeHeadBox!.height / 2,
+  )
+  await page.mouse.down()
+  await page.mouse.move(
+    imeHeadBox!.x + imeHeadBox!.width / 2 - 40,
+    imeHeadBox!.y + imeHeadBox!.height / 2 + 20,
+    { steps: 5 },
+  )
+  await page.mouse.up()
+  await expect(imeTitle).toBeFocused()
+  await expect(imeSheet).toBeVisible()
+
+  // 按住超过 500 毫秒再松手算长按，不收起键盘。
+  await imeTitle.focus()
+  const longPressPoint = {
+    x: imeHeadBox!.x + 6,
+    y: imeHeadBox!.y + 6,
+  }
+  await page.mouse.move(longPressPoint.x, longPressPoint.y)
+  await page.mouse.down()
+  await page.clock.runFor(700)
+  await page.mouse.up()
+  await expect(imeTitle).toBeFocused()
+  await expect(imeSheet).toBeVisible()
+
+  // 按住时弹出过系统菜单，松手也不算点。
+  await imeTitle.focus()
+  await page.mouse.move(longPressPoint.x, longPressPoint.y)
+  await page.mouse.down()
+  await page.clock.runFor(100)
+  await page.evaluate(({ x, y }) => {
+    const element = document.elementFromPoint(x, y)
+    element?.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+      }),
+    )
+  }, longPressPoint)
+  await page.mouse.up()
+  await expect(imeTitle).toBeFocused()
+  await expect(imeSheet).toBeVisible()
+
+  // 按住期间选中过文字，松手也不算点。
+  await imeTitle.focus()
+  await page.mouse.move(longPressPoint.x, longPressPoint.y)
+  await page.mouse.down()
+  await page.evaluate(() => {
+    const title = document.querySelector('.hd-text-title')
+    const text = title?.firstChild
+    if (text) {
+      title?.dispatchEvent(
+        new Event('selectstart', { bubbles: true, cancelable: true }),
+      )
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+    }
+  })
+  await page.evaluate(() => {
+    window.getSelection()?.removeAllRanges()
+  })
+  await page.mouse.up()
+  await expect(imeTitle).toBeFocused()
+  await expect(imeSheet).toBeVisible()
+
+  // 多行备注：回车换行，点空白收键盘；焦点直接点到另一个输入框只点一次。
+  await imeSheet.locator('button.hd-row').filter({ hasText: '更多选项' }).click()
+  const noteInput = imeSheet.getByLabel('备注', { exact: true })
+  await imeTitle.focus()
+  await noteInput.click()
+  await expect(noteInput).toBeFocused()
+  await expect(imeTitle).not.toBeFocused()
+  await page.keyboard.type('第一行')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('第二行')
+  await expect(noteInput).toHaveValue('第一行\n第二行')
+  await expect(noteInput).toBeFocused()
+  await imeSheet.locator('.hd-text-title').click()
+  await expect(noteInput).not.toBeFocused()
+  await expect(imeSheet).toBeVisible()
+  await expect(page.getByRole('dialog', { name: '写的不要了？' })).toHaveCount(0)
+
+  // 点选项、开关、按钮一次就中：点「全天」一次、点「保存」一次。
+  await imeTitle.focus()
+  const allDaySwitch = imeSheet.getByRole('switch', { name: '全天' })
+  await allDaySwitch.click()
+  await expect(allDaySwitch).toHaveAttribute('aria-checked', 'true')
+  await expect(imeSheet).toBeVisible()
+  await imeTitle.focus()
+  await imeSheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(imeSheet).toHaveCount(0)
+  expect(eventPosts).toBe(1)
+  await expect(
+    cell(page, '2026-12-24').locator('.hd-bar').filter({ hasText: '输入法' }),
+  ).toHaveCount(1)
 })
 
 test('2. 三个入口：＋ 添加日程、点开一条改、点开一条加', async ({
@@ -1122,6 +1357,7 @@ test('16. 点开一天后去别的页面再回来、刷新：按一次返回就�
   await expect(page).toHaveURL(/\/calendar$/)
   await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
   await expect(cell(page, '2026-12-24')).toHaveAttribute('aria-expanded', 'false')
+  await waitHistoryBase(page)
   await page.goBack()
   await expect(page).toHaveURL('/')
   await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
@@ -1131,6 +1367,7 @@ test('16. 点开一天后去别的页面再回来、刷新：按一次返回就�
   await openDay(page, '2026-12-24')
   await page.reload()
   await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  await waitHistoryBase(page)
   await page.goBack()
   await expect(page).toHaveURL('/')
   await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
@@ -3207,6 +3444,8 @@ test('43. 第 6 节 7：存全部把日期往前挪一周，没看过月份的�
   await expect(cell(page, '2026-12-29').locator('.hd-bar')).toContainText(
     '跨月备注',
   )
+  // 存「全部」改了日期后，页面会把选中挪到新日期 12 月 8 日，并自动收起原来点开的 12 月 15 日。
+  await expect(cell(page, '2026-12-08')).toHaveAttribute('data-selected', '')
   await showDay(page, '2026-12-29')
   await expect(dayRow(page, '跨月备注')).toBeVisible({ timeout: 10000 })
   await page

@@ -38,17 +38,7 @@ export function createDeleteActions(
       ctx.emit()
       return
     }
-    const current = ctx.getToast()
-    if (
-      current &&
-      current.action === 'undo' &&
-      current.opId !== undefined &&
-      current.opId !== op.id
-    ) {
-      ctx.emit()
-      return
-    }
-    ctx.setToast('没删掉，已经放回来了', '知道了', 'none')
+    ctx.setToast('没删掉，已经放回来了', '知道了', 'none', op.id)
   }
 
   const runDelete = async (
@@ -221,12 +211,17 @@ export function createDeleteActions(
     const op = deleteOps.find((entry) => entry.id === toast.opId)
     if (!op) return
     op.undoRequested = true
+    ctx.beginUndo(op.id)
     const startedSession = ctx.getSession()
     void ctx.enqueueEvent(op.eventId, async () => {
-      if (!active(startedSession)) return
-      if (op.status === 'undoing' || !deleteOps.includes(op)) return
-      op.status = 'undoing'
-      await runRestore(op, startedSession)
+      try {
+        if (!active(startedSession)) return
+        if (op.status === 'undoing' || !deleteOps.includes(op)) return
+        op.status = 'undoing'
+        await runRestore(op, startedSession)
+      } finally {
+        ctx.endUndo(op.id)
+      }
     })
   }
 

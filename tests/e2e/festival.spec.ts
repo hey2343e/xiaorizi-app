@@ -1,42 +1,15 @@
 /// <reference lib="dom" />
-import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
-import type { Browser, BrowserContext, Locator, Page } from '@playwright/test'
+import type { Browser, BrowserContext, Locator, Page, TestInfo } from '@playwright/test'
+import { accountsAt, type E2eUser } from './accounts.ts'
 import { DEFAULT_EFFECTS, DEFAULT_THEME } from '../../shared/schemas/index.ts'
 import type { Effects } from '../../shared/schemas/index.ts'
 
-interface FestUser {
-  username: string
-  nickname: string
-  password: string
-}
+type FestUser = E2eUser
 
-interface TestInfoFile {
-  festivalUsers: FestUser[]
-}
-
-function readInfo(browserName: string): TestInfoFile {
-  const dir = browserName === 'chromium' ? 'chromium' : 'webkit'
-  return JSON.parse(
-    readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
-  ) as TestInfoFile
-}
-
-/** 每一条测试、每一次重复都用不同的预置账号，不用动到别的测试的账号。 */
-function usersFor(
-  browserName: string,
-  slot: number,
-  repeatEachIndex: number,
-  count = 1,
-): FestUser[] {
-  const users = readInfo(browserName).festivalUsers
-  // 每个 repeat 占 54 个位置，3 轮重复各自拿到互不重叠的一批账号。
-  const start = (slot * 3 + repeatEachIndex * 54) % users.length
-  return Array.from({ length: count }, (_, index) => {
-    const user = users[(start + index) % users.length]
-    if (!user) throw new Error('没有足够的测试账号')
-    return user
-  })
+/** 每条测试、每一轮重复、每个角色都拿登记好的独立账号。 */
+function usersFor(slot: number, testInfo: TestInfo, count = 1): FestUser[] {
+  return accountsAt(testInfo, 'festivalUsers', slot, count)
 }
 
 function baseUrl(testInfo: { project: { use: { baseURL?: unknown } } }): string {
@@ -68,6 +41,17 @@ async function loginApi(
   expect(res.ok()).toBe(true)
 }
 
+/** 测试服务器可能还没有管理员；挡住 setup/status，登录页才不会被带去 /setup。 */
+async function mockSetupNotNeeded(page: Page): Promise<void> {
+  await page.route('**/api/setup/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"needed":false}',
+    }),
+  )
+}
+
 async function openSignedIn(
   page: Page,
   origin: string,
@@ -77,6 +61,7 @@ async function openSignedIn(
 ): Promise<void> {
   await loginApi(page.context().request, origin, user)
   await resetPrefs(page.context().request, origin, effects)
+  await mockSetupNotNeeded(page)
   await page.clock.install({ time: new Date(time) })
   await page.goto('/')
   await expect(
@@ -99,6 +84,7 @@ async function newSignedInContext(
   const page = await context.newPage()
   await loginApi(context.request, origin, user)
   await resetPrefs(context.request, origin, effects)
+  await mockSetupNotNeeded(page)
   await page.clock.install({ time: new Date(time) })
   return { context, page }
 }
@@ -171,15 +157,15 @@ function isHolidayRequest(url: string): boolean {
   )
 }
 
-const CHRISTMAS = '2026-12-25T10:00:00+08:00'
-/** 故意用和北京时间不同的时区，确认日期都按北京时间算。 */
+const CHRISTMAS = '2026-12-25T10:00:00-08:00'
+/** 故意用和默认时区不同的时区，确认今天和节日都按手机当地日期算。 */
 const FEST_TZ = 'America/Los_Angeles'
 
 type PileKindName = 'bits' | 'snow'
 
 const PILE_DATES: readonly { kind: PileKindName; time: string }[] = [
   // 12月31日：一种一种的小东西（彩纸）。
-  { kind: 'bits', time: '2026-12-31T10:00:00+08:00' },
+  { kind: 'bits', time: '2026-12-31T10:00:00-08:00' },
   // 12月25日：连成片的雪，没有个数，看画出来的线的高度。
   { kind: 'snow', time: CHRISTMAS },
 ]
@@ -198,6 +184,8 @@ interface PileFrame extends PileMeasure {
   oldPileLeft: number
   oldLooseLeft: number
   running: number
+  /** 每条边上的堆积各自的值（按边记），用来确认已有的堆积没有变。 */
+  pileBlocks: Record<string, number>
 }
 
 interface PileRecorderState {
@@ -229,24 +217,37 @@ async function startPileRecorder(
     state.__pileStopped = false
     state.__pileMark = 0
     state.__pileQueued = false
+    const hostIds = new WeakMap<Element, number>()
+    let nextHostId = 1
     const record = (): void => {
       const piles = document.querySelectorAll<HTMLElement>('.hd-fest-pile')
       let landed = 0
-      for (const pile of piles) {
-        landed += pile.querySelectorAll(':scope > i').length
-      }
       let height = 0
-      if (kind === 'snow') {
-        for (const pile of piles) {
+      const pileBlocks: Record<string, number> = {}
+      for (const pile of piles) {
+        const count = pile.querySelectorAll(':scope > i').length
+        landed += count
+        let pileHeight = 0
+        if (kind === 'snow') {
           const line = pile.querySelector<SVGGraphicsElement>('svg path')
-          if (!line) continue
-          try {
-            // 只把浮点抖动归一，真在动的高度变化远大于 0.001px
-            height = Math.max(height, Math.round(line.getBBox().height * 1000) / 1000)
-          } catch {
-            // 空线没有盒子，高度就是 0。
+          if (line) {
+            try {
+              // 只把浮点抖动归一，真在动的高度变化远大于 0.001px
+              pileHeight = Math.round(line.getBBox().height * 1000) / 1000
+            } catch {
+              // 空线没有盒子，高度就是 0。
+            }
           }
+          height = Math.max(height, pileHeight)
         }
+        const host = pile.parentElement
+        let hostId = host ? hostIds.get(host) : undefined
+        if (host && hostId === undefined) {
+          hostId = nextHostId
+          nextHostId += 1
+          hostIds.set(host, hostId)
+        }
+        pileBlocks[String(hostId ?? 0)] = kind === 'snow' ? pileHeight : count
       }
       // 只在换到新路径以后检查老页面留下的东西，换页前不查。
       const oldPath = state.__oldPath
@@ -274,6 +275,7 @@ async function startPileRecorder(
         oldPileLeft: oldPile.filter((el) => el.isConnected).length,
         oldLooseLeft: oldLoose.filter((el) => el.isConnected).length,
         running,
+        pileBlocks,
       })
     }
     // 堆积自己有一个 MutationObserver，换页那一下它的 rAF 先跑；我们的排在它后面，
@@ -569,16 +571,15 @@ test.describe('节日装扮', () => {
 
   test('平常日子不请求节日代码；12月19日、20日、26日、27日的边界', async ({
     browser,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 0, testInfo.repeatEachIndex)
+    const [user] = usersFor(0, testInfo)
     const origin = baseUrl(testInfo)
     const cases: [string, boolean][] = [
-      // 取北京时间刚过零点的时刻：电脑时区（洛杉矶）还是前一天。
-      ['2026-12-19T00:30:00+08:00', false],
-      ['2026-12-20T00:30:00+08:00', true],
-      ['2026-12-26T23:30:00+08:00', true],
-      ['2026-12-27T00:30:00+08:00', false],
+      // 取洛杉矶当地刚过零点的时刻。
+      ['2026-12-19T00:30:00-08:00', false],
+      ['2026-12-20T00:30:00-08:00', true],
+      ['2026-12-26T23:30:00-08:00', true],
+      ['2026-12-27T00:30:00-08:00', false],
     ]
     for (const [time, decorated] of cases) {
       const { context, page } = await newSignedInContext(
@@ -606,9 +607,8 @@ test.describe('节日装扮', () => {
 
   test('三个位置都在对的地方；今天、日历、我的之间切换不重挂顶上一串，帽子跟着标题；登录页、别的设置页没有', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 1, testInfo.repeatEachIndex)
+    const [user] = usersFor(1, testInfo)
     const origin = baseUrl(testInfo)
     await openSignedIn(page, origin, user, CHRISTMAS)
     await waitFestival(page)
@@ -703,15 +703,14 @@ test.describe('节日装扮', () => {
 
   test('开着页面过零点：12月31日到1月1日旗子翻过去、放一阵、不拆掉重挂，今天页日期跟着变，并记下年份', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 2, testInfo.repeatEachIndex)
+    const [user] = usersFor(2, testInfo)
     const origin = baseUrl(testInfo)
     await openSignedIn(
       page,
       origin,
       user,
-      '2026-12-31T23:59:50+08:00',
+      '2026-12-31T23:59:50-08:00',
     )
     await waitFestival(page)
     await expect(page.getByText('12月31日 周四', { exact: true })).toBeVisible()
@@ -802,21 +801,20 @@ test.describe('节日装扮', () => {
 
   test('选了过元旦一辈子：别的日子用 newYear(今年)，12月30日到1月3日换成带翻面的那一套', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 13, testInfo.repeatEachIndex)
+    const [user] = usersFor(13, testInfo)
     const origin = baseUrl(testInfo)
     await openSignedIn(
       page,
       origin,
       user,
-      '2026-12-29T10:00:00+08:00',
+      '2026-12-29T10:00:00-08:00',
       { ...DEFAULT_EFFECTS, festivalForever: 'newyear' },
     )
     await waitFestival(page)
     await expect(page.locator('.hd-fest-turn')).toHaveCount(0)
 
-    await page.clock.setFixedTime(new Date('2026-12-30T10:00:00+08:00'))
+    await page.clock.setFixedTime(new Date('2026-12-30T10:00:00-08:00'))
     await page.evaluate(() => {
       document.dispatchEvent(new Event('visibilitychange'))
     })
@@ -829,11 +827,10 @@ test.describe('节日装扮', () => {
 
   test('1月3日到4日自己收掉，页面上一个 .hd-fest 都不剩', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 3, testInfo.repeatEachIndex)
+    const [user] = usersFor(3, testInfo)
     const origin = baseUrl(testInfo)
-    await openSignedIn(page, origin, user, '2027-01-03T23:59:50+08:00', {
+    await openSignedIn(page, origin, user, '2027-01-03T23:59:50-08:00', {
       ...DEFAULT_EFFECTS,
       festivalNewYear: 2027,
     })
@@ -847,11 +844,10 @@ test.describe('节日装扮', () => {
 
   test('元旦没看零点：1月1日第一次打开放一遍；再打开不放；换浏览器同账号不放；换账号会放', async ({
     browser,
-    browserName,
   }, testInfo) => {
-    const [userA, userB] = usersFor(browserName, 4, testInfo.repeatEachIndex, 2)
+    const [userA, userB] = usersFor(4, testInfo, 2)
     const origin = baseUrl(testInfo)
-    const jan1 = '2027-01-01T10:00:00+08:00'
+    const jan1 = '2027-01-01T10:00:00-08:00'
 
     const first = await newSignedInContext(browser, origin, userA!, jan1)
     const firstPage = first.page
@@ -904,9 +900,8 @@ test.describe('节日装扮', () => {
 
   test('外观 → 节日装扮：位置、图标、自己打扮、副标题、每项设置、关掉马上全没', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 5, testInfo.repeatEachIndex)
+    const [user] = usersFor(5, testInfo)
     const origin = baseUrl(testInfo)
     await openSignedIn(page, origin, user, CHRISTMAS)
 
@@ -994,9 +989,8 @@ test.describe('节日装扮', () => {
 
   test('设置没存上弹回去并提示；断网时开关和选项不能点', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 6, testInfo.repeatEachIndex)
+    const [user] = usersFor(6, testInfo)
     const origin = baseUrl(testInfo)
     await openSignedIn(page, origin, user, CHRISTMAS)
     await page.goto('/settings/festival')
@@ -1050,9 +1044,8 @@ test.describe('节日装扮', () => {
 
   test('便利贴后面两个彩蛋：一辈子、换一个、恢复正常、关着时选了顺便打开；焦点留在这一块里，露出变高时往下让', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 7, testInfo.repeatEachIndex)
+    const [user] = usersFor(7, testInfo)
     const origin = baseUrl(testInfo)
     await openSignedIn(page, origin, user, CHRISTMAS)
     await page.goto('/me')
@@ -1208,9 +1201,8 @@ test.describe('节日装扮', () => {
 
   test('选了节日以后两个文字按钮：读屏名字不变、只有它们带大于号图标，390 和 320 宽都不换行不横向滚动、高不小于 44', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 18, testInfo.repeatEachIndex)
+    const [user] = usersFor(18, testInfo)
     const origin = baseUrl(testInfo)
     await openSignedIn(page, origin, user, CHRISTMAS)
     await page.goto('/me')
@@ -1312,11 +1304,10 @@ test.describe('节日装扮', () => {
 
   test('单身狗保护计划：启动、退出、2月14日没有情人节装扮、选情人节一辈子按一辈子的来', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 8, testInfo.repeatEachIndex)
+    const [user] = usersFor(8, testInfo)
     const origin = baseUrl(testInfo)
-    await openSignedIn(page, origin, user, '2027-02-13T10:00:00+08:00')
+    await openSignedIn(page, origin, user, '2027-02-13T10:00:00-08:00')
 
     await page.goto('/me')
     await openStickyBehind(page)
@@ -1347,7 +1338,7 @@ test.describe('节日装扮', () => {
       .toBe(true)
 
     // 2 月 14 日：情人节被保护计划当成没有，今天页不打扮，也不请求节日代码。
-    await page.clock.setFixedTime(new Date('2027-02-14T10:00:00+08:00'))
+    await page.clock.setFixedTime(new Date('2027-02-14T10:00:00-08:00'))
     let holidayRequests = 0
     page.on('request', (request) => {
       if (isHolidayRequest(request.url())) holidayRequests += 1
@@ -1389,14 +1380,8 @@ test.describe('节日装扮', () => {
 
   test('没存上弹回时焦点留在彩蛋这一块：选一辈子（总开关开、关）、恢复正常、保护计划启动和退出', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [userOn, userOff, userNormal] = usersFor(
-      browserName,
-      14,
-      testInfo.repeatEachIndex,
-      3,
-    )
+    const [userOn, userOff, userNormal] = usersFor(14, testInfo, 3)
     const origin = baseUrl(testInfo)
     const behind = page.locator('.hd-behind')
     const failPatch = async (): Promise<void> => {
@@ -1514,9 +1499,8 @@ test.describe('节日装扮', () => {
 
   test('弹回之前用户自己把焦点移到别处，不抢回来', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 15, testInfo.repeatEachIndex)
+    const [user] = usersFor(15, testInfo)
     const origin = baseUrl(testInfo)
     await openSignedIn(page, origin, user!, CHRISTMAS)
     await page.goto('/me')
@@ -1556,9 +1540,8 @@ test.describe('节日装扮', () => {
 
   test('节日装扮设置页卡片的「恢复正常」「退出」存好后，焦点落到第一个开关', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 16, testInfo.repeatEachIndex)
+    const [user] = usersFor(16, testInfo)
     const origin = baseUrl(testInfo)
     await openSignedIn(page, origin, user!, CHRISTMAS, {
       ...DEFAULT_EFFECTS,
@@ -1585,9 +1568,8 @@ test.describe('节日装扮', () => {
 
   test('加载失败页面照常用；加载完成时页面已经离开或节日已经换了，不能再挂上去', async ({
     browser,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 9, testInfo.repeatEachIndex)
+    const [user] = usersFor(9, testInfo)
     const origin = baseUrl(testInfo)
 
     // 1) 把 holiday.ts / kits.ts 拦掉：页面照常用。
@@ -1665,7 +1647,7 @@ test.describe('节日装扮', () => {
     await expect(heading(changed.page, '今天')).toBeVisible({ timeout: 15000 })
     await changedReady
     await changed.page.clock.setFixedTime(
-      new Date('2026-12-27T10:00:00+08:00'),
+      new Date('2026-12-27T10:00:00-08:00'),
     )
     await changed.page.evaluate(() => {
       document.dispatchEvent(new Event('visibilitychange'))
@@ -1721,9 +1703,8 @@ test.describe('节日装扮', () => {
 
   test('减少动态效果：节日装扮里没有东西在动', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 10, testInfo.repeatEachIndex)
+    const [user] = usersFor(10, testInfo)
     const origin = baseUrl(testInfo)
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await openSignedIn(page, origin, user, CHRISTMAS)
@@ -1770,9 +1751,8 @@ test.describe('节日装扮', () => {
 
   test('装扮在的时候：今天页、日历页的按钮都点得到，日历翻月、点开一天、打开加日程；320 宽 125% 字号不横向滚动', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 11, testInfo.repeatEachIndex)
+    const [user] = usersFor(11, testInfo)
     const origin = baseUrl(testInfo)
     await openSignedIn(page, origin, user, CHRISTMAS)
     await waitFestival(page)
@@ -1800,7 +1780,9 @@ test.describe('节日装扮', () => {
       .poll(() => pages.getAttribute('data-moving'), { timeout: 5000 })
       .toBeNull()
 
-    const cell = page.locator('.hd-cell[data-date="2027-01-05"]')
+    const cell = page.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2027-01-05"]',
+    )
     await cell.click()
     await expect(cell).toHaveAttribute('aria-expanded', 'true')
     await expect(page.locator('.hd-dayview')).toBeVisible()
@@ -1828,9 +1810,8 @@ test.describe('节日装扮', () => {
 
   test('换人登录换成新的人的节日设置', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [userA, userB] = usersFor(browserName, 12, testInfo.repeatEachIndex, 2)
+    const [userA, userB] = usersFor(12, testInfo, 2)
     const origin = baseUrl(testInfo)
     await openSignedIn(page, origin, userA!, CHRISTMAS, {
       ...DEFAULT_EFFECTS,
@@ -1857,9 +1838,8 @@ test.describe('节日装扮', () => {
 
   test('圣诞装扮开着：日历翻月、点开一天收起、进年历点月份回来、按返回，每步都停稳、不横向滚动，最后今天页还有装扮', async ({
     page,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 17, testInfo.repeatEachIndex)
+    const [user] = usersFor(17, testInfo)
     const origin = baseUrl(testInfo)
     await openSignedIn(page, origin, user!, CHRISTMAS)
     await waitFestival(page)
@@ -1902,7 +1882,9 @@ test.describe('节日装扮', () => {
     await waitPagerSettled()
     await expectNoHorizontalOverflow(page)
 
-    const cell = page.locator('.hd-cell[data-date="2026-12-24"]')
+    const cell = page.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
+    )
     await cell.click()
     await expect(cell).toHaveAttribute('aria-expanded', 'true')
     await expect(page.locator('.hd-dayview')).toBeVisible()
@@ -1967,33 +1949,30 @@ test.describe('节日装扮', () => {
 
   test('堆积：换页清空、从头一个一个落，彩纸快速来回 6 次也不突然冒出一堆', async ({
     browser,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 19, testInfo.repeatEachIndex)
+    const [user] = usersFor(19, testInfo)
     const origin = baseUrl(testInfo)
     await runPileSwitchRapid(
       browser,
       origin,
       user,
       'bits',
-      '2026-12-31T10:00:00+08:00',
+      '2026-12-31T10:00:00-08:00',
     )
   })
 
   test('堆积：换页清空、从头一个一个落，下雪快速来回 6 次也不突然冒出一堆', async ({
     browser,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 22, testInfo.repeatEachIndex)
+    const [user] = usersFor(22, testInfo)
     const origin = baseUrl(testInfo)
     await runPileSwitchRapid(browser, origin, user, 'snow', CHRISTMAS)
   })
 
   test('堆积：切到后台再回来不清空，数目不变少，接着落', async ({
     browser,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 20, testInfo.repeatEachIndex)
+    const [user] = usersFor(20, testInfo)
     const origin = baseUrl(testInfo)
     for (const { kind, time } of PILE_DATES) {
       const { context, page } = await newSignedInContext(
@@ -2078,9 +2057,8 @@ test.describe('节日装扮', () => {
 
   test('堆积：减少动态效果时切过去和卡片一起出现，没有东西在动', async ({
     browser,
-    browserName,
   }, testInfo) => {
-    const [user] = usersFor(browserName, 21, testInfo.repeatEachIndex)
+    const [user] = usersFor(21, testInfo)
     const origin = baseUrl(testInfo)
     for (const { kind, time } of PILE_DATES) {
       const { context, page } = await newSignedInContext(
@@ -2140,15 +2118,32 @@ test.describe('节日装扮', () => {
           expect(frame.oldPileLeft).toBe(0)
           expect(frame.oldLooseLeft).toBe(0)
         }
+        const firstSeen: Record<string, number> = {}
+        const baseIds = Object.keys(content.pileBlocks)
+        for (const frame of segment.slice(contentIndex)) {
+          for (const hostId of baseIds) {
+            expect(
+              frame.pileBlocks[hostId],
+              `${kind} 堆积不见了`,
+            ).toBeDefined()
+          }
+          for (const [hostId, value] of Object.entries(frame.pileBlocks)) {
+            const previous = firstSeen[hostId]
+            if (previous === undefined) {
+              firstSeen[hostId] = value
+              continue
+            }
+            expect(
+              Math.abs(value - previous),
+              `${kind} 堆积在动`,
+            ).toBeLessThan(1e-6)
+          }
+        }
         for (const frame of segment.slice(contentIndex)) {
           expect(frame.running, `${kind} 还有东西在动`).toBe(0)
           expect(frame.loose, `${kind} 还有东西在落`).toBe(0)
           expect(frame.oldPileLeft).toBe(0)
           expect(frame.oldLooseLeft).toBe(0)
-          expect(
-            Math.abs(pileValue(frame, kind) - base),
-            `${kind} 堆积在动`,
-          ).toBeLessThan(1e-6)
         }
       }
       expect(sawCards, `${kind} 没有看到卡片和堆积一起出现`).toBe(true)

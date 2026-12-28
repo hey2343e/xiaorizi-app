@@ -23,7 +23,7 @@ import {
   parsePeriodItems,
   parseTheme,
   periodItemsSchema,
-  resolveNotifyText,
+  resolveNotifyTextEntry,
   themeSchema,
   validateNotifyText,
   type CalendarPrefs,
@@ -36,6 +36,10 @@ import {
   type PeriodItems,
   type Nav,
 } from '../../shared/schemas/index.ts'
+import {
+  normalizeClawbotCare,
+  validateClawbotCare,
+} from '../../shared/logic/clawbotCare.ts'
 import {
   normalizeCustomTimes,
   type CustomDate,
@@ -129,7 +133,26 @@ function toApiError(error: unknown): unknown {
   if (!issue) return invalidInput()
   const message = issue.message
   if (issue.path.includes('text')) {
-    if (message.includes('提醒文字') || message.includes('微信通知')) {
+    if (
+      message.includes('提醒文字') ||
+      message.includes('微信通知') ||
+      message.includes('不能换行') ||
+      message.includes('最多') ||
+      message.includes('写一句')
+    ) {
+      return invalidInput(message)
+    }
+    return invalidInput()
+  }
+  if (issue.path.includes('clawbot') || issue.path.includes('tz')) {
+    if (
+      message.includes('微信通知') ||
+      message.includes('不能换行') ||
+      message.includes('最多') ||
+      message.includes('写一句') ||
+      message.includes('时区') ||
+      message.includes('几条没回')
+    ) {
       return invalidInput(message)
     }
     return invalidInput()
@@ -197,7 +220,14 @@ export async function updateUserPrefs(
   }
 
   const updatedAt = nowIso()
-  await upsertUserPrefs(db, userId, changes, parsed.effects, updatedAt)
+  await upsertUserPrefs(
+    db,
+    userId,
+    changes,
+    parsed.effects,
+    undefined,
+    updatedAt,
+  )
 
   return getUserPrefs(db, userId)
 }
@@ -240,18 +270,25 @@ export async function getAuthPrefs(
   }
 }
 
-function cleanTextItem<T extends { text?: string }>(
+function cleanTextItem<T extends { text?: string; noNote?: true }>(
   key: NotifyTextKey,
   item: T,
-): Omit<T, 'text'> & { text?: string } {
-  const { text, ...rest } = item
+): Omit<T, 'text' | 'noNote'> & { text?: string; noNote?: true } {
+  const { text, noNote, ...rest } = item
   if (text === undefined) {
     return rest
   }
   const error = validateNotifyText(text)
   if (error) throw invalidInput(error)
-  const resolved = resolveNotifyText(key, text)
-  return resolved === undefined ? rest : { ...rest, text: resolved }
+  const resolved = resolveNotifyTextEntry(key, text, {
+    writeNoNote: noNote === true,
+  })
+  if (resolved.text === undefined) return rest
+  return {
+    ...rest,
+    text: resolved.text,
+    ...(resolved.noNote === true ? { noNote: true } : {}),
+  }
 }
 
 function cleanNotifyPatch(patch: NotifyPatch): Partial<Notify> {
@@ -276,6 +313,13 @@ function cleanNotifyPatch(patch: NotifyPatch): Partial<Notify> {
   if (patch.holiday !== undefined) result.holiday = patch.holiday
   if (patch.system !== undefined) result.system = patch.system
   if (patch.wish !== undefined) result.wish = patch.wish
+  if (patch.clawbot !== undefined) {
+    const normalized = normalizeClawbotCare(patch.clawbot)
+    const error = validateClawbotCare(normalized)
+    if (error) throw invalidInput(error)
+    result.clawbot = normalized
+  }
+  if (patch.tz !== undefined) result.tz = patch.tz
   return result
 }
 
@@ -283,6 +327,10 @@ function mergeEffects(base: Effects, patch: EffectsPatch): Effects {
   return {
     strike: patch.strike ?? base.strike,
     monthTurn: patch.monthTurn ?? base.monthTurn,
+    dayTurn: patch.dayTurn ?? base.dayTurn,
+    holidayPen: patch.holidayPen ?? base.holidayPen,
+    holidayInk: patch.holidayInk ?? base.holidayInk,
+    listStyle: patch.listStyle ?? base.listStyle,
     noteFlat: patch.noteFlat ?? base.noteFlat,
     festival: patch.festival ?? base.festival,
     festivalSway: patch.festivalSway ?? base.festivalSway,
@@ -302,6 +350,30 @@ function mergeEffects(base: Effects, patch: EffectsPatch): Effects {
 /** 新行、没有这一行时的 effects：默认值上合并本次带了的格子。 */
 function effectsInsertValue(patch: EffectsPatch): string {
   return JSON.stringify(mergeEffects(DEFAULT_EFFECTS, patch))
+}
+
+/** 新行、没有这一行时的 notify：默认值上合并本次带来的几项。 */
+function notifyInsertValue(patch: Partial<Notify>): string {
+  return JSON.stringify({ ...DEFAULT_NOTIFY, ...patch })
+}
+
+/**
+ * 在一条 SQL 里只改 notify 里本次带来的那几项，没带来的原样留着。
+ * 省的/时区的并发写入互不覆盖；空列、坏 JSON、不是对象时从默认值开始改。
+ */
+function mergeNotifySql(patch: Partial<Notify>): SQL {
+  const defaults = JSON.stringify(DEFAULT_NOTIFY)
+  const existing = sql`(CASE
+    WHEN json_valid(notify) THEN
+      CASE WHEN json_type(notify) = 'object' THEN notify ELSE ${defaults} END
+    ELSE ${defaults} END)`
+  let merged: SQL = existing
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue
+    const path = sql.raw(`'$.${key.replace(/[^a-zA-Z0-9_]/g, '')}'`)
+    merged = sql`json_set(${merged}, ${path}, json(${JSON.stringify(value)}))`
+  }
+  return merged
 }
 
 /**
@@ -364,6 +436,10 @@ function mergeEffectsSql(patch: EffectsPatch): SQL {
   return sql`json_object(
     'strike', ${enumField(patch.strike, ['marker', 'pen'], DEFAULT_EFFECTS.strike, 'strike')},
     'monthTurn', ${enumField(patch.monthTurn, ['turn', 'slide'], DEFAULT_EFFECTS.monthTurn, 'monthTurn')},
+    'dayTurn', ${enumField(patch.dayTurn, ['button', 'turn', 'slide'], DEFAULT_EFFECTS.dayTurn, 'dayTurn')},
+    'holidayPen', ${enumField(patch.holidayPen, ['wide', 'thin'], DEFAULT_EFFECTS.holidayPen, 'holidayPen')},
+    'holidayInk', ${enumField(patch.holidayInk, ['green', 'blue', 'yellow', 'orange', 'purple'], DEFAULT_EFFECTS.holidayInk, 'holidayInk')},
+    'listStyle', ${enumField(patch.listStyle, ['card', 'side'], DEFAULT_EFFECTS.listStyle, 'listStyle')},
     'noteFlat', ${boolField(patch.noteFlat, DEFAULT_EFFECTS.noteFlat, 'noteFlat')},
     'festival', ${boolField(patch.festival, DEFAULT_EFFECTS.festival, 'festival')},
     'festivalSway', ${boolField(patch.festivalSway, DEFAULT_EFFECTS.festivalSway, 'festivalSway')},
@@ -381,12 +457,16 @@ async function upsertUserPrefs(
   userId: string,
   changes: Partial<typeof userPrefs.$inferInsert>,
   effectsPatch: EffectsPatch | undefined,
+  notifyPatch: Partial<Notify> | undefined,
   updatedAt: string,
 ): Promise<void> {
   const set = {
     ...changes,
     ...(effectsPatch !== undefined
       ? { effects: mergeEffectsSql(effectsPatch) }
+      : {}),
+    ...(notifyPatch !== undefined
+      ? { notify: mergeNotifySql(notifyPatch) }
       : {}),
     updatedAt,
   }
@@ -419,9 +499,9 @@ export async function patchClientPrefs(
     throw toApiError(error)
   }
 
-  // 只有 notify / calendar 还需要在内存里合并；effects 完全交给 SQL。
+  // 只有 calendar 还需要在内存里合并；effects 和 notify 完全交给 SQL。
   const row =
-    parsed.notify !== undefined || parsed.calendar !== undefined
+    parsed.calendar !== undefined
       ? await db
           .select()
           .from(userPrefs)
@@ -430,6 +510,7 @@ export async function patchClientPrefs(
       : undefined
 
   const changes: Partial<typeof userPrefs.$inferInsert> = {}
+  let notifyPatch: Partial<Notify> | undefined
   if (parsed.theme !== undefined) {
     changes.theme = JSON.stringify(parsed.theme)
   }
@@ -437,10 +518,8 @@ export async function patchClientPrefs(
     changes.effects = effectsInsertValue(parsed.effects)
   }
   if (parsed.notify !== undefined) {
-    const base = parseNotify(row?.notify ?? null)
-    const cleaned = cleanNotifyPatch(parsed.notify)
-    const next: Notify = { ...base, ...cleaned }
-    changes.notify = JSON.stringify(next)
+    notifyPatch = cleanNotifyPatch(parsed.notify)
+    changes.notify = notifyInsertValue(notifyPatch)
   }
   if (parsed.calendar !== undefined) {
     const base = parseCalendar(row?.calendar ?? null)
@@ -460,7 +539,14 @@ export async function patchClientPrefs(
   }
 
   const updatedAt = nowIso()
-  await upsertUserPrefs(db, userId, changes, parsed.effects, updatedAt)
+  await upsertUserPrefs(
+    db,
+    userId,
+    changes,
+    parsed.effects,
+    notifyPatch,
+    updatedAt,
+  )
 
   return getClientPrefs(db, userId)
 }

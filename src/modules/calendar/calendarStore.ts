@@ -20,6 +20,7 @@ import {
   listEvents as apiListEvents,
   restoreEvent as apiRestoreEvent,
   setEventCompletion as apiSetEventCompletion,
+  updateEvent as apiUpdateEvent,
   type CategoryDto,
   type EventDto,
   type EventListResult,
@@ -28,6 +29,7 @@ import {
 import { createToggleActions } from './calendarToggle.ts'
 import { createDeleteActions } from './calendarDelete.ts'
 import { createEditActions } from './calendarEdit.ts'
+import { createMoveActions } from './calendarMove.ts'
 import {
   isAborted,
   isUnauthorized,
@@ -60,6 +62,7 @@ const defaultDeps: CalendarStoreDeps = {
   deleteEvent: apiDeleteEvent,
   restoreEvent: apiRestoreEvent,
   getEvent: apiGetEvent,
+  updateEvent: apiUpdateEvent,
 }
 
 export function createCalendarStore(
@@ -72,6 +75,16 @@ export function createCalendarStore(
   const completionOverlay = new Map<string, boolean>()
   const toggles = new Map<string, ToggleState>()
   const deleteOps: DeleteOp[] = []
+  const moveOverlays = new Map<
+    number,
+    {
+      eventId: string
+      occurrenceDate: string
+      from: string
+      to: string
+      recurring: boolean
+    }
+  >()
   const monthCache = new Map<number, { revision: number; items: CalendarItem[] }>()
   const eventQueues = new Map<string, Promise<unknown>>()
   const activeRanges: CalendarDateRange[] = []
@@ -96,11 +109,37 @@ export function createCalendarStore(
   const fetchedMonths = new Set<number>()
   let opSeq = 0
   let toastSeq = 0
+  /** 等着的提示按先后排队，一模一样的话只留一条。 */
+  const pendingToasts: Array<{
+    message: string
+    actionLabel: string
+    action: ToastAction
+    opId?: number
+  }> = []
+  /** 现在这条提示是什么时候放出来的：被新撤销顶掉时看它够不够 1 秒。 */
+  let toastShownAt = 0
+  /** 点了撤销、还没真的成功或失败的操作编号。 */
+  const undoing = new Set<number>()
+  const sessionCleanups = new Set<() => void>()
+  const onSessionEnd = (cleanup: () => void): (() => void) => {
+    sessionCleanups.add(cleanup)
+    return () => {
+      sessionCleanups.delete(cleanup)
+    }
+  }
   let everLoaded = false
   let requestSeq = 0
   let lastAppliedSeq = 0
 
   const emit = (): void => {
+    // 把「这次登录后确实取到过的月份」挂在 rangeLoad 上给月视图读；
+    // 不放进可枚举字段，已有的快照断言不受影响。
+    Object.defineProperty(snapshot.rangeLoad, 'fetchedMonths', {
+      value: [...fetchedMonths],
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    })
     snapshot = { ...snapshot, version: snapshot.version + 1 }
     for (const listener of listeners) listener()
   }
@@ -148,17 +187,130 @@ export function createCalendarStore(
       }
     }
   }
+  const showToastNow = (entry: {
+    message: string
+    actionLabel: string
+    action: ToastAction
+    opId?: number
+  }): void => {
+    toastSeq += 1
+    toastShownAt = Date.now()
+    snapshot = {
+      ...snapshot,
+      toast: {
+        key: toastSeq,
+        message: entry.message,
+        actionLabel: entry.actionLabel,
+        action: entry.action,
+        opId: entry.action === 'undo' ? entry.opId : undefined,
+      },
+    }
+  }
+  const queueToast = (
+    entry: {
+      message: string
+      actionLabel: string
+      action: ToastAction
+      opId?: number
+    },
+    front = false,
+  ): void => {
+    if (pendingToasts.some((item) => item.message === entry.message)) return
+    if (front) pendingToasts.unshift(entry)
+    else pendingToasts.push(entry)
+  }
+  const showNextToast = (): boolean => {
+    if (snapshot.toast !== null || undoing.size > 0) return false
+    const next = pendingToasts.shift()
+    if (!next) return false
+    showToastNow(next)
+    return true
+  }
   const setToast = (
     message: string, actionLabel: string, action: ToastAction, opId?: number,
   ): void => {
-    toastSeq += 1
-    snapshot = { ...snapshot, toast: { key: toastSeq, message, actionLabel, action, opId } }
+    const current = snapshot.toast
+    if (action === 'undo') {
+      // 正放着的失败提示被新的「撤销」顶掉：不到 1 秒的放回队里，满 1 秒的算看过了。
+      if (
+        current !== null &&
+        current.action === 'none' &&
+        Date.now() - toastShownAt < 1000
+      ) {
+        queueToast(
+          {
+            message: current.message,
+            actionLabel: current.actionLabel,
+            action: current.action,
+            opId: current.opId,
+          },
+          true,
+        )
+      }
+      // 新的「撤销」照旧马上出来，不排队。
+      showToastNow({ message, actionLabel, action, opId })
+      cleanupDeleteOps()
+      emit()
+      return
+    }
+    // 自己那一条撤销失败的提示，或者正在点的撤销出了结果：先出它。
+    if (
+      current !== null &&
+      current.action === 'undo' &&
+      opId !== undefined &&
+      current.opId === opId
+    ) {
+      showToastNow({ message, actionLabel, action, opId })
+      cleanupDeleteOps()
+      emit()
+      return
+    }
+    if (
+      current === null &&
+      opId !== undefined &&
+      undoing.has(opId)
+    ) {
+      showToastNow({ message, actionLabel, action, opId })
+      cleanupDeleteOps()
+      emit()
+      return
+    }
+    // 一模一样的字只留一条。
+    if (current !== null && current.message === message) return
+    if (pendingToasts.some((item) => item.message === message)) return
+    // 正放着提示或有撤销在等结果：先排队，等前面的收起来再按先后出来。
+    if (current !== null || undoing.size > 0) {
+      queueToast({ message, actionLabel, action, opId })
+      return
+    }
+    if (pendingToasts.length > 0) {
+      queueToast({ message, actionLabel, action, opId })
+      if (showNextToast()) {
+        cleanupDeleteOps()
+        emit()
+      }
+      return
+    }
+    showToastNow({ message, actionLabel, action, opId })
     cleanupDeleteOps()
     emit()
   }
   const clearToastForOp = (opId: number): void => {
     if (snapshot.toast?.opId !== opId) return
     snapshot = { ...snapshot, toast: null }
+    toastShownAt = 0
+    showNextToast()
+  }
+  const beginUndo = (opId: number): void => {
+    undoing.add(opId)
+  }
+  const endUndo = (opId: number): void => {
+    if (!undoing.delete(opId)) return
+    if (undoing.size > 0) return
+    if (showNextToast()) {
+      cleanupDeleteOps()
+      emit()
+    }
   }
   const applyEvent = (event: EventDto): void => {
     events.set(event.id, event)
@@ -348,6 +500,8 @@ export function createCalendarStore(
 
   const clearAll = (): void => {
     session += 1
+    for (const cleanup of [...sessionCleanups]) cleanup()
+    sessionCleanups.clear()
     if (currentBatch && !currentBatch.done) currentBatch.resolve(false)
     currentBatch = null
     events.clear()
@@ -357,6 +511,10 @@ export function createCalendarStore(
     completionOverlay.clear()
     toggles.clear()
     deleteOps.length = 0
+    pendingToasts.length = 0
+    undoing.clear()
+    toastShownAt = 0
+    moveOverlays.clear()
     eventQueues.clear()
     activeRanges.length = 0
     fetchedMonths.clear()
@@ -470,6 +628,7 @@ export function createCalendarStore(
       categories,
       completionOverlay,
       deletes: deleteOps.filter((op) => op.hide),
+      moves: [...moveOverlays.values()],
       serial,
     })
     if (cached && sameCalendarItems(cached.items, fresh)) {
@@ -569,16 +728,16 @@ export function createCalendarStore(
 
   const ctx: CalendarStoreContext = {
     deps, events, eventOverrides,
-    completionOverlay, toggles, deleteOps,
+    completionOverlay, toggles, deleteOps, moveOverlays,
     activeRanges,
     getCategories: () => categories,
     getSession: () => session,
     isAuthActive: () => authActive,
-    emit, setDataChanged, setToast, clearToastForOp, cleanupDeleteOps,
+    emit, setDataChanged, setToast, beginUndo, endUndo, clearToastForOp, cleanupDeleteOps,
     applyEvent, applyLocalCompletion, restoreDeleteSnapshot, enqueueEvent,
     applyServerEvent,
     startBatch, scheduleConfirmRefresh, refresh, verifyRanges,
-    replaceCategories,
+    replaceCategories, onSessionEnd,
     getToast: () => snapshot.toast,
     nextOpId: () => {
       opSeq += 1
@@ -588,11 +747,14 @@ export function createCalendarStore(
   const toggleActions = createToggleActions(ctx, deps)
   const deleteActions = createDeleteActions(ctx, deps)
   const editActions = createEditActions(ctx, deps)
+  const moveActions = createMoveActions(ctx, deps)
 
   const dismissToast = (key?: number): void => {
     if (!snapshot.toast) return
     if (key !== undefined && snapshot.toast.key !== key) return
     snapshot = { ...snapshot, toast: null }
+    toastShownAt = 0
+    showNextToast()
     cleanupDeleteOps()
     emit()
   }
@@ -627,8 +789,23 @@ export function createCalendarStore(
     },
     setAuth, signOut, setRanges, enterRanges, refresh, retry, verifyRanges, getMonthItems,
     toggleItem: toggleActions.toggleItem,
+    moveItem: moveActions.moveItem,
     deleteItem: deleteActions.deleteItem,
-    undoToast: deleteActions.undoToast,
+    undoToast: () => {
+      const toast = snapshot.toast
+      if (
+        !toast ||
+        toast.action !== 'undo' ||
+        toast.opId === undefined
+      ) {
+        return
+      }
+      if (moveActions.hasOp(toast.opId)) {
+        moveActions.undoToast()
+      } else {
+        deleteActions.undoToast()
+      }
+    },
     dismissToast, putEvent, putServerData,
     applyServerEvent: putServerEvent,
     ...editActions,

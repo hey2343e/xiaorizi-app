@@ -39,6 +39,7 @@ export const ICON_NAMES = [
   'study',
   'sun',
   'tag',
+  'to-desktop',
   'x-small',
   'divider',
   'hint-arrow',

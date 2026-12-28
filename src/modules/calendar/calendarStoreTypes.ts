@@ -1,6 +1,7 @@
 import type { CalendarDateRange } from './calendarMath.ts'
 import type { CalendarItem } from './types.ts'
 import type { EventInput } from '../../../shared/schemas/index.ts'
+import type { MoveOverlay } from './calendarData.ts'
 import type {
   CategoryDto,
   DeleteScope,
@@ -10,6 +11,7 @@ import type {
   EventOverrideDto,
   GetEventResult,
   RestoreRequest,
+  UpdateEventRequest,
 } from './calendarApi.ts'
 
 export type CalendarStatus = 'loading' | 'ready' | 'error'
@@ -83,6 +85,10 @@ export interface CalendarStoreDeps {
     saveId?: string
   }>
   getEvent: (eventId: string) => Promise<GetEventResult>
+  updateEvent: (
+    eventId: string,
+    body: UpdateEventRequest,
+  ) => Promise<EventMutationResult>
 }
 
 export interface Batch {
@@ -130,6 +136,7 @@ export interface CalendarStoreContext {
   completionOverlay: Map<string, boolean>
   toggles: Map<string, ToggleState>
   deleteOps: DeleteOp[]
+  moveOverlays: Map<number, MoveOverlay>
   activeRanges: CalendarDateRange[]
   getCategories: () => readonly CategoryDto[]
   getSession: () => number
@@ -144,6 +151,9 @@ export interface CalendarStoreContext {
     action: ToastAction,
     opId?: number,
   ) => void
+  /** 点了某条撤销：在它真的成功或失败以前，队里的提示先不冒出来。 */
+  beginUndo: (opId: number) => void
+  endUndo: (opId: number) => void
   clearToastForOp: (opId: number) => void
   cleanupDeleteOps: () => void
   applyEvent: (event: EventDto) => void
@@ -166,6 +176,8 @@ export interface CalendarStoreContext {
   refresh: () => Promise<boolean>
   verifyRanges: (extraRanges?: readonly CalendarDateRange[]) => Promise<VerifiedData>
   replaceCategories: (categories: readonly CategoryDto[]) => void
+  /** 退出登录、换人登录时马上叫醒在等定时器的任务；返回取消登记的函数。 */
+  onSessionEnd: (cleanup: () => void) => () => void
 }
 
 export interface SavedMutationParams {
@@ -190,6 +202,8 @@ export interface CalendarStoreType {
   verifyRanges: (extraRanges?: readonly CalendarDateRange[]) => Promise<VerifiedData>
   getMonthItems: (serial: number) => readonly CalendarItem[]
   toggleItem: (item: CalendarItem) => void
+  /** 只改日期：先在界面上挪，再向服务器取最新的这一条，只改日期存回去。 */
+  moveItem: (item: CalendarItem, to: string) => boolean
   deleteItem: (item: CalendarItem, scope: DeleteScope) => void
   undoToast: () => void
   dismissToast: (key?: number) => void

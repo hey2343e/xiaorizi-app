@@ -10,6 +10,10 @@ export interface CalendarItem {
   kind: 'event' | 'deadline'
   title: string
   color: CategoryColor
+  /** 备注；没有是空字符串 */
+  note?: string
+  /** 分类编号；没选或分类已删是 null */
+  categoryId?: string | null
   allDay: boolean
   /** HH:mm；全天是 null */
   startTime: string | null
@@ -17,4 +21,27 @@ export interface CalendarItem {
   endTime: string | null
   completed: boolean
   recurring: boolean
+}
+
+/** 正在拖的那一条：原来在哪天、松开准备放哪天。 */
+export interface DragGhost {
+  eventId: string
+  occurrenceDate: string
+  from: string
+  shown: boolean
+  item: CalendarItem
+}
+
+/** 正在拖的那一条在原来那天的标记。 */
+export interface LiftedMark {
+  eventId: string
+  occurrenceDate: string
+  from: string
+}
+
+/** 刚放下的那一条的标记。 */
+export interface PlacedMark {
+  eventId: string
+  originalDate: string
+  date: string
 }

@@ -63,6 +63,26 @@ async function mockSignedIn(
       }),
     })
   })
+  await page.route('**/api/admin/people', (route) =>
+    route.fulfill({
+      status: user.role === 'admin' ? 200 : 403,
+      contentType: 'application/json',
+      body:
+        user.role === 'admin'
+          ? JSON.stringify({
+              users: [
+                {
+                  id: 'u-admin',
+                  username: user.username,
+                  role: 'admin',
+                  createdAt: '2026-12-01T00:00:00.000Z',
+                },
+              ],
+              invites: [],
+            })
+          : '{"error":{"code":"FORBIDDEN","message":"没有权限"}}',
+    }),
+  )
 }
 
 function nav(page: Page) {
@@ -73,7 +93,7 @@ function heading(page: Page, name: string) {
   return page.getByRole('heading', { name, level: 1 })
 }
 
-/** 日历页的大标题是当前月份，按北京时间算。 */
+/** 日历页的大标题是当前月份，按默认时区（北京）算。 */
 function calendarHeading(): string {
   const month = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Shanghai',
@@ -965,20 +985,67 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     expect(await group.evaluate((element) => getComputedStyle(element).flexWrap)).toBe(
       'wrap',
     )
+
+    await write.getByRole('button', { name: '取消', exact: true }).click()
+    await edit.getByRole('button', { name: '取消', exact: true }).click()
+    await page.setViewportSize({ width: 320, height: 780 })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '125%'
+    })
+    await notificationRow(page, '截止日期').click()
+    const deadlineEdit = page.getByRole('dialog', { name: '截止日期' })
+    await expect(deadlineEdit).toBeVisible()
+    await deadlineEdit.getByRole('button', { name: '自己写', exact: true }).click()
+    const deadlineWrite = page.getByRole('dialog', { name: '自己写' })
+    await expect(deadlineWrite).toBeVisible()
+    const deadlineGroup = deadlineWrite.getByRole('group', {
+      name: '插入会变的内容',
+    })
+    await deadlineWrite.locator('textarea').fill('改一下')
+    await expect(
+      deadlineGroup.getByRole('button', { name: '＋ 备注', exact: true }),
+    ).toBeVisible()
+    const buttons = deadlineGroup.getByRole('button')
+    await expect(buttons).toHaveCount(4)
+    const rects = await buttons.evaluateAll((elements) =>
+      elements.map((element) => {
+        const rect = element.getBoundingClientRect()
+        return {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+        }
+      }),
+    )
+    for (let index = 0; index < rects.length; index += 1) {
+      const current = rects[index]
+      expect(current.left).toBeGreaterThanOrEqual(0)
+      expect(current.right).toBeLessThanOrEqual(320.5)
+      for (let other = index + 1; other < rects.length; other += 1) {
+        const candidate = rects[other]
+        const overlap =
+          current.left < candidate.right - 0.5 &&
+          candidate.left < current.right - 0.5 &&
+          current.top < candidate.bottom - 0.5 &&
+          candidate.top < current.bottom - 0.5
+        expect(overlap, `${index} 和 ${other} 按钮不重叠`).toBe(false)
+      }
+    }
   })
 })
 
-test.describe('今天页日期按北京时间（手机时区洛杉矶）', () => {
+test.describe('今天页日期按手机当地时区（洛杉矶）', () => {
   test.use({ timezoneId: 'America/Los_Angeles' })
 
-  test('北京零点前显示当天，拨过零点切回前台变成后一天', async ({
+  test('当地零点前显示当天，拨过零点切回前台变成后一天', async ({
     page,
   }) => {
     await mockSignedIn(page)
-    // 北京 2026-12-23 23:59:30（洛杉矶 12-23 07:59:30）；
-    // 拨过北京零点后北京是 12-24，洛杉矶仍是 12-23，改成本地时区就会停在旧日期。
+    // 洛杉矶 2026-12-23 23:59:30（北京已经是 12-24 15:59:30）；
+    // 拨过当地零点后洛杉矶是 12-24，按北京时间算会提前换天。
     await page.clock.install({
-      time: new Date('2026-12-23T23:59:30+08:00'),
+      time: new Date('2026-12-23T23:59:30-08:00'),
     })
     await page.goto('/')
     await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
@@ -986,7 +1053,7 @@ test.describe('今天页日期按北京时间（手机时区洛杉矶）', () =>
       page.getByText('12月23日 周三', { exact: true }),
     ).toBeVisible()
 
-    await page.clock.setFixedTime(new Date('2026-12-24T00:00:30+08:00'))
+    await page.clock.setFixedTime(new Date('2026-12-24T00:00:30-08:00'))
     // 模拟从后台切回前台。
     await page.evaluate(() => {
       document.dispatchEvent(new Event('visibilitychange'))

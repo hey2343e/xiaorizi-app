@@ -1,4 +1,4 @@
-# 检查代码：Kimi K3.2 Flash
+# 检查代码：Kimi K3.2 Flash（报找不到模型时换 kimi-k3.2-flash-eco，用户 2026-12-28 同意）
 - id: agent-default-model
   config:
     provider: opendesign-kimi

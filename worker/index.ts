@@ -1,7 +1,13 @@
 import { Hono } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { ApiError, ERROR_CODES } from './errors.ts'
-import { auth, noStore, pepperGuard, security } from './middleware.ts'
+import {
+  adminOnly,
+  auth,
+  noStore,
+  pepperGuard,
+  security,
+} from './middleware.ts'
 import type { AppVariables } from './middleware.ts'
 import { isDbHealthy } from './platform/db.ts'
 import {
@@ -10,9 +16,20 @@ import {
   logoutHandler,
   meHandler,
   recoverHandler,
+  registerHandler,
   recoveryCodesStatusHandler,
   regenerateRecoveryCodesHandler,
 } from './routes/auth.ts'
+import {
+  createInviteHandler,
+  listPeopleHandler,
+  resetPasswordHandler,
+  revokeInviteHandler,
+} from './routes/admin.ts'
+import {
+  dismissAlertHandler,
+  listAlertsHandler,
+} from './routes/alerts.ts'
 import { setup, setupStatus } from './routes/setup.ts'
 import { getPrefsHandler, patchPrefsHandler } from './routes/prefs.ts'
 import {
@@ -30,6 +47,17 @@ import {
   setEventCompletionHandler,
   updateEventHandler,
 } from './routes/events.ts'
+import {
+  bindServerchanHandler,
+  checkClawbotHandler,
+  deleteClawbotHandler,
+  deleteServerchanHandler,
+  getPushHandler,
+  helloClawbotHandler,
+  pollClawbotHandler,
+  sendTestHandler,
+  startClawbotQrHandler,
+} from './routes/push.ts'
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>()
 
@@ -38,6 +66,7 @@ app.use('/api/*', noStore)
 app.use('/api/*', pepperGuard)
 app.use('/api/*', security)
 app.use('/api/*', auth)
+app.use('/api/admin/*', adminOnly)
 
 app.on(['GET', 'HEAD'], '/api/health', async (c) => {
   const dbOk = await isDbHealthy(c.env)
@@ -52,6 +81,7 @@ app.post('/api/setup', setup)
 app.post('/api/auth/login', loginHandler)
 app.post('/api/auth/logout', logoutHandler)
 app.post('/api/auth/recover', recoverHandler)
+app.post('/api/auth/register', registerHandler)
 app.post('/api/auth/password', changePasswordHandler)
 app.get('/api/auth/recovery-codes', recoveryCodesStatusHandler)
 app.post('/api/auth/recovery-codes', regenerateRecoveryCodesHandler)
@@ -69,6 +99,21 @@ app.patch('/api/events/:id', updateEventHandler)
 app.delete('/api/events/:id', deleteEventHandler)
 app.post('/api/events/:id/restore', restoreEventHandler)
 app.put('/api/events/:id/completion', setEventCompletionHandler)
+app.get('/api/push', getPushHandler)
+app.post('/api/push/clawbot/qr', startClawbotQrHandler)
+app.post('/api/push/clawbot/check', checkClawbotHandler)
+app.post('/api/push/clawbot/hello', helloClawbotHandler)
+app.post('/api/push/clawbot/poll', pollClawbotHandler)
+app.put('/api/push/serverchan', bindServerchanHandler)
+app.delete('/api/push/clawbot', deleteClawbotHandler)
+app.delete('/api/push/serverchan', deleteServerchanHandler)
+app.post('/api/push/test', sendTestHandler)
+app.get('/api/admin/people', listPeopleHandler)
+app.post('/api/admin/invites', createInviteHandler)
+app.delete('/api/admin/invites/:id', revokeInviteHandler)
+app.post('/api/admin/users/:id/reset-password', resetPasswordHandler)
+app.get('/api/alerts', listAlertsHandler)
+app.post('/api/alerts/:id/dismiss', dismissAlertHandler)
 
 // 未匹配的路径：/api/ 走 404（鉴权中间件已跑过）；其余交给 ASSETS 或 404。
 app.notFound((c) => {

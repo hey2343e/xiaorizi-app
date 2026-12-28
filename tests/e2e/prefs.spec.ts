@@ -1,58 +1,14 @@
 /// <reference lib="dom" />
-import { readFileSync } from 'node:fs'
 import { expect, request, test } from '@playwright/test'
 import type { Browser, BrowserContext, Locator, Page } from '@playwright/test'
+import { accountAt, type E2eUser } from './accounts.ts'
 import {
   DEFAULT_EFFECTS,
   DEFAULT_NOTIFY,
   DEFAULT_THEME,
 } from '../../shared/schemas/index.ts'
 
-interface PrefsUser {
-  username: string
-  nickname: string
-  password: string
-}
-
-interface TestInfoFile {
-  prefsUsers: PrefsUser[]
-  regenUsers: PrefsUser[]
-  switchAUsers: PrefsUser[]
-  switchBUsers: PrefsUser[]
-  expireAUsers: PrefsUser[]
-  expireBUsers: PrefsUser[]
-  reloginUsers: PrefsUser[]
-  migrateUsers: PrefsUser[]
-  otherUser: PrefsUser
-}
-
-function readInfo(browserName: string): TestInfoFile {
-  const dir = browserName === 'chromium' ? 'chromium' : 'webkit'
-  return JSON.parse(
-    readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
-  ) as TestInfoFile
-}
-
-function userFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
-  return info.prefsUsers[repeatIndex % info.prefsUsers.length]
-}
-
-function regenUserFor(info: TestInfoFile, repeatIndex: number): PrefsUser {
-  return info.regenUsers[repeatIndex % info.regenUsers.length]
-}
-
-function accountFor(users: PrefsUser[], repeatIndex: number): PrefsUser {
-  return users[repeatIndex % users.length]
-}
-
-function migrateUserFor(
-  info: TestInfoFile,
-  repeatIndex: number,
-  slot = 0,
-): PrefsUser {
-  const index = slot * 5 + repeatIndex
-  return info.migrateUsers[index % info.migrateUsers.length]
-}
+type PrefsUser = E2eUser
 
 async function loginWith(
   page: Page,
@@ -134,6 +90,36 @@ async function expectServerPrefs(
   await expect
     .poll(async () => readServerPrefs(page))
     .toMatchObject(expected)
+}
+
+/** 换人登录时只允许新行为里的「悄悄存时区」那一笔，不能带旧用户的其他设置。 */
+function otherThanTimezoneSync(patches: readonly string[]): string[] {
+  const rest: string[] = []
+  for (const raw of patches) {
+    try {
+      const parsed = JSON.parse(raw) as {
+        notify?: Record<string, unknown>
+        [key: string]: unknown
+      }
+      const topKeys = Object.keys(parsed)
+      const notifyKeys =
+        parsed.notify && typeof parsed.notify === 'object'
+          ? Object.keys(parsed.notify)
+          : []
+      if (
+        topKeys.length === 1 &&
+        topKeys[0] === 'notify' &&
+        notifyKeys.length === 1 &&
+        notifyKeys[0] === 'tz'
+      ) {
+        continue
+      }
+    } catch {
+      // 解析不了的原样算进去
+    }
+    rest.push(raw)
+  }
+  return rest
 }
 
 function notificationRow(page: Page, title: string): Locator {
@@ -371,11 +357,9 @@ test.describe.configure({ mode: 'serial' })
 
 test('换人登录：甲改过、不刷新直接退出，乙登录看到默认值且不替乙保存', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const userA = userFor(info, testInfo.repeatEachIndex)
-  const userB = info.otherUser
+  const userA = accountAt(testInfo, 'prefsUsers', 0)
+  const userB = accountAt(testInfo, 'otherUsers', 0)
   await loginWith(page, userA)
 
   let checkingB = false
@@ -405,6 +389,7 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
     effects: { noteFlat: true },
   })
 
+  await mockSetupNotNeeded(page)
   await logoutViaUiWithoutReload(page)
   checkingB = true
   await loginWith(page, userB)
@@ -414,7 +399,8 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
 
   await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
-  expect(patchesForB).toEqual([])
+  expect(otherThanTimezoneSync(patchesForB)).toEqual([])
+  expect(patchesForB.length).toBeLessThanOrEqual(1)
   await expect.poll(async () => readAuthPrefs(page)).toEqual({
     theme: null,
     effects: null,
@@ -431,10 +417,8 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
 
 test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不闪', async ({
   browser,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const user = userFor(info, testInfo.repeatEachIndex)
+  const user = accountAt(testInfo, 'prefsUsers', 1)
   const baseURL = testInfo.project.use.baseURL ?? ''
   const contextA = await makeContext(browser, baseURL)
   const pageA = await contextA.newPage()
@@ -456,7 +440,7 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
     .getByRole('radio', { name: '马克笔' })
     .click()
   await pageA
-    .getByRole('radiogroup', { name: '换月效果' })
+    .getByRole('radiogroup', { name: '翻页效果' })
     .getByRole('radio', { name: '平移' })
     .click()
   await pageA.getByRole('switch', { name: '粘住便利贴的角' }).click()
@@ -507,7 +491,7 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
     pageB.getByRole('radiogroup', { name: '打卡横线' }).getByRole('radio', { name: '马克笔' }),
   ).toBeChecked()
   await expect(
-    pageB.getByRole('radiogroup', { name: '换月效果' }).getByRole('radio', { name: '平移' }),
+    pageB.getByRole('radiogroup', { name: '翻页效果' }).getByRole('radio', { name: '平移' }),
   ).toBeChecked()
   await expect(pageB.getByRole('switch', { name: '粘住便利贴的角' })).toBeChecked()
   await pageB.goto('/settings/notifications')
@@ -521,10 +505,8 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
 
 test('搬一次：浏览器旧颜色搬到服务器；换没存过的人登录是默认颜色', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const fresh = migrateUserFor(info, testInfo.repeatEachIndex)
+  const fresh = accountAt(testInfo, 'migrateUsers', 0)
   await page.addInitScript(() => {
     if (!location.protocol.startsWith('http')) return
     if (sessionStorage.getItem('__oldPrefsSeeded')) return
@@ -554,8 +536,9 @@ test('搬一次：浏览器旧颜色搬到服务器；换没存过的人登录�
     base: 'dark',
   })
 
+  await mockSetupNotNeeded(page)
   await logoutViaApiAndUi(page)
-  const other = info.otherUser
+  const other = accountAt(testInfo, 'otherUsers', 1)
   await loginWith(page, other)
   await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
@@ -574,11 +557,9 @@ test('搬一次：浏览器旧颜色搬到服务器；换没存过的人登录�
 
 test('重现一：搬一次失败后甲不刷新退出，乙登录不会拿到旧颜色也不替乙保存', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const fresh = migrateUserFor(info, testInfo.repeatEachIndex, 1)
-  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 4)
+  const fresh = accountAt(testInfo, 'migrateUsers', 1)
+  const userB = accountAt(testInfo, 'migrateUsers', 4)
   await seedOldPrefs(page)
 
   let failMigration = true
@@ -621,7 +602,8 @@ test('重现一：搬一次失败后甲不刷新退出，乙登录不会拿到�
   await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
   await waitUiTurn(page)
-  expect(patchesForB).toEqual([])
+  expect(otherThanTimezoneSync(patchesForB)).toEqual([])
+  expect(patchesForB.length).toBeLessThanOrEqual(1)
   await expect.poll(async () => readAuthPrefs(page)).toEqual({
     theme: null,
     effects: null,
@@ -645,10 +627,8 @@ test('重现一：搬一次失败后甲不刷新退出，乙登录不会拿到�
 
 test('重新生成恢复码时关弹窗又退出：仍显示 8 个新码，能用新码重设密码', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const user = regenUserFor(info, testInfo.repeatEachIndex)
+  const user = accountAt(testInfo, 'regenUsers', 0)
   await loginWith(page, user)
   await page.goto('/settings/account')
   await expect(
@@ -719,11 +699,9 @@ test('重新生成恢复码时关弹窗又退出：仍显示 8 个新码，能�
 
 test('换人登录（退出）：甲卡住的重新生成回应到乙登录后才到，乙看不到新码、Cookie 还在且能存设置', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const userA = accountFor(info.switchAUsers, testInfo.repeatEachIndex)
-  const userB = accountFor(info.switchBUsers, testInfo.repeatEachIndex)
+  const userA = accountAt(testInfo, 'switchAUsers', 0)
+  const userB = accountAt(testInfo, 'switchBUsers', 0)
   await loginWith(page, userA)
   await page.goto('/settings/account')
   await expect(
@@ -817,11 +795,9 @@ test('换人登录（退出）：甲卡住的重新生成回应到乙登录后�
 
 test('换人登录（登录过期）：甲卡住的 401 回应（带删 Cookie 那一行）到乙登录后才到，乙看不到新码、Cookie 还在且能存设置', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const userA = accountFor(info.expireAUsers, testInfo.repeatEachIndex)
-  const userB = accountFor(info.expireBUsers, testInfo.repeatEachIndex)
+  const userA = accountAt(testInfo, 'expireAUsers', 0)
+  const userB = accountAt(testInfo, 'expireBUsers', 0)
   await loginWith(page, userA)
   await page.goto('/settings/account')
   await expect(
@@ -830,7 +806,7 @@ test('换人登录（登录过期）：甲卡住的 401 回应（带删 Cookie �
   await expect(page.getByRole('button', { name: '重新生成' })).toBeVisible()
 
   // 用另一个请求上下文拿着甲的凭证退出，让服务器删掉甲的会话；
-  // 浏览器里的旧凭证还在，重新生成请求才会收到真服务器的 401 和清 Cookie 头。
+  // 浏览器里的旧凭证还在，重新生成请求才会收到真服务器的 401。
   const baseURL = testInfo.project.use.baseURL ?? ''
   const cookiesA = await page.context().cookies()
   const sessionA = cookiesA.find((cookie) => cookie.name === 'xrz_session')
@@ -862,10 +838,10 @@ test('换人登录（登录过期）：甲卡住的 401 回应（带删 Cookie �
       await route.continue()
       return
     }
-    // 真服务器返回 401 并带着删 Cookie 的那一行，把回应卡在浏览器这头。
+    // 真服务器返回 401（不再清登录），把回应卡在浏览器这头。
     const response = await route.fetch()
     expect(response.status()).toBe(401)
-    expect(response.headers()['set-cookie'] ?? '').toContain('Max-Age=0')
+    expect(response.headers()['set-cookie']).toBeUndefined()
     markResponseReady?.()
     await holdResponse
     try {
@@ -944,10 +920,8 @@ test('换人登录（登录过期）：甲卡住的 401 回应（带删 Cookie �
 
 test('同一个人重新登录：甲退出后自己再登录，卡住的重新生成回应到了仍显示 8 个新码', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const user = accountFor(info.reloginUsers, testInfo.repeatEachIndex)
+  const user = accountAt(testInfo, 'reloginUsers', 0)
   await loginWith(page, user)
   await page.goto('/settings/account')
   await expect(
@@ -1011,10 +985,8 @@ test('同一个人重新登录：甲退出后自己再登录，卡住的重新�
 
 test('消息提醒页弹窗开着时按浏览器返回先关弹窗，再返回离开；到外观页存颜色失败，提示条要出现在屏幕里', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 2))
   await page.route('**/api/prefs', async (route) => {
     if (route.request().method() !== 'PATCH') {
       await route.continue()
@@ -1071,11 +1043,9 @@ test('消息提醒页弹窗开着时按浏览器返回先关弹窗，再返回�
 
 test('重现二：搬一次失败后甲改绿存成功再退出，乙登录仍是默认值也不替乙保存', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const fresh = migrateUserFor(info, testInfo.repeatEachIndex, 2)
-  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 5)
+  const fresh = accountAt(testInfo, 'migrateUsers', 2)
+  const userB = accountAt(testInfo, 'migrateUsers', 5)
   await seedOldPrefs(page)
 
   let failMigration = true
@@ -1127,7 +1097,8 @@ test('重现二：搬一次失败后甲改绿存成功再退出，乙登录仍�
   await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
   await waitUiTurn(page)
-  expect(patchesForB).toEqual([])
+  expect(otherThanTimezoneSync(patchesForB)).toEqual([])
+  expect(patchesForB.length).toBeLessThanOrEqual(1)
   await expect.poll(async () => readAuthPrefs(page)).toEqual({
     theme: null,
     effects: null,
@@ -1151,10 +1122,8 @@ test('重现二：搬一次失败后甲改绿存成功再退出，乙登录仍�
 
 test('外观：弹窗里选了两边一起变，换月小样能换月，示例打卡能划掉', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 3))
   await page.goto('/settings/appearance')
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
@@ -1197,16 +1166,16 @@ test('外观：弹窗里选了两边一起变，换月小样能换月，示例�
   )
   await strikeDialog2.getByRole('button', { name: '好了', exact: true }).click()
 
-  await page.getByRole('button', { name: '预览换月效果' }).click()
-  const turnDialog = page.getByRole('dialog', { name: '换月效果' })
+  await page.getByRole('button', { name: '预览翻页效果' }).click()
+  const turnDialog = page.getByRole('dialog', { name: '翻页效果' })
   await expect(turnDialog).toBeVisible()
   await turnDialog
-    .getByRole('radiogroup', { name: '换月效果' })
+    .getByRole('radiogroup', { name: '翻页效果' })
     .getByRole('radio', { name: '平移' })
     .click()
   await expect(
     page
-      .getByRole('radiogroup', { name: '换月效果' })
+      .getByRole('radiogroup', { name: '翻页效果' })
       .getByRole('radio', { name: '平移' }),
   ).toBeChecked()
   const nowTitle = turnDialog.locator('.hd-page[data-at="now"] .hd-page__title')
@@ -1224,24 +1193,22 @@ test('外观：弹窗里选了两边一起变，换月小样能换月，示例�
   await expect(turnDialog).toHaveCount(0)
   await expect(
     page
-      .getByRole('radiogroup', { name: '换月效果' })
+      .getByRole('radiogroup', { name: '翻页效果' })
       .getByRole('radio', { name: '平移' }),
   ).toBeChecked()
 })
 
 test('消息提醒：右边文字、改时间、截止 3 天、取消与下滑不存、开关确认、全部关掉再打开', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 4))
   await page.goto('/settings/notifications')
   await expect(
     page.getByRole('heading', { name: '消息提醒', level: 1 }),
   ).toBeVisible()
   await expect(
     page.getByText('现在还不会真的发，可以先设好'),
-  ).toBeVisible()
+  ).toHaveCount(0)
 
   await expect(notificationRow(page, '每日汇总')).toContainText('07:30')
   await expect(notificationRow(page, '打卡')).toContainText('21:00')
@@ -1338,14 +1305,57 @@ test('消息提醒：右边文字、改时间、截止 3 天、取消与下滑�
   await expect(notificationRow(page, '截止日期')).toContainText(
     '提前 3 天 20:00',
   )
+
+  // 节日祝福：示例是真句子；换一句只在选了的类里换；保存后别的设置没变。
+  const beforeWish = (await readServerPrefs(page)) as {
+    notify: Record<string, unknown>
+    [key: string]: unknown
+  }
+  const wishDialog = await openNotificationRow(page, '节日祝福')
+  await wishDialog.getByRole('switch', { name: '给我发' }).click()
+  const wishPreview = wishDialog.locator('.hd-card .hd-text-body')
+  await expect(wishPreview).toHaveText(
+    '【小日子】今年最后一顿饭，慢慢吃。明年见。',
+  )
+  await wishDialog.getByRole('button', { name: '换一句', exact: true }).click()
+  await expect(wishPreview).toHaveText(
+    '【小日子】除夕啦。这一年辛苦了，今晚什么都不用做。',
+  )
+  // 去掉传统类，只剩现代类：从元旦第一句开始，换一句也只出现现代类。
+  await wishDialog
+    .getByRole('button', { name: '春节、中秋这些', exact: true })
+    .click()
+  await expect(wishPreview).toHaveText(
+    '【小日子】新年好！今天写日期的时候，记得年份加一。',
+  )
+  const modernSamples = [
+    '【小日子】新的一年第一天，不急着立目标，先吃顿好的。',
+    '【小日子】新年快乐，愿你今年少熬夜，多笑几回。',
+    '【小日子】日历换新的了，每一格都还空着，慢慢填。',
+    '【小日子】情人节快乐。花不花钱都行，话说好听一点。',
+  ]
+  for (const sample of modernSamples) {
+    await wishDialog.getByRole('button', { name: '换一句', exact: true }).click()
+    await expect(wishPreview).toHaveText(sample)
+  }
+  await wishDialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(wishDialog).toHaveCount(0)
+  await expect(notificationRow(page, '节日祝福')).toContainText('开')
+  await expect
+    .poll(async () => await readServerPrefs(page))
+    .toEqual({
+      ...beforeWish,
+      notify: {
+        ...beforeWish.notify,
+        wish: { enabled: true, kinds: ['modern'] },
+      },
+    })
 })
 
 test('自己写：插入、40 字、拦词、用回原来的、清空、写好了以后取消不存', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 5))
   await page.goto('/settings/notifications')
   await expect(
     page.getByRole('heading', { name: '消息提醒', level: 1 }),
@@ -1357,7 +1367,9 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   const writeDialog = page.getByRole('dialog', { name: '自己写' })
   await expect(writeDialog).toBeVisible()
   const textarea = writeDialog.locator('textarea')
-  await expect(textarea).toHaveAttribute('maxlength', '40')
+  await expect(textarea).not.toHaveAttribute('maxlength')
+  await textarea.fill('a'.repeat(41))
+  await expect(textarea).toHaveValue('a'.repeat(40))
   await textarea.fill('')
   await writeDialog.getByRole('button', { name: '＋ 今天的安排' }).click()
   await expect(textarea).toHaveValue('{今天的安排}')
@@ -1487,14 +1499,193 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   await expect(
     deadlineDialog.getByRole('switch', { name: '提醒我' }),
   ).toBeChecked()
+
+  // 备注：＋ 备注 插到光标处，示例真的换行；删掉没有第二行；存好刷新再打开都对。
+  await deadlineDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(deadlineDialog).toHaveCount(0)
+  const noteDialog = await openNotificationRow(page, '截止日期')
+  const noteCard = noteDialog.locator('.hd-card p.hd-text-body')
+  expect((await noteCard.innerText()).split('\n')).toEqual([
+    '【小日子】📌 明天截止：高数作业',
+    '写完第三章习题',
+  ])
+  await noteDialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const noteWrite = page.getByRole('dialog', { name: '自己写' })
+  await expect(noteWrite).toBeVisible()
+  const noteTextarea = noteWrite.locator('textarea')
+  const noteCardWrite = noteWrite.locator('.hd-card p.hd-text-body')
+  await expect(noteTextarea).toHaveValue('📌 {几天后}截止：{名字}{备注}')
+  expect((await noteCardWrite.innerText()).split('\n')).toEqual([
+    '【小日子】📌 明天截止：高数作业',
+    '写完第三章习题',
+  ])
+
+  await noteTextarea.fill('记得：{名字}')
+  await noteTextarea.evaluate((element) => {
+    const textarea = element as HTMLTextAreaElement
+    textarea.focus()
+    textarea.setSelectionRange(3, 3)
+  })
+  await noteWrite.getByRole('button', { name: '＋ 备注', exact: true }).click()
+  await expect(noteTextarea).toHaveValue('记得：{备注}{名字}')
+  expect(
+    await noteTextarea.evaluate((element) => {
+      const textarea = element as HTMLTextAreaElement
+      return { start: textarea.selectionStart, end: textarea.selectionEnd }
+    }),
+  ).toEqual({ start: 7, end: 7 })
+  expect((await noteCardWrite.innerText()).split('\n')).toEqual([
+    '【小日子】记得：',
+    '写完第三章习题',
+    '高数作业',
+  ])
+
+  await noteTextarea.fill('记得：{名字}')
+  expect(await noteCardWrite.innerText()).toBe('【小日子】记得：高数作业')
+
+  // 写满 40 字时还能插 {备注}，不能插别的；41 字被输入框的同一个算法截住。
+  await noteTextarea.fill('a'.repeat(40))
+  await noteWrite.getByRole('button', { name: '＋ 备注', exact: true }).click()
+  await expect(noteTextarea).toHaveValue(`${'a'.repeat(40)}{备注}`)
+  await noteWrite.getByRole('button', { name: '＋ 名字', exact: true }).click()
+  await expect(noteTextarea).toHaveValue(`${'a'.repeat(40)}{备注}`)
+  await noteTextarea.fill('a'.repeat(41))
+  await expect(noteTextarea).toHaveValue('a'.repeat(40))
+
+  // 删掉 {备注} 存好：带 noNote 记号，刷新再打开还是没有第二行。
+  await noteTextarea.fill('记得：{名字}')
+  await noteWrite.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '自己写' })).toHaveCount(0)
+  expect(await noteCard.innerText()).toBe('【小日子】记得：高数作业')
+  await noteDialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(noteDialog).toHaveCount(0)
+  await expectServerPrefs(page, {
+    notify: {
+      deadline: {
+        enabled: true,
+        daysBefore: 1,
+        time: '20:00',
+        text: '记得：{名字}',
+        noNote: true,
+      },
+    },
+  })
+
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const reopenedNote = await openNotificationRow(page, '截止日期')
+  expect(await reopenedNote.locator('.hd-card p.hd-text-body').innerText()).toBe(
+    '【小日子】记得：高数作业',
+  )
+  await reopenedNote
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  const reopenedWrite = page.getByRole('dialog', { name: '自己写' })
+  const reopenedArea = reopenedWrite.locator('textarea')
+  await expect(reopenedArea).toHaveValue('记得：{名字}')
+
+  // 插回 {备注} 存好：刷新再打开带备注，不留 noNote。
+  await reopenedArea.evaluate((element) => {
+    const textarea = element as HTMLTextAreaElement
+    textarea.focus()
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+  })
+  await reopenedWrite
+    .getByRole('button', { name: '＋ 备注', exact: true })
+    .click()
+  await expect(reopenedArea).toHaveValue('记得：{名字}{备注}')
+  expect(
+    (
+      await reopenedWrite
+        .locator('.hd-card p.hd-text-body')
+        .innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】记得：高数作业', '写完第三章习题'])
+  await reopenedWrite
+    .getByRole('button', { name: '写好了', exact: true })
+    .click()
+  await reopenedNote.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(reopenedNote).toHaveCount(0)
+  await expectServerPrefs(page, {
+    notify: {
+      deadline: {
+        enabled: true,
+        daysBefore: 1,
+        time: '20:00',
+        text: '记得：{名字}{备注}',
+      },
+    },
+  })
+  const savedPrefs = await readServerPrefs(page)
+  expect(
+    (savedPrefs.notify as { deadline: Record<string, unknown> }).deadline,
+  ).toEqual({
+    enabled: true,
+    daysBefore: 1,
+    time: '20:00',
+    text: '记得：{名字}{备注}',
+  })
+
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const reopenedAgain = await openNotificationRow(page, '截止日期')
+  expect(
+    (
+      await reopenedAgain.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】记得：高数作业', '写完第三章习题'])
+  await reopenedAgain
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  const reopenedAgainWrite = page.getByRole('dialog', { name: '自己写' })
+  await expect(reopenedAgainWrite.locator('textarea')).toHaveValue(
+    '记得：{名字}{备注}',
+  )
+  await reopenedAgainWrite
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+  await reopenedAgain
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+
+  // 日程和课程也有 ＋ 备注，示例写「带听力耳机」。
+  const eventDialog = await openNotificationRow(page, '日程和课程')
+  expect(
+    (
+      await eventDialog.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】⏰ 15 分钟后：大学英语 @B205', '带听力耳机'])
+  await eventDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  const eventWrite = page.getByRole('dialog', { name: '自己写' })
+  await expect(
+    eventWrite.getByRole('button', { name: '＋ 备注', exact: true }),
+  ).toBeVisible()
+  await expect(eventWrite.locator('textarea')).toHaveValue(
+    '⏰ {多久}后：{名字} {地点}{备注}',
+  )
+  expect(
+    (
+      await eventWrite.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】⏰ 15 分钟后：大学英语 @B205', '带听力耳机'])
+  await eventWrite
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+  await eventDialog
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
 })
 
 test('存失败：颜色、开关、文字都弹回来并提示；断网时禁用、箭头收起', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 6))
 
   await page.route('**/api/prefs', async (route) => {
     if (route.request().method() !== 'PATCH') {
@@ -1580,12 +1771,349 @@ test('存失败：颜色、开关、文字都弹回来并提示；断网时禁�
   await page.context().setOffline(false)
 })
 
+test('旧浏览器没有 Intl.Segmenter：首页照常打开，「自己写」能写能存', async ({
+  page,
+}, testInfo) => {
+  await page.addInitScript(() => {
+    const intl = Intl as unknown as { Segmenter?: unknown }
+    delete intl.Segmenter
+  })
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 14))
+  expect(
+    await page.evaluate(
+      () => typeof (Intl as unknown as { Segmenter?: unknown }).Segmenter,
+    ),
+  ).toBe('undefined')
+  await page.goto('/settings/notifications')
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const dialog = await openNotificationRow(page, '每日汇总')
+  await dialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const write = page.getByRole('dialog', { name: '自己写' })
+  const textarea = write.locator('textarea')
+  await textarea.fill('没有分段器也能保存')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expectServerPrefs(page, {
+    notify: { summary: { text: '没有分段器也能保存' } },
+  })
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const reopened = await openNotificationRow(page, '每日汇总')
+  await expect(reopened.locator('.hd-card')).toContainText(
+    '【小日子】没有分段器也能保存',
+  )
+})
+
+test('自己写输入：组字不吞字、粘贴不切表情、{备注} 不被吃掉', async ({
+  page,
+}, testInfo) => {
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 15))
+  await page.goto('/settings/notifications')
+  const dialog = await openNotificationRow(page, '截止日期')
+  await dialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const write = page.getByRole('dialog', { name: '自己写' })
+  const textarea = write.locator('textarea')
+
+  const compose = async (
+    start: number,
+    pinyin: string,
+    commit: string,
+    order: 'input-first' | 'end-first',
+  ): Promise<void> => {
+    await textarea.evaluate(
+      (element, args) => {
+        const ta = element as HTMLTextAreaElement
+        const original = ta.value
+        const end = args.start
+        const setValue = (value: string): void => {
+          const setter = Object.getOwnPropertyDescriptor(
+            HTMLTextAreaElement.prototype,
+            'value',
+          )?.set
+          if (setter) setter.call(ta, value)
+          else ta.value = value
+        }
+        ta.focus()
+        ta.setSelectionRange(args.start, end)
+        ta.dispatchEvent(
+          new CompositionEvent('compositionstart', { bubbles: true, data: '' }),
+        )
+        setValue(
+          `${original.slice(0, end)}${args.pinyin}${original.slice(end)}`,
+        )
+        ta.setSelectionRange(
+          args.start + args.pinyin.length,
+          args.start + args.pinyin.length,
+        )
+        ta.dispatchEvent(
+          new InputEvent('input', {
+            bubbles: true,
+            data: args.pinyin,
+            inputType: 'insertCompositionText',
+            isComposing: true,
+          }),
+        )
+        const finalValue = `${original.slice(0, end)}${args.commit}${original.slice(end)}`
+        const dispatchFinalInput = (): void => {
+          setValue(finalValue)
+          ta.setSelectionRange(
+            args.start + args.commit.length,
+            args.start + args.commit.length,
+          )
+          ta.dispatchEvent(
+            new InputEvent('input', {
+              bubbles: true,
+              data: args.commit,
+              inputType: 'insertCompositionText',
+              isComposing: true,
+            }),
+          )
+        }
+        if (args.order === 'input-first') {
+          dispatchFinalInput()
+          ta.dispatchEvent(
+            new CompositionEvent('compositionend', {
+              bubbles: true,
+              data: args.commit,
+            }),
+          )
+        } else {
+          setValue(finalValue)
+          ta.setSelectionRange(
+            args.start + args.commit.length,
+            args.start + args.commit.length,
+          )
+          ta.dispatchEvent(
+            new CompositionEvent('compositionend', {
+              bubbles: true,
+              data: args.commit,
+            }),
+          )
+          ta.dispatchEvent(
+            new InputEvent('input', {
+              bubbles: true,
+              data: args.commit,
+              inputType: 'insertText',
+              isComposing: false,
+            }),
+          )
+        }
+      },
+      { start, pinyin, commit, order },
+    )
+  }
+
+  // 40 字加 {备注}，光标在中间打拼音选「你」：原来的内容一个不少。
+  await textarea.fill('a'.repeat(40))
+  await write.getByRole('button', { name: '＋ 备注', exact: true }).click()
+  await expect(textarea).toHaveValue(`${'a'.repeat(40)}{备注}`)
+  await compose(20, 'ni', '你', 'input-first')
+  await expect(textarea).toHaveValue(`${'a'.repeat(40)}{备注}`)
+  expect(
+    await textarea.evaluate((element) => {
+      const ta = element as HTMLTextAreaElement
+      return { start: ta.selectionStart, end: ta.selectionEnd }
+    }),
+  ).toEqual({ start: 20, end: 20 })
+
+  // 39 字加拼音选「张」：正好 40 字，能写进去。
+  await textarea.fill('a'.repeat(39))
+  await write.getByRole('button', { name: '＋ 备注', exact: true }).click()
+  await compose(39, 'zhang', '张', 'end-first')
+  await expect(textarea).toHaveValue(`${'a'.repeat(39)}张{备注}`)
+
+  // 粘贴 39 字加一个表情：表情不切成半个。
+  await textarea.fill('')
+  await textarea.focus()
+  await page.keyboard.insertText(`${'a'.repeat(39)}😀`)
+  await expect(textarea).toHaveValue('a'.repeat(39))
+
+  // 粘贴到一半满：只截粘进来的那段，后面的原来的字不动，光标停在新内容后。
+  await textarea.fill(`${'a'.repeat(10)}${'b'.repeat(10)}`)
+  await textarea.evaluate((element) => {
+    const ta = element as HTMLTextAreaElement
+    ta.focus()
+    ta.setSelectionRange(10, 10)
+  })
+  await page.keyboard.insertText('c'.repeat(30))
+  await expect(textarea).toHaveValue(
+    `${'a'.repeat(10)}${'c'.repeat(20)}${'b'.repeat(10)}`,
+  )
+  expect(
+    await textarea.evaluate((element) => {
+      const ta = element as HTMLTextAreaElement
+      return { start: ta.selectionStart, end: ta.selectionEnd }
+    }),
+  ).toEqual({ start: 30, end: 30 })
+})
+
+test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 行、输入法回车、保存刷新、320 宽键盘', async ({
+  page,
+}, testInfo) => {
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 16))
+  await page.goto('/settings/notifications')
+  const dialog = await openNotificationRow(page, '每日汇总')
+  await dialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const write = page.getByRole('dialog', { name: '自己写' })
+  const textarea = write.locator('textarea')
+  const preview = write.locator('.hd-card p.hd-text-body')
+
+  // 按回车就换行；示例跟着分行显示，开头和第一行在一起。
+  await textarea.fill('')
+  await textarea.focus()
+  await page.keyboard.insertText('第一行')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('第二行')
+  await expect(textarea).toHaveValue('第一行\n第二行')
+  expect((await preview.innerText()).split('\n')).toEqual([
+    '【小日子】第一行',
+    '第二行',
+  ])
+
+  // 用户自己打的空行也看得到，连续空行整理成一行。
+  await textarea.fill('第一行\n\n\n第二行')
+  await expect(textarea).toHaveValue('第一行\n\n\n第二行')
+  expect((await preview.innerText()).split('\n')).toEqual([
+    '【小日子】第一行',
+    '',
+    '第二行',
+  ])
+
+  // 第 5 行再按回车没有反应。
+  await textarea.fill('一\n二\n三\n四\n五')
+  await textarea.focus()
+  await textarea.evaluate((element) => {
+    const ta = element as HTMLTextAreaElement
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+  })
+  await page.keyboard.press('Enter')
+  await expect(textarea).toHaveValue('一\n二\n三\n四\n五')
+
+  // 粘贴 6 行只留前 5 行。
+  await textarea.fill('')
+  await textarea.focus()
+  await page.keyboard.insertText('1\n2\n3\n4\n5\n6')
+  await expect(textarea).toHaveValue('1\n2\n3\n4\n5')
+
+  // 输入法选字时按回车：交给输入法，不多出一行。
+  await textarea.fill('第一行')
+  await textarea.focus()
+  const prevented = await textarea.evaluate((element) => {
+    const ta = element as HTMLTextAreaElement
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+    ta.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set
+    setter?.call(ta, '第一行ni')
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+    ta.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        data: 'ni',
+        inputType: 'insertCompositionText',
+        isComposing: true,
+      }),
+    )
+    const enter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(enter, 'isComposing', { value: true })
+    Object.defineProperty(enter, 'keyCode', { value: 229 })
+    ta.dispatchEvent(enter)
+    return enter.defaultPrevented
+  })
+  expect(prevented).toBe(false)
+  await textarea.evaluate((element) => {
+    const ta = element as HTMLTextAreaElement
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set
+    setter?.call(ta, '第一行你')
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+    ta.dispatchEvent(
+      new CompositionEvent('compositionend', { bubbles: true, data: '你' }),
+    )
+    ta.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        data: '你',
+        inputType: 'insertText',
+        isComposing: false,
+      }),
+    )
+  })
+  await expect(textarea).toHaveValue('第一行你')
+
+  // 存好、刷新、再打开：文字和空行都还在。
+  await textarea.fill('第一行\n\n第二行')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(write).toHaveCount(0)
+  expect(
+    (await dialog.locator('.hd-card p.hd-text-body').innerText()).split('\n'),
+  ).toEqual(['【小日子】第一行', '', '第二行'])
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expectServerPrefs(page, {
+    notify: { summary: { text: '第一行\n\n第二行' } },
+  })
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const reopened = await openNotificationRow(page, '每日汇总')
+  expect(
+    (
+      await reopened.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】第一行', '', '第二行'])
+  await reopened.getByRole('button', { name: '自己写', exact: true }).click()
+  const reopenedWrite = page.getByRole('dialog', { name: '自己写' })
+  await expect(reopenedWrite.locator('textarea')).toHaveValue(
+    '第一行\n\n第二行',
+  )
+
+  // 320 宽、125% 字号、键盘弹出时「写好了」够得到。
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '125%'
+  })
+  await page.setViewportSize({ width: 320, height: 340 })
+  const done = reopenedWrite.getByRole('button', {
+    name: '写好了',
+    exact: true,
+  })
+  await done.scrollIntoViewIfNeeded()
+  const box = await done.boundingBox()
+  const viewport = page.viewportSize()
+  expect(box).not.toBeNull()
+  expect(viewport).not.toBeNull()
+  expect(box!.y).toBeGreaterThanOrEqual(-1)
+  expect(box!.y + box!.height).toBeLessThanOrEqual(viewport!.height + 1)
+  expect(box!.x).toBeGreaterThanOrEqual(-1)
+  expect(box!.x + box!.width).toBeLessThanOrEqual(viewport!.width + 1)
+  const overflow = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }))
+  expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth)
+  await done.click()
+  await expect(reopenedWrite).toHaveCount(0)
+})
+
 test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向溢出', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 7))
 
   let failGet = true
   let holdNext = false
@@ -1683,11 +2211,9 @@ test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向�
 
 test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const userA = userFor(info, testInfo.repeatEachIndex)
-  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 6)
+  const userA = accountAt(testInfo, 'prefsUsers', 8)
+  const userB = accountAt(testInfo, 'migrateUsers', 6)
   await loginWith(page, userA)
   await page.goto('/settings/appearance')
   await expect(
@@ -1774,10 +2300,8 @@ test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
 
 test('同一次登录里的请求返回 401 仍然回登录页并提示登录已过期', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await loginWith(page, userFor(info, testInfo.repeatEachIndex))
+  await loginWith(page, accountAt(testInfo, 'prefsUsers', 9))
   await page.goto('/settings/appearance')
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
@@ -1793,6 +2317,7 @@ test('同一次登录里的请求返回 401 仍然回登录页并提示登录已
       body: '{"error":{"code":"UNAUTHORIZED","message":"请先登录"}}',
     })
   })
+  await mockSetupNotNeeded(page)
   await page
     .getByRole('radiogroup', { name: '马克笔' })
     .getByRole('radio', { name: '粉' })
@@ -1805,10 +2330,8 @@ test('同一次登录里的请求返回 401 仍然回登录页并提示登录已
 
 test('退出登录的请求不会被自己中断：退出后 Cookie 清掉，旧会话失效', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const user = userFor(info, testInfo.repeatEachIndex)
+  const user = accountAt(testInfo, 'prefsUsers', 10)
   await loginWith(page, user)
   const cookies = await page.context().cookies()
   const oldToken = cookies.find((cookie) => cookie.name === 'xrz_session')?.value
@@ -1840,10 +2363,8 @@ test('退出登录的请求不会被自己中断：退出后 Cookie 清掉，旧
 
 test('弹窗里存常用时间失败：弹窗开着显示行内提示，关掉弹窗后才弹提示条', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 11))
   await page.goto('/settings/notifications')
   await expect(
     page.getByRole('heading', { name: '消息提醒', level: 1 }),
@@ -1951,10 +2472,8 @@ test('弹窗里存常用时间失败：弹窗开着显示行内提示，关掉�
 
 test('弹窗里存常用时间失败：换了或重开弹窗都不显示红字，关掉弹窗后提示条才出现并留在屏幕里', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  await resetPrefs(page, userFor(info, testInfo.repeatEachIndex))
+  await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 12))
   await page.goto('/settings/notifications')
   await expect(
     page.getByRole('heading', { name: '消息提醒', level: 1 }),
@@ -2095,11 +2614,9 @@ test('弹窗里存常用时间失败：换了或重开弹窗都不显示红字�
 
 test('登录过期时也写标记：搬失败后甲真过期，不刷新换乙登录是默认值且没替乙保存', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
-  const fresh = migrateUserFor(info, testInfo.repeatEachIndex, 3)
-  const userB = migrateUserFor(info, testInfo.repeatEachIndex, 7)
+  const fresh = accountAt(testInfo, 'migrateUsers', 3)
+  const userB = accountAt(testInfo, 'migrateUsers', 7)
   await seedOldPrefs(page)
 
   let failMigration = true
@@ -2168,7 +2685,8 @@ test('登录过期时也写标记：搬失败后甲真过期，不刷新换乙�
   await expect(page.locator('html')).toHaveAttribute('data-marker', 'yellow')
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'light')
   await waitUiTurn(page)
-  expect(patchesForB).toEqual([])
+  expect(otherThanTimezoneSync(patchesForB)).toEqual([])
+  expect(patchesForB.length).toBeLessThanOrEqual(1)
   await expect.poll(async () => readAuthPrefs(page)).toEqual({
     theme: null,
     effects: null,
@@ -2188,4 +2706,146 @@ test('登录过期时也写标记：搬失败后甲真过期，不刷新换乙�
       .getByRole('radio', { name: '黄' }),
   ).toBeChecked()
   await page.unroute('**/api/prefs')
+})
+
+test('时区悄悄存：登录后和切回来时只改时区、别的设置不变、断网不发、没存上不打扰', async ({
+  browser,
+}, testInfo) => {
+  const user = accountAt(testInfo, 'prefsUsers', 13)
+  const baseURL = testInfo.project.use.baseURL as string
+
+  const contextA = await browser.newContext({ baseURL, timezoneId: 'Asia/Shanghai' })
+  const pageA = await contextA.newPage()
+  await resetPrefs(pageA, user)
+  const customCare = {
+    word: '在',
+    reply: '收到',
+    ten: { enabled: true, at: 9, text: '还有 {几条} 条' },
+    nudge: { enabled: false },
+  }
+  const seedRes = await pageA.evaluate(async (care) => {
+    const res = await fetch('/api/prefs', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        notify: {
+          summary: { enabled: true, time: '09:15', text: '早起' },
+          clawbot: care,
+          tz: 'Asia/Shanghai',
+        },
+      }),
+    })
+    return res.status
+  }, customCare)
+  expect(seedRes).toBe(200)
+  await contextA.close()
+
+  const contextB = await browser.newContext({
+    baseURL,
+    timezoneId: 'America/Los_Angeles',
+  })
+  const pageB = await contextB.newPage()
+  const patchBodies: string[] = []
+  await pageB.route('**/api/prefs', async (route) => {
+    if (route.request().method() === 'PATCH') {
+      patchBodies.push(route.request().postData() ?? '')
+    }
+    await route.continue()
+  })
+  await loginWith(pageB, user)
+  await expect
+    .poll(async () => {
+      const prefs = await readServerPrefs(pageB)
+      return (prefs.notify as { tz?: string }).tz
+    })
+    .toBe('America/Los_Angeles')
+  // 只发一次修改，只带 tz；别的设置一个字不变
+  expect(patchBodies).toEqual([
+    JSON.stringify({ notify: { tz: 'America/Los_Angeles' } }),
+  ])
+  await expectServerPrefs(pageB, {
+    notify: {
+      tz: 'America/Los_Angeles',
+      summary: { enabled: true, time: '09:15', text: '早起' },
+      clawbot: customCare,
+    },
+  })
+  await expect(pageB.locator('.hd-toast')).toHaveCount(0)
+  await expect(pageB.getByText('已保存')).toHaveCount(0)
+
+  // 切回来时手机时区变了：只改时区；断网不发，联网后再补
+  await pageB.evaluate(() => {
+    const original = Intl.DateTimeFormat.prototype.resolvedOptions
+    ;(window as unknown as { __fakeTz: string }).__fakeTz = 'Asia/Tokyo'
+    Intl.DateTimeFormat.prototype.resolvedOptions = function (
+      this: Intl.DateTimeFormat,
+    ) {
+      const result = original.call(this)
+      const fake = (window as unknown as { __fakeTz?: string }).__fakeTz
+      return fake ? { ...result, timeZone: fake } : result
+    }
+  })
+  const patchesBefore = patchBodies.length
+  await contextB.setOffline(true)
+  await pageB.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await waitUiTurn(pageB)
+  expect(patchBodies.length).toBe(patchesBefore)
+  await contextB.setOffline(false)
+
+  await pageB.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect
+    .poll(async () => {
+      const prefs = await readServerPrefs(pageB)
+      return (prefs.notify as { tz?: string }).tz
+    })
+    .toBe('Asia/Tokyo')
+  expect(patchBodies.length).toBe(patchesBefore + 1)
+  expect(patchBodies.at(-1)).toBe(
+    JSON.stringify({ notify: { tz: 'Asia/Tokyo' } }),
+  )
+  const after = await readServerPrefs(pageB)
+  expect(after.notify).toMatchObject({
+    tz: 'Asia/Tokyo',
+    summary: { enabled: true, time: '09:15', text: '早起' },
+    clawbot: customCare,
+  })
+  await expect(pageB.locator('.hd-toast')).toHaveCount(0)
+
+  // 没存上不打扰、下次再试
+  await pageB.unroute('**/api/prefs')
+  let failNext = true
+  const retryPatches: string[] = []
+  await pageB.route('**/api/prefs', async (route) => {
+    if (route.request().method() === 'PATCH' && failNext) {
+      failNext = false
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    if (route.request().method() === 'PATCH') {
+      retryPatches.push(route.request().postData() ?? '')
+    }
+    await route.continue()
+  })
+  await pageB.evaluate(() => {
+    ;(window as unknown as { __fakeTz: string }).__fakeTz = 'Europe/London'
+    window.dispatchEvent(new Event('focus'))
+  })
+  await waitUiTurn(pageB)
+  await expect(pageB.locator('.hd-toast')).toHaveCount(0)
+  await pageB.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect
+    .poll(async () => {
+      const prefs = await readServerPrefs(pageB)
+      return (prefs.notify as { tz?: string }).tz
+    })
+    .toBe('Europe/London')
+  expect(retryPatches).toEqual([
+    JSON.stringify({ notify: { tz: 'Europe/London' } }),
+  ])
+  await pageB.unroute('**/api/prefs')
+  await contextB.close()
 })

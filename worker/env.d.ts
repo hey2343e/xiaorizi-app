@@ -6,6 +6,11 @@ declare global {
   interface Env {
     SESSION_PEPPER?: string
     SETUP_TOKEN?: string
+    ENCRYPTION_KEY?: string
+    ASSISTANT_SEND_URL?: string
+    ASSISTANT_SEND_KEY?: string
+    /** 定时程序可选的服务绑定：只用于发微信助理，别的请求照旧走全局 fetch。 */
+    ASSISTANT?: Fetcher
     ASSETS?: Fetcher
   }
 }

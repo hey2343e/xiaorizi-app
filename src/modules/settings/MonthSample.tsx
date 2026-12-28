@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import {
+  currentTimeZone,
   formatDate,
+  localClock,
   monthCalendar,
   parseDateParts,
-  shanghaiClock,
 } from '../../../shared/logic/dateTime'
 import { Icon } from '../../components/ui/Icon'
 import { IconButton } from '../../components/ui/IconButton'
@@ -15,7 +16,7 @@ const WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日'] as const
 
 /** 换月效果的小样：完整月历，日期不能选；用 attachMonthPager 换月。 */
 export function MonthSample({ kind }: { kind: PagerKind }) {
-  const clock = shanghaiClock(Date.now())
+  const clock = localClock(Date.now(), currentTimeZone())
   const todayParts = parseDateParts(clock.date)
   const today = todayParts
     ? formatDate(todayParts.year, todayParts.month, todayParts.day)

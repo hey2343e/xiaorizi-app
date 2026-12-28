@@ -124,6 +124,21 @@ export function fitBarCount(
   return 0
 }
 
+
+/**
+ * 从会话里恢复日视图原来那天：日期要对、要在月历能翻到的范围里；
+ * 过了零点也照样回到原来那天，坏了或太远才回到今天。
+ */
+export function restoreDayDate(
+  saved: string | null | undefined,
+  today: string,
+): string {
+  if (typeof saved !== 'string') return today
+  if (parseDateParts(saved) === null) return today
+  if (!isMonthSerialInRange(dateMonthSerial(saved))) return today
+  return saved
+}
+
 export interface CalendarDateRange {
   from: string
   to: string
@@ -184,6 +199,21 @@ export function calendarRanges(
 
 export function itemKey(item: CalendarItem): string {
   return `${item.eventId}|${item.originalDate}|${item.date}`
+}
+
+/** 长按拖动时写在行上的标识：同一个安排同一天有两条时靠原始日期分清是哪一次。 */
+export function dragEventKey(
+  item: Pick<CalendarItem, 'eventId' | 'originalDate'>,
+): string {
+  return `${item.eventId}|${item.originalDate}`
+}
+
+export function parseDragEventKey(
+  key: string,
+): { eventId: string; originalDate: string } | null {
+  const index = key.lastIndexOf('|')
+  if (index <= 0 || index === key.length - 1) return null
+  return { eventId: key.slice(0, index), originalDate: key.slice(index + 1) }
 }
 
 /** 排序：全天在最前，然后按开始时间；一样时按标题，再按 eventId。 */

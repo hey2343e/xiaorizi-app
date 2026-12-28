@@ -8,10 +8,8 @@
 
 /* 日视图里看得见的宽度。登记成长度，才能在外面算好、里面直接用 */
 @property --hd-view { syntax: "<length>"; inherits: true; initial-value: 0px; }
-/* 点开一天、翻月的进度，每一帧都变。不往下传，里面的日期和安排才不用跟着重算；太旧的浏览器不认识这几条，样子一样，只是没那么顺 */
+/* 点开一天的进度，每一帧都变。不往下传，里面的日期和安排才不用跟着重算；太旧的浏览器不认识这一条，样子一样，只是没那么顺 */
 @property --hd-open { syntax: "<number>"; inherits: false; initial-value: 0; }
-@property --hd-under { syntax: "<number>"; inherits: false; initial-value: 0; }
-@property --hd-lift { syntax: "<number>"; inherits: false; initial-value: 0; }
 
 @layer components {
   /* ========== 浅色和夜间不同的「形状」 ==========
@@ -703,18 +701,36 @@
   .hd-pages { position: relative; margin: -14px calc(var(--hd-side) * -1); padding: 14px 0; overflow: hidden; touch-action: pan-y; pointer-events: none; }
   .hd-page { position: relative; padding: 0 var(--hd-side); background: var(--hd-page, var(--paper)); transform-origin: 0 50%; pointer-events: auto; }
   .hd-page:not([data-at="now"]) { position: absolute; inset: 14px 0 auto; visibility: hidden; }
-  .hd-page > * { opacity: calc(1 - var(--hd-under, 0)); } /* 还压在下面的那页淡一点，monthPager.ts 直接写在这几块上 */
   .hd-page__title { display: flex; align-items: center; justify-content: center; height: 44px; margin-bottom: 4px; }
   .hd-book > .hd-icon-btn { position: absolute; top: 0; left: 0; z-index: 3; }
   .hd-book:has(> [data-moving="slide"]) > .hd-icon-btn { background: var(--hd-page, var(--paper)); }
   .hd-book > .hd-pages ~ .hd-icon-btn { right: 0; left: auto; }
-  .hd-pages[data-moving] .hd-page { will-change: transform; }
-  .hd-pages[data-moving] .hd-day::before { animation: none; }
-  /* 翻的时候点不到日期，但手指仍可以接着滑 */
+  /* data-flip 由 monthPager.ts 写在正翻着的两页上。不要写成「.hd-pages[data-moving] 里面的什么」：那样一动，浏览器要把里面几千个元素都查一遍，第一下就慢 */
+  .hd-page[data-flip] { will-change: transform; }
+  /* 翻的时候手指仍可以接着滑（点到日期不算，monthPager.ts 会拦） */
   .hd-pages[data-moving] { pointer-events: auto; }
-  .hd-pages[data-moving] .hd-day { pointer-events: none; }
-  /* 掀起来的纸边 */
-  .hd-page::after { --hd-lift: inherit; content: ""; position: absolute; inset: 0 0 0 auto; width: 14px; border: solid var(--ink); border-width: 0 2px 0 0; border-radius: 0 9px 14px 0 / 0 40% 60% 0; opacity: var(--hd-lift, 0); pointer-events: none; }
+  /* 翻书：一张纸顺着弯的方向切成几条，由 monthPager.ts 一条条转过去，连起来是弯的。纸背是素的；明暗用很淡的渐变接起来，看着才是弯的（只有这里可以，别处照旧不用渐变） */
+  .hd-page[data-shown] { visibility: visible !important; }
+  .hd-page[data-flip="turn"] { isolation: isolate; will-change: auto; } /* 两页本身不动，动的是复印出来的那张。各自成一层，不然下面那页的数字会浮到上面来 */
+  .hd-page[data-leaf] { opacity: 0; } /* 不用 visibility 藏，不然键盘焦点会丢 */
+  .hd-page[data-leaf="half"] { z-index: 1; opacity: 1; } /* 复印件还没做完：还平着的那一半先露出原来这页 */
+  .hd-leaf { position: absolute; z-index: 2; left: 0; width: 100%; pointer-events: none; perspective: 2200px; perspective-origin: 50% 45%; }
+  .hd-leaf[data-idle] { overflow: hidden; } /* 每条都比这一页高，闲着时不能把日历撑大，不然有人叫某一格滚到眼前，整个月会在里面滚走 */
+  .hd-leaf__strip { position: absolute; left: 0; overflow: hidden; contain: strict; transform-origin: 0 50%; }
+  .hd-leaf__strip[data-on] { will-change: transform; }
+  .hd-leaf__strip:not([data-on]) { content-visibility: hidden; } /* 闲着时先做好的，还没轮到用 */
+  @supports not (content-visibility: hidden) { .hd-leaf__strip:not([data-on]) { visibility: hidden; } }
+  .hd-leaf__sheet { position: absolute; overflow: hidden; will-change: transform; }
+  .hd-leaf__edge { position: absolute; inset: 0 0 0 auto; width: 2px; background: var(--ink); transform-origin: 100% 50%; will-change: transform; } /* 纸边 */
+  .hd-leaf__dim { position: absolute; transform-origin: 0 50%; will-change: transform; }
+  .hd-leaf .hd-page.hd-leaf__page { position: absolute; inset: 0 auto 0 0; box-sizing: border-box; isolation: isolate; visibility: visible; will-change: auto; }
+  .hd-leaf .hd-day::before { animation: none; }
+  .hd-leaf .hd-leaf__page * { text-shadow: none !important; } /* 节日装扮时字外面描的那圈纸色：翻的时候没有东西从后面飘过，不用描，省很多 */
+  .hd-leaf :is(.hd-scroll, .hd-fold), .hd-time[data-kind="day"] .hd-leaf .hd-cols { overflow: hidden; } /* 复印件停在原来滚到的地方，自己不滚 */
+  :is(.hd-leaf__sheet > b, .hd-leaf__dim > i) { position: absolute; inset: 0; opacity: 0; will-change: opacity; }
+  .hd-leaf__sheet > b { background: color-mix(in srgb, var(--ink) 3%, var(--hd-page, var(--paper))); }
+  .hd-leaf__dim > i { --hd-dim: color-mix(in srgb, var(--ink) 11%, transparent); background: linear-gradient(90deg, var(--hd-dim), transparent); }
+  .hd-leaf__dim > i:last-child { background: linear-gradient(270deg, var(--hd-dim), transparent); }
 
   /* 选时间：两个滚轮，每格 44，露出 5 格，中间一条马克笔 */
   .hd-wheels { position: relative; display: grid; grid-template-columns: 1fr 20px 1fr; align-items: center; max-width: 260px; height: 220px; margin-inline: auto; }
@@ -780,6 +796,7 @@
     transform: translateX(-50%);
     animation: hd-toast-in 250ms cubic-bezier(.2, 0, 0, 1);
   }
+  [data-picking] .hd-toast { pointer-events: none; } /* 正拿着一条安排挑日子（dayDrag.ts） */
   .hd-toast--low { bottom: calc(env(safe-area-inset-bottom) + 24px); } /* 没有底部导航的页面 */
   .hd-toast[data-state="closed"] { animation: hd-fade-out 150ms ease-out forwards; }
   .hd-toast .hd-btn { padding-inline: 12px 20px; color: inherit; font-size: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 4px; }
@@ -848,6 +865,10 @@
     user-select: all;
   }
   .hd-codes li::before { counter-increment: code; content: counter(code); flex: none; width: 1em; color: var(--ink-2); font: 600 var(--text-small)/1 var(--font-sans); }
+  /* 只给看一次的码：新邀请码、帮朋友重置时的恢复码 */
+  .hd-onecode { margin: 0; text-align: center; font: 700 var(--text-display)/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .02em; white-space: nowrap; user-select: all; }
+  /* 卡片最下面并排的文字按钮，放不下就换行 */
+  .hd-form__links { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 20px; margin-block: -8px -10px; }
   /* 「我已经存好了」：整行都能点 */
   .hd-agree { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: var(--text-body); font-weight: 600; cursor: pointer; }
   @keyframes hd-sway { from { rotate: -22deg; } to { rotate: 10deg; } }
@@ -1043,6 +1064,14 @@
   /* 涂色上的农历：只有压在涂色上时才换深一点的字（02 §2.7） */
   .hd-cell[data-holiday="wide"] .hd-cell__lunar { color: var(--hd-on-holiday); }
   .hd-cell[data-period="recorded"] .hd-cell__lunar { color: var(--ink); }
+  /* 「放假标记」设置页的小样：两周日历，周数和笔迹同月视图 */
+  .hd-hl-sample { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .hd-hl-sample .hd-weekhead { padding: 0 0 0 32px; }
+  .hd-hl-sample__row { display: flex; gap: 10px; min-width: 0; }
+  .hd-hl-sample__row > .hd-week { flex: 1; min-width: 0; }
+  .hd-hl-sample .hd-cell { min-height: 0; cursor: default; }
+  /* 换了画法或颜色：从左往右重新涂一遍。--hd-wait：前面几行一共涂了几天，涂完才轮到这一行 */
+  .hd-hl[data-draw] { animation: hd-hl-draw calc(var(--hd-days) * 95ms) cubic-bezier(.35, .1, .45, 1) calc(var(--hd-wait, 0) * 95ms) backwards; }
 
   /* 花期模式的其他标记 */
   .hd-cell[data-fertile] .hd-cell__top { border-bottom: 2px dotted var(--fertile); }
@@ -1057,7 +1086,7 @@
   .hd-cal > .hd-pages { flex: 1; margin: -14px 0 0; }
   .hd-cal .hd-page { position: absolute; inset: 14px 0 0; display: flex; flex-direction: column; padding: 0; background: none; }
   /* 翻的时候才是一张有点阵的纸；--hd-dot-x、--hd-dot-y 让点阵和页面对齐，不会跳一下 */
-  .hd-cal .hd-pages[data-moving] .hd-page { background: radial-gradient(var(--paper-dot) 1px, transparent 1.2px) var(--hd-dot-x, 0) var(--hd-dot-y, 0) / 18px 18px var(--paper); }
+  .hd-cal :is(.hd-page[data-flip], .hd-leaf .hd-page) { background: radial-gradient(var(--paper-dot) 1px, transparent 1.2px) var(--hd-dot-x, 0) var(--hd-dot-y, 0) / 18px 18px var(--paper); }
   .hd-weekhead { flex: none; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); padding: 0 14px 6px 40px; text-align: center; color: var(--ink-2); }
   .hd-days { position: relative; flex: 1; min-height: 0; overflow: hidden; }
   /* --hd-row 每行多高，--hd-at 选中的是第几行，--hd-open 展开了多少（0 到 1）。
@@ -1072,7 +1101,7 @@
     height: var(--hd-row);
     transform: translateY(calc(var(--hd-i) * var(--hd-row) - var(--hd-open, 0) * var(--hd-at, 0) * var(--hd-row)));
   }
-  .hd-days[data-moving] :is(.hd-weekrow, .hd-dayview) { will-change: transform, opacity; }
+  .hd-days[data-glide] :is(.hd-weekrow, .hd-dayview) { will-change: transform, opacity; }
   .hd-weekrow > .hd-week { flex: 1; min-width: 0; }
   .hd-weekrow .hd-cell { min-height: 0; height: 100%; }
   /* 键盘焦点只描日期这一块，不描整格；用手指或鼠标点的不显示 */
@@ -1110,6 +1139,28 @@
   .hd-days[data-fresh] .hd-dayview__list { --hd-wait: 230ms; }
 
   .hd-dayview__list .hd-divider { color: var(--ink-2); opacity: .45; }
+
+  /* ========== 长按拖动（docs/02 §9.9，dayDrag.ts） ========== */
+  .hd-dayview__list { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .hd-dayview__list > [data-event] { transition: transform 260ms cubic-bezier(.2, 0, 0, 1) 120ms; }
+  .hd-dayview__list > [data-holding] { transform: scale(.97); } /* 正在按：轻轻往里压一下 */
+  .hd-dayview__list > [data-lifted], .hd-bar[data-lifted] { opacity: .35; }
+  .hd-dayview__list > [data-placed] { animation: none; } /* 刚放下的，已经在那里了，不再浮现一次 */
+  .hd-bar[data-placed] { animation: hd-pop 340ms 140ms cubic-bezier(.3, 1.6, .5, 1) backwards; }
+  /* 松手会放在这里：虚线框 */
+  .hd-dayview__list > [data-ghost] .hd-row { border: 2px dashed var(--ink-2); border-radius: 12px 9px 13px 8px; padding-inline: 8px; }
+  .hd-dayview__list > [data-ghost] .hd-row::before { display: none; }
+  .hd-cell[data-over] .hd-cell__top { outline: 2.5px dashed var(--ink); outline-offset: 1px; border-radius: 9px 7px 10px 6px; }
+  .hd-drag { position: fixed; z-index: 40; top: 0; left: 0; display: flex; flex-direction: column; gap: 2px; min-width: 8.5rem; max-width: min(17rem, 100vw - 16px); padding: 8px 14px 9px; border: 2px solid var(--ink); border-radius: 14px 9px 13px 8px / 9px 13px 8px 14px; background: var(--card); color: var(--ink); rotate: -1.5deg; pointer-events: none; will-change: transform; }
+  .hd-drag > b { overflow: hidden; font-size: var(--text-body-strong); font-weight: 600; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+  .hd-drag > span { font-size: var(--text-sub); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.35; color: var(--ink-2); white-space: nowrap; }
+  .hd-drag[data-out] { border-style: dashed; border-color: var(--ink-2); }
+  /* 左右边上的小标签：停在上面会翻月 */
+  .hd-cal[data-dragging] { position: relative; }
+  .hd-cal[data-turns]::before, .hd-cal[data-turns]::after { position: absolute; z-index: 3; top: 50%; display: grid; place-items: center; width: 26px; height: 84px; margin-top: -42px; border: 2px solid var(--ink); background: var(--card); color: var(--ink); font-size: var(--text-title); font-weight: 700; line-height: 1; pointer-events: none; }
+  .hd-cal[data-turns]::before { content: "‹"; left: -2px; border-radius: 0 12px 9px 0 / 0 9px 13px 0; }
+  .hd-cal[data-turns]::after { content: "›"; right: -2px; border-radius: 12px 0 0 9px / 9px 0 0 13px; }
+  .hd-cal[data-edge="prev"]::before, .hd-cal[data-edge="next"]::after { background: var(--marker); color: var(--hd-on-marker); }
 
   /* ========== 列表视图（docs/02 §9.8） ==========
      .hd-cal.hd-agenda > hr.hd-divider + .hd-agenda__scroll。页头和分段切换不动，只有这一块滚，点阵跟着一起滚 */
@@ -1191,6 +1242,17 @@
   .hd-tops[data-week] { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0; padding-left: var(--hd-gutter); }
   .hd-tops[data-week] > button { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 44px; padding: 0 1px; background: none; text-align: left; cursor: pointer; }
   .hd-tops[data-week] > button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; border-radius: 4px; }
+
+  /* 最上面那几条能往上收、往下拉（topsPull.ts）：停在哪就露多少，最多半屏；没露全的，那一块里自己能滚。
+     短横线压在分割线上，不另外占地方；按得到的范围比看见的大 */
+  .hd-fold { flex: none; max-height: min(var(--hd-fold, 100%), 50%); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; touch-action: pan-y; }
+  .hd-fold::-webkit-scrollbar { display: none; }
+  .hd-grip { position: absolute; z-index: 5; top: -8px; left: 50%; display: flex; align-items: center; gap: 6px; height: 16px; padding: 0 8px; border-radius: 8px; background: var(--paper); color: var(--ink-2); font-size: var(--text-micro); font-weight: 600; line-height: 1; white-space: nowrap; cursor: ns-resize; touch-action: none; transform: translateX(-50%); -webkit-user-select: none; user-select: none; }
+  .hd-grip::after { content: ""; position: absolute; inset: 8px -36px -20px; } /* 只往分割线下面放大，不盖住上面最后那条和「+2」 */
+  .hd-grip > i { width: 34px; height: 4px; border-radius: 3px 2px 3px 2px / 2px 3px 2px 3px; background: currentColor; transition: background-color 120ms; }
+  .hd-grip > span:empty { display: none; }
+  .hd-grip[data-held] > i { background: var(--ink); }
+  .hd-grip:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 
   /* 能滚的那一块。自己有一层点阵，跟着钟点一起滚：一个钟头正好几行点 */
   .hd-frame { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -1336,12 +1398,16 @@
   /* 画布比屏幕宽时，同一条线接着往右画；接头处补一小段，不断开 */
   .hd-time[data-kind="day"] .hd-now__line::before { -webkit-mask: url("./decor/divider.svg") 0 0 / var(--hd-view) 100% repeat-x, linear-gradient(#000, #000) calc(var(--hd-view) - 4px) 4.1px / 8px 1.8px no-repeat; mask: url("./decor/divider.svg") 0 0 / var(--hd-view) 100% repeat-x, linear-gradient(#000, #000) calc(var(--hd-view) - 4px) 4.1px / 8px 1.8px no-repeat; }
   .hd-time[data-kind="day"] .hd-col > .hd-block::after { -webkit-mask-size: var(--hd-view) 100%, auto; mask-size: var(--hd-view) 100%, auto; -webkit-mask-repeat: repeat-x, repeat; mask-repeat: repeat-x, repeat; }
-  .hd-cols[data-now] > .hd-col:not([data-today]) > .hd-block::after { background: var(--ink-2); opacity: .5; -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; }
+  .hd-cols[data-now]:not([data-now="away"]) > .hd-col:not([data-today]) > .hd-block::after { background: var(--ink-2); opacity: .5; -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; }
+  /* 翻到没有今天的日子：现在的线也在，灰色虚线，小标签只有灰字（.hd-cols 写 data-now="away"，.hd-now 写 data-away） */
+  .hd-cols[data-now="away"] .hd-now__line { opacity: .8; -webkit-mask: repeating-linear-gradient(90deg, #000 0 var(--hd-dash), transparent var(--hd-dash) calc(var(--hd-dash) * 1.8)); mask: repeating-linear-gradient(90deg, #000 0 var(--hd-dash), transparent var(--hd-dash) calc(var(--hd-dash) * 1.8)); }
+  .hd-cols[data-now="away"] > .hd-col > .hd-block::after { background: var(--ink-2); opacity: .7; }
+  .hd-now[data-away] > b { background: var(--paper); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink-2) 55%, transparent); color: var(--ink-2); font-weight: 600; }
   .hd-col > .hd-block > * { z-index: 1; }
-  .hd-col[data-today] > .hd-block :is(.hd-block__title > span:first-child, .hd-block__sub > span) { background: var(--hd-cat-bg); }
-  .hd-col[data-today] > .hd-block .hd-block__title > span:first-child { box-shadow: -3px 0 var(--hd-cat-bg), 3px 0 var(--hd-cat-bg); }
-  .hd-col[data-today] > .hd-block .hd-block__sub > span:last-child { box-shadow: 3px 0 var(--hd-cat-bg); }
-  .hd-col[data-today] > .hd-block > .hd-check > svg { border-radius: 6px; background: var(--hd-cat-bg); }
+  :is(.hd-col[data-today], .hd-cols[data-now="away"] > .hd-col) > .hd-block :is(.hd-block__title > span:first-child, .hd-block__sub > span) { background: var(--hd-cat-bg); }
+  :is(.hd-col[data-today], .hd-cols[data-now="away"] > .hd-col) > .hd-block .hd-block__title > span:first-child { box-shadow: -3px 0 var(--hd-cat-bg), 3px 0 var(--hd-cat-bg); }
+  :is(.hd-col[data-today], .hd-cols[data-now="away"] > .hd-col) > .hd-block .hd-block__sub > span:last-child { box-shadow: 3px 0 var(--hd-cat-bg); }
+  :is(.hd-col[data-today], .hd-cols[data-now="away"] > .hd-col) > .hd-block > .hd-check > svg { border-radius: 6px; background: var(--hd-cat-bg); }
   .hd-now__dot { position: absolute; z-index: 1; top: calc(var(--hd-now) / 60 * var(--hd-hour)); left: -5px; width: 8px; height: 8px; margin-top: -4px; border-radius: 55% 45% 50% 50%; background: var(--ink); pointer-events: none; }
 
   /* 日视图右下角：前一天、后一天。左右滑只拖画布，换天点这里 */
@@ -1530,19 +1596,67 @@
     line-height: 1;
   }
 
+  /* ========== 添加到桌面（02 第 8.6 节） ==========
+     .hd-app-icon 是桌面图标的图（app-icon/icon-192.png），自带底色。
+     .hd-step__pic 是照手机的样子简画的示意图，不是能点的按钮 */
+  .hd-app-icon {
+    display: block;
+    flex: none;
+    width: 56px;
+    height: 56px;
+    border-radius: 22%;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 14%, transparent);
+  }
+  .hd-steps { display: grid; gap: 20px; margin: 0; padding: 0; list-style: none; }
+  .hd-step { display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px; row-gap: 2px; }
+  .hd-step > * { grid-column: 2; }
+  .hd-step > .hd-step__n { grid-column: 1; grid-row: 1; text-align: center; }
+  .hd-step__pic {
+    --hd-pic-gray: color-mix(in srgb, var(--ink-2) 28%, transparent);
+    margin-top: 8px;
+    overflow: hidden;
+    border: 1.5px solid color-mix(in srgb, var(--ink-2) 45%, transparent);
+    border-radius: 4px;
+    background: var(--card);
+    color: var(--ink);
+    font-size: var(--text-sub);
+    font-weight: 600;
+  }
+  .hd-step__pic svg { flex: none; width: 22px; height: 22px; }
+  .hd-step__line { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 18px; }
+  .hd-step__line + .hd-step__line { border-top: 1px solid color-mix(in srgb, var(--ink-2) 22%, transparent); }
+  .hd-step__line--bar { justify-content: space-between; min-height: 48px; }
+  .hd-step__line > i { height: 8px; border-radius: 4px; background: var(--hd-pic-gray); } /* 灰条代替别的字，宽度写在 style */
+  .hd-step__line > i[data-kind="icon"] { width: 18px; height: 18px; }
+  .hd-step__line > i[data-kind="url"] { flex: 1; height: 28px; margin: 0 4px; border-radius: 14px; }
+  .hd-step__line > i[data-kind="on"] { position: relative; width: 40px; height: 24px; margin-left: auto; border-radius: 12px; background: var(--ink); }
+  .hd-step__line > i[data-kind="on"]::after { content: ""; position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--card); }
+  /* 要点的那一个：手绘圈圈住，字下面涂马克笔 */
+  .hd-step__hit { position: relative; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .hd-step__hit::before {
+    content: "";
+    position: absolute;
+    inset: -6px -12px -5px;
+    border: 2px solid var(--ink);
+    border-radius: 55% 45% 52% 48% / 60% 48% 56% 44%;
+    transform: rotate(-2deg);
+  }
+
   /* ========== 减少动态效果 ========== */
   @media (prefers-reduced-motion: reduce) {
+    .hd-hl[data-draw] { animation: none; }
     .hd-note__under, .hd-note .hd-note__tape,
     .hd-press, .hd-btn, .hd-icon-btn, .hd-chip, .hd-switch, .hd-switch__thumb,
     .hd-check > svg path:last-child, .hd-row .hd-row__title, .hd-row .hd-strike > svg, .hd-row[data-done] .hd-row__title, .hd-row[data-done] .hd-strike > svg, .hd-block .hd-strike > svg, .hd-block[data-done] .hd-strike > svg, .hd-swipe__content, .hd-sheet, .hd-topbar-mini, .hd-topbar-mini[data-visible] { transition: none; }
     :is(.hd-press, .hd-btn, .hd-icon-btn, .hd-chip):active:not(:disabled, [aria-disabled="true"], [data-loading]) { transform: none; }
     .hd-cover[data-busy] .hd-brand .hd-flower, .hd-form[data-wrong],
     .hd-note[data-again], .hd-stick[data-off] .hd-behind,
-    .hd-dots i, .hd-scrim, .hd-sheet, .hd-toast, .hd-chip--new, .hd-slot, .hd-dayview__list > *, .hd-day::before, .hd-day[aria-pressed="true"]::before,
+    .hd-dots i, .hd-scrim, .hd-sheet, .hd-toast, .hd-chip--new, .hd-slot, .hd-dayview__list > *, .hd-bar[data-placed], .hd-day::before, .hd-day[aria-pressed="true"]::before,
     .hd-scrim[data-state="closed"], .hd-sheet[data-state="closed"], .hd-toast[data-state="closed"] { animation: none; }
   }
 }
 
+@keyframes hd-hl-draw { from { clip-path: inset(-8px 102% -8px -12px); } to { clip-path: inset(-8px -14px -8px -12px); } }
 @keyframes hd-dot { 0%, 60%, 100% { transform: none; } 30% { transform: translateY(-4px); } }
 @keyframes hd-stick { from { opacity: 0; transform: translateY(-34px) rotate(-5deg) scale(1.05); } 60% { opacity: 1; } }
 @keyframes hd-pop { from { opacity: 0; transform: scale(.5); } }

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Notify } from '../../../shared/schemas/index.ts'
 import { BackButton } from '../../app/BackButton'
-import { AlertBar } from '../../components/ui/AlertBar'
 import { ErrorState } from '../../components/ui/ErrorState'
 import { List, ListRow } from '../../components/ui/List'
 import { PageHeader } from '../../components/ui/PageHeader'
@@ -264,7 +263,6 @@ export function NotifySettingsPage() {
         />
       ) : notify ? (
         <>
-          <AlertBar tone="info">现在还不会真的发，可以先设好</AlertBar>
           <List>
             <ListRow
               setting

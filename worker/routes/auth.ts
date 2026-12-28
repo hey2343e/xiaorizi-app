@@ -5,6 +5,7 @@ import {
   changePasswordBodySchema,
   loginBodySchema,
   recoverBodySchema,
+  registerBodySchema,
   regenerateRecoveryCodesBodySchema,
 } from '../../shared/schemas/index.ts'
 import {
@@ -21,6 +22,7 @@ import {
   deleteSession,
   login,
   recoverAccount,
+  register,
   regenerateRecoveryCodes,
 } from '../services/auth.ts'
 import { getAuthPrefs } from '../services/prefs.ts'
@@ -79,6 +81,53 @@ export async function logoutHandler(c: Context): Promise<Response> {
   }
   clearSessionCookie(c.res.headers, url)
   return c.json({ ok: true })
+}
+
+/**
+ * 邀请码注册：成功 201，形状与 /api/setup 一样（user、8 个恢复码、prefs），
+ * 并发会话 Cookie；请求里带着旧会话的，旧会话在同一个 batch 里删掉。
+ */
+export async function registerHandler(c: Context): Promise<Response> {
+  const db = createDb(c.env)
+  const url = new URL(c.req.url)
+  const body: unknown = await c.req.json().catch(() => null)
+  const parsed = registerBodySchema.safeParse(body)
+  if (!parsed.success) {
+    throw new ApiError(
+      400,
+      ERROR_CODES.INVALID_INPUT,
+      '请求内容不完整或格式不对',
+    )
+  }
+
+  const oldToken = getCookie(c, sessionCookieName(url))
+  const oldTokenHash = oldToken
+    ? await hashSessionToken(c.get('pepper'), oldToken)
+    : null
+
+  const result = await register(
+    db,
+    c.get('pepper'),
+    {
+      inviteCode: parsed.data.inviteCode,
+      username: parsed.data.username,
+      password: parsed.data.password,
+    },
+    c.req.header('cf-connecting-ip') ?? null,
+    oldTokenHash,
+    c.req.header('user-agent') ?? null,
+  )
+
+  setSessionCookie(c.res.headers, url, result.sessionToken)
+  const prefs = await getAuthPrefs(db, result.user.id)
+  return c.json(
+    {
+      user: publicUser(result.user),
+      recoveryCodes: result.recoveryCodes,
+      prefs,
+    },
+    201,
+  )
 }
 
 export async function meHandler(c: Context): Promise<Response> {

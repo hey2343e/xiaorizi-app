@@ -4,11 +4,17 @@ import type {
   CategoryCreateInput,
   CategoryDto,
   CategoryPatchInput,
+  ClawbotCheckBody,
   Effects,
   Notify,
+  PushStatus,
+  PushVia,
   Theme,
 } from '../../shared/schemas/index.ts'
-import { normalizeUsername } from '../../shared/schemas/index.ts'
+import {
+  CLAWBOT_HELLO_CLIENT_TIMEOUT_MS,
+  normalizeUsername,
+} from '../../shared/schemas/index.ts'
 
 export class ApiError extends Error {
   readonly status: number
@@ -205,6 +211,8 @@ export async function apiFetch<T>(
 }
 
 const CATEGORY_TIMEOUT_MS = 20000
+// 注册、管理员操作等收不到回应时按网络异常处理，不让按钮一直转。
+const ACTION_TIMEOUT_MS = 20000
 
 export interface MeUser {
   username: string
@@ -242,6 +250,80 @@ export interface MeResult {
   prefs?: AuthPrefs
 }
 
+export interface AlertDto {
+  id: string
+  kind: string
+  message: string
+  createdAt: string
+}
+
+export interface AdminPeopleUser {
+  id: string
+  username: string
+  role: 'admin' | 'user'
+  createdAt: string
+}
+
+export interface AdminInvite {
+  id: string
+  createdAt: string
+  expiresAt: string
+  status: 'open' | 'used' | 'expired'
+  usedByUsername: string | null
+}
+
+export interface AdminPeopleResult {
+  users: AdminPeopleUser[]
+  invites: AdminInvite[]
+}
+
+export interface CreatedInvite {
+  id: string
+  code: string
+  createdAt: string
+  expiresAt: string
+}
+
+export interface ClawbotQrResult {
+  url: string
+  pending: string
+  expiresAt: string
+}
+
+export interface ClawbotCheckResult {
+  status:
+    | 'waiting'
+    | 'scanned'
+    | 'needCode'
+    | 'wrongCode'
+    | 'expired'
+    | 'hello'
+    | 'failed'
+  pending?: string
+}
+
+export interface ClawbotHelloResult {
+  status: 'waiting' | 'bound' | 'expired' | 'failed'
+  pending?: string
+  push?: PushStatus
+}
+
+export interface ServerchanBindResponse {
+  push: PushStatus
+  result: 'sent' | 'failed' | 'quota'
+}
+
+export interface PushTestResponse {
+  result: 'sent' | 'failed' | 'quota' | 'paused'
+  via: 'clawbot' | 'serverchan' | 'assistant' | null
+  fellBack: boolean
+  push: PushStatus
+}
+
+function withSignal(init: RequestInit, signal?: AbortSignal): RequestInit {
+  return signal ? { ...init, signal } : init
+}
+
 function jsonInit(body: unknown, method: string): RequestInit {
   return {
     method,
@@ -254,6 +336,16 @@ export const api = {
   setupStatus: () => apiFetch<{ needed: boolean }>('/api/setup/status'),
   setup: (body: { setupToken: string; username: string; password: string }) =>
     apiFetch<SetupResult>('/api/setup', jsonInit(body, 'POST')),
+  register: (body: {
+    inviteCode: string
+    username: string
+    password: string
+  }) =>
+    apiFetch<SetupResult>(
+      '/api/auth/register',
+      jsonInit(body, 'POST'),
+      { timeoutMs: ACTION_TIMEOUT_MS },
+    ),
   login: (body: { username: string; password: string }) =>
     apiFetch<MeResult>('/api/auth/login', jsonInit(body, 'POST')),
   recover: (body: {
@@ -276,6 +368,35 @@ export const api = {
     apiFetch<MeResult>('/api/auth/me', undefined, {
       handleUnauthorized: false,
     }),
+  alerts: () =>
+    apiFetch<{ alerts: AlertDto[] }>('/api/alerts', undefined, {
+      handleUnauthorized: false,
+    }),
+  dismissAlert: (id: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/alerts/${encodeURIComponent(id)}/dismiss`,
+      { method: 'POST' },
+      { handleUnauthorized: false },
+    ),
+  adminPeople: () => apiFetch<AdminPeopleResult>('/api/admin/people'),
+  adminCreateInvite: () =>
+    apiFetch<CreatedInvite>(
+      '/api/admin/invites',
+      { method: 'POST' },
+      { timeoutMs: ACTION_TIMEOUT_MS },
+    ),
+  adminRevokeInvite: (id: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/admin/invites/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      { timeoutMs: ACTION_TIMEOUT_MS },
+    ),
+  adminResetPassword: (id: string) =>
+    apiFetch<{ username: string; recoveryCode: string }>(
+      `/api/admin/users/${encodeURIComponent(id)}/reset-password`,
+      { method: 'POST' },
+      { timeoutMs: ACTION_TIMEOUT_MS },
+    ),
   prefs: () => apiFetch<ClientPrefs>('/api/prefs'),
   patchPrefs: (body: PrefsPatch) =>
     apiFetch<ClientPrefs>('/api/prefs', jsonInit(body, 'PATCH')),
@@ -302,5 +423,62 @@ export const api = {
       `/api/categories/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
       { timeoutMs: CATEGORY_TIMEOUT_MS },
+    ),
+  getPush: (options: { handleUnauthorized?: boolean } = {}) =>
+    apiFetch<PushStatus>('/api/push', undefined, {
+      handleUnauthorized: options.handleUnauthorized ?? true,
+    }),
+  startClawbotQr: (options: { signal?: AbortSignal } = {}) =>
+    apiFetch<ClawbotQrResult>(
+      '/api/push/clawbot/qr',
+      withSignal({ method: 'POST' }, options.signal),
+    ),
+  checkClawbot: (
+    body: ClawbotCheckBody,
+    options: { signal?: AbortSignal } = {},
+  ) =>
+    apiFetch<ClawbotCheckResult>(
+      '/api/push/clawbot/check',
+      withSignal(jsonInit(body, 'POST'), options.signal),
+    ),
+  helloClawbot: (
+    body: { pending: string },
+    options: { signal?: AbortSignal } = {},
+  ) =>
+    apiFetch<ClawbotHelloResult>(
+      '/api/push/clawbot/hello',
+      withSignal(jsonInit(body, 'POST'), options.signal),
+      { timeoutMs: CLAWBOT_HELLO_CLIENT_TIMEOUT_MS },
+    ),
+  pollClawbot: (options: { signal?: AbortSignal } = {}) =>
+    apiFetch<PushStatus>(
+      '/api/push/clawbot/poll',
+      withSignal({ method: 'POST' }, options.signal),
+    ),
+  bindServerchan: (
+    sendKey: string,
+    options: { signal?: AbortSignal } = {},
+  ) =>
+    apiFetch<ServerchanBindResponse>(
+      '/api/push/serverchan',
+      withSignal(jsonInit({ sendKey }, 'PUT'), options.signal),
+    ),
+  deleteClawbot: (options: { signal?: AbortSignal } = {}) =>
+    apiFetch<{ push: PushStatus }>(
+      '/api/push/clawbot',
+      withSignal({ method: 'DELETE' }, options.signal),
+    ),
+  deleteServerchan: (options: { signal?: AbortSignal } = {}) =>
+    apiFetch<{ push: PushStatus }>(
+      '/api/push/serverchan',
+      withSignal({ method: 'DELETE' }, options.signal),
+    ),
+  sendTest: (
+    via: PushVia,
+    options: { signal?: AbortSignal } = {},
+  ) =>
+    apiFetch<PushTestResponse>(
+      '/api/push/test',
+      withSignal(jsonInit({ via }, 'POST'), options.signal),
     ),
 }

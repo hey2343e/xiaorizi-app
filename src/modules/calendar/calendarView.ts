@@ -1,9 +1,16 @@
 import type { PagerKind } from '../../design/assets/monthPager'
 import type { StrikeKind } from '../../design/assets/strike'
-import { addDays } from '../../../shared/logic/dateTime'
+import type {
+  DayTurn,
+  HolidayInk,
+  HolidayPen,
+  ListStyle,
+} from '../../../shared/schemas/effects'
+import { addDays, weekdayIndexMonday } from '../../../shared/logic/dateTime'
 import { dateMonthSerial, monthRangeGroups } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
 import type { RangeLoadState } from './calendarStoreTypes'
+import type { CategoryDto } from './calendarApi'
 import type { CalendarItem } from './types'
 
 export const CALENDAR_VIEW_OPTIONS = [
@@ -40,6 +47,34 @@ export function agendaRangeForDays(
   return monthRangeGroups(months)
 }
 
+
+/** 日视图前后各取多少天所在的月份。 */
+export const DAY_RANGE_DAYS = 7
+
+/** 日视图要取的范围：正在看的那天、前后各一周所在的月份，按整月分组。 */
+export function dayRangeForDate(date: string): CalendarDateRange[] {
+  const first = dateMonthSerial(addDays(date, -DAY_RANGE_DAYS))
+  const last = dateMonthSerial(addDays(date, DAY_RANGE_DAYS))
+  const months: number[] = []
+  for (let serial = first; serial <= last; serial += 1) months.push(serial)
+  return monthRangeGroups(months)
+}
+
+/** 周视图前后各取多少天所在的月份（一周七天）。 */
+export const WEEK_RANGE_DAYS = 7
+
+/** 周视图要取的范围：正在看的那一周、前后各一周所在的月份，按整月分组。 */
+export function weekRangeForDate(date: string): CalendarDateRange[] {
+  const monday = addDays(date, -weekdayIndexMonday(date))
+  const first = dateMonthSerial(addDays(monday, -WEEK_RANGE_DAYS))
+  const last = dateMonthSerial(
+    addDays(monday, 6 + WEEK_RANGE_DAYS),
+  )
+  const months: number[] = []
+  for (let serial = first; serial <= last; serial += 1) months.push(serial)
+  return monthRangeGroups(months)
+}
+
 export interface CalendarFocusRequest {
   date: string
   key: number
@@ -64,9 +99,11 @@ export interface MonthCalendarProps {
   onRetry: () => void
   onRangesChange: (ranges: CalendarDateRange[]) => void
   onToggle: (item: CalendarItem) => void
+  /** 长按拖动把这一条只改日期挪到 to；返回 false 表示现在不能挪。 */
+  onMove?: (item: CalendarItem, to: string) => boolean
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void
-  onAdd?: (date: string) => void
+  onAdd?: (date: string, startTime?: string) => void
   /** 存好日程后把月历翻到这一天并选中它；key 每次变化触发一次。 */
   focusRequest?: CalendarFocusRequest | null
   /** 仓库快照的版本号；状态没变但数据悄悄更新时用来触发重算和收起加载态 */
@@ -79,4 +116,15 @@ export interface MonthCalendarProps {
   today: string
   monthTurn: PagerKind
   strike: StrikeKind
+  /** 现有的分类，用来在日视图色块里写分类名 */
+  categories?: readonly CategoryDto[]
+  /** 外观 → 列表样子 */
+  listStyle?: ListStyle
+  /** 外观 → 日视图换天；不传按按钮 */
+  dayTurn?: DayTurn
+  /** 放假标记：画法（默认宽笔）和颜色（默认绿） */
+  holidayPen?: HolidayPen
+  holidayInk?: HolidayInk
+  /** 同一个账号在应用里离开再回来时，用来记住列表停在哪一天 */
+  sessionKey?: string
 }

@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'react'
+import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router'
 import { DEFAULT_NAV } from '../shared/schemas/nav'
@@ -19,6 +19,7 @@ import { PrefsProvider } from './modules/prefs/prefs'
 import { useAuth } from './modules/account/auth-context'
 import { AccountSettingsPage } from './modules/account/AccountSettingsPage'
 import { LoginPage } from './modules/account/LoginPage'
+import { RegisterPage } from './modules/account/RegisterPage'
 import { RecoverPage } from './modules/account/RecoverPage'
 import { RecoveryCodesProvider } from './modules/account/recovery-codes'
 import { useRecoveryCodes } from './modules/account/recovery-codes-context'
@@ -32,16 +33,41 @@ import { SoonPage } from './modules/settings/SoonPage'
 import { TodayPage } from './modules/today/TodayPage'
 import { FestivalProvider } from './modules/festival/FestivalProvider'
 import { FestivalSettingsPage } from './modules/festival/FestivalSettingsPage'
+import { createLazyPage } from './modules/pwa/lazyPage.tsx'
 
-const DesignPage = lazy(() =>
+const DesignPage = createLazyPage(() =>
   import('./design/DesignPage').then((module) => ({
     default: module.DesignPage,
   })),
 )
 
-const CalendarPage = lazy(() =>
+const CalendarPage = createLazyPage(() =>
   import('./modules/calendar/CalendarPage').then((module) => ({
     default: module.CalendarPage,
+  })),
+)
+
+const PushPage = createLazyPage(() =>
+  import('./modules/push/PushPage').then((module) => ({
+    default: module.PushPage,
+  })),
+)
+
+const HolidayMarkPage = createLazyPage(() =>
+  import('./modules/settings/HolidayMarkPage').then((module) => ({
+    default: module.HolidayMarkPage,
+  })),
+)
+
+const InstallPage = createLazyPage(() =>
+  import('./modules/settings/InstallPage').then((module) => ({
+    default: module.InstallPage,
+  })),
+)
+
+const AdminUsersPage = createLazyPage(() =>
+  import('./modules/admin/AdminUsersPage').then((module) => ({
+    default: module.AdminUsersPage,
   })),
 )
 
@@ -65,6 +91,51 @@ function CalendarLoading() {
       <Skeleton rows={4} label="正在加载" />
     </div>
   )
+}
+
+function PushLoading() {
+  return <Skeleton rows={3} label="正在加载" />
+}
+
+function AdminLoading() {
+  return <Skeleton rows={3} label="正在加载" />
+}
+
+/** 退出登录或换人时，清掉 ClawBot 的 pending；平时不加载这块代码。 */
+function PushPendingCleanup() {
+  const { state } = useAuth()
+  const lastUserRef = useRef<string | null>(null)
+  useEffect(() => {
+    const clear = (): void => {
+      const key = 'xiaorizi:push:clawbot-pending'
+      let hadPending = false
+      try {
+        hadPending = window.sessionStorage.getItem(key) !== null
+        window.sessionStorage.removeItem(key)
+      } catch {
+        // sessionStorage 不可用时忽略。
+      }
+      if (!hadPending) return
+      void import('./modules/push/pending')
+        .then((module) => module.clearClawbotPending())
+        .catch(() => undefined)
+    }
+    if (state.status === 'unauthenticated' || state.status === 'not-configured') {
+      clear()
+      lastUserRef.current = null
+      return
+    }
+    if (state.status === 'authenticated') {
+      if (
+        lastUserRef.current !== null &&
+        lastUserRef.current !== state.user.username
+      ) {
+        clear()
+      }
+      lastUserRef.current = state.user.username
+    }
+  }, [state])
+  return null
 }
 
 function ErrorView({
@@ -111,11 +182,7 @@ function DesignGuard() {
     return <ForbiddenView />
   }
   // 只有管理员才请求 DesignPage 的代码块。
-  return (
-    <Suspense fallback={null}>
-      <DesignPage />
-    </Suspense>
-  )
+  return <DesignPage fallback={null} />
 }
 
 /** 模块的「即将推出」页：在导航栏里保留底部导航，不在就收起并返回「我的」。 */
@@ -165,6 +232,7 @@ function AppRoutes() {
       <ScrollManager />
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
         <Route path="/recover" element={<RecoverPage />} />
         <Route path="/setup" element={<SetupPage />} />
         <Route element={<RequireAuth />}>
@@ -172,11 +240,7 @@ function AppRoutes() {
             <Route path={PAGES.today.path} element={<TodayPage />} />
             <Route
               path={PAGES.calendar.path}
-              element={
-                <Suspense fallback={<CalendarLoading />}>
-                  <CalendarPage />
-                </Suspense>
-              }
+              element={<CalendarPage fallback={<CalendarLoading />} />}
             />
             <Route path={PAGES.me.path} element={<MePage />} />
             {tabSoonPages.map((page) => (
@@ -197,8 +261,20 @@ function AppRoutes() {
               element={<CategoriesPage />}
             />
             <Route
+              path={`${PAGES.push.path}/*`}
+              element={<PushPage fallback={<PushLoading />} />}
+            />
+            <Route
               path={PAGES.notifications.path}
               element={<NotifySettingsPage />}
+            />
+            <Route
+              path={PAGES.holidays.path}
+              element={<HolidayMarkPage fallback={<PushLoading />} />}
+            />
+            <Route
+              path={PAGES.install.path}
+              element={<InstallPage fallback={<PushLoading />} />}
             />
             {settingsSoonPages.map((page) => (
               <Route
@@ -225,7 +301,7 @@ function AppRoutes() {
               />
               <Route
                 path={PAGES.adminUsers.path}
-                element={<SettingsSoonRoute pageId="adminUsers" />}
+                element={<AdminUsersPage fallback={<AdminLoading />} />}
               />
             </Route>
           </Route>
@@ -247,6 +323,7 @@ function App() {
       <PrefsProvider>
         <FestivalProvider>
           <RecoveryCodesProvider>
+            <PushPendingCleanup />
             <AppRoutes />
           </RecoveryCodesProvider>
         </FestivalProvider>

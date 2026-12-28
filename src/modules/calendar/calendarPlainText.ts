@@ -9,6 +9,10 @@ import {
   parseTimeParts,
   weekdayIndexMonday,
 } from '../../../shared/logic/dateTime'
+import {
+  DEFAULT_TIME_ZONE,
+  zonedDateTimeToInstant,
+} from '../../../shared/logic/timezone'
 import { getHoliday } from '../../../shared/logic/holidays'
 import type { CalendarItem } from './types'
 
@@ -42,7 +46,7 @@ export interface DeadlineClock {
 }
 
 /**
- * 截止没勾才算过期：全天的到第二天才算；有钟点的过了北京时间那个钟点就算，
+ * 截止没勾才算过期：全天的到第二天才算；有钟点的过了当地那个钟点就算，
  * 正好在截止那一分钟不算。
  */
 export function isOverdueDeadline(
@@ -59,29 +63,21 @@ export function isOverdueDeadline(
   return now.hour * 60 + now.minute > deadline.hour * 60 + deadline.minute
 }
 
-const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
-
 /** 截止变成过期的那一刻（UTC 毫秒）：有钟点的是下一分钟，全天的是第二天零点。 */
-function deadlineOverdueAt(item: CalendarItem): number | null {
+function deadlineOverdueAt(
+  item: CalendarItem,
+  timeZone: string,
+): number | null {
   if (item.kind !== 'deadline' || item.completed) return null
   if (item.allDay || item.startTime === null) {
     const next = parseDateParts(addDays(item.date, 1))
     if (!next) return null
-    return Date.UTC(next.year, next.month - 1, next.day) - SHANGHAI_OFFSET_MS
+    return zonedDateTimeToInstant(addDays(item.date, 1), '00:00', timeZone)
   }
-  const date = parseDateParts(item.date)
   const time = parseTimeParts(item.startTime)
-  if (!date || !time) return null
+  if (!time) return null
   return (
-    Date.UTC(
-      date.year,
-      date.month - 1,
-      date.day,
-      time.hour,
-      time.minute,
-    ) -
-    SHANGHAI_OFFSET_MS +
-    60 * 1000
+    zonedDateTimeToInstant(item.date, item.startTime, timeZone) + 60 * 1000
   )
 }
 
@@ -89,10 +85,11 @@ function deadlineOverdueAt(item: CalendarItem): number | null {
 export function nextDeadlineUpdate(
   items: readonly CalendarItem[],
   now: number,
+  timeZone: string = DEFAULT_TIME_ZONE,
 ): number | null {
   let next: number | null = null
   for (const item of items) {
-    const boundary = deadlineOverdueAt(item)
+    const boundary = deadlineOverdueAt(item, timeZone)
     if (boundary === null || boundary <= now) continue
     if (next === null || boundary < next) next = boundary
   }

@@ -7,8 +7,10 @@ import type {
   DeleteScope,
   EventDto,
   EventListResult,
+  EventMutationResult,
   GetEventResult,
   RestoreRequest,
+  UpdateEventRequest,
 } from './calendarApi.ts'
 import type { CalendarStoreDeps } from './calendarStoreTypes.ts'
 
@@ -75,6 +77,10 @@ export function createHarness(options: Partial<CalendarStoreDeps> = {}) {
       (async (): Promise<GetEventResult> => {
         throw new ApiError(404, 'NOT_FOUND', '找不到这条安排')
       }),
+    updateEventHandler: options.updateEvent ??
+      (async (): Promise<EventMutationResult> => {
+        throw new ApiError(500, 'INTERNAL', '坏了')
+      }),
   }
   const calls = {
     list: [] as Array<{ from: string; to: string }>,
@@ -90,6 +96,7 @@ export function createHarness(options: Partial<CalendarStoreDeps> = {}) {
     }>,
     restore: [] as Array<{ eventId: string; body: RestoreRequest }>,
     getEvent: [] as string[],
+    update: [] as Array<{ eventId: string; body: UpdateEventRequest }>,
   }
   const deps: CalendarStoreDeps = {
     listEvents: (from, to) => {
@@ -112,6 +119,10 @@ export function createHarness(options: Partial<CalendarStoreDeps> = {}) {
     getEvent: (eventId) => {
       calls.getEvent.push(eventId)
       return state.getEventHandler(eventId)
+    },
+    updateEvent: (eventId, body) => {
+      calls.update.push({ eventId, body })
+      return state.updateEventHandler(eventId, body)
     },
   }
   const store = createCalendarStore(deps)

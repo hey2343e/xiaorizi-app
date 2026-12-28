@@ -38,8 +38,19 @@ export const loginBodySchema = z
   })
   .strict()
 
+/**
+ * 邀请码注册。多带的字段一律不理（不加 strict）；用户名、密码的格式在服务端
+ * 先校验，邀请码内容的规范化与核对在计数之后。
+ */
+export const registerBodySchema = z.object({
+  inviteCode: z.string(),
+  username: z.string(),
+  password: z.string(),
+})
+
 export type SetupBody = z.infer<typeof setupBodySchema>
 export type LoginBody = z.infer<typeof loginBodySchema>
+export type RegisterBody = z.infer<typeof registerBodySchema>
 
 /** 用恢复码重设密码。字段只检查类型，具体规则在服务端按业务处理。 */
 export const recoverBodySchema = z

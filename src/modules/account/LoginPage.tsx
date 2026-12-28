@@ -38,6 +38,12 @@ function noticeFromState(
     return { tone: 'warning', text: SETUP_CLOSED_NOTICE }
   }
   if (state.recoveryRemaining !== undefined) {
+    if (state.recoveryRemaining === 0) {
+      return {
+        tone: 'success',
+        text: '密码改好了，请用新密码登录。恢复码用完了，登录后记得重新生成',
+      }
+    }
     const base = `密码改好了，请用新密码登录。恢复码还剩 ${state.recoveryRemaining} 个`
     const text = state.recoveryRemaining <= 2
       ? `${base}。快用完了，登录后记得重新生成`
@@ -243,14 +249,22 @@ export function LoginPage() {
           >
             登录
           </Button>
-          <Button
-            variant="text"
-            onClick={() =>
-              navigate('/recover', { state: { username } })
-            }
-          >
-            忘记密码
-          </Button>
+          <div className="hd-form__links">
+            <Button
+              variant="text"
+              onClick={() =>
+                navigate('/recover', { state: { username } })
+              }
+            >
+              忘记密码
+            </Button>
+            <Button
+              variant="text"
+              onClick={() => navigate('/register')}
+            >
+              用邀请码注册
+            </Button>
+          </div>
         </form>
       </main>
     </div>

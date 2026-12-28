@@ -1,6 +1,6 @@
 # 手绘组件样式 · 接入说明
 
-由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`yearView.ts`、`dayTimeline.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`push/`（微信推送的截图）、`flowers/`、`icons/`、`decor/`。
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`dayDrag.ts`、`yearView.ts`、`dayTimeline.ts`、`topsPull.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`push/`（微信推送的截图）、`app-icon/`（桌面图标）、`flowers/`、`icons/`、`decor/`。
 样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
 
 ## 接入
@@ -81,6 +81,20 @@ const p = highlight({ days: 4, seed: 20261001, toNext: true }, 'wide')
 - 预计经期：用 `dashedBox()`，里面放一个 `path.hd-hl__dash`，加 `vectorEffect="non-scaling-stroke"`。
 - 上个月、下个月的日期留空，所以月初和月末按当月截断；但假期或经期在上个月就开始时，`fromPrevious` 仍写 `true`。
 
+### 「放假标记」设置页
+
+规范 02 第 9.1 节，原型 `docs/原型/放假标记/`。画法、颜色两行用 `.hd-row--pick` + `RadioOptions`，和「外观」一样；下面是小样：
+
+```
+.hd-hl-sample（role="img"，aria-label 写日期、画法、颜色）
+  .hd-weekhead.hd-text-small > 7 个 span
+  .hd-hl-sample__row × 2 > .hd-weekno + .hd-week（svg.hd-hl + 7 个 span.hd-cell，空的日子放空 span）
+```
+
+- 内容固定用 2026 年国庆（10月1日到11日，两行），不跟着日期变；格子是 `span`，不能点。
+- 换画法或颜色时，给 `svg.hd-hl` 加 `data-draw`，并用「画法 + 颜色」做 `key`，动画才会重放。第二行写 `--hd-wait: 4`（第一行涂了 4 天）。刚进页面不加 `data-draw`。没存上变回来时也重新涂。
+- 只有这一页用 `data-draw`，日历里不用。减少动态效果时直接变，样式里已处理。
+
 ## 状态
 
 - **禁用**：用原生 `disabled` 或 Radix 的 `disabled`。
@@ -129,7 +143,13 @@ pager.destroy()  // 组件卸载、换成编辑滚轮时调用，会自己清干
   2. 读**最新的**当前月份（`onChange` 刚改过），再算和目标差几个月。相同就不用翻。
   3. 用 `flushSync` 把那一侧的页换成目标月份，再 `go()`，只翻一次。
 - 键盘方向键跨月时不放动画：先 `settle()`，再直接换月份，焦点才跟得上。不用重新 `attachMonthPager`。
-- `--hd-under`、`--hd-lift` 同样不往下继承：`--hd-under` 写在底下那页的直接子元素上，`--hd-lift` 写在翻起的那页上，`::after` 自己取。
+- 翻页（翻书）时，`monthPager.ts` 把要翻的那一页复印成 12 条，放进 `.hd-pages` 里的 `.hd-leaf`（`inert`、`aria-hidden`），翻完自己拿走。为了一动就跟手，**页面停下来 350ms 后，趁闲着先把前一页、这一页、后一页各做一叠、每叠 12 条藏着**，翻完这叠还能接着用，连着翻也不用现做；刚翻完 1 秒内只等 60ms 就开始补（`.hd-leaf[data-idle]`，里面的条没有 `data-on`，用 `content-visibility: hidden` 藏）。哪一页里有改动、大小变了，就只扔掉那一页的重做；`data-selected` 变了直接改到复印件上。点开着一天时不做。没来得及做好就开始滑，也能现做。手指拖的时候先拿出看得见的几条，剩下的每一帧补一条，没拿完时原来那页写 `data-leaf="half"`、裁掉弯起来的那半边；拿完后 `data-leaf` 为空、变透明，焦点还在上面。组件和测试数格子时别数到 `.hd-leaf` 里：用 `.hd-page[data-at="now"]` 找。复印件上没有 `data-at`、`id`、`data-date`。停着时 `.hd-leaf[data-idle]` 一直在（最多三叠），翻的时候另外两叠也还带着 `data-idle`，要数「翻完有没有清掉」用 `.hd-leaf:not([data-idle])`；按类名找东西都从 `.hd-page[data-at]` 往下找。
+- 复印的是翻起之前最后停稳的样子，翻的过程中页面里变了什么，翻完才看得到。
+- 松手后用浏览器的动画（`element.animate`）放，不是每帧 `requestAnimationFrame`。测试要知道翻没翻，看 `.hd-pages` 上有没有 `data-moving`。
+- 页里新加了能滚动的一块，要把选择器加进 `monthPager.ts` 的 `ROLLS`，不然翻的时候会跳回最上面。
+- 左右滑归我们管以后，`touchmove` 会 `preventDefault()`（日视图拖画布也一样）。不这样，Chrome 会当成页面还在惯性滑动，约 1 秒里整个页面点哪里都没反应。别处自己写左右滑（例如日程条左滑）也要这样做。
+- 手指挪 2.5px 就写 `data-moving`、纸就动；一共没挪到 6px 就松手算点一下，立刻放平，点击照常送到日期。测试里要试「翻」就挪 6px 以上。
+- 翻的时候 `monthPager.ts` 在正翻着的两页上写 `data-flip`（`turn` 或 `slide`）。要给翻着的页加样式就认它，**不要写 `.hd-pages[data-moving] 里面的什么`**：那样一动，浏览器会把三页和复印件里几千个元素全查一遍，第一下就慢。
 - 翻的时候点日期一律不选中，按下时在翻、松手时翻完了也一样。组件里不用再拦，也不用自己清 `style` 和 `data-moving`。
 - 手指左右滑、松手后翻或弹回、滑完防误点，都已处理；上下滑仍归弹窗。
 - 三页都有月份标题，对读屏隐藏；另放一个只给读屏的 `aria-live="polite"` 写当前月份。
@@ -161,6 +181,21 @@ pager.destroy()  // 组件卸载、换成编辑滚轮时调用，会自己清干
 - 锁定的倒计时放在 `<time aria-live="off">` 里，免得读屏每秒念一次。写成「还要等 2 分 32 秒」，不到 1 分钟写「还要等 10 秒」，不要写「2:32」，容易看成钟点。
 - 输错只说「用户名或密码不对」。用户名不存在时，文字、锁定和响应快慢都要和密码错一样，否则别人能试出有哪些账号。
 - 浏览器自动填充：登录用 `username` 和 `current-password`，设置新密码用 `new-password`，初始化口令用 `off`。不要禁止粘贴。
+
+## 邀请码注册
+
+样子和文字见 02 第 8.7 节，可以照 `docs/原型/邀请码注册/invite.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.scroll`、`.home` 是预览外壳，不要搬；`entry: below`、`fresh: sheet`、`reset: temp` 三个选项没有选用。没有新图标。
+
+| 类名 | 写法 |
+|---|---|
+| `.hd-onecode` | `p.hd-onecode`，只给看一次的码。长按一下选中整个码。下面跟一行居中的 `.hd-text-sub` |
+| `.hd-form__links` | 登录卡片最下面，包住「忘记密码」「用邀请码注册」两个文字按钮 |
+
+- 注册页的结构、晃一下、花摇、锁定倒计时都和登录页一样；密码框用 `new-password`，邀请码用 `off` 并自动大写。
+- 右边的「作废 ›」「重置密码 ›」用现有的 `.hd-row__more`，`aria-label` 写全，例如「给 dandan 重置密码」。
+- 「用过和过期的」是一整行按钮，`aria-expanded`，箭头用 `chevron-down`、`chevron-up`。
+- 链接里的邀请码放在 `#` 后面，浏览器不会把它发给服务器，日志里就不会有。注册成功以前不要从网址里去掉，否则从微信换到浏览器时会丢。
+- 复制的文字里，网址用 `location.origin` 拼，不要写死。
 
 ## 今天页、我的页、「即将推出」页
 
@@ -222,7 +257,7 @@ useLayoutEffect(() => {
 
 ## 微信推送
 
-样子和文字见 02 第 8.5 节，整页可以照 `docs/原型/微信推送/push.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.scroll`、`.home` 是预览外壳，`way`（排法）只用 `split` 那一种，`one` 不要搬。没有新图标。
+样子和文字见 02 第 8.5 节，整页可以照 `docs/原型/微信推送/push.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.scroll`、`.home` 是预览外壳。没有新图标。
 
 - **二维码**：`.hd-card.hd-qr[data-paper="light"]` > `svg`（`role="img"`，`aria-label`「绑定微信的二维码」，颜色用 `currentColor`）。过期写 `data-old`，再放 `.hd-qr__over` > 一行字 + 次要按钮。四周留白已写在样式里，不要去掉。原型里的码是假的。用什么画二维码由规划定，要加新依赖得先问用户。
 - **截图**：`figure.hd-shot` > `figcaption.hd-text-strong` + `img`。要画黄框时 `img` 外面套 `.hd-shot__pic`，里面放 `i[data-paper="light"]`（`top`、`left`、`width`、`height` 用图的百分比，写在 `style`），要标数字再放 `b`。一屏要放得下整张时加 `data-fit`。
@@ -240,7 +275,30 @@ useLayoutEffect(() => {
 - **步骤的数字**：`ListRow` 的 `icon` 传 `span.hd-text-strong.hd-num`，要接住传进来的 `className`。
 - **等待提示**：`p.hd-text-sub[role=status]` + `.hd-dots`（三个 `i`，对读屏隐藏）。
 - SendKey 输入框关掉自动填充、自动大写、自动更正和拼写检查。出错时焦点回到输入框。
-- 进到下一页时滚回最上面。返回回到上一层，绑好以后返回直接回「提醒」页。
+- 进到下一页时滚回最上面。返回回到上一层，绑好、解除以后，返回不会再回到扫码或填 SendKey 那一页。
+- **由微信助理代发**：原型里 `who` 是 `me` 的那一套，只换第一行和提示文字，用同一个页面，不要另写一页。
+- **省条数**：原型里的 `WordSheet`、`NudgeSheet`（两种提醒共用，`ten` 是「几条没回」），文字和规则见 02 第 8.5 节「省条数」。插入按钮用 `.hd-chip`，插到光标处，插完焦点回到输入框；拦词、「微信里会看到」和「消息提醒」的「自己写」一样，能共用就共用。没改过的提醒文字存成空的，以后换默认文字才会跟着变。
+- **外面那两行一直在**：两种各有自己的状态（ClawBot：没绑、正常、停了、断开了；Server酱：没绑、正常、用不了），文字按 02 第 8.5 节的表拼，不要按组合各写一页。
+
+## 添加到桌面
+
+样子和文字见 02 第 8.6 节，整页可以照 `docs/原型/添加到桌面/install.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.inner`、`.stat`、`.home`、`.desk`、`.splash`、`.brow`、`.sys` 是预览外壳，不要搬。新图标 `to-desktop.svg` 要在 `Icon.tsx` 登记。
+
+- **桌面图标**，都在 `app-icon/`：
+
+| 文件 | 用在哪 |
+|---|---|
+| `icon-192.png`、`icon-512.png` | manifest，`purpose: "any"`。四角已经切圆、透明 |
+| `maskable-192.png`、`maskable-512.png` | manifest，`purpose: "maskable"`。底色铺满，内容在中间 80% 的圆里 |
+| `apple-touch-icon.png` | 180px，iPhone。不透明，圆角由系统切 |
+| `favicon-48.png` | 浏览器标签，代替 `public/favicon.svg` |
+| `source.svg` | 原图，不用加载 |
+
+  `any` 和 `maskable` 分开写成四条，不要合成 `"any maskable"`。
+- **页面里的图标**：`img.hd-app-icon`，用 `icon-192.png`；旁边有文字说明时 `alt=""`。
+- **步骤**：`ol.hd-steps` > `li.hd-step` > `span.hd-step__n.hd-text-strong.hd-num`（数字）+ `p.hd-text-strong` + `p.hd-text-sub` + `div.hd-step__pic[aria-hidden="true"]`。
+- **示意图**：`.hd-step__pic` > 几个 `.hd-step__line`（工具栏那种加 `--bar`）。灰条是 `<i style="width:72px">`，另有 `i[data-kind="icon|url|on"]`（小方块、网址栏、打开的开关）。要点的那个套 `.hd-step__hit`，字放 `b.hd-marker`。里面的小图形照浏览器画，只在示意图里用，不进 `icons/`，照原型搬。
+- **今天页卡片**：`Card` + `.hd-app-icon` + 文字按钮、次要按钮。**有新版本**：`UndoToast`，`message="有新版本"`、`actionLabel="刷新"`、`duration={10000}`。
 
 ## 日历页
 
@@ -270,7 +328,7 @@ day.destroy()           // 换月后 .hd-days 换了一个，要先 destroy 再�
 - 这一页的 `main`：纵向 flex、占满高度，间距 14px，上边 12px，底部给导航留 84px（都再加安全区）。
 - 展开时点同一周别的日期，只换选中的日子和卡片内容，不要再调 `open`。`.hd-dayview__list` 用日期做 `key`，入场动画才会重放。
 - 展开时左右滑不会换月，已处理。手指主要往左右走时归左滑操作，卡片不动；主要往下走才收起。安排放得下时，按在哪里都能下拉；放不下时只有把手、标题和那一周能拉。
-- `--hd-open`、`--hd-at`、`data-open`、`data-shown`、`data-moving`、`data-fresh`、`data-scrolls`、`data-pointer` 都由它写，组件不要碰。
+- `--hd-open`、`--hd-at`、`data-open`、`data-shown`、`data-moving`、`data-glide`、`data-fresh`、`data-scrolls`、`data-pointer` 都由它写，组件不要碰。
 - `--hd-open` 每帧都变，写在每一行星期、`.hd-dayview` 和它的直接子元素上，不写在 `.hd-days` 上，也不往下继承；写在外层会让里面每个日期、每条安排每帧重算一遍，日程多就卡。要用它的新元素，先加进 `dayOpen.ts` 的 `parts()`。
 - Esc 和系统返回要自己接：有弹窗开着时先关弹窗，没有才调 `day.close()`。
 - `--hd-row` 用 `ResizeObserver` 量 `.hd-days` 的高度来算；放得下几条色条照原型的 `fits()`。
@@ -281,6 +339,42 @@ day.destroy()           // 换月后 .hd-days 换了一个，要先 destroy 再�
 - 弹窗：没填好时，要滚到第一处 `.hd-field__error`；没存上时滚到提示条。小弹窗（重复、提醒、分类、改哪几次）叠在上面，关掉后回到原来的弹窗。
 - 星期几：`ToggleOptions` 加 `.hd-options--week`。分类颜色块：`span.hd-swatch[data-cat]`，对读屏隐藏。
 - 放假和调休现在写在原型里，正式的数据由规划另给。
+
+## 长按拖动
+
+样子和规则见 02 第 9.9 节，可以照 `docs/原型/长按拖动/drag.tsx.txt` 搬（在年视图的基础上加的，搜 `drag`、`placed`、`attachDayDrag`）。没有新图标。原型的选项面板和「改哪几次」不要搬，那是给用户挑的，已经定了。
+
+要在原来的结构上加这些：
+
+| 放在哪 | 加什么 |
+|---|---|
+| 每个 `.hd-cell` | `data-date="2026-12-19"` |
+| `.hd-dayview` | `data-date`：开着的是哪天 |
+| `.hd-dayview__list` 里每条外面的 `div` | `data-event`（日程编号，断网时不写，就拿不起来）、`data-cat`、`data-title` |
+| 正在拖的那条，还在原来那天 | 列表的 `div` 和月历上的 `.hd-bar` 都加 `data-lifted`。重复的只加拖的那一次 |
+| 展开的那天，会放在这里的那条 | 按时间插进列表，加 `data-ghost`。`key` 不能和那天本来就有的同一个安排重复 |
+| 刚放下的那条 | 列表的 `div` 和 `.hd-bar` 都加 `data-placed`，拿起下一条时去掉 |
+
+```tsx
+useLayoutEffect(() => attachDayDrag(calRef.current!, {     // .hd-cal，只在月视图接；返回的函数用来拆掉
+  day: () => dayRef.current,                               // 现在的 attachDayOpen 结果
+  onLift: (id, from) => setDrag({ id, from, shown: false }),
+  onShow: (date) => flushSync(() => { setSel(date); setDrag((d) => d && { ...d, shown: true }) }),
+  onTurn: (dir) => pagerRef.current?.go(dir),
+  onDrop: (id, from, to) => flushSync(() => { setDrag(null); setSel(to); move(id, from, to) }),
+  onCancel: (from, here) => (here ? setDrag(null) : backTo(from)),
+  text: (from, to) => …,                                   // 小纸片第二行，三种写法见 9.9
+}), [])
+```
+
+- 回调里要读最新的数据（用 ref），这个 effect 不要跟着数据重新跑，不然拖到一半会断。
+- `onShow`、`onDrop` 返回时，新内容必须已经在 DOM 里，所以用 `flushSync`。`onShow` 之后它自己会调 `day.open()`，不要再调。
+- `backTo(from)`：先 `pager.settle()`、`day.snap(false)`，再用 `flushSync` 换回原来的月份和日子，最后 `day.open(那一周)`。照原型的 `back()`。
+- `move` 只改日期：不重复的改 `date`；重复的只改这一次。先在界面上挪，存不上再挪回来。
+- `wait`、`canTurn`、`quick` 是预览里换着试用的，不用传。
+- 小纸片、`data-dragging`、`data-turns`、`data-edge`、`data-over`、`data-holding`，和 `<html>` 上的 `data-picking`（拖着时让底部的提示条不挡手指）都由它写，组件不要碰。
+- 左滑、下拉、滚动、翻月都不受影响，已处理。前提是 `SwipeRow` 用 `onPointerDownCapture`（日历分支里已经是）。
+- 长按以后松手不会触发「改日程」；拖着时按 Esc 只取消拖动，不会收起或关掉别的。
 
 ## 年视图
 
@@ -317,7 +411,7 @@ const zoom = attachYearZoom(mainRef.current!, {
   onView: (view) => setInYear(view === 'year'),
 })
 zoom.toYear()               // 「‹ 2026年」、Esc
-zoom.toToday(2026, 12)      // 「今天」：在年历里，或在别的月份时。已经在本月就不用它
+zoom.toToday(2026, 12)      // 「今天」：在年历里，或和本月隔两个月以上时。已经在本月就不用它；在上个月、下个月时用 pager.go() 翻回来
 zoom.destroy()              // 换到周、日等别的视图时
 ```
 
@@ -358,22 +452,38 @@ setWhich((n) => nextCircle(n))                           // 切换视图、点�
   .hd-pages.hd-strip（只有日视图：日期条，三页是前一周、这一周、后一周）> .hd-page > .hd-weekhead + .hd-weekrow
   .hd-pages > 三页 .hd-page[data-at]，用日期（周视图用周一）做 key
     （周视图在这里放 .hd-weekhead + .hd-weekrow）
-    .hd-tops
-      日视图：每条 .hd-top > .hd-tops__label + .hd-block
-      周视图：写 data-week，7 格，每格 button > .hd-bar + .hd-cell__more，空的放空 span
-    .hd-frame > hr.hd-divider + .hd-scroll（tabIndex=0）> .hd-hours
-      25 个 .hd-hour（--hd-h：0 到 24；离现在太近、会和小标签叠在一起的写 data-near-now）
-      .hd-cols（--hd-now 现在是第几分钟、--hd-days 几列；有今天写 data-now；日视图再写 --hd-lanes，有安排写 data-busy）
+    .hd-fold > .hd-tops（.hd-fold 每一页都要有，里面空的也要）
+      日视图：每条 .hd-top > .hd-tops__label + .hd-block，全部放进去，不要只放前几条
+      周视图：写 data-week，7 格，每格 button > .hd-bar + .hd-cell__more（data-n：没露的几条），空的放空 span
+    .hd-frame > hr.hd-divider + button.hd-grip（最上面有东西才放）> i + span（空着）
+    .hd-frame > .hd-scroll（tabIndex=0）> .hd-hours
+      25 个 .hd-hour（--hd-h：0 到 24；离现在太近、会和小标签叠在一起的写 data-near-now，没有今天的那一页也要写）
+      .hd-cols（--hd-now 现在是第几分钟、--hd-days 几列；有今天写 data-now=""，没有今天写 data-now="away"；日视图再写 --hd-lanes，有安排写 data-busy）
         .hd-col（--hd-col：第几列，从 0 数；今天写 data-today）
           日视图 div.hd-block > button.hd-block__main + Checkbox；周视图 button.hd-block > span
           周视图三条以上：button.hd-lines > 每条一个 i
           button.hd-slot（点空白冒出来的框）
-          有今天的那一页，每一列都放 i.hd-now__line；只有今天那一列放 i.hd-now__dot
-      .hd-now > b（小标签，--hd-from：现在是第几分钟）
+          每一页、每一列都放 i.hd-now__line；只有今天那一列放 i.hd-now__dot
+      .hd-now > b（小标签，--hd-from：现在是第几分钟；没有今天的那一页写 data-away）
     button.hd-chip.hd-beyond[data-to="up|down"]（一条都看不见时，和三页并排放）
   .hd-turner（只有日视图选「按钮」时）> 两个 IconButton（variant="sketch"，chevron-right，第一个由样式翻过来）
 ```
 
+最上面那几条往上收、往下拉（`topsPull.ts`）：
+
+```tsx
+const tops = attachTopsPull(rootRef.current!, {        // root 是 .hd-time
+  height: saved ?? DEFAULT_TOPS_HEIGHT,                // 日视图第一次用 DEFAULT_TOPS_HEIGHT（三条）；周视图第一次用 null（全露）
+  onHeight: (h) => { save(h); time.sync() },           // 数字或 null，日、周视图分开存在这台设备上。null 是「全露」，和「没存过」要分得开
+})
+tops.sync()                 // 每次渲染后都调一次，放在 time.sync() 前面
+tops.destroy()
+```
+
+- `DEFAULT_TOPS_HEIGHT` 的意思是「三条」：字调大了，它自己按三条算高度。字号、屏幕大小变了会自己重算。
+- 要在 `attachTimeline` 之前接上。按在短横线上的手势都由它接走，组件里不用再拦，也不用转交点击。
+- 短横线里的字、`aria-label`、`aria-expanded` 和 `--hd-fold` 都由它写，组件不要碰；`.hd-grip` 不要加 `onClick`。
+- 找「现在的线」和小标签时，前后两页也有。只要正在看的那一页，从 `.hd-page[data-at="now"]` 往下找。
 - `.hd-turner` 必须放在 `.hd-pages` 外面，不然正在翻的时候点击会被吃掉，连点两下只算一下。
 - 每条安排写 `--hd-from`、`--hd-to`（从 0 点起第几分钟）、`--hd-lane`（第几列，从 0 数）、`--hd-lanes`（这一组几列）、`data-cat`、`data-part="whole|head|tail"`，完成了写 `data-done`；再写 `data-from`、`data-to`，数看不见的要用。最上面那几条不写位置。
 - `.hd-lines` 的 `--hd-from`、`--hd-to` 是整组的；里面每个 `i` 的从整组开始那一分钟数起，`data-from`、`data-to` 仍从 0 点数起。
@@ -453,6 +563,7 @@ time.destroy()
 | 图标、装饰（icons/、decor/） | 用同名 SVG 覆盖 | 画布大小（viewBox）不变；线条用 `currentColor`，否则夜间不会变色 |
 | 单朵花（flower-pink / flower-yellow） | 用同名 WebP 覆盖 | 正方形、透明底，花占满画面；边长 192px 以上 |
 | 动画图集（flowers-pink / flowers-yellow） | 用同名 WebP 覆盖 | 一行正方形格子，花在前、花瓣在后。边长会自动识别；格数变了，改 flowerTransition.ts 里的 `FLOWER_CELLS` 和 `PETAL_CELLS` |
+| 桌面图标（app-icon/） | 用 `docs/原型/预览工具/做应用图标.cjs.txt` 从一张图重新生成，覆盖同名文件 | 正方形、底色铺满不透明、边长 1024 以上，要紧的内容在中间 80% 的圆里。已经装到桌面的不一定会变：iPhone 要删掉重新添加，安卓可能过几天自己换，也可能要重新添加 |
 | 颜色 | 改 docs/02 §2 和 tokens.css | 改之前先算对比度（02 §2.7） |
 | 手绘边框、墨滴、荧光笔 | 不是图片，是代码画的 | 找设计窗口改 |
 

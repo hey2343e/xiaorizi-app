@@ -10,6 +10,7 @@ import {
   calendarSchema,
   customDatesSchema,
   customTimesSchema,
+  effectsPatchSchema,
   effectsSchema,
   navSchema,
   notifySchema,
@@ -56,6 +57,13 @@ describe('默认值', () => {
       holiday: { enabled: true },
       system: { enabled: true },
       wish: { enabled: false, kinds: ['traditional', 'modern'] },
+      clawbot: {
+        word: '/',
+        reply: null,
+        ten: { enabled: true, at: 8 },
+        nudge: { enabled: true },
+      },
+      tz: 'Asia/Shanghai',
     })
     expect(parseNotify(undefined)).toEqual(DEFAULT_NOTIFY)
     expect(notifySchema.parse(DEFAULT_NOTIFY)).toEqual(DEFAULT_NOTIFY)
@@ -85,10 +93,14 @@ describe('默认值', () => {
     expect(parseCalendar(undefined)).toEqual(DEFAULT_CALENDAR)
   })
 
-  it('effects 8 格默认值：细笔 + 翻页 + 不粘角；节日装扮全开、正常堆积、不过哪个节、没放过跨年', () => {
+  it('effects 默认值：细笔 + 翻页 + 日视图按钮 + 列表卡片 + 不粘角 + 宽笔绿放假；节日装扮全开、正常堆积、不过哪个节、没放过跨年', () => {
     expect(DEFAULT_EFFECTS).toEqual({
       strike: 'pen',
       monthTurn: 'turn',
+      dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
+      listStyle: 'card',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -151,6 +163,13 @@ describe('读取容错', () => {
       holiday: { enabled: true },
       system: { enabled: true },
       wish: { enabled: false, kinds: ['traditional', 'modern'] },
+      clawbot: {
+        word: '/',
+        reply: null,
+        ten: { enabled: true, at: 8 },
+        nudge: { enabled: true },
+      },
+      tz: 'Asia/Shanghai',
     })
   })
 
@@ -203,6 +222,10 @@ describe('读取容错', () => {
     ).toEqual({
       strike: 'marker',
       monthTurn: 'turn',
+      dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
+      listStyle: 'card',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -216,6 +239,10 @@ describe('读取容错', () => {
     expect(parseEffects({ strike: 'bad', monthTurn: 'slide' })).toEqual({
       strike: 'pen',
       monthTurn: 'slide',
+      dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
+      listStyle: 'card',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -243,6 +270,10 @@ describe('读取容错', () => {
     ).toEqual({
       strike: 'marker',
       monthTurn: 'slide',
+      dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
+      listStyle: 'card',
       noteFlat: true,
       festival: false,
       festivalSway: false,
@@ -270,6 +301,10 @@ describe('读取容错', () => {
     ).toEqual({
       strike: 'pen',
       monthTurn: 'turn',
+      dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
+      listStyle: 'card',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -293,6 +328,127 @@ describe('读取容错', () => {
     expect(parseEffects('{bad')).toEqual(DEFAULT_EFFECTS)
   })
 
+  it('effects 的列表样子：旧数据没有这一格、值不认识都读成卡片，别的格不受影响', () => {
+    const old = parseEffects({
+      strike: 'marker',
+      monthTurn: 'slide',
+      noteFlat: true,
+    })
+    expect(old).toEqual({
+      ...DEFAULT_EFFECTS,
+      strike: 'marker',
+      monthTurn: 'slide',
+      noteFlat: true,
+    })
+    expect(old.listStyle).toBe('card')
+    const unknown = parseEffects({
+      listStyle: 'grid',
+      strike: 'marker',
+      festival: false,
+      festivalNewYear: 2027,
+    })
+    expect(unknown.listStyle).toBe('card')
+    expect(unknown.strike).toBe('marker')
+    expect(unknown.festival).toBe(false)
+    expect(unknown.festivalNewYear).toBe(2027)
+    expect(parseEffects({ listStyle: 'side' }).listStyle).toBe('side')
+    expect(effectsSchema.parse({ ...DEFAULT_EFFECTS, listStyle: 'side' }).listStyle).toBe('side')
+  })
+
+  it('effects 的日视图换天：默认按钮，旧数据没有这一格读成按钮，值不认识也退回按钮；认识的值保留', () => {
+    const old = parseEffects({ strike: 'marker', monthTurn: 'slide' })
+    expect(old.dayTurn).toBe('button')
+    expect(old.strike).toBe('marker')
+    expect(old.monthTurn).toBe('slide')
+    const unknown = parseEffects({ dayTurn: 'swipe' })
+    expect(unknown.dayTurn).toBe('button')
+    expect(parseEffects({ dayTurn: 'turn' }).dayTurn).toBe('turn')
+    expect(parseEffects({ dayTurn: 'slide' }).dayTurn).toBe('slide')
+    expect(parseEffects({ dayTurn: 'button' }).dayTurn).toBe('button')
+    expect(
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, dayTurn: 'slide' }).dayTurn,
+    ).toBe('slide')
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, dayTurn: 'swipe' }),
+    ).toThrow()
+    expect(
+      effectsPatchSchema.parse({ dayTurn: 'turn' }),
+    ).toEqual({ dayTurn: 'turn' })
+  })
+
+  it('effects 的放假标记：旧数据没有两格、只有一格、值不认识都读成默认（宽笔绿），认识的值保留', () => {
+    const missing = parseEffects({
+      strike: 'marker',
+      monthTurn: 'slide',
+      listStyle: 'side',
+    })
+    expect(missing.holidayPen).toBe('wide')
+    expect(missing.holidayInk).toBe('green')
+    expect(missing.strike).toBe('marker')
+    expect(missing.monthTurn).toBe('slide')
+    expect(missing.listStyle).toBe('side')
+
+    const penOnly = parseEffects({ holidayPen: 'thin' })
+    expect(penOnly.holidayPen).toBe('thin')
+    expect(penOnly.holidayInk).toBe('green')
+
+    const inkOnly = parseEffects({ holidayInk: 'purple' })
+    expect(inkOnly.holidayPen).toBe('wide')
+    expect(inkOnly.holidayInk).toBe('purple')
+
+    const bad = parseEffects({
+      holidayPen: 'swipe',
+      holidayInk: 'pink',
+      strike: 'marker',
+    })
+    expect(bad.holidayPen).toBe('wide')
+    expect(bad.holidayInk).toBe('green')
+    expect(bad.strike).toBe('marker')
+
+    expect(parseEffects({ holidayPen: 'thin', holidayInk: 'blue' })).toEqual({
+      strike: 'pen',
+      monthTurn: 'turn',
+      dayTurn: 'button',
+      holidayPen: 'thin',
+      holidayInk: 'blue',
+      listStyle: 'card',
+      noteFlat: false,
+      festival: true,
+      festivalSway: true,
+      festivalDrift: true,
+      festivalFireworks: true,
+      festivalPile: 'normal',
+      festivalForever: 'none',
+      festivalSolo: false,
+      festivalNewYear: 0,
+    })
+
+    for (const ink of ['green', 'blue', 'yellow', 'orange', 'purple'] as const) {
+      expect(parseEffects({ holidayInk: ink }).holidayInk).toBe(ink)
+      expect(
+        effectsSchema.parse({ ...DEFAULT_EFFECTS, holidayInk: ink }).holidayInk,
+      ).toBe(ink)
+    }
+    expect(
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, holidayPen: 'thin' }).holidayPen,
+    ).toBe('thin')
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, holidayPen: 'swipe' }),
+    ).toThrow()
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, holidayInk: 'pink' }),
+    ).toThrow()
+    expect(effectsPatchSchema.parse({ holidayPen: 'thin' })).toEqual({
+      holidayPen: 'thin',
+    })
+    expect(effectsPatchSchema.parse({ holidayInk: 'orange' })).toEqual({
+      holidayInk: 'orange',
+    })
+    expect(() =>
+      effectsPatchSchema.parse({ holidayInk: 'pink' }),
+    ).toThrow()
+  })
+
   it('notify 的 text 不合格/空/等于默认文字时当作没写过，合格的保留', () => {
     const parsed = parseNotify({
       summary: { enabled: true, time: '07:30', text: '  今天：{今天的安排}  ' },
@@ -312,8 +468,120 @@ describe('读取容错', () => {
       daysBefore: 1,
       time: '20:00',
     })
-    expect(parsed.itemReminder).toEqual({ enabled: true })
+    expect(parsed.itemReminder).toEqual({
+      enabled: true,
+      text: '先{名字}\n后{备注}',
+    })
     expect(parsed.period).toEqual({ enabled: true, daysBefore: 2 })
+  })
+
+  it('notify 读旧文字自动补 {备注}；noNote 记号保留，不写进别的条', () => {
+    const parsed = parseNotify({
+      deadline: {
+        enabled: true,
+        daysBefore: 1,
+        time: '20:00',
+        text: '记得{几天后}交{名字}',
+      },
+      itemReminder: {
+        enabled: true,
+        text: '提醒{名字}',
+        noNote: true,
+      },
+      summary: {
+        enabled: true,
+        time: '07:30',
+        text: '今天{今天的安排}',
+        noNote: true,
+      },
+      habit: {
+        enabled: true,
+        time: '21:00',
+        text: '还有{几个}',
+        noNote: true,
+      },
+      period: {
+        enabled: true,
+        daysBefore: 2,
+        text: '还差{几天}',
+        noNote: true,
+      },
+    })
+    expect(parsed.deadline).toEqual({
+      enabled: true,
+      daysBefore: 1,
+      time: '20:00',
+      text: '记得{几天后}交{名字}{备注}',
+    })
+    expect(parsed.itemReminder).toEqual({
+      enabled: true,
+      text: '提醒{名字}',
+      noNote: true,
+    })
+    expect(parsed.summary).toEqual({
+      enabled: true,
+      time: '07:30',
+      text: '今天{今天的安排}',
+    })
+    expect(parsed.habit).toEqual({
+      enabled: true,
+      time: '21:00',
+      text: '还有{几个}',
+    })
+    expect(parsed.period).toEqual({
+      enabled: true,
+      daysBefore: 2,
+      text: '还差{几天}',
+    })
+    // 旧默认（新默认去掉 {备注}）补上后正好等于新默认，当作没改过。
+    expect(
+      parseNotify({
+        deadline: {
+          enabled: true,
+          daysBefore: 1,
+          time: '20:00',
+          text: '📌 {几天后}截止：{名字}',
+        },
+      }).deadline,
+    ).toEqual({ enabled: true, daysBefore: 1, time: '20:00' })
+  })
+
+  it('notify 写入接受 deadline/itemReminder 的 noNote: true，别处和不带 true 的都不接受', () => {
+    expect(
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        deadline: {
+          ...DEFAULT_NOTIFY.deadline,
+          text: '自己写',
+          noNote: true,
+        },
+        itemReminder: {
+          ...DEFAULT_NOTIFY.itemReminder,
+          text: '自己写',
+          noNote: true,
+        },
+      }).deadline.noNote,
+    ).toBe(true)
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        deadline: {
+          ...DEFAULT_NOTIFY.deadline,
+          text: '自己写',
+          noNote: false,
+        },
+      }),
+    ).toThrow()
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        summary: {
+          ...DEFAULT_NOTIFY.summary,
+          text: '自己写',
+          noNote: true,
+        },
+      }),
+    ).toThrow()
   })
 
   it('notify 的 wish 读取容错：缺省、坏了退回默认，合格保留', () => {
@@ -374,10 +642,16 @@ describe('写入严格校验', () => {
         summary: { ...DEFAULT_NOTIFY.summary, text: 'a'.repeat(41) },
       }),
     ).toThrow()
-    expect(() =>
+    expect(
       notifySchema.parse({
         ...DEFAULT_NOTIFY,
         summary: { ...DEFAULT_NOTIFY.summary, text: 'a\nb' },
+      }).summary.text,
+    ).toBe('a\nb')
+    expect(() =>
+      notifySchema.parse({
+        ...DEFAULT_NOTIFY,
+        summary: { ...DEFAULT_NOTIFY.summary, text: 'a\nb\nc\nd\ne\nf' },
       }),
     ).toThrow()
     expect(() =>
@@ -418,6 +692,9 @@ describe('写入严格校验', () => {
     ).toThrow()
     expect(() =>
       effectsSchema.parse({ strike: 'brush', monthTurn: 'turn' }),
+    ).toThrow()
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, listStyle: 'grid' }),
     ).toThrow()
     expect(() =>
       navSchema.parse(['today', 'calendar']),

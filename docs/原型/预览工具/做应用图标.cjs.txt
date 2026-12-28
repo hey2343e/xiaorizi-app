@@ -1,0 +1,18 @@
+// 从一张正方形的图做出应用图标的全部尺寸。在仓库根目录运行：
+//   cp docs/原型/预览工具/做应用图标.cjs.txt /tmp/icon.cjs && NODE_PATH=$(npm root -g) node /tmp/icon.cjs <图片：svg、png、webp> src/design/assets/app-icon
+// 图要正方形、底色铺满、不透明，边长 1024 以上；要紧的内容放在正中间直径 80% 的圆里，外面会被手机裁掉。
+const { chromium } = require('playwright'), fs = require('fs'), path = require('path')
+const [src, out] = process.argv.slice(2), ext = path.extname(src).slice(1)
+const url = `data:image/${ext === 'svg' ? 'svg+xml' : ext};base64,` + fs.readFileSync(src).toString('base64')
+const LIST = [['icon-192', 192, 22], ['icon-512', 512, 22], ['maskable-192', 192, 0], ['maskable-512', 512, 0], ['apple-touch-icon', 180, 0], ['favicon-48', 48, 22]] // 名字、边长、圆角 %
+;(async () => {
+  const b = await chromium.launch(fs.existsSync('/opt/pw-browsers/chromium') ? { executablePath: '/opt/pw-browsers/chromium' } : {})
+  for (const [name, size, r] of LIST) {
+    const p = await b.newPage({ viewport: { width: size, height: size } })
+    await p.setContent(`<body style="margin:0;background:transparent"><img src="${url}" style="display:block;width:${size}px;height:${size}px;border-radius:${r}%">`)
+    await p.locator('img').evaluate((i) => i.decode())
+    await p.screenshot({ path: path.join(out, name + '.png'), omitBackground: true })
+    await p.close()
+  }
+  await b.close()
+})()

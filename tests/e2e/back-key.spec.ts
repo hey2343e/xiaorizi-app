@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
-import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
-import type { Locator, Page, Route } from '@playwright/test'
+import type { Locator, Page, Route, TestInfo } from '@playwright/test'
+import { accountAt } from './accounts.ts'
 import {
   createFakePrefs,
   gotoAccountSettingsViaMe,
@@ -14,25 +14,8 @@ interface CategoryUser {
   password: string
 }
 
-interface TestInfoFile {
-  categoryUsers: CategoryUser[]
-}
-
-function readInfo(browserName: string): TestInfoFile {
-  const dir = browserName === 'chromium' ? 'chromium' : 'webkit'
-  return JSON.parse(
-    readFileSync(`.wrangler/e2e/${dir}/test-info.json`, 'utf8'),
-  ) as TestInfoFile
-}
-
-function userAt(
-  info: TestInfoFile,
-  repeatIndex: number,
-  slot: number,
-): CategoryUser {
-  const user = info.categoryUsers[slot * 3 + repeatIndex]
-  if (!user) throw new Error('预置的分类测试用户不够用')
-  return user
+function userAt(testInfo: TestInfo, slot: number): CategoryUser {
+  return accountAt(testInfo, 'backKeyUsers', slot)
 }
 
 async function loginApi(page: Page, user: CategoryUser): Promise<void> {
@@ -191,12 +174,10 @@ async function popStateCount(page: Page): Promise<number> {
 
 test('单层新分类按返回：没写直接关；写了先问，再按返回只关上层，反复按不离开页面', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategoriesViaMe(
     page,
-    userAt(info, testInfo.repeatEachIndex, 30),
+    userAt(testInfo, 30),
   )
 
   await page.getByRole('button', { name: '新分类' }).click()
@@ -250,12 +231,10 @@ test('单层新分类按返回：没写直接关；写了先问，再按返回�
 
 test('弹窗上再开弹窗：改分类→删掉确认按返回只关上面，下面的内容和滚动位置都在', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategoriesViaMe(
     page,
-    userAt(info, testInfo.repeatEachIndex, 31),
+    userAt(testInfo, 31),
   )
   await page.setViewportSize({ width: 390, height: 360 })
   await page.evaluate(() => {
@@ -300,12 +279,10 @@ test('弹窗上再开弹窗：改分类→删掉确认按返回只关上面，�
 
 test('正在保存时按返回不关弹窗，写的内容留着，记录补回；存好后再按一次返回才离开', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategoriesViaMe(
     page,
-    userAt(info, testInfo.repeatEachIndex, 32),
+    userAt(testInfo, 32),
   )
 
   let markStarted!: () => void
@@ -355,12 +332,10 @@ test('正在保存时按返回不关弹窗，写的内容留着，记录补回�
 
 test('正在删除时按返回不关删除确认，删完后返回记录不积压', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategoriesViaMe(
     page,
-    userAt(info, testInfo.repeatEachIndex, 36),
+    userAt(testInfo, 36),
   )
 
   let markStarted!: () => void
@@ -407,12 +382,10 @@ test('正在删除时按返回不关删除确认，删完后返回记录不积�
 
 test('很快地开、关、再开；连按两次返回不会离开页面，之后一次返回才离开', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategoriesViaMe(
     page,
-    userAt(info, testInfo.repeatEachIndex, 33),
+    userAt(testInfo, 33),
   )
 
   await page.getByRole('button', { name: '新分类' }).click()
@@ -439,12 +412,10 @@ test('很快地开、关、再开；连按两次返回不会离开页面，之�
 
 test('开着弹窗按前进、刷新都不出错；刷新后按一次返回就正常离开', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategoriesViaMe(
     page,
-    userAt(info, testInfo.repeatEachIndex, 34),
+    userAt(testInfo, 34),
   )
 
   await page.getByRole('button', { name: '新分类' }).click()
@@ -468,12 +439,10 @@ test('开着弹窗按前进、刷新都不出错；刷新后按一次返回就�
 
 test('按返回后弹窗还开着时按前进：不关上面的询问，也不重开下面的弹窗', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategoriesViaMe(
     page,
-    userAt(info, testInfo.repeatEachIndex, 38),
+    userAt(testInfo, 38),
   )
 
   await page.getByRole('button', { name: '新分类' }).click()
@@ -496,12 +465,10 @@ test('按返回后弹窗还开着时按前进：不关上面的询问，也不�
 
 test('按钮或下滑关掉后按前进不会重开弹窗；用按钮开关五次后按一次返回就回上一页', async ({
   page,
-  browserName,
 }, testInfo) => {
-  const info = readInfo(browserName)
   await loginAndGotoCategoriesViaMe(
     page,
-    userAt(info, testInfo.repeatEachIndex, 35),
+    userAt(testInfo, 35),
   )
 
   const historyBefore = await page.evaluate(() => window.history.length)
