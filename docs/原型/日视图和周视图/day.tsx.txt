@@ -40,6 +40,7 @@ import { attachMiniMonths, attachYearTitle, attachYearZoom } from '../../xiaoriz
 import type { YearZoom } from '../../xiaorizi/src/design/assets/yearView'
 import { DEFAULT_HOUR_HEIGHT, HOUR_HEIGHTS, attachTimeline } from '../../xiaorizi/src/design/assets/dayTimeline'
 import type { Timeline } from '../../xiaorizi/src/design/assets/dayTimeline'
+import { attachTopsPull, DEFAULT_TOPS_HEIGHT, type TopsHeight, type TopsPull } from '../../xiaorizi/src/design/assets/topsPull'
 import { attachStrike } from '../../xiaorizi/src/design/assets/strike'
 import './day.css'
 
@@ -66,6 +67,7 @@ let uid = 100
 const mk = (id: number, date: string, title: string, cat: string, start: string, end = '', x: Partial<Item> = {}): Item => ({ id, kind: 'event', title, cat, date, allDay: false, start, end, rule: { type: 'none' }, remind: 'none', note: '', ...x })
 const weekly: RecurrenceOption = { type: 'weekly' }
 const SEED: Item[] = [
+  mk(61, '2026-12-24', '交读书笔记', 'orange', '08:00', '', { kind: 'deadline' }), mk(62, '2026-12-24', '交水电费', 'amber', '09:30', '', { kind: 'deadline' }), mk(63, '2026-12-24', '还图书馆的书', 'blue', '12:00', '', { kind: 'deadline' }), mk(64, '2026-12-24', '报名四级', 'purple', '20:00', '', { kind: 'deadline' }),
   mk(1, '2026-12-01', '健身', 'teal', '18:30', '19:30', { rule: weekly, remind: '15' }), mk(2, '2026-12-03', '组会', 'blue', '14:00', '15:30', { rule: weekly }),
   mk(3, '2026-12-05', '洗衣服', 'gray', '10:00', '10:30', { done: ['2026-12-05'] }), mk(4, '2026-12-09', '看牙', 'amber', '09:30', '10:30', { remind: '60' }),
   mk(5, '2026-12-12', '看电影', 'pink', '19:30', '21:40'), mk(6, '2026-12-18', '交论文', 'orange', '23:59', '', { kind: 'deadline' }),
@@ -319,11 +321,10 @@ function Block({ e, acts, style }: { e: Entry | Laid; acts: Acts; style?: CSSPro
 }
 /** 最上面：全天的和今天截止的。多了先收着 */
 function DayTops({ list, none, acts }: { list: Entry[]; none: boolean; acts: Acts }) {
-  const [all, setAll] = useState(false), show = list.length > 3 && !all ? list.slice(0, 2) : list
+  const show = list
   if (!list.length && !none) return <div className="hd-tops" />
   return <div className="hd-tops">{none ? <p className="hd-text-sub">{acts.readOnly ? '这一天还没有安排' : '这一天还没有安排，点一下空白的地方就能加'}</p> : null}
-    {show.map((e) => <div key={e.item.id} className="hd-top"><span className="hd-tops__label">{e.item.allDay ? '全天' : e.item.start}</span><Block e={e} acts={acts} /></div>)}
-    {list.length > 3 ? <Button variant="text" className="-my-1" aria-expanded={all} onClick={() => setAll(!all)}>{all ? '收起' : `还有 ${list.length - 2} 个`}</Button> : null}</div>
+    {show.map((e) => <div key={e.item.id} className="hd-top"><span className="hd-tops__label">{e.item.allDay ? '全天' : e.item.start}</span><Block e={e} acts={acts} /></div>)}</div>
 }
 /** 一行日期，和月视图的一样 */
 function WeekRow({ days, sel, ink, pick, map }: { days: string[]; sel?: string; ink: string; pick: (d: string) => void; map?: (d: string) => number }) {
@@ -347,13 +348,13 @@ function TimePage({ at, days, week, items, o, hour, now, acts, slot, setSlot, se
   const has = days.includes(TODAY), none = !acts.failed && cols.every((c) => !c.list.length)
   return <div className="hd-page" data-at={at} inert={at !== 'now'} aria-hidden={at !== 'now' || undefined}>
     {head}
-    {!week ? <DayTops key={days[0]} list={cols[0]!.list.filter((e) => e.top)} none={none} acts={acts} />
+    <div className="hd-fold">{!week ? <DayTops key={days[0]} list={cols[0]!.list.filter((e) => e.top)} none={none} acts={acts} />
       : cols.some((c) => c.list.some((e) => e.top)) ? <div className="hd-tops" data-week="">{cols.map(({ d, list }) => { const l = list.filter((e) => e.top), show = l.length > 2 ? l.slice(0, 1) : l, p = parts(d)
-        return l.length ? <button key={d} type="button" aria-label={`${p.month}月${p.day}日，${l.map((e) => e.item.title + (e.item.allDay ? '，全天' : '，截止')).join('；')}，看这一天`} onClick={() => seeDay(d)}>{show.map((e) => <span key={e.item.id} className="hd-bar" data-cat={e.item.cat} data-done={e.item.done?.includes(d) || undefined}>{e.item.kind === 'deadline' && !e.item.done?.includes(d) ? <Icon name="alert" /> : null}{e.item.title}</span>)}{l.length > show.length ? <span className="hd-cell__more">+{l.length - show.length}</span> : null}</button> : <span key={d} /> })}</div>
-        : <div className="hd-tops">{none ? <p className="hd-text-sub">{acts.readOnly ? '这一周还没有安排' : '这一周还没有安排，点一下空白的地方就能加'}</p> : null}</div>}
-    <div className="hd-frame"><hr className="hd-divider" /><div className="hd-scroll" tabIndex={0} role="group" aria-label="按钟点看"><div className="hd-hours">
-      {Array.from({ length: 25 }, (_, h) => <span key={h} className="hd-hour" aria-hidden="true" data-near-now={(has && Math.abs(h * 60 - now) < 13 * 60 / hour) || undefined} style={{ '--hd-h': h } as CSSProperties}>{h}:00</span>)}
-      <div className="hd-cols" data-now={has || undefined} data-busy={(!week && cols[0]!.list.some((e) => !e.top)) || undefined} style={{ '--hd-now': now, '--hd-days': cols.length, ...(week ? null : { '--hd-lanes': Math.max(1, ...lay(cols[0]!.list.filter((e) => !e.top), least).map((e) => e.lanes)) }) } as CSSProperties}>{cols.map(({ d, list }, col) => <div key={d} className="hd-col" data-today={d === TODAY || undefined} style={{ '--hd-col': col } as CSSProperties} onClick={tap(d)}>
+        return l.length ? <button key={d} type="button" aria-label={`${p.month}月${p.day}日，${l.map((e) => e.item.title + (e.item.allDay ? '，全天' : '，截止')).join('；')}，看这一天`} onClick={() => seeDay(d)}>{show.map((e) => <span key={e.item.id} className="hd-bar" data-cat={e.item.cat} data-done={e.item.done?.includes(d) || undefined}>{e.item.kind === 'deadline' && !e.item.done?.includes(d) ? <Icon name="alert" /> : null}{e.item.title}</span>)}{l.length > show.length ? <span className="hd-cell__more" data-n={l.length - show.length}>+{l.length - show.length}</span> : null}</button> : <span key={d} /> })}</div>
+        : <div className="hd-tops">{none ? <p className="hd-text-sub">{acts.readOnly ? '这一周还没有安排' : '这一周还没有安排，点一下空白的地方就能加'}</p> : null}</div>}</div>
+    <div className="hd-frame"><hr className="hd-divider" />{cols.some((c) => c.list.some((e) => e.top)) ? <button type="button" className="hd-grip"><i /><span /></button> : null}<div className="hd-scroll" tabIndex={0} role="group" aria-label="按钟点看"><div className="hd-hours">
+      {Array.from({ length: 25 }, (_, h) => <span key={h} className="hd-hour" aria-hidden="true" data-near-now={(Math.abs(h * 60 - now) < 13 * 60 / hour) || undefined} style={{ '--hd-h': h } as CSSProperties}>{h}:00</span>)}
+      <div className="hd-cols" data-now={has ? '' : 'away'} data-busy={(!week && cols[0]!.list.some((e) => !e.top)) || undefined} style={{ '--hd-now': now, '--hd-days': cols.length, ...(week ? null : { '--hd-lanes': Math.max(1, ...lay(cols[0]!.list.filter((e) => !e.top), least).map((e) => e.lanes)) }) } as CSSProperties}>{cols.map(({ d, list }, col) => <div key={d} className="hd-col" data-today={d === TODAY || undefined} style={{ '--hd-col': col } as CSSProperties} onClick={tap(d)}>
         {lay(list.filter((e) => !e.top), least).map((e, _, all) => { const style = { '--hd-from': e.from, '--hd-to': e.to, '--hd-lane': e.lane, '--hd-lanes': e.lanes } as CSSProperties
           if (!week) return <Block key={`${e.item.id}${e.part}`} e={e} acts={acts} style={style} />
           if (e.lanes >= 3) { const g = all.filter((x) => x.group === e.group); if (g[0] !== e) return null
@@ -363,15 +364,16 @@ function TimePage({ at, days, week, items, o, hour, now, acts, slot, setSlot, se
           const { item } = e, done = !!item.done?.includes(e.at), p = parts(d)
           return <button key={`${item.id}${e.part}`} type="button" className="hd-block" data-cat={item.cat} data-part={e.part} data-done={done || undefined} data-from={e.from} data-to={e.to} style={style} aria-label={`${p.month}月${p.day}日 ${item.start} 到 ${item.end}，${item.title}${done ? '，完成了' : ''}，点开修改`} onClick={() => { if (!acts.readOnly) acts.edit(item, e.at) }}><span>{item.title}</span></button> })}
         {slot?.d === d && at === 'now' ? <button key={slot.from} type="button" className="hd-slot" data-beside={slot.beside || undefined} ref={(el) => el?.scrollIntoView({ block: 'nearest', inline: 'nearest' })} style={{ '--hd-from': slot.from, '--hd-x': `${slot.x}px` } as CSSProperties} aria-label={`添加 ${hm(slot.from)} 的日程`} onClick={() => { setSlot(null); acts.add(d, hm(slot.from)) }}><Icon name="plus" />{week ? null : <> {hm(slot.from)}</>}</button> : null}
-        {has ? <i className="hd-now__line" aria-hidden="true" /> : null}{d === TODAY ? <i className="hd-now__dot" aria-hidden="true" /> : null}</div>)}</div>
-      {has ? <div className="hd-now" style={{ '--hd-from': now } as CSSProperties}><b aria-label={`现在 ${hm(now)}`}>{hm(now).replace(/^0/, '')}</b></div> : null}
+        <i className="hd-now__line" aria-hidden="true" />{d === TODAY ? <i className="hd-now__dot" aria-hidden="true" /> : null}</div>)}</div>
+      {<div className="hd-now" data-away={has ? undefined : ''} style={{ '--hd-from': now } as CSSProperties}><b aria-label={`现在 ${hm(now)}`}>{hm(now).replace(/^0/, '')}</b></div>}
     </div></div></div>
   </div>
 }
 const hm = (n: number) => `${p2(Math.floor(n / 60) % 24)}:${p2(n % 60)}`
 type TimeHandle = { goTo: (d: string) => void; today: () => void }
+const TOPS: Record<string, TopsHeight> = { day: DEFAULT_TOPS_HEIGHT, week: null }
 function TimeView({ week, sel, setSel, items, o, acts, seeDay, hour, setHour, ref }: { week: boolean; sel: string; setSel: (d: string) => void; items: Item[]; o: Opt; acts: Acts; seeDay: (d: string) => void; hour: number; setHour: (h: number) => void; ref: Ref<TimeHandle> }) {
-  const root = useRef<HTMLDivElement>(null), pages = useRef<HTMLDivElement>(null), strip = useRef<HTMLDivElement>(null), tl = useRef<Timeline | null>(null), pager = useRef<MonthPager | null>(null), kind = useRef<PagerKind>('turn'), swipe = useRef(false); swipe.current = !week && o.dt !== 'button'; kind.current = (swipe.current ? o.dt : o.turn) as PagerKind
+  const root = useRef<HTMLDivElement>(null), pages = useRef<HTMLDivElement>(null), strip = useRef<HTMLDivElement>(null), tl = useRef<Timeline | null>(null), tops = useRef<TopsPull | null>(null), pager = useRef<MonthPager | null>(null), kind = useRef<PagerKind>('turn'), swipe = useRef(false); swipe.current = !week && o.dt !== 'button'; kind.current = (swipe.current ? o.dt : o.turn) as PagerKind
   const [now] = useState(nowMin), [side, setSide] = useState<{ prev?: string; next?: string }>({}), [hidden, setHidden] = useState<[number, number]>([0, 0]), [slot, setSlot] = useState<Slot>(null)
   const key = week ? monday(sel) : sel, step = week ? 7 : 1, by = (d: string, n: number) => addDays(week ? monday(d) : d, n * step), prev = side.prev ?? by(sel, -1), next = side.next ?? by(sel, 1)
   const s = useRef({ sel, prev, next, hour }); s.current = { sel, prev, next, hour }
@@ -383,7 +385,8 @@ function TimeView({ week, sel, setSel, items, o, acts, seeDay, hour, setHour, re
     const ds = week ? weekOf(sel) : [sel], first = Math.min(...ds.flatMap((d) => entriesOf(items, d).filter((e) => !e.top).map((e) => e.from)), 1440)
     const at = q.get('at'); if (at) t.scrollTo(toMin(at), false, 0); else if (ds.includes(TODAY)) t.scrollTo(now); else t.scrollTo(first === 1440 ? 480 : Math.max(0, first - 45), false, 0)
     return () => t.destroy() }, [])
-  useLayoutEffect(() => tl.current?.sync())
+  useLayoutEffect(() => { const t = attachTopsPull(root.current!, { height: TOPS[week ? 'week' : 'day']!, onHeight: (h) => { TOPS[week ? 'week' : 'day'] = h; tl.current?.sync() } }); tops.current = t; return () => t.destroy() }, [])
+  useLayoutEffect(() => { tops.current?.sync(); tl.current?.sync() })
   useLayoutEffect(() => { const el = pages.current!, f = () => { const r = el.getBoundingClientRect(), b = el.closest('.hd-paper')!.getBoundingClientRect(); for (const x of [el, strip.current]) if (x) { const c = x.getBoundingClientRect(); x.style.setProperty('--hd-dot-x', `${b.left - r.left}px`); x.style.setProperty('--hd-dot-y', `${b.top - c.top - 14}px`) } }; f(); const ro = new ResizeObserver(f); ro.observe(el); return () => ro.disconnect() }, [])
   const goTo = (d: string) => { pager.current?.settle(); const k = week ? monday(d) : d, cur = week ? monday(s.current.sel) : s.current.sel; if (k === cur) { setSel(d); return } want.current = d; const dir = k > cur ? 1 : -1; flushSync(() => setSide({ [dir > 0 ? 'next' : 'prev']: k })); pager.current?.go(dir) }
   useImperativeHandle(ref, () => ({ goTo, today: () => { const here = (week ? weekOf(s.current.sel) : [s.current.sel]).includes(TODAY); if (here) { setSel(TODAY); tl.current?.scrollTo(now, true) } else { goTo(TODAY); tl.current?.scrollTo(now, true) } } }))
@@ -464,15 +467,14 @@ function App() {
     <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => set(k)(v)}>{t}</button>)}</div></div>
   return <>
     <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
-      <div className="top"><strong>小日子 · 日视图和周视图</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
-      <G k="d" label="看哪天" items={[['', '今天'], ['2026-12-26', '挤在一起'], ['2026-12-31', '跨年'], ['2026-10-02', '放假'], ['2026-12-20', '空的一天']]} />
-      <div className="g" role="group" aria-label="今天的圈"><b>今天的圈</b><div className="o rings">{Array.from({ length: 12 }, (_, i) => [addDays(TODAY, Math.floor(i / 3)), i % 3] as const).map(([d, n]) => <button key={d + n} aria-pressed={(o.ring || TODAY) === d && nth === n} aria-label={`${parts(d).month}月${parts(d).day}日的第 ${n + 1} 个圈`} onClick={() => { set('ring')(d); setNth(n) }}><span className="hd-cell__num">{parts(d).day}<Ring d={d} n={n} /></span></button>)}</div></div>
+      <div className="top"><strong>小日子 · 翻页、收起截止、现在的线</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
+      <G k="d" label="看哪天" items={[['', '今天'], ['2026-12-25', '明天'], ['2026-12-26', '挤在一起'], ['2026-12-31', '跨年'], ['2026-10-02', '放假'], ['2026-12-20', '空的一天']]} />
       <G k="dt" label="日视图换天" items={[['button', '按钮'], ['turn', '左右滑，翻页'], ['slide', '左右滑，平移']]} />
       <G k="turn" label="月、周视图翻页" items={[['turn', '翻页'], ['slide', '平移']]} />
       <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
       <G k="marker" label="马克笔" items={[['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']]} />
       <G k="state" label="情况" items={[['ok', '平常'], ['off', '断网'], ['error', '没加载出来']]} />
-      <p>日视图换天选「按钮」时，点右下角的箭头，左右滑只动画布；选另外两种时，画布滑到头了再滑一次就换天；周视图左右滑换一周；两指撑开、捏小，改钟点的疏密（电脑上按住 Ctrl 滚滚轮，或在触摸板上两指捏）。这里的「现在」固定在 12月24日 14:20。</p>
+      <p>① 翻页：月、周、日都能左右滑，纸跟着手指走。日视图先滑画布，滑到头再滑一次才换天。② 截止：按住分割线中间的短横线上下拖，停在哪露多少；轻点一下全收，再点全露。③ 翻到别的日子，现在几点是灰色虚线。这里的「现在」固定在 12月24日 14:20。</p>
     </aside>
     <div className="phone" ref={phone}>
       <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
