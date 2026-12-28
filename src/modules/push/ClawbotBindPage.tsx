@@ -531,7 +531,6 @@ export function ClawbotBindPage({
       active = { controller, requestId }
       pollAbortRef.current = controller
       hiddenDuringRequest = document.visibilityState === 'hidden'
-      const startedHidden = hiddenDuringRequest
       try {
         let failed = false
         let keepGoing = false
@@ -548,7 +547,11 @@ export function ClawbotBindPage({
             return
           }
           failed = result.status === 'failed'
-          keepGoing = handleHelloResult(result, startedHidden)
+          // 按结果回来时在不在前台算后台失败，不看请求开始时在哪。
+          keepGoing = handleHelloResult(
+            result,
+            document.visibilityState === 'hidden',
+          )
         } else {
           const result = await api.checkClawbot(
             { pending: pendingNow },
@@ -562,7 +565,11 @@ export function ClawbotBindPage({
             return
           }
           failed = result.status === 'failed'
-          keepGoing = handleCheckResult(result, startedHidden)
+          // 按结果回来时在不在前台算后台失败，不看请求开始时在哪。
+          keepGoing = handleCheckResult(
+            result,
+            document.visibilityState === 'hidden',
+          )
         }
         if (!failed) backgroundFailures = 0
         if (!keepGoing || cancelled) return

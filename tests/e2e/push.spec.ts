@@ -1433,6 +1433,79 @@ test.describe('微信推送：扫码绑定', () => {
     ).toBeVisible()
   })
 
+  test('前 2 次在台前失败、第 3 次在后台回来失败：不算次数，按后台越等越久', async ({
+    page,
+  }) => {
+    const setup = await setupPush(page, notBoundState())
+    setup.fake.handlers.qr = () => ({
+      url: FAKE_QR_URL,
+      pending: FAKE_PENDING,
+      expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+    })
+    let releaseThird = (): void => undefined
+    const thirdGate = new Promise<void>((resolve) => {
+      releaseThird = resolve
+    })
+    let calls = 0
+    setup.fake.handlers.check = async () => {
+      calls += 1
+      if (calls === 3) await thirdGate
+      return { status: 'failed' }
+    }
+    const errorText = page.getByText('没连上，点重试接着来', {
+      exact: true,
+    })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect.poll(() => calls).toBe(3)
+    await expect(errorText).toHaveCount(0)
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+
+    // 第 3 次请求还在路上时切到后台，它在后台回失败：不算进台前那 3 次。
+    await setPageHidden(page, true)
+    releaseThird()
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBe(3)
+    await page.waitForTimeout(20)
+    await expect(errorText).toHaveCount(0)
+
+    // 后台失败：等 1 秒再试；再失败等 2 秒；再失败等 5 秒。
+    await page.clock.runFor(999)
+    await page.waitForTimeout(20)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(3)
+    await page.clock.runFor(1)
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBe(4)
+    await page.waitForTimeout(20)
+    await page.clock.runFor(1999)
+    await page.waitForTimeout(20)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(4)
+    await page.clock.runFor(1)
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBe(5)
+    await page.waitForTimeout(20)
+    await page.clock.runFor(4999)
+    await page.waitForTimeout(20)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
+    ).toBe(5)
+    await page.clock.runFor(1)
+    await expect
+      .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'))
+      .toBe(6)
+    await expect(errorText).toHaveCount(0)
+    expect(
+      requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
+    ).toBe(1)
+  })
+
   test('hello 返回 failed 也算没连上，3 次后重试还接着用现在的 pending', async ({
     page,
   }) => {
