@@ -220,6 +220,14 @@ async function openLoggedInPage(
   return { page, cspConsoleErrors, pageErrors }
 }
 
+/** 在页面里用前端路由跳转，不整页刷新。 */
+async function navigateInApp(page: Page, path: string): Promise<void> {
+  await page.evaluate((to) => {
+    window.history.pushState({}, '', to)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  }, path)
+}
+
 let server: PwaServer | null = null
 let tempDir = ''
 let baseSiteDir = ''
@@ -1444,4 +1452,129 @@ test('预存的 JS 被换成 HTML、index.html 还是旧版：新版装不上，
     ),
   ).toBeNull()
   await context.setOffline(false)
+})
+
+test('没装离线外壳时，懒加载页下载不到会出错误提示，重试能好，切走会清掉', async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ serviceWorkers: 'block' })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+    await expect(
+      page.getByRole('heading', { name: '今天', level: 1 }),
+    ).toBeVisible({ timeout: 15000 })
+
+    const cases = [
+      { path: '/calendar', ready: page.locator('.hd-cal') },
+      {
+        path: '/settings/push',
+        ready: page.getByRole('heading', { name: '微信推送', level: 1 }),
+      },
+      {
+        path: '/settings/holidays',
+        ready: page.getByRole('heading', { name: '放假标记', level: 1 }),
+      },
+      {
+        path: '/settings/install',
+        ready: page.getByRole('heading', { name: '添加到桌面', level: 1 }),
+      },
+      {
+        path: '/design',
+        ready: page.getByRole('heading', {
+          name: '小日子 · 组件展示页',
+          level: 1,
+        }),
+      },
+    ]
+    for (const item of cases) {
+      await context.setOffline(true)
+      await navigateInApp(page, item.path)
+      const retry = page.getByRole('button', { name: '重试' })
+      await expect(
+        page.getByText('加载失败，请稍后重试', { exact: true }),
+        item.path,
+      ).toBeVisible({ timeout: 15000 })
+      await expect(retry, item.path).toBeVisible()
+
+      if (item.path === '/settings/holidays') {
+        // 切到别的页面，出错的样子要清掉。
+        await navigateInApp(page, '/settings/appearance')
+        await expect(
+          page.getByRole('heading', { name: '外观', level: 1 }),
+        ).toBeVisible({ timeout: 15000 })
+        await expect(page.getByText('加载失败，请稍后重试', { exact: true })).toHaveCount(0)
+        await expect(retry).toHaveCount(0)
+        await navigateInApp(page, item.path)
+        await expect(
+          page.getByText('加载失败，请稍后重试', { exact: true }),
+        ).toBeVisible({ timeout: 15000 })
+      }
+
+      await context.setOffline(false)
+      await retry.click()
+      await expect(item.ready, item.path).toBeVisible({ timeout: 15000 })
+    }
+  } finally {
+    await context.close()
+  }
+})
+
+test('服务器给 JS 回 HTML 时不当成脚本、不存起来，恢复后点重试能打开', async ({
+  context,
+}) => {
+  const { page } = await openLoggedInPage(context)
+  await waitForServiceWorker(page)
+  await expect(page.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+
+  const designFile = readdirSync(join(liveSiteDir, 'assets')).find(
+    (name) => name.startsWith('DesignPage-') && name.endsWith('.js'),
+  )
+  expect(designFile).toBeTruthy()
+  if (!designFile) return
+  const designPath = join(liveSiteDir, 'assets', designFile)
+  const designBody = readFileSync(designPath)
+  // 服务器找不到文件时会按单页回落，用 200 回 index.html。
+  rmSync(designPath)
+  server?.resetLogs()
+
+  await navigateInApp(page, '/design')
+  await expect(
+    page.getByText('加载失败，请稍后重试', { exact: true }),
+  ).toBeVisible({ timeout: 15000 })
+  const retry = page.getByRole('button', { name: '重试' })
+  await expect(retry).toBeVisible()
+
+  const cachedUrls = await page.evaluate(async () => {
+    const urls: string[] = []
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name)
+      for (const request of await cache.keys()) urls.push(request.url)
+    }
+    return urls
+  })
+  expect(
+    cachedUrls.some(
+      (url) => new URL(url).pathname === `/assets/${designFile}`,
+    ),
+  ).toBe(false)
+  expect(
+    (server?.paths() ?? []).filter(
+      (path) => path === `/assets/${designFile}`,
+    ).length,
+  ).toBeGreaterThanOrEqual(1)
+
+  writeFileSync(designPath, designBody)
+  server?.resetLogs()
+  await retry.click()
+  await expect(
+    page.getByRole('heading', { name: '小日子 · 组件展示页', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+  expect(
+    (server?.paths() ?? []).filter(
+      (path) => path === `/assets/${designFile}`,
+    ).length,
+  ).toBeGreaterThanOrEqual(1)
 })

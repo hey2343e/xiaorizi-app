@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router'
 import { DEFAULT_NAV } from '../shared/schemas/nav'
@@ -32,32 +32,33 @@ import { SoonPage } from './modules/settings/SoonPage'
 import { TodayPage } from './modules/today/TodayPage'
 import { FestivalProvider } from './modules/festival/FestivalProvider'
 import { FestivalSettingsPage } from './modules/festival/FestivalSettingsPage'
+import { createLazyPage } from './modules/pwa/lazyPage.tsx'
 
-const DesignPage = lazy(() =>
+const DesignPage = createLazyPage(() =>
   import('./design/DesignPage').then((module) => ({
     default: module.DesignPage,
   })),
 )
 
-const CalendarPage = lazy(() =>
+const CalendarPage = createLazyPage(() =>
   import('./modules/calendar/CalendarPage').then((module) => ({
     default: module.CalendarPage,
   })),
 )
 
-const PushPage = lazy(() =>
+const PushPage = createLazyPage(() =>
   import('./modules/push/PushPage').then((module) => ({
     default: module.PushPage,
   })),
 )
 
-const HolidayMarkPage = lazy(() =>
+const HolidayMarkPage = createLazyPage(() =>
   import('./modules/settings/HolidayMarkPage').then((module) => ({
     default: module.HolidayMarkPage,
   })),
 )
 
-const InstallPage = lazy(() =>
+const InstallPage = createLazyPage(() =>
   import('./modules/settings/InstallPage').then((module) => ({
     default: module.InstallPage,
   })),
@@ -170,11 +171,7 @@ function DesignGuard() {
     return <ForbiddenView />
   }
   // 只有管理员才请求 DesignPage 的代码块。
-  return (
-    <Suspense fallback={null}>
-      <DesignPage />
-    </Suspense>
-  )
+  return <DesignPage fallback={null} />
 }
 
 /** 模块的「即将推出」页：在导航栏里保留底部导航，不在就收起并返回「我的」。 */
@@ -231,11 +228,7 @@ function AppRoutes() {
             <Route path={PAGES.today.path} element={<TodayPage />} />
             <Route
               path={PAGES.calendar.path}
-              element={
-                <Suspense fallback={<CalendarLoading />}>
-                  <CalendarPage />
-                </Suspense>
-              }
+              element={<CalendarPage fallback={<CalendarLoading />} />}
             />
             <Route path={PAGES.me.path} element={<MePage />} />
             {tabSoonPages.map((page) => (
@@ -257,11 +250,7 @@ function AppRoutes() {
             />
             <Route
               path={`${PAGES.push.path}/*`}
-              element={
-                <Suspense fallback={<PushLoading />}>
-                  <PushPage />
-                </Suspense>
-              }
+              element={<PushPage fallback={<PushLoading />} />}
             />
             <Route
               path={PAGES.notifications.path}
@@ -269,19 +258,11 @@ function AppRoutes() {
             />
             <Route
               path={PAGES.holidays.path}
-              element={
-                <Suspense fallback={<PushLoading />}>
-                  <HolidayMarkPage />
-                </Suspense>
-              }
+              element={<HolidayMarkPage fallback={<PushLoading />} />}
             />
             <Route
               path={PAGES.install.path}
-              element={
-                <Suspense fallback={<PushLoading />}>
-                  <InstallPage />
-                </Suspense>
-              }
+              element={<InstallPage fallback={<PushLoading />} />}
             />
             {settingsSoonPages.map((page) => (
               <Route
