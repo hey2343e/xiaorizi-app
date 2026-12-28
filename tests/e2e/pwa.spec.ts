@@ -180,26 +180,106 @@ function toast(page: Page) {
   return page.locator('.hd-toast')
 }
 
-/** 把测试站点的 index.html 改成 v2，并同步改掉 sw.js 里 index.html 的版本和校验。 */
-function upgradeIndexToV2(siteDir: string): void {
+function assetNames(siteDir: string): string[] {
+  return readdirSync(join(siteDir, 'assets'))
+    .filter((name) => /\.(?:js|css)$/i.test(name))
+    .sort()
+}
+
+function assetPath(siteDir: string, prefix: string): string {
+  const name = readdirSync(join(siteDir, 'assets')).find(
+    (item) => item.startsWith(prefix) && item.endsWith('.js'),
+  )
+  if (!name) throw new Error(`找不到 ${prefix} 的脚本`)
+  return join(siteDir, 'assets', name)
+}
+
+/**
+ * 把站点变成另一个版本：每个 JS、CSS 的内容都真的变了，文件名也跟着变，
+ * index.html、sw.js 里的引用、清单地址和 integrity 同步改掉。
+ */
+function transformSiteToVersion(siteDir: string, version: string): void {
+  const assetsDir = join(siteDir, 'assets')
+  const oldNames = assetNames(siteDir)
+  const renames = new Map<string, string>()
+  for (const oldName of oldNames) {
+    const ext = extname(oldName)
+    const base = oldName.slice(0, -ext.length).replace(/-v\d+$/, '')
+    renames.set(oldName, `${base}-v${version}${ext}`)
+  }
+  const orderedRenames = [...renames.entries()].sort(
+    ([a], [b]) => b.length - a.length,
+  )
+  const replaceNames = (text: string): string => {
+    let out = text
+    for (const [from, to] of orderedRenames) {
+      out = out.split(from).join(to)
+    }
+    return out
+  }
+
+  const nextContents = new Map<string, Buffer>()
+  for (const oldName of oldNames) {
+    const content = readFileSync(join(assetsDir, oldName), 'utf8')
+    const next = replaceNames(
+      `${content}\n/* pwa-test-version-${version} */\n`,
+    )
+    nextContents.set(renames.get(oldName) ?? oldName, Buffer.from(next, 'utf8'))
+  }
+
+  const rootFiles = ['index.html', 'sw.js', 'manifest.webmanifest']
+    .map((name) => join(siteDir, name))
+    .filter((file) => existsSync(file))
+  for (const file of rootFiles) {
+    writeFileSync(file, replaceNames(readFileSync(file, 'utf8')))
+  }
+  for (const oldName of oldNames) rmSync(join(assetsDir, oldName))
+  for (const [newName, content] of nextContents) {
+    writeFileSync(join(assetsDir, newName), content)
+  }
+
   const indexFile = join(siteDir, 'index.html')
-  const index = readFileSync(indexFile, 'utf8').replace(
+  let index = readFileSync(indexFile, 'utf8')
+  index = index.replace(
+    /\s*<meta name="pwa-test-version" content="[^"]*" \/>/g,
+    '',
+  )
+  index = index.replace(
     '</head>',
-    '    <meta name="pwa-test-version" content="2" />\n  </head>',
+    `    <meta name="pwa-test-version" content="${version}" />\n  </head>`,
   )
   writeFileSync(indexFile, index)
 
   const swFile = join(siteDir, 'sw.js')
   let sw = readFileSync(swFile, 'utf8')
   const entries = readPrecacheManifest(sw)
-  const indexEntry = entries.find((entry) => entry.url === 'index.html')
-  if (!indexEntry) throw new Error('预存清单里没有 index.html')
-  indexEntry.revision = md5Of(index)
-  indexEntry.integrity = sriOf(index)
+  for (const entry of entries) {
+    const file = join(siteDir, entry.url)
+    if (!existsSync(file)) continue
+    const content = readFileSync(file)
+    if (entry.url === 'index.html' || entry.revision !== null) {
+      entry.revision = md5Of(content)
+    }
+    if (
+      entry.url === 'index.html' ||
+      entry.url.endsWith('.js') ||
+      entry.url.endsWith('.css')
+    ) {
+      entry.integrity = sriOf(content)
+    }
+  }
   sw = writePrecacheManifest(sw, entries)
-  // 让 sw.js 的字节和上一版不同。
-  sw += '\n// v2\n'
-  writeFileSync(swFile, sw)
+  writeFileSync(swFile, `${sw}\n// pwa-test-version-${version}\n`)
+}
+
+function upgradeIndexToV2(siteDir: string): void {
+  transformSiteToVersion(siteDir, '2')
+}
+
+function installSiteVersion(siteDir: string, version: string): void {
+  rmSync(siteDir, { recursive: true, force: true })
+  cpSync(baseSiteDir, siteDir, { recursive: true })
+  transformSiteToVersion(siteDir, version)
 }
 
 async function openLoggedInPage(
@@ -1577,4 +1657,263 @@ test('服务器给 JS 回 HTML 时不当成脚本、不存起来，恢复后点�
       (path) => path === `/assets/${designFile}`,
     ).length,
   ).toBeGreaterThanOrEqual(1)
+})
+
+test('换到新版后，另一个旧标签页联网、断网都能打开还没加载过的页面', async ({
+  context,
+}) => {
+  const pageA = await context.newPage()
+  await pageA.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageA)
+  await expect(pageA.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+
+  let onlineLoads = 0
+  const pageOnline = await context.newPage()
+  pageOnline.on('load', () => {
+    onlineLoads += 1
+  })
+  await pageOnline.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageOnline)
+  await expect(
+    pageOnline.getByRole('heading', { name: '今天', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+  await pageOnline.evaluate(() => {
+    ;(window as unknown as { __oldOnlineStay?: number }).__oldOnlineStay = 1
+  })
+  const onlineLoadsBefore = onlineLoads
+
+  let offlineLoads = 0
+  const pageOffline = await context.newPage()
+  pageOffline.on('load', () => {
+    offlineLoads += 1
+  })
+  await pageOffline.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageOffline)
+  await expect(
+    pageOffline.getByRole('heading', { name: '今天', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+  await pageOffline.evaluate(() => {
+    ;(window as unknown as { __oldOfflineStay?: number }).__oldOfflineStay = 1
+  })
+  const offlineLoadsBefore = offlineLoads
+
+  const oldAssets = assetNames(baseSiteDir)
+  const oldMain = assetPath(baseSiteDir, 'index-')
+  const oldCalendar = assetPath(baseSiteDir, 'CalendarPage-')
+  const oldHoliday = assetPath(baseSiteDir, 'HolidayMarkPage-')
+  const oldCalendarName = oldCalendar.slice(join(baseSiteDir, 'assets').length + 1)
+  const oldHolidayName = oldHoliday.slice(join(baseSiteDir, 'assets').length + 1)
+
+  installSiteVersion(liveSiteDir, '2')
+  const newAssets = assetNames(liveSiteDir)
+  expect(newAssets.some((name) => oldAssets.includes(name))).toBe(false)
+  const newMain = assetPath(liveSiteDir, 'index-')
+  const newCalendar = assetPath(liveSiteDir, 'CalendarPage-')
+  expect(readFileSync(newMain).equals(readFileSync(oldMain))).toBe(false)
+  expect(readFileSync(newCalendar).equals(readFileSync(oldCalendar))).toBe(false)
+
+  await triggerUpdateCheck(pageA)
+  await waitForWaitingWorker(pageA)
+  await expect(toast(pageA)).toContainText('有新版本')
+  await toast(pageA).getByRole('button', { name: '刷新' }).click()
+  await pageA.waitForFunction(
+    () =>
+      document
+        .querySelector('meta[name="pwa-test-version"]')
+        ?.getAttribute('content') === '2',
+    null,
+    { timeout: 15000 },
+  )
+  await expect(pageA.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+
+  // 两个旧标签页都没有自己刷新。
+  expect(
+    await pageOnline.evaluate(
+      () =>
+        (window as unknown as { __oldOnlineStay?: number }).__oldOnlineStay ?? 0,
+    ),
+  ).toBe(1)
+  expect(
+    await pageOffline.evaluate(
+      () =>
+        (window as unknown as { __oldOfflineStay?: number }).__oldOfflineStay ??
+        0,
+    ),
+  ).toBe(1)
+
+  const backupUrls = await pageOnline.evaluate(async () => {
+    if (!(await caches.has('xiaorizi-prev-assets'))) return []
+    const cache = await caches.open('xiaorizi-prev-assets')
+    return (await cache.keys()).map((request) => new URL(request.url).pathname)
+  })
+  expect(backupUrls).toContain(`/assets/${oldCalendarName}`)
+  expect(backupUrls).toContain(`/assets/${oldHolidayName}`)
+
+  // 联网：日历和放假标记都从上一版文件里拿，服务器并没有旧版文件。
+  server?.resetLogs()
+  await navigateInApp(pageOnline, '/calendar')
+  await expect(pageOnline.locator('.hd-cal')).toBeVisible({ timeout: 15000 })
+  const onlineResources = await pageOnline.evaluate(() =>
+    performance
+      .getEntriesByType('resource')
+      .map((entry) => new URL(entry.name).pathname),
+  )
+  expect(onlineResources).toContain(`/assets/${oldCalendarName}`)
+  expect(server?.paths() ?? []).not.toContain(`/assets/${oldCalendarName}`)
+
+  await navigateInApp(pageOnline, '/settings/holidays')
+  await expect(
+    pageOnline.getByRole('heading', { name: '放假标记', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+  expect(
+    await pageOnline.evaluate(() =>
+      performance
+        .getEntriesByType('resource')
+        .map((entry) => new URL(entry.name).pathname),
+    ),
+  ).toContain(`/assets/${oldHolidayName}`)
+
+  // 断网：另一页的日历和添加到桌面也能打开。
+  await context.setOffline(true)
+  await navigateInApp(pageOffline, '/calendar')
+  await expect(pageOffline.locator('.hd-cal')).toBeVisible({ timeout: 15000 })
+  await navigateInApp(pageOffline, '/settings/install')
+  await expect(
+    pageOffline.getByRole('heading', { name: '添加到桌面', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+  await context.setOffline(false)
+
+  expect(onlineLoads).toBe(onlineLoadsBefore)
+  expect(offlineLoads).toBe(offlineLoadsBefore)
+})
+
+test('连着换 B、C 两版：只留上一版，旧版页面还能用上一版的文件', async ({
+  context,
+}) => {
+  const pageA = await context.newPage()
+  await pageA.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageA)
+  await expect(pageA.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+
+  const aAssets = assetNames(baseSiteDir)
+  const aCalendarName = assetPath(baseSiteDir, 'CalendarPage-').split('/').pop()
+  installSiteVersion(liveSiteDir, '2')
+  const bAssets = assetNames(liveSiteDir)
+  const bMain = assetPath(liveSiteDir, 'index-')
+  const bCalendar = assetPath(liveSiteDir, 'CalendarPage-')
+  const bCalendarName = bCalendar.split('/').pop()
+  const bCalendarBody = readFileSync(bCalendar)
+  expect(bAssets.some((name) => aAssets.includes(name))).toBe(false)
+
+  await triggerUpdateCheck(pageA)
+  await waitForWaitingWorker(pageA)
+  await expect(toast(pageA)).toContainText('有新版本')
+  await toast(pageA).getByRole('button', { name: '刷新' }).click()
+  await pageA.waitForFunction(
+    () =>
+      document
+        .querySelector('meta[name="pwa-test-version"]')
+        ?.getAttribute('content') === '2',
+    null,
+    { timeout: 15000 },
+  )
+  await expect(pageA.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+
+  let pageBLoads = 0
+  const pageB = await context.newPage()
+  pageB.on('load', () => {
+    pageBLoads += 1
+  })
+  await pageB.goto(`${serverUrl()}/`, { waitUntil: 'load' })
+  await waitForServiceWorker(pageB)
+  await expect(pageB.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+  expect(
+    await pageB.evaluate(
+      () =>
+        document
+          .querySelector('meta[name="pwa-test-version"]')
+          ?.getAttribute('content') ?? null,
+    ),
+  ).toBe('2')
+  await pageB.evaluate(() => {
+    ;(window as unknown as { __pageBStay?: number }).__pageBStay = 1
+  })
+  const pageBLoadsBefore = pageBLoads
+
+  installSiteVersion(liveSiteDir, '3')
+  const cAssets = assetNames(liveSiteDir)
+  const cCalendar = assetPath(liveSiteDir, 'CalendarPage-')
+  const cCalendarName = cCalendar.split('/').pop()
+  expect(cAssets.some((name) => bAssets.includes(name))).toBe(false)
+  expect(cCalendarName).not.toBe(bCalendarName)
+  expect(readFileSync(cCalendar).equals(bCalendarBody)).toBe(false)
+
+  await triggerUpdateCheck(pageA)
+  await waitForWaitingWorker(pageA)
+  await expect(toast(pageA)).toContainText('有新版本')
+  await expect(toast(pageB)).toContainText('有新版本')
+  await toast(pageA).getByRole('button', { name: '刷新' }).click()
+  await pageA.waitForFunction(
+    () =>
+      document
+        .querySelector('meta[name="pwa-test-version"]')
+        ?.getAttribute('content') === '3',
+    null,
+    { timeout: 15000 },
+  )
+
+  // 备份缓存里只剩 B（以及正在装的 C），A 的文件已经删掉。
+  const backupUrls = await pageA.evaluate(async () => {
+    if (!(await caches.has('xiaorizi-prev-assets'))) return []
+    const cache = await caches.open('xiaorizi-prev-assets')
+    return (await cache.keys()).map((request) => new URL(request.url).pathname)
+  })
+  expect(backupUrls).toContain(`/assets/${bCalendarName}`)
+  expect(
+    backupUrls.some((pathname) =>
+      aAssets.some((name) => pathname === `/assets/${name}`),
+    ),
+  ).toBe(false)
+
+  // 页 B 停在旧版，断网还能用 B 自己的文件打开没加载过的日历。
+  expect(
+    await pageB.evaluate(
+      () =>
+        document
+          .querySelector('meta[name="pwa-test-version"]')
+          ?.getAttribute('content') ?? null,
+    ),
+  ).toBe('2')
+  expect(
+    await pageB.evaluate(
+      () =>
+        (window as unknown as { __pageBStay?: number }).__pageBStay ?? 0,
+    ),
+  ).toBe(1)
+  await context.setOffline(true)
+  await navigateInApp(pageB, '/calendar')
+  await expect(pageB.locator('.hd-cal')).toBeVisible({ timeout: 15000 })
+  expect(
+    await pageB.evaluate(() =>
+      performance
+        .getEntriesByType('resource')
+        .map((entry) => new URL(entry.name).pathname),
+    ),
+  ).toContain(`/assets/${bCalendarName}`)
+  await context.setOffline(false)
+
+  expect(pageBLoads).toBe(pageBLoadsBefore)
+  expect(existsSync(bMain)).toBe(false)
+  expect(existsSync(cCalendar)).toBe(true)
+  expect(aCalendarName).toBeTruthy()
 })

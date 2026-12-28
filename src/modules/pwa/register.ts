@@ -11,6 +11,9 @@ type UpdateListener = (update: PwaUpdateHandle) => void
 
 const SW_URL = '/sw.js'
 const SW_SCOPE = '/'
+const PREV_ASSET_CACHE = 'xiaorizi-prev-assets'
+const PRECACHE_CACHE_PREFIX = 'workbox-precache-'
+const ASSET_PATH_PATTERN = /^\/assets\/.*\.(?:js|css)$/i
 
 const listeners = new Set<UpdateListener>()
 let started = false
@@ -19,6 +22,45 @@ let lastCheckedAt = 0
 let lastNotifiedWorker: ServiceWorker | null = null
 let reloadRequested = false
 let controllerChangeCount = 0
+
+function isUsableAssetResponse(response: Response): boolean {
+  const type = (response.headers.get('content-type') ?? '').toLowerCase()
+  return !type.includes('text/html') && !type.includes('application/xhtml+xml')
+}
+
+/**
+ * 新版接管前，把当前版本预存里的 JS、CSS 抄到单独的缓存里。
+ * 先清掉这份缓存，所以只留上一版，再上一版的会在下一次更新时删掉。
+ */
+async function copyPrecacheAssetsToBackup(): Promise<void> {
+  try {
+    if (!('caches' in window)) return
+    const names = (await caches.keys()).filter((name) =>
+      name.startsWith(PRECACHE_CACHE_PREFIX),
+    )
+    const entries = new Map<string, Response>()
+    for (const name of names) {
+      const cache = await caches.open(name)
+      for (const request of await cache.keys()) {
+        const url = new URL(request.url)
+        if (url.origin !== window.location.origin) continue
+        if (!ASSET_PATH_PATTERN.test(url.pathname)) continue
+        const response = await cache.match(request)
+        if (!response || !isUsableAssetResponse(response)) continue
+        entries.set(url.pathname, response)
+      }
+    }
+    if (entries.size === 0) return
+    await caches.delete(PREV_ASSET_CACHE)
+    const backup = await caches.open(PREV_ASSET_CACHE)
+    for (const [pathname, response] of entries) {
+      const key = new URL(pathname, window.location.origin).href
+      await backup.put(new Request(key), response.clone())
+    }
+  } catch {
+    // 抄旧资源失败时仍然继续刷新，不让页面卡在旧版。
+  }
+}
 
 function notifyUpdate(worker: ServiceWorker | null): void {
   if (!worker || worker === lastNotifiedWorker) return
@@ -38,12 +80,23 @@ function notifyUpdate(worker: ServiceWorker | null): void {
         window.location.reload()
         return
       }
-      reloadRequested = true
-      try {
-        worker.postMessage({ type: 'SKIP_WAITING' })
-      } catch {
-        // 消息发不出去时，页面里的 5 秒兜底会直接刷新。
-      }
+      void (async () => {
+        // 先把旧版文件抄好，再让新版接管。
+        await copyPrecacheAssetsToBackup()
+        if (
+          controllerChangeCount !== controllerChangesAtNotify ||
+          worker.state === 'activated'
+        ) {
+          window.location.reload()
+          return
+        }
+        reloadRequested = true
+        try {
+          worker.postMessage({ type: 'SKIP_WAITING' })
+        } catch {
+          // 消息发不出去时，页面里的 5 秒兜底会直接刷新。
+        }
+      })()
     },
   }
   for (const listener of listeners) listener(handle)

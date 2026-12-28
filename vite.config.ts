@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { cloudflare } from '@cloudflare/vite-plugin'
 import tailwindcss from '@tailwindcss/vite'
@@ -10,6 +10,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import type { VitePWAOptions } from 'vite-plugin-pwa'
 
 const APP_ICON_DIR = 'src/design/assets/app-icon'
+const PREV_ASSET_CACHE = 'xiaorizi-prev-assets'
 
 interface AppIconAsset {
   file: string
@@ -200,6 +201,81 @@ function pwaOptions(): Partial<VitePWAOptions> {
   }
 }
 
+/**
+ * 在生成好的 sw.js 后面补一段逻辑：
+ * 1. 新版本接管后，旧标签页请求不在新版预存里的 /assets/ JS、CSS 时，
+ *    先去上一版专用缓存找，再没有才上网；
+ * 2. 上网拿到的是 HTML（单页回落）时不当成脚本交给页面，也不存起来；
+ * 3. /api/ 完全不碰。
+ */
+function prevAssetsServiceWorkerPlugin(): Plugin {
+  let outDir = ''
+  return {
+    name: 'xiaorizi-sw-prev-assets',
+    applyToEnvironment: (env) => env.name === 'client',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir)
+    },
+    closeBundle: {
+      order: 'post',
+      sequential: true,
+      handler() {
+        const swPath = resolve(outDir, 'sw.js')
+        if (!existsSync(swPath)) return
+        const sw = readFileSync(swPath, 'utf8')
+        // 当前版本预存清单里的地址交给 Workbox 自己的预存路由处理。
+        const precachePaths = [
+          ...new Set(
+            [...sw.matchAll(/\{url:"([^"]+)"/g)].map(
+              (match) => `/${match[1]}`,
+            ),
+          ),
+        ]
+        const extra = `
+// 上一版预存资源：旧标签页还没加载到的页面从这里取。
+;(() => {
+  const PREV_CACHE = ${JSON.stringify(PREV_ASSET_CACHE)};
+  const PRECACHE_PATHS = new Set(${JSON.stringify(precachePaths)});
+  const ASSET_PATTERN = /^\\/assets\\/.*\\.(?:js|css)$/i;
+  const isHtml = (response) => {
+    const type = (response.headers.get('content-type') || '').toLowerCase();
+    return type.includes('text/html') || type.includes('application/xhtml+xml');
+  };
+  self.addEventListener('fetch', (event) => {
+    const request = event.request;
+    if (request.method !== 'GET') return;
+    let url;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return;
+    }
+    if (url.origin !== self.location.origin) return;
+    if (url.pathname.startsWith('/api/') || url.pathname === '/api') return;
+    if (!ASSET_PATTERN.test(url.pathname)) return;
+    if (PRECACHE_PATHS.has(url.pathname)) return;
+    event.respondWith(
+      (async () => {
+        const backup = await caches.open(PREV_CACHE);
+        const key = new URL(url.pathname, self.location.origin).href;
+        const cached = await backup.match(key);
+        if (cached) return cached;
+        const response = await fetch(request);
+        if (!response.ok || isHtml(response)) {
+          throw new TypeError('asset unavailable: ' + url.pathname);
+        }
+        return response;
+      })(),
+    );
+  });
+})();
+`
+        writeFileSync(swPath, `${sw}\n${extra}`)
+      },
+    },
+  }
+}
+
 const onlyClientEnvironment = <T extends { name?: string }>(plugin: T): T => ({
   ...plugin,
   applyToEnvironment: (env: { name: string }) => env.name === 'client',
@@ -213,5 +289,6 @@ export default defineConfig({
     cloudflare({ viteEnvironment: { name: 'worker' } }),
     appIconsAndManifestPlugin(),
     ...VitePWA(pwaOptions()).map((plugin) => onlyClientEnvironment(plugin)),
+    prevAssetsServiceWorkerPlugin(),
   ],
 })
