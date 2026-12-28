@@ -766,6 +766,11 @@ describe('绑 ClawBot：二维码、pending、三步', () => {
     expect(waiting.status).toBe('waiting')
     expect(waiting.pending).not.toBe(checked.pending)
     expect((await channelRows('u1')).some((row) => row.provider === 'clawbot')).toBe(false)
+    const firstHelloCalls = fake.calls.filter((call) =>
+      call.url.includes('/ilink/bot/getupdates'),
+    )
+    expect(firstHelloCalls).toHaveLength(1)
+    expect(firstHelloCalls[0]?.body).toMatchObject({ get_updates_buf: '' })
     // 用带新进度的 pending 再收一次，这次说话了
     fake.updates = () => ({
       ret: 0,
@@ -785,6 +790,12 @@ describe('绑 ClawBot：二维码、pending、三步', () => {
         pending: waiting.pending,
       }),
     )
+    const helloCalls = fake.calls.filter((call) =>
+      call.url.includes('/ilink/bot/getupdates'),
+    )
+    expect(helloCalls).toHaveLength(2)
+    // 空结果带回来的新进度存进了 pending，下一次 hello 一定用它。
+    expect(helloCalls[1]?.body).toMatchObject({ get_updates_buf: 'cursor-1' })
     expect(bound.status).toBe('bound')
     expect(bound.push).toMatchObject({
       ready: true,
@@ -921,6 +932,82 @@ describe('绑 ClawBot：二维码、pending、三步', () => {
     expect(a.status).toBe(200)
     expect(b.status).toBe(200)
     expect(await channelRows('u1')).toHaveLength(1)
+  })
+
+  it('hello 超时保留旧进度；空结果的新进度一定存下来给下一次用', async () => {
+    const token = await login('u1')
+    const qr = await json<{ pending: string }>(
+      await request('POST', '/api/push/clawbot/qr', token),
+    )
+    fake.check = () => ({
+      status: 'confirmed',
+      bot_token: FAKE_TOKEN,
+      ilink_user_id: FAKE_CLAWBOT_USER,
+      ilink_bot_id: FAKE_BOT_ID,
+      baseurl: ILINK_BASE,
+    })
+    const checked = await json<{ pending: string }>(
+      await request('POST', '/api/push/clawbot/check', token, { pending: qr.pending }),
+    )
+    const updatesStarted = deferred()
+    fake.updates = () => {
+      updatesStarted.resolve()
+      return new Promise<Response>(() => {})
+    }
+    vi.useFakeTimers()
+    try {
+      const helloPromise = request('POST', '/api/push/clawbot/hello', token, {
+        pending: checked.pending,
+      })
+      await updatesStarted.promise
+      await vi.advanceTimersByTimeAsync(38_000)
+      const timedOut = await helloPromise
+      expect(timedOut.status).toBe(200)
+      expect(await json(timedOut)).toEqual({
+        status: 'waiting',
+        pending: checked.pending,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    const timeoutCalls = fake.calls.filter((call) =>
+      call.url.includes('/ilink/bot/getupdates'),
+    )
+    expect(timeoutCalls).toHaveLength(1)
+    expect(timeoutCalls[0]?.body).toMatchObject({ get_updates_buf: '' })
+
+    fake.updates = (cursor) => ({
+      ret: 0,
+      msgs: [],
+      get_updates_buf: cursor === '' ? 'cursor-after-timeout' : 'cursor-final',
+    })
+    const waiting = await json<{ status: string; pending: string }>(
+      await request('POST', '/api/push/clawbot/hello', token, {
+        pending: checked.pending,
+      }),
+    )
+    expect(waiting.status).toBe('waiting')
+    expect(waiting.pending).not.toBe(checked.pending)
+    fake.updates = (cursor) => {
+      expect(cursor).toBe('cursor-after-timeout')
+      return {
+        ret: 0,
+        msgs: [
+          {
+            from_user_id: FAKE_CLAWBOT_USER,
+            create_time_ms: NOW,
+            context_token: FAKE_CONTEXT,
+          },
+        ],
+        get_updates_buf: 'cursor-bound',
+      }
+    }
+    const bound = await json<{ status: string }>(
+      await request('POST', '/api/push/clawbot/hello', token, {
+        pending: waiting.pending,
+      }),
+    )
+    expect(bound.status).toBe('bound')
   })
 })
 
@@ -3070,7 +3157,7 @@ describe('补充边界', () => {
     expect(polled).toEqual(got)
   })
 
-  it('等待的接口最多 12 秒就回来：check 和 hello 超时分别回 waiting', async () => {
+  it('等待的接口到点回来：check 和停了轮询最多 12 秒，hello 最多 38 秒', async () => {
     const token = await login('u1')
     const qr = await json<{ pending: string }>(
       await request('POST', '/api/push/clawbot/qr', token),
@@ -3085,8 +3172,14 @@ describe('补充边界', () => {
       const checkPromise = request('POST', '/api/push/clawbot/check', token, {
         pending: qr.pending,
       })
+      let checkSettled = false
+      void checkPromise.then(() => {
+        checkSettled = true
+      })
       await checkStarted.promise
-      await vi.advanceTimersByTimeAsync(12_000)
+      await vi.advanceTimersByTimeAsync(11_000)
+      expect(checkSettled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
       const checkRes = await checkPromise
       expect(checkRes.status).toBe(200)
       expect(await json(checkRes)).toEqual({
@@ -3123,14 +3216,45 @@ describe('补充边界', () => {
       const helloPromise = request('POST', '/api/push/clawbot/hello', token, {
         pending: checked.pending,
       })
+      let helloSettled = false
+      void helloPromise.then(() => {
+        helloSettled = true
+      })
       await updatesStarted.promise
-      await vi.advanceTimersByTimeAsync(12_000)
+      await vi.advanceTimersByTimeAsync(37_000)
+      expect(helloSettled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
       const helloRes = await helloPromise
       expect(helloRes.status).toBe(200)
       expect(await json(helloRes)).toEqual({
         status: 'waiting',
         pending: checked.pending,
       })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // 绑好后「停了」页面的 poll 单次等待还是 12 秒
+    await bindClawbot(token)
+    vi.useFakeTimers()
+    try {
+      const pollStarted = deferred()
+      fake.updates = () => {
+        pollStarted.resolve()
+        return new Promise<Response>(() => {})
+      }
+      const pollPromise = request('POST', '/api/push/clawbot/poll', token)
+      let pollSettled = false
+      void pollPromise.then(() => {
+        pollSettled = true
+      })
+      await pollStarted.promise
+      await vi.advanceTimersByTimeAsync(11_000)
+      expect(pollSettled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
+      const pollRes = await pollPromise
+      expect(pollRes.status).toBe(200)
+      expect((await json<LooseBody>(pollRes)).clawbot.state).toBe('ok')
     } finally {
       vi.useRealTimers()
     }
@@ -3487,6 +3611,133 @@ describe('微信助理代发', () => {
     })
     expect(fake.assistantCalls()).toHaveLength(1)
     expect(fake.serverchanCalls()).toHaveLength(0)
+  })
+
+  it('改用 Server酱 最后一句：404 非助理 JSON 说没连上，401、404 JSON、超时说出错，queued 说停了', async () => {
+    const token = await addAdmin('admin4')
+    await bindServerchan(token, FAKE_SENDKEY)
+    const failedHint = '微信助理出错了，去它的设置页看「最近一次出错」。'
+    const cases: Array<{
+      key: string
+      fetch: PushServiceDeps['fetch']
+      expected: string
+    }> = [
+      {
+        key: 'k-fb-404-html',
+        fetch: async (input, init) => {
+          if (String(input) === ASSISTANT_URL) {
+            return new Response('<html><body>1042</body></html>', {
+              status: 404,
+              headers: { 'content-type': 'text/html' },
+            })
+          }
+          return fake.fetch(input, init)
+        },
+        // Server酱 正文按 Markdown 转义，短横线在原文里是 \-
+        expected: '没连上微信助理，看一下 xiaorizi\\-cron 的绑定。',
+      },
+      {
+        key: 'k-fb-404-json',
+        fetch: assistantResponse(404, { ok: false }),
+        expected: failedHint,
+      },
+      {
+        key: 'k-fb-401-json',
+        fetch: assistantResponse(401, { error: 'bad key' }),
+        expected: failedHint,
+      },
+      {
+        key: 'k-fb-queued',
+        fetch: assistantResponse(202, { queued: true }),
+        expected: '微信助理发不出去了，去跟它说一句话就能恢复。',
+      },
+    ]
+    for (const item of cases) {
+      const result = await deliverForAdmin(
+        item.key,
+        'auto',
+        item.fetch,
+        'admin4',
+      )
+      expect(result, item.key).toMatchObject({
+        status: 'sent',
+        via: 'serverchan',
+        fellBack: true,
+      })
+      const desp = fake.serverchanCalls().at(-1)?.get('desp') ?? ''
+      expect(desp.split('\n').at(-1), item.key).toBe(item.expected)
+    }
+
+    vi.useFakeTimers()
+    try {
+      const hanging: PushServiceDeps['fetch'] = async (input, init) => {
+        if (String(input) === ASSISTANT_URL) {
+          return new Promise<Response>(() => {})
+        }
+        return fake.fetch(input, init)
+      }
+      const pending = deliverForAdmin(
+        'k-fb-timeout',
+        'auto',
+        hanging,
+        'admin4',
+      )
+      await vi.advanceTimersByTimeAsync(15_000)
+      const result = await pending
+      expect(result).toMatchObject({
+        status: 'sent',
+        via: 'serverchan',
+        fellBack: true,
+      })
+      const desp = fake.serverchanCalls().at(-1)?.get('desp') ?? ''
+      expect(desp.split('\n').at(-1)).toBe(failedHint)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('微信助理失败日志只有类别和 HTTP 状态码数字', async () => {
+    await addAdmin('admin5')
+    const logs: string[] = []
+    const spies = ['log', 'info', 'warn', 'error', 'debug'] as const
+    const consoleSpies = spies.map((method) =>
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        logs.push(args.map((arg) => String(arg)).join(' '))
+      }),
+    )
+    try {
+      const raw = 'FAKERAWASSISTANTRESPONSEONLYFORTEST'
+      await deliverForAdmin(
+        'k-log-404-html',
+        'assistant',
+        async (input, init) => {
+          if (String(input) === ASSISTANT_URL) {
+            return new Response(`<html>${raw}</html>`, {
+              status: 404,
+              headers: { 'content-type': 'text/html' },
+            })
+          }
+          return fake.fetch(input, init)
+        },
+        'admin5',
+      )
+      await deliverForAdmin(
+        'k-log-401-json',
+        'assistant',
+        assistantResponse(401, { error: raw }),
+        'admin5',
+      )
+      expect(logs).toContain(
+        'assistant send failed category=unreachable status=404',
+      )
+      expect(logs).toContain('assistant send failed category=error status=401')
+      const all = logs.join('\n')
+      for (const forbidden of [ASSISTANT_URL, ASSISTANT_KEY, raw, '【小日子】']) {
+        expect(all).not.toContain(forbidden)
+      }
+    } finally {
+      consoleSpies.forEach((spy) => spy.mockRestore())
+    }
   })
 
   it('点进去只试微信助理、不改用 Server酱；测试返回分得清停了和出错，别人传 assistant 是 400', async () => {

@@ -11,7 +11,10 @@ import type {
   PushVia,
   Theme,
 } from '../../shared/schemas/index.ts'
-import { normalizeUsername } from '../../shared/schemas/index.ts'
+import {
+  CLAWBOT_HELLO_CLIENT_TIMEOUT_MS,
+  normalizeUsername,
+} from '../../shared/schemas/index.ts'
 
 export class ApiError extends Error {
   readonly status: number
@@ -370,6 +373,7 @@ export const api = {
     apiFetch<ClawbotHelloResult>(
       '/api/push/clawbot/hello',
       withSignal(jsonInit(body, 'POST'), options.signal),
+      { timeoutMs: CLAWBOT_HELLO_CLIENT_TIMEOUT_MS },
     ),
   pollClawbot: (options: { signal?: AbortSignal } = {}) =>
     apiFetch<PushStatus>(

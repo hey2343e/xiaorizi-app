@@ -366,6 +366,22 @@ class FakePush {
   }
 }
 
+function makeAssistantBinding(
+  respond: (input: string, init?: RequestInit) => Response | Promise<Response>,
+): {
+  fetcher: Fetcher
+  calls: Array<{ url: string; init?: RequestInit }>
+} {
+  const calls: Array<{ url: string; init?: RequestInit }> = []
+  const fetcher = {
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init })
+      return respond(String(input), init)
+    },
+  } as unknown as Fetcher
+  return { fetcher, calls }
+}
+
 async function runScheduled(
   now: number,
   fake: FakePush,
@@ -1043,8 +1059,165 @@ describe('开关、时间、文字与推送方式', () => {
     expect(fake.sends).toEqual([
       { kind: 'assistant', text: '【小日子】今天没有安排' },
     ])
+    expect(fake.calls).toBe(1)
     const logs = await logsFor(userId)
     expect(logs[0].status).toBe('sent')
+  })
+
+  it('配了 ASSISTANT 绑定时管理员微信助理只走绑定，全局 fetch 不参与', async () => {
+    const userId = 'u-admin-binding'
+    await insertUser(userId, 'u_admin_binding', 'admin')
+    await setNotify(userId)
+    const fake = new FakePush()
+    const binding = makeAssistantBinding(
+      () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+    await runScheduled(
+      Date.parse('2026-12-14T23:30:00Z'),
+      fake,
+      {
+        ASSISTANT: binding.fetcher,
+        ASSISTANT_SEND_URL: ASSISTANT_URL,
+        ASSISTANT_SEND_KEY: ASSISTANT_KEY,
+      },
+    )
+    expect(binding.calls).toHaveLength(1)
+    const call = binding.calls[0]
+    expect(call?.url).toBe(ASSISTANT_URL)
+    expect(call?.init?.method).toBe('POST')
+    expect(call?.init?.redirect).toBe('manual')
+    expect(call?.init?.headers).toEqual({
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${ASSISTANT_KEY}`,
+    })
+    expect(call?.init?.body).toBe(
+      JSON.stringify({ text: '【小日子】今天没有安排', keep: false }),
+    )
+    expect(call?.init?.signal).toBeInstanceOf(AbortSignal)
+    expect(fake.calls).toBe(0)
+    expect(fake.sends).toEqual([])
+    const logs = await logsFor(userId)
+    expect(logs[0].status).toBe('sent')
+  })
+
+  it('服务绑定发的微信助理请求也计入 RequestBudget', async () => {
+    const userId = 'u-admin-binding-budget'
+    await insertUser(userId, 'u_admin_binding_budget', 'admin')
+    await setNotify(userId)
+    const binding = makeAssistantBinding(
+      () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+    const budget = new RequestBudget(4)
+    let globalFetchCalls = 0
+    const stats = await runReminderJob({
+      key: testKey(),
+      assistant: { url: ASSISTANT_URL, key: ASSISTANT_KEY },
+      assistantFetch: (input, init) => binding.fetcher.fetch(input, init),
+      getDb: () => createDb(testEnv()),
+      fetch: async () => {
+        globalFetchCalls += 1
+        throw new Error('不该走全局 fetch')
+      },
+      now: () => Date.parse('2026-12-14T23:30:00Z'),
+      budget,
+    })
+    expect(stats.sent).toBe(1)
+    expect(binding.calls).toHaveLength(1)
+    expect(globalFetchCalls).toBe(0)
+    expect(budget.remaining).toBe(3)
+  })
+
+  it('绑了 ASSISTANT 但缺网址或密钥，照旧当成没配', async () => {
+    const userId = 'u-admin-binding-missing'
+    await insertUser(userId, 'u_admin_binding_missing', 'admin')
+    await setNotify(userId)
+    for (const envOverride of [
+      { ASSISTANT_SEND_URL: ASSISTANT_URL },
+      { ASSISTANT_SEND_KEY: ASSISTANT_KEY },
+    ]) {
+      const binding = makeAssistantBinding(() => new Response('', { status: 500 }))
+      const fake = new FakePush()
+      await runScheduled(
+        Date.parse('2026-12-14T23:30:00Z'),
+        fake,
+        { ...envOverride, ASSISTANT: binding.fetcher },
+      )
+      // 绑定对象没有被调用，全局 fetch 也没发任何请求。
+      expect(binding.calls).toHaveLength(0)
+      expect(fake.calls).toBe(0)
+    }
+    expect(await logsFor(userId)).toEqual([])
+  })
+
+  it('ClawBot 和 Server酱 不走 ASSISTANT 绑定', async () => {
+    const clawUser = 'u-binding-clawbot'
+    await seedClawbot(clawUser)
+    await setNotify(clawUser)
+    const fake = new FakePush()
+    const clawBinding = makeAssistantBinding(() => {
+      throw new Error('ClawBot 不该走 ASSISTANT 绑定')
+    })
+    await runScheduled(
+      Date.parse('2026-12-14T23:30:00Z'),
+      fake,
+      {
+        ASSISTANT: clawBinding.fetcher,
+        ASSISTANT_SEND_URL: ASSISTANT_URL,
+        ASSISTANT_SEND_KEY: ASSISTANT_KEY,
+      },
+    )
+    expect(clawBinding.calls).toHaveLength(0)
+    expect(fake.sends).toContainEqual({
+      kind: 'clawbot',
+      userId: clawUser,
+      text: '【小日子】今天没有安排',
+    })
+
+    const serverUser = 'u-binding-serverchan'
+    await insertUser(serverUser, 'u_binding_serverchan', 'admin')
+    await seedServerchan(serverUser)
+    await setNotify(serverUser)
+    const fallbackFake = new FakePush()
+    fallbackFake.registerServerchan(serverUser)
+    const serverBinding = makeAssistantBinding(
+      () =>
+        new Response('<html><body>1042</body></html>', {
+          status: 404,
+          headers: { 'content-type': 'text/html' },
+        }),
+    )
+    await runScheduled(
+      Date.parse('2026-12-14T23:30:00Z'),
+      fallbackFake,
+      {
+        ASSISTANT: serverBinding.fetcher,
+        ASSISTANT_SEND_URL: ASSISTANT_URL,
+        ASSISTANT_SEND_KEY: ASSISTANT_KEY,
+      },
+    )
+    expect(serverBinding.calls).toHaveLength(1)
+    expect(serverBinding.calls[0]?.url).toBe(ASSISTANT_URL)
+    expect(fallbackFake.sends).toHaveLength(1)
+    const send = fallbackFake.sends[0]
+    expect(send?.kind).toBe('serverchan')
+    if (send?.kind === 'serverchan') {
+      // Server酱 正文按 Markdown 转义，短横线在原文里是 \-
+      expect(send.desp).toBe(
+        '【小日子】今天没有安排\n没连上微信助理，看一下 xiaorizi\\-cron 的绑定。',
+      )
+    }
+    expect(output).toContain(
+      'assistant send failed category=unreachable status=404',
+    )
+    expect(output.join('\n')).not.toContain('<html>')
   })
 })
 

@@ -2,7 +2,7 @@
 // 没配 ENCRYPTION_KEY 时：GET 返回 ready=false，其他接口 503。
 import type { Context } from 'hono'
 import {
-  CLAWBOT_WAIT_MAX_MS,
+  CLAWBOT_POLL_WAIT_MAX_MS,
   clawbotCheckBodySchema,
   pushPendingBodySchema,
   pushTestBodySchema,
@@ -170,7 +170,7 @@ export async function pollClawbotHandler(c: Context): Promise<Response> {
   const db = createDb(c.env)
   return c.json(
     await pollClawbot(db, user.id, makeDeps(c), {
-      timeoutMs: CLAWBOT_WAIT_MAX_MS,
+      timeoutMs: CLAWBOT_POLL_WAIT_MAX_MS,
     }),
   )
 }
@@ -182,4 +182,3 @@ export async function sendTestHandler(c: Context): Promise<Response> {
   const body = parseBody(pushTestBodySchema, await readBody(c))
   return c.json(await sendTest(db, user.id, body.via, makeDeps(c)))
 }
-

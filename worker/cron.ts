@@ -10,6 +10,7 @@ import {
 import { runPollClawbot } from './jobs/pollClawbot.ts'
 import { runReminderJob } from './jobs/reminders.ts'
 import { RequestBudget } from './jobs/requestBudget.ts'
+import type { FetchLike } from './services/push/http.ts'
 
 export async function scheduled(
   controller: ScheduledController,
@@ -24,6 +25,12 @@ export async function scheduled(
     return
   }
   const assistant = getAssistantConfig(env)
+  const assistantBinding = env.ASSISTANT
+  // 只有网址和密钥都配好时才用服务绑定；缺一个照旧当成没配。
+  const assistantFetch: FetchLike | undefined =
+    assistant !== null && assistantBinding
+      ? (input, init) => assistantBinding.fetch(input, init)
+      : undefined
   const budget = new RequestBudget()
   const currentTime = (): number =>
     typeof scheduledTime === 'number' && Number.isFinite(scheduledTime)
@@ -36,6 +43,7 @@ export async function scheduled(
     await runReminderJob({
       key,
       assistant,
+      assistantFetch,
       getDb: () => createDb(env),
       fetch: fetchImpl,
       now: currentTime,

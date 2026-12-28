@@ -94,6 +94,65 @@ export function BottomSheet({
       }
     }
 
+    let tapStart: { x: number; y: number; moved: boolean } | null = null
+    const beginTap = (x: number, y: number): void => {
+      tapStart = { x, y, moved: false }
+    }
+    const moveTap = (x: number, y: number): void => {
+      if (!tapStart) return
+      if (
+        Math.abs(x - tapStart.x) > MOVE_THRESHOLD ||
+        Math.abs(y - tapStart.y) > MOVE_THRESHOLD
+      ) {
+        tapStart.moved = true
+      }
+    }
+    const isInteractiveTarget = (target: EventTarget | null): boolean => {
+      const element = target instanceof Element ? target : null
+      if (!element) return false
+      return Boolean(
+        element.closest(
+          'input, textarea, select, button, a, label, [contenteditable="true"], ' +
+            '[role="button"], [role="radio"], [role="switch"], [role="checkbox"], ' +
+            '[role="option"], [role="tab"], [role="menuitem"], [role="listbox"], ' +
+            '[tabindex]:not([tabindex="-1"])',
+        ),
+      )
+    }
+    const isEditableElement = (element: Element | null): element is HTMLElement => {
+      if (!(element instanceof HTMLElement)) return false
+      if (element instanceof HTMLInputElement) {
+        return !element.disabled && !element.readOnly
+      }
+      if (element instanceof HTMLTextAreaElement) {
+        return !element.disabled && !element.readOnly
+      }
+      if (element instanceof HTMLSelectElement) {
+        return !element.disabled
+      }
+      return element.isContentEditable
+    }
+    const isTapToDismiss = (event: MouseEvent): void => {
+      const started = tapStart
+      tapStart = null
+      if (!started || started.moved) return
+      if (event.detail === 0) return
+      // 按钮、选项、开关、另一个输入框：不提前收键盘，保证一次点中；
+      // 点另一个输入框时焦点直接转过去，键盘不会先收再弹。
+      if (isInteractiveTarget(event.target)) return
+      const selection = window.getSelection()
+      if (selection && !selection.isCollapsed) return
+      const active = document.activeElement
+      if (
+        !active ||
+        !sheet.contains(active) ||
+        !isEditableElement(active)
+      ) {
+        return
+      }
+      active.blur()
+    }
+
     updateKeyboard()
     const viewport = window.visualViewport
     viewport?.addEventListener('resize', updateKeyboard)
@@ -220,12 +279,14 @@ export function BottomSheet({
 
     const onTouchStart = (event: TouchEvent): void => {
       if (event.touches.length !== 1) {
+        tapStart = null
         const drag = dragRef.current
         if (drag && drag.touch) finishDrag(true)
         return
       }
       const touch = event.touches[0]
       if (!touch) return
+      beginTap(touch.clientX, touch.clientY)
       const source = sourceForTarget(event.target)
       if (!source) return
       const target = event.target instanceof Element ? event.target : null
@@ -233,13 +294,18 @@ export function BottomSheet({
     }
 
     const onTouchMove = (event: TouchEvent): void => {
+      const touch = event.touches[0] ?? event.changedTouches[0]
+      if (event.touches.length !== 1) {
+        if (tapStart) tapStart.moved = true
+      } else if (touch) {
+        moveTap(touch.clientX, touch.clientY)
+      }
       const drag = dragRef.current
       if (!drag || !drag.touch) return
       if (event.touches.length !== 1) {
         finishDrag(true)
         return
       }
-      const touch = event.touches[0] ?? event.changedTouches[0]
       if (!touch) return
       if (
         updateDrag(drag, touch.clientX, touch.clientY) &&
@@ -260,6 +326,7 @@ export function BottomSheet({
     }
 
     const onTouchCancel = (): void => {
+      tapStart = null
       const drag = dragRef.current
       if (!drag || !drag.touch) return
       finishDrag(true)
@@ -267,7 +334,11 @@ export function BottomSheet({
 
     const onPointerDown = (event: PointerEvent): void => {
       if (event.pointerType === 'touch') return
-      if (event.button !== 0) return
+      if (event.button !== 0) {
+        tapStart = null
+        return
+      }
+      beginTap(event.clientX, event.clientY)
       const source = sourceForTarget(event.target)
       if (!source) return
       const target = event.target instanceof Element ? event.target : null
@@ -290,6 +361,9 @@ export function BottomSheet({
     }
 
     const onPointerMove = (event: PointerEvent): void => {
+      if (event.pointerType !== 'touch') {
+        moveTap(event.clientX, event.clientY)
+      }
       const drag = dragRef.current
       if (!drag || drag.touch || drag.pointerId !== event.pointerId) return
       updateDrag(drag, event.clientX, event.clientY)
@@ -306,7 +380,10 @@ export function BottomSheet({
         event.preventDefault()
         event.stopPropagation()
         suppressClickUntilRef.current = 0
+        tapStart = null
+        return
       }
+      isTapToDismiss(event)
     }
 
     sheet.addEventListener('touchstart', onTouchStart, { passive: true })

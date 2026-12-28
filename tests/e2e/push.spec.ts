@@ -140,6 +140,306 @@ function requestsFor(
   )
 }
 
+interface FakeWechatCounts {
+  qr: number
+  check: number
+  hello: number
+  bound: number
+  activeHello: number
+}
+
+interface FakeWechatBridge {
+  confirm: () => void
+  addMessage: (text: string) => void
+  cancelActiveHello: () => number
+  counts: () => FakeWechatCounts
+  resetLogs: () => void
+  storageEvents: () => Array<{ type: string; key: string; value: string | null }>
+  historyCalls: () => string[]
+}
+
+/**
+ * 假微信 + 假服务器：没消息时等满 38 秒才回空结果和新进度；
+ * 进度是空的时候，只给请求开始以后的消息。
+ */
+async function installFakeWechat(
+  page: Page,
+  options: {
+    waitMs?: number
+    confirmed?: boolean
+    messageOnHello?: { text: string; delayMs: number } | null
+  } = {},
+): Promise<void> {
+  await page.addInitScript((opts) => {
+    const pendingKey = 'xiaorizi:push:clawbot-pending'
+    const storageEvents: Array<{
+      type: string
+      key: string
+      value: string | null
+    }> = []
+    const originalSet = Storage.prototype.setItem
+    const originalRemove = Storage.prototype.removeItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key === pendingKey) {
+        storageEvents.push({ type: 'set', key, value: String(value) })
+      }
+      return originalSet.call(this, key, value)
+    }
+    Storage.prototype.removeItem = function (key) {
+      if (key === pendingKey) {
+        storageEvents.push({ type: 'remove', key, value: null })
+      }
+      return originalRemove.call(this, key)
+    }
+    const historyCalls: string[] = []
+    const originalGo = history.go.bind(history)
+    history.go = (delta?: number) => {
+      historyCalls.push(`go:${delta ?? 0}`)
+      return originalGo(delta)
+    }
+    const originalBack = history.back.bind(history)
+    history.back = () => {
+      historyCalls.push('back')
+      return originalBack()
+    }
+
+    const waitMs = opts.waitMs ?? 38_000
+    let tokenSeq = 0
+    let messageSeq = 0
+    const qrPending = new Set<string>()
+    const helloPending = new Map<string, string>()
+    const progressSeq = new Map<string, number>()
+    const messages: Array<{ seq: number; text: string }> = []
+    interface ActiveHello {
+      baselineSeq: number
+      timer: number | null
+      settled: boolean
+      resolve: (value: unknown) => void
+      reject: (reason: unknown) => void
+    }
+    const activeHello: ActiveHello[] = []
+    let confirmed = opts.confirmed === true
+    let messageOnHelloScheduled = false
+    let qrCount = 0
+    let checkCount = 0
+    let helloCount = 0
+    let boundCount = 0
+
+    const boundPush = () => ({
+      ready: true,
+      clawbot: {
+        state: 'ok',
+        boundAt: new Date().toISOString(),
+        lastSpokeAt: new Date().toISOString(),
+        remaining: 10,
+      },
+      serverchan: { state: 'none', boundAt: null, last4: null },
+    })
+    const notBoundPush = () => ({
+      ready: true,
+      clawbot: {
+        state: 'none',
+        boundAt: null,
+        lastSpokeAt: null,
+        remaining: 0,
+      },
+      serverchan: { state: 'none', boundAt: null, last4: null },
+    })
+    const newProgress = (upToSeq: number): string => {
+      const token = `progress-${++tokenSeq}`
+      progressSeq.set(token, upToSeq)
+      return token
+    }
+    const newHelloPending = (progress: string): string => {
+      const pending = `hello-${++tokenSeq}`
+      helloPending.set(pending, progress)
+      return pending
+    }
+    const removeActive = (entry: ActiveHello): void => {
+      const index = activeHello.indexOf(entry)
+      if (index >= 0) activeHello.splice(index, 1)
+    }
+    const settleHello = (
+      entry: ActiveHello,
+      eligible: Array<{ seq: number; text: string }>,
+    ): void => {
+      if (entry.settled) return
+      entry.settled = true
+      if (entry.timer !== null) {
+        clearTimeout(entry.timer)
+        entry.timer = null
+      }
+      removeActive(entry)
+      if (eligible.length > 0) {
+        boundCount += 1
+        entry.resolve({ status: 'bound', push: boundPush() })
+        return
+      }
+      const progress = newProgress(entry.baselineSeq)
+      const pending = newHelloPending(progress)
+      entry.resolve({ status: 'waiting', pending })
+    }
+    const eligibleFor = (
+      baselineSeq: number,
+    ): Array<{ seq: number; text: string }> =>
+      messages.filter((message) => message.seq > baselineSeq)
+
+    const api: FakeWechatBridge = {
+      confirm: () => {
+        confirmed = true
+      },
+      addMessage: (text) => {
+        messageSeq += 1
+        messages.push({ seq: messageSeq, text })
+        for (const entry of [...activeHello]) {
+          const eligible = eligibleFor(entry.baselineSeq)
+          if (eligible.length > 0) settleHello(entry, eligible)
+        }
+      },
+      cancelActiveHello: () => {
+        const entries = [...activeHello]
+        for (const entry of entries) {
+          if (entry.settled) continue
+          entry.settled = true
+          if (entry.timer !== null) {
+            clearTimeout(entry.timer)
+            entry.timer = null
+          }
+          removeActive(entry)
+          entry.reject(new TypeError('Failed to fetch'))
+        }
+        return entries.length
+      },
+      counts: () => ({
+        qr: qrCount,
+        check: checkCount,
+        hello: helloCount,
+        bound: boundCount,
+        activeHello: activeHello.length,
+      }),
+      resetLogs: () => {
+        storageEvents.length = 0
+        historyCalls.length = 0
+      },
+      storageEvents: () => [...storageEvents],
+      historyCalls: () => [...historyCalls],
+    }
+    ;(
+      window as unknown as { __fakeWechat: FakeWechatBridge }
+    ).__fakeWechat = api
+
+    const originalFetch = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url
+      const path = new URL(rawUrl, location.href).pathname
+      const method = init?.method ?? 'GET'
+      const reply = (body: unknown, status = 200): Response =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        })
+      if (path === '/api/push/clawbot/qr' && method === 'POST') {
+        qrCount += 1
+        const pending = `qr-${++tokenSeq}`
+        qrPending.add(pending)
+        return reply({
+          url: `https://weixin.qq.com/qr/fake-wechat-${qrCount}`,
+          pending,
+          expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+        })
+      }
+      if (path === '/api/push/clawbot/check' && method === 'POST') {
+        checkCount += 1
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          pending?: string
+        }
+        const pending = body.pending ?? ''
+        if (!qrPending.has(pending)) return reply({ status: 'expired' })
+        if (!confirmed) return reply({ status: 'waiting', pending })
+        if (opts.messageOnHello && !messageOnHelloScheduled) {
+          messageOnHelloScheduled = true
+          const message = opts.messageOnHello
+          window.setTimeout(() => api.addMessage(message.text), message.delayMs)
+        }
+        const helloToken = newHelloPending('')
+        return reply({ status: 'hello', pending: helloToken })
+      }
+      if (path === '/api/push/clawbot/hello' && method === 'POST') {
+        helloCount += 1
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          pending?: string
+        }
+        const pending = body.pending ?? ''
+        const progress = helloPending.get(pending)
+        if (progress === undefined) return reply({ status: 'expired' })
+        const baselineSeq =
+          progress === '' ? messageSeq : (progressSeq.get(progress) ?? 0)
+        return await new Promise<unknown>((resolve, reject) => {
+          const entry: ActiveHello = {
+            baselineSeq,
+            timer: null,
+            settled: false,
+            resolve,
+            reject,
+          }
+          const eligible = eligibleFor(baselineSeq)
+          if (eligible.length > 0) {
+            settleHello(entry, eligible)
+            return
+          }
+          activeHello.push(entry)
+          entry.timer = window.setTimeout(
+            () => settleHello(entry, []),
+            waitMs,
+          )
+        }).then((result) => reply(result))
+      }
+      if (path === '/api/push' && method === 'GET') {
+        return reply(boundCount > 0 ? boundPush() : notBoundPush())
+      }
+      return originalFetch(input, init)
+    }
+  }, options)
+}
+
+async function wechatCounts(page: Page): Promise<FakeWechatCounts> {
+  return page.evaluate(() =>
+    (
+      window as unknown as {
+        __fakeWechat: { counts: () => FakeWechatCounts }
+      }
+    ).__fakeWechat.counts(),
+  )
+}
+
+async function setPageHidden(page: Page, hidden: boolean): Promise<void> {
+  await page.evaluate((nextHidden) => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => (nextHidden ? 'hidden' : 'visible'),
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+}
+
+async function storedClawbotPending(page: Page): Promise<string | null> {
+  return page.evaluate(() => {
+    const raw = sessionStorage.getItem('xiaorizi:push:clawbot-pending')
+    if (raw === null) return null
+    try {
+      const parsed = JSON.parse(raw) as { pending?: unknown }
+      return typeof parsed.pending === 'string' ? parsed.pending : null
+    } catch {
+      return null
+    }
+  })
+}
+
 function mainRows(page: Page) {
   return page
     .locator('.hd-card--list')
@@ -1725,7 +2025,7 @@ test.describe('微信推送：扫码绑定', () => {
     await secondPage.close()
   })
 
-  test('切到后台就停，切回来马上接着问', async ({ page }) => {
+  test('切到后台也接着查，切回来马上接着查', async ({ page }) => {
     const setup = await setupPush(page, notBoundState())
     setup.fake.handlers.qr = () => ({
       url: FAKE_QR_URL,
@@ -1755,10 +2055,15 @@ test.describe('微信推送：扫码绑定', () => {
       })
       document.dispatchEvent(new Event('visibilitychange'))
     })
-    await page.clock.fastForward(3000)
-    expect(
-      requestCount(setup.fake, '/api/push/clawbot/check', 'POST'),
-    ).toBe(beforeHide)
+    for (let step = 0; step < 5; step += 1) {
+      await page.clock.runFor(1000)
+    }
+    const afterHidden = requestCount(
+      setup.fake,
+      '/api/push/clawbot/check',
+      'POST',
+    )
+    expect(afterHidden).toBeGreaterThan(beforeHide)
 
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', {
@@ -1767,11 +2072,12 @@ test.describe('微信推送：扫码绑定', () => {
       })
       document.dispatchEvent(new Event('visibilitychange'))
     })
+    await page.clock.runFor(10)
     await expect
       .poll(() => requestCount(setup.fake, '/api/push/clawbot/check', 'POST'), {
         timeout: 800,
       })
-      .toBeGreaterThan(beforeHide)
+      .toBeGreaterThan(afterHidden)
     expect(
       requestCount(setup.fake, '/api/push/clawbot/qr', 'POST'),
     ).toBe(1)
@@ -4132,5 +4438,211 @@ test.describe('微信推送：省条数', () => {
       '开',
     )
     expect(setup.prefs.state.notify.clawbot.nudge).toEqual({ enabled: true })
+  })
+})
+
+test.describe('微信推送：绑定页后台续查与收消息', () => {
+  test('① 在后台点同意、说「你好」，回来已经绑好；一确认立刻开始收', async ({
+    page,
+  }) => {
+    await setupPush(page, notBoundState())
+    await installFakeWechat(page)
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(async () => (await wechatCounts(page)).check)
+      .toBe(1)
+
+    // 切后台后点同意：check 在后台拿到 hello，紧接着就发收消息请求，不能空等 1 秒。
+    await setPageHidden(page, true)
+    await page.evaluate(() => {
+      ;(
+        window as unknown as { __fakeWechat: { confirm: () => void } }
+      ).__fakeWechat.confirm()
+    })
+    await page.clock.runFor(1000)
+    await page.clock.runFor(1)
+    expect((await wechatCounts(page)).hello).toBe(1)
+    await expect
+      .poll(async () => (await wechatCounts(page)).activeHello)
+      .toBe(1)
+    // 还在后台就说「你好」：进度为空时只给请求开始以后的消息，必须收到并绑好。
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __fakeWechat: { addMessage: (text: string) => void }
+        }
+      ).__fakeWechat.addMessage('你好')
+    })
+    await setPageHidden(page, false)
+    await page.clock.runFor(20)
+
+    await expect(page).toHaveURL('/settings/push', { timeout: 5000 })
+    await expect(heading(page, '微信推送')).toBeVisible()
+    const counts = await wechatCounts(page)
+    expect(counts.hello).toBe(1)
+    expect(counts.bound).toBe(1)
+  })
+
+  test('② 等满一次拿到新进度，切到后台说话，回来补收到', async ({
+    page,
+  }) => {
+    await setupPush(page, notBoundState())
+    await installFakeWechat(page, { confirmed: true })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '微信推送')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(async () => (await wechatCounts(page)).activeHello)
+      .toBe(1)
+    const initialPending = await storedClawbotPending(page)
+    expect(initialPending).toBeTruthy()
+
+    // 没消息：等满 38 秒，回空结果和新进度；新进度一定要存下来。
+    await page.clock.runFor(38_000)
+    await expect.poll(() => storedClawbotPending(page)).not.toBe(initialPending)
+    const progressedPending = await storedClawbotPending(page)
+    expect(progressedPending).toBeTruthy()
+
+    await setPageHidden(page, true)
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __fakeWechat: { addMessage: (text: string) => void }
+        }
+      ).__fakeWechat.addMessage('你好')
+    })
+    await setPageHidden(page, false)
+    await page.clock.runFor(20)
+
+    await expect(page).toHaveURL('/settings/push', { timeout: 5000 })
+    const counts = await wechatCounts(page)
+    expect(counts.hello).toBe(2)
+    expect(counts.bound).toBe(1)
+  })
+
+  test('③ 请求被浏览器掐掉，回来接着查，不出错误条', async ({ page }) => {
+    await setupPush(page, notBoundState())
+    await installFakeWechat(page, { confirmed: true })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '微信推送')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(async () => (await wechatCounts(page)).activeHello)
+      .toBe(1)
+
+    for (let round = 0; round < 3; round += 1) {
+      await setPageHidden(page, true)
+      const cancelled = await page.evaluate(() =>
+        (
+          window as unknown as {
+            __fakeWechat: { cancelActiveHello: () => number }
+          }
+        ).__fakeWechat.cancelActiveHello(),
+      )
+      expect(cancelled).toBe(1)
+      await page.clock.runFor(20)
+      await setPageHidden(page, false)
+      await page.clock.runFor(20)
+      await expect
+        .poll(async () => (await wechatCounts(page)).activeHello)
+        .toBe(1)
+      await expect(
+        page.getByText('没连上，点重试接着来', { exact: true }),
+      ).toHaveCount(0)
+    }
+    expect((await wechatCounts(page)).hello).toBeGreaterThanOrEqual(4)
+
+    await page.clock.runFor(20)
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __fakeWechat: { addMessage: (text: string) => void }
+        }
+      ).__fakeWechat.addMessage('你好')
+    })
+    await page.clock.runFor(20)
+    await expect(page).toHaveURL('/settings/push', { timeout: 5000 })
+  })
+
+  test('④ 两次结果同时回来只写一次', async ({ page }) => {
+    await setupPush(page, notBoundState())
+    await installFakeWechat(page, { confirmed: true })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '微信推送')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(async () => (await wechatCounts(page)).activeHello)
+      .toBe(1)
+
+    // 切后台再回来：旧请求被换掉、新请求马上开始；假微信两边都回。
+    await setPageHidden(page, true)
+    await setPageHidden(page, false)
+    await page.clock.runFor(20)
+    await expect
+      .poll(async () => (await wechatCounts(page)).activeHello)
+      .toBe(2)
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __fakeWechat: { resetLogs: () => void }
+        }
+      ).__fakeWechat.resetLogs()
+    })
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __fakeWechat: { addMessage: (text: string) => void }
+        }
+      ).__fakeWechat.addMessage('你好')
+    })
+    await page.clock.runFor(20)
+
+    await expect(page).toHaveURL('/settings/push', { timeout: 5000 })
+    expect((await wechatCounts(page)).bound).toBe(2)
+    const events = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __fakeWechat: {
+            storageEvents: () => Array<{
+              type: string
+              key: string
+              value: string | null
+            }>
+          }
+        }
+      ).__fakeWechat.storageEvents(),
+    )
+    const pendingEvents = events.filter(
+      (event) => event.key === 'xiaorizi:push:clawbot-pending',
+    )
+    expect(
+      pendingEvents.filter((event) => event.type === 'remove'),
+    ).toHaveLength(1)
+    expect(pendingEvents.filter((event) => event.type === 'set')).toHaveLength(0)
+    const historyCalls = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __fakeWechat: { historyCalls: () => string[] }
+        }
+      ).__fakeWechat.historyCalls(),
+    )
+    expect(historyCalls.filter((call) => call === 'go:-1')).toHaveLength(0)
+  })
+
+  test('⑤ 离开绑定页以后就不再有请求', async ({ page }) => {
+    await setupPush(page, notBoundState())
+    await installFakeWechat(page, { confirmed: true })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '微信推送')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(async () => (await wechatCounts(page)).hello)
+      .toBeGreaterThanOrEqual(1)
+
+    await page.getByRole('button', { name: '返回微信推送' }).click()
+    await expect(page).toHaveURL('/settings/push')
+    const before = await wechatCounts(page)
+    await page.clock.runFor(40_000)
+    const after = await wechatCounts(page)
+    expect(after.hello).toBe(before.hello)
+    expect(after.qr).toBe(before.qr)
+    expect(after.check).toBe(before.check)
   })
 })

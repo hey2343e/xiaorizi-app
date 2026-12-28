@@ -404,8 +404,10 @@ test('名字校验：空的、只有空格、重名、10 和 11 个字、输入�
   )
 
   let postCount = 0
-  await page.route('**/api/categories', async (route) => {
+  let patchCount = 0
+  await page.route('**/api/categories**', async (route) => {
     if (route.request().method() === 'POST') postCount += 1
+    if (route.request().method() === 'PATCH') patchCount += 1
     await route.continue()
   })
 
@@ -468,6 +470,92 @@ test('名字校验：空的、只有空格、重名、10 和 11 个字、输入�
   ).toHaveAttribute('data-cat', 'blue')
   await page.reload()
   await expect(categoryRow(page, '0123456789')).toBeVisible()
+
+  // 改分类名字：点「完成」只收键盘，不保存；拼音选字时不能收；点空白收、滑动不收。
+  await categoryRow(page, '0123456789').click()
+  const edit = editDialog(page)
+  await waitSheetIn(edit)
+  const editInput = edit.getByLabel('名字', { exact: true })
+  await expect(editInput).toHaveValue('0123456789')
+  await editInput.focus()
+  await editInput.evaluate((input) => {
+    input.dispatchEvent(
+      new CompositionEvent('compositionstart', { bubbles: true }),
+    )
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+        isComposing: true,
+      }),
+    )
+    input.dispatchEvent(
+      new CompositionEvent('compositionend', { bubbles: true }),
+    )
+  })
+  await expect(editInput).toBeFocused()
+  await editInput.evaluate((input) => {
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(event, 'keyCode', { value: 229 })
+    input.dispatchEvent(event)
+  })
+  await expect(editInput).toBeFocused()
+  await editInput.press('Enter')
+  await expect(editInput).not.toBeFocused()
+  await expect(editInput).toHaveValue('0123456789')
+  await expect(edit).toBeVisible()
+  expect(patchCount).toBe(0)
+
+  await editInput.focus()
+  await edit.locator('.hd-text-title').click()
+  await expect(editInput).not.toBeFocused()
+  await expect(edit).toBeVisible()
+  await expect(page.getByRole('dialog', { name: '改的不要了？' })).toHaveCount(0)
+
+  await editInput.fill('改一半')
+  await editInput.focus()
+  const editHeadBox = await edit.locator('.hd-sheet__head').boundingBox()
+  expect(editHeadBox).not.toBeNull()
+  await page.mouse.move(
+    editHeadBox!.x + editHeadBox!.width / 2,
+    editHeadBox!.y + editHeadBox!.height / 2,
+  )
+  await page.mouse.down()
+  await page.mouse.move(
+    editHeadBox!.x + editHeadBox!.width / 2 - 40,
+    editHeadBox!.y + editHeadBox!.height / 2 + 20,
+    { steps: 5 },
+  )
+  await page.mouse.up()
+  await expect(editInput).toBeFocused()
+  await expect(edit).toBeVisible()
+  await expect(editInput).toHaveValue('改一半')
+  await editInput.fill('0123456789')
+
+  // 焦点在输入框时点颜色选项、保存都一次就中。
+  const editColors = edit.getByRole('radiogroup', { name: '颜色' })
+  await editInput.focus()
+  await editColors.getByRole('radio', { name: '红', exact: true }).click()
+  await expect(
+    editColors.getByRole('radio', { name: '红', exact: true }),
+  ).toHaveAttribute('aria-checked', 'true')
+  await editColors.getByRole('radio', { name: '蓝', exact: true }).click()
+  await expect(
+    editColors.getByRole('radio', { name: '蓝', exact: true }),
+  ).toHaveAttribute('aria-checked', 'true')
+  await editInput.focus()
+  await edit.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(edit).toHaveCount(0)
+  expect(patchCount).toBe(1)
+  await expect(categoryRow(page, '0123456789')).toBeVisible()
+  await expect(
+    categoryRow(page, '0123456789').locator('.hd-swatch'),
+  ).toHaveAttribute('data-cat', 'blue')
 })
 
 test('删除：确认写清数量和去向；重复日程只算 1 个；没有安排写「里面没有安排。」；先留着不删；删后「其他」变多', async ({

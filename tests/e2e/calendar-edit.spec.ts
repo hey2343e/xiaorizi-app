@@ -197,6 +197,118 @@ test('1. 从右上角 + 三步添加日程：月历马上看到、颜色对、�
   await openDay(page, '2026-12-24')
   await expect(dayRow(page, '开会')).toContainText('10:00')
   await expect(dayRow(page, '开会')).toContainText('11:00')
+
+  // 输入法：标题点「完成」只收键盘，不保存、不关弹窗、不改内容；拼音选字时不能收。
+  let eventPosts = 0
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/events'
+    ) {
+      eventPosts += 1
+    }
+  })
+  const imeSheet = await openAdd(page)
+  const imeTitle = imeSheet.getByLabel('标题', { exact: true })
+  await imeTitle.fill('输入法')
+  await imeTitle.focus()
+  await imeTitle.evaluate((input) => {
+    input.dispatchEvent(
+      new CompositionEvent('compositionstart', { bubbles: true }),
+    )
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+        isComposing: true,
+      }),
+    )
+    input.dispatchEvent(
+      new CompositionEvent('compositionend', { bubbles: true }),
+    )
+  })
+  await expect(imeTitle).toBeFocused()
+  await expect(imeTitle).toHaveValue('输入法')
+  await imeTitle.evaluate((input) => {
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(event, 'keyCode', { value: 229 })
+    input.dispatchEvent(event)
+  })
+  await expect(imeTitle).toBeFocused()
+  await imeTitle.press('Enter')
+  await expect(imeTitle).not.toBeFocused()
+  await expect(imeTitle).toHaveValue('输入法')
+  await expect(imeSheet).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  expect(eventPosts).toBe(0)
+
+  // 点标题、标签旁边空白收键盘，弹窗不关。
+  await imeTitle.focus()
+  await imeSheet.locator('.hd-text-title').click()
+  await expect(imeTitle).not.toBeFocused()
+  await expect(imeSheet).toBeVisible()
+  await imeTitle.focus()
+  const imeSheetBox = await imeSheet.boundingBox()
+  expect(imeSheetBox).not.toBeNull()
+  await imeSheet
+    .locator('.hd-sheet__head')
+    .click({ position: { x: 6, y: 6 } })
+  await expect(imeTitle).not.toBeFocused()
+  await expect(imeSheet).toBeVisible()
+
+  // 上下滑动、横向拖动不算点，不收起键盘。
+  await imeTitle.focus()
+  const imeHeadBox = await imeSheet.locator('.hd-sheet__head').boundingBox()
+  expect(imeHeadBox).not.toBeNull()
+  await page.mouse.move(
+    imeHeadBox!.x + imeHeadBox!.width / 2,
+    imeHeadBox!.y + imeHeadBox!.height / 2,
+  )
+  await page.mouse.down()
+  await page.mouse.move(
+    imeHeadBox!.x + imeHeadBox!.width / 2 - 40,
+    imeHeadBox!.y + imeHeadBox!.height / 2 + 20,
+    { steps: 5 },
+  )
+  await page.mouse.up()
+  await expect(imeTitle).toBeFocused()
+  await expect(imeSheet).toBeVisible()
+
+  // 多行备注：回车换行，点空白收键盘；焦点直接点到另一个输入框只点一次。
+  await imeSheet.locator('button.hd-row').filter({ hasText: '更多选项' }).click()
+  const noteInput = imeSheet.getByLabel('备注', { exact: true })
+  await imeTitle.focus()
+  await noteInput.click()
+  await expect(noteInput).toBeFocused()
+  await expect(imeTitle).not.toBeFocused()
+  await page.keyboard.type('第一行')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('第二行')
+  await expect(noteInput).toHaveValue('第一行\n第二行')
+  await expect(noteInput).toBeFocused()
+  await imeSheet.locator('.hd-text-title').click()
+  await expect(noteInput).not.toBeFocused()
+  await expect(imeSheet).toBeVisible()
+  await expect(page.getByRole('dialog', { name: '写的不要了？' })).toHaveCount(0)
+
+  // 点选项、开关、按钮一次就中：点「全天」一次、点「保存」一次。
+  await imeTitle.focus()
+  const allDaySwitch = imeSheet.getByRole('switch', { name: '全天' })
+  await allDaySwitch.click()
+  await expect(allDaySwitch).toHaveAttribute('aria-checked', 'true')
+  await expect(imeSheet).toBeVisible()
+  await imeTitle.focus()
+  await imeSheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(imeSheet).toHaveCount(0)
+  expect(eventPosts).toBe(1)
+  await expect(
+    cell(page, '2026-12-24').locator('.hd-bar').filter({ hasText: '输入法' }),
+  ).toHaveCount(1)
 })
 
 test('2. 三个入口：＋ 添加日程、点开一条改、点开一条加', async ({

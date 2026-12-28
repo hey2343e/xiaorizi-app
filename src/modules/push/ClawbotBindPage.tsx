@@ -23,7 +23,6 @@ import type {
   ClawbotPendingStep,
 } from './pending'
 import { CopyLink, NumberBadge, SpeakSteps, TenAlert, Waiting } from './PushShared'
-import { useDocumentVisible } from './usePushRuntime'
 
 const LazyQrCode = lazy(() =>
   import('./QrCode').then((module) => ({ default: module.QrCode })),
@@ -72,7 +71,6 @@ export function ClawbotBindPage({
 }: ClawbotBindPageProps) {
   const online = useBrowserOnline()
   const { notify } = usePrefs()
-  const visible = useDocumentVisible()
   const [initialPending] = useState<ClawbotPendingState | null>(() =>
     readClawbotPending(),
   )
@@ -116,6 +114,8 @@ export function ClawbotBindPage({
   const codeAbortRef = useRef<AbortController | null>(null)
   const submittingRef = useRef(false)
   const onBoundRef = useRef(onBound)
+  // 同一次绑定只处理一次绑好结果，避免两个回应同时回来时又写 pending 又返回两遍。
+  const boundRef = useRef(false)
   onBoundRef.current = onBound
 
   const updateStep = (step: ClawbotPendingStep): void => {
@@ -151,6 +151,7 @@ export function ClawbotBindPage({
   async function requestNewQr(): Promise<void> {
     pollAbortRef.current?.abort()
     qrAbortRef.current?.abort()
+    boundRef.current = false
     const controller = new AbortController()
     qrAbortRef.current = controller
     setQrInfo(null)
@@ -310,6 +311,8 @@ export function ClawbotBindPage({
         updateStep('hello')
         return true
       case 'bound':
+        if (boundRef.current) return false
+        boundRef.current = true
         resumedRef.current = false
         failRef.current = 0
         dropPending()
@@ -434,7 +437,7 @@ export function ClawbotBindPage({
 
   // 二维码到期自动换新；填数字时不换。
   useEffect(() => {
-    if (!qrInfo || !online || !visible) return
+    if (!qrInfo || !online) return
     if (phase !== 'scan') return
     const expiresAtMs = Date.parse(qrInfo.expiresAt)
     if (Number.isNaN(expiresAtMs)) return
@@ -447,56 +450,94 @@ export function ClawbotBindPage({
     return () => window.clearTimeout(timer)
     // 换新函数读当前的阶段和计数 ref。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qrInfo, phase, online, visible])
+  }, [qrInfo, phase, online])
 
   // 扫码状态和「差一句话」共用一套循环：一次只有一个请求，回来至少隔 1 秒。
+  // 切到后台也接着查；回到前台时如果手上的请求被浏览器冻住/掐掉，马上换新的，不算失败。
   useEffect(() => {
-    if (!online || !visible) return
+    if (!online) return
     if (phase !== 'scan' && phase !== 'hello') return
     if (pendingRef.current === null) return
     let cancelled = false
     let timer: number | null = null
-    let controller: AbortController | null = null
+    let active: { controller: AbortController; requestId: number } | null = null
+    let nextRequestId = 0
+    let hiddenDuringRequest = document.visibilityState === 'hidden'
+
+    const clearTimer = (): void => {
+      if (timer !== null) {
+        window.clearTimeout(timer)
+        timer = null
+      }
+    }
 
     const schedule = (delay: number): void => {
+      clearTimer()
       timer = window.setTimeout(() => {
+        timer = null
         void tick()
       }, delay)
     }
 
     const tick = async (): Promise<void> => {
-      if (cancelled) return
+      if (cancelled || active !== null) return
       const currentPhase = phaseRef.current
       if (currentPhase !== 'scan' && currentPhase !== 'hello') return
       const pendingNow = pendingRef.current
       if (!pendingNow) return
-      controller = new AbortController()
+      const controller = new AbortController()
+      const requestId = nextRequestId + 1
+      nextRequestId = requestId
+      active = { controller, requestId }
       pollAbortRef.current = controller
-      const current = controller
+      hiddenDuringRequest = document.visibilityState === 'hidden'
       try {
         if (currentPhase === 'hello') {
           const result = await api.helloClawbot(
             { pending: pendingNow },
-            { signal: current.signal },
+            { signal: controller.signal },
           )
-          if (cancelled || current.signal.aborted) return
+          if (
+            cancelled ||
+            controller.signal.aborted ||
+            active?.requestId !== requestId
+          ) {
+            return
+          }
           const keepGoing = handleHelloResult(result)
           if (keepGoing && !cancelled) schedule(1000)
         } else {
           const result = await api.checkClawbot(
             { pending: pendingNow },
-            { signal: current.signal },
+            { signal: controller.signal },
           )
-          if (cancelled || current.signal.aborted) return
+          if (
+            cancelled ||
+            controller.signal.aborted ||
+            active?.requestId !== requestId
+          ) {
+            return
+          }
           const keepGoing = handleCheckResult(result)
           if (keepGoing && !cancelled) schedule(1000)
         }
       } catch (error) {
         if (
           cancelled ||
-          current.signal.aborted ||
+          controller.signal.aborted ||
+          active?.requestId !== requestId ||
           error instanceof RequestAbortedError
         ) {
+          return
+        }
+        // 切到后台时浏览器可能自己把请求掐掉：回来马上接着查，不算失败次数。
+        if (
+          document.visibilityState === 'hidden' ||
+          hiddenDuringRequest
+        ) {
+          if (!cancelled) {
+            schedule(document.visibilityState === 'hidden' ? 1000 : 0)
+          }
           return
         }
         const context: FailContext =
@@ -507,19 +548,39 @@ export function ClawbotBindPage({
               : 'scan'
         if (registerFailure(context) && !cancelled) schedule(1000)
       } finally {
-        if (pollAbortRef.current === current) pollAbortRef.current = null
+        if (active?.requestId === requestId) active = null
+        if (pollAbortRef.current === controller) pollAbortRef.current = null
       }
     }
 
+    const onVisibilityChange = (): void => {
+      if (cancelled) return
+      if (document.visibilityState === 'hidden') {
+        if (active !== null) hiddenDuringRequest = true
+        return
+      }
+      // 回到前台：手上的请求可能已经死了，不能一直等它，立刻换新的。
+      clearTimer()
+      if (active !== null) {
+        const current = active
+        active = null
+        current.controller.abort()
+      }
+      schedule(0)
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
     schedule(0)
     return () => {
       cancelled = true
-      if (timer !== null) window.clearTimeout(timer)
-      controller?.abort()
+      clearTimer()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      active?.controller.abort()
+      active = null
     }
     // 结果处理函数读当前的 pending 和阶段 ref。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, online, visible, pollRound])
+  }, [phase, online, pollRound])
 
   function renderScanContent(): ReactNode {
     const expired = phase === 'expired'
