@@ -12,5 +12,7 @@ declare global {
     /** 定时程序可选的服务绑定：只用于发微信助理，别的请求照旧走全局 fetch。 */
     ASSISTANT?: Fetcher
     ASSETS?: Fetcher
+    /** 自动备份与备份状态用的 KV；没绑时定时任务照常跑，只是不备份。 */
+    BACKUP?: KVNamespace
   }
 }

@@ -9,8 +9,35 @@ import {
 } from './platform/secrets.ts'
 import { runPollClawbot } from './jobs/pollClawbot.ts'
 import { runReminderJob } from './jobs/reminders.ts'
+import { runBackupJob, type BackupKv } from './jobs/backup.ts'
 import { RequestBudget } from './jobs/requestBudget.ts'
 import type { FetchLike } from './services/push/http.ts'
+
+function backupKvFromBinding(binding: KVNamespace): BackupKv {
+  return {
+    get: (key) => binding.get(key),
+    put: (key, value, metadata) =>
+      binding.put(
+        key,
+        value,
+        metadata === undefined ? undefined : { metadata },
+      ),
+    delete: (key) => binding.delete(key),
+    listKeys: async (prefix) => {
+      const names: string[] = []
+      let cursor: string | undefined
+      while (true) {
+        const page = await binding.list(
+          cursor === undefined ? { prefix } : { prefix, cursor },
+        )
+        for (const key of page.keys) names.push(key.name)
+        if (page.list_complete) break
+        cursor = page.cursor
+      }
+      return names
+    },
+  }
+}
 
 export async function scheduled(
   controller: ScheduledController,
@@ -39,8 +66,9 @@ export async function scheduled(
   const fetchImpl = (input: RequestInfo | URL, init?: RequestInit) =>
     globalThis.fetch(input, init)
   // 提醒这一段出错不影响收消息，一个人出错不影响别人。
+  let sentSomething = false
   try {
-    await runReminderJob({
+    const reminderStats = await runReminderJob({
       key,
       assistant,
       assistantFetch,
@@ -49,17 +77,51 @@ export async function scheduled(
       now: currentTime,
       budget,
     })
+    if (
+      reminderStats.due > 0 ||
+      reminderStats.sent > 0 ||
+      reminderStats.failed > 0
+    ) {
+      sentSomething = true
+    }
   } catch {
     console.log('cron remind error')
+  }
+  // 收消息本身不算「发过东西」；自动回一句或发提醒时记下来，这一分钟让给下一次。
+  let pollSent = false
+  const pollFetch: FetchLike = async (input, init) => {
+    if (!input.includes('/ilink/bot/getupdates')) {
+      pollSent = true
+    }
+    return fetchImpl(input, init)
   }
   await runPollClawbot({
     key,
     assistant: assistant !== null,
     getDb: () => createDb(env),
-    fetch: fetchImpl,
+    fetch: pollFetch,
     now: currentTime,
     budget,
   })
+  if (sentSomething || pollSent) return
+  // 备份出错不影响提醒和收消息；没绑 KV 时 runBackupJob 只写一行日志。
+  try {
+    await runBackupJob({
+      kv: env.BACKUP ? backupKvFromBinding(env.BACKUP) : null,
+      getDb: () => createDb(env),
+      now: currentTime,
+      key,
+      fetch: budget.wrap(fetchImpl),
+      assistant,
+      assistantFetch:
+        assistantFetch !== undefined
+          ? budget.wrap(assistantFetch)
+          : undefined,
+      budget,
+    })
+  } catch {
+    console.log('backup error')
+  }
 }
 
 export async function fetch(
