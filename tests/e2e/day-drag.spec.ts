@@ -23,7 +23,12 @@ import {
   patchEventAllViaApi,
   waitSheetIn,
 } from './calendar-edit-helpers.ts'
-import { clickNav } from './helpers.ts'
+import {
+  clickNav,
+  createFakePrefs,
+  mockCalendarApi,
+  mockPrefsApi,
+} from './helpers.ts'
 import { accountAt } from './accounts.ts'
 
 async function prepareDragUser(
@@ -40,6 +45,118 @@ async function prepareDragUser(
 async function gotoCalendar(page: Page, month = '12月'): Promise<void> {
   await page.goto('/calendar')
   await expect(heading(page, month)).toBeVisible({ timeout: 15000 })
+}
+
+/** 新补的「拖完马上点」用例用假账号，不动账号池。 */
+async function prepareMockDragCalendar(page: Page): Promise<void> {
+  const fake = createFakePrefs()
+  await mockPrefsApi(page, fake)
+  await mockCalendarApi(page, {
+    events: [
+      {
+        id: 'drag-tap-event',
+        kind: 'event',
+        title: '拖后点开',
+        date: '2026-12-24',
+        startTime: '09:00',
+        endTime: '10:00',
+      },
+    ],
+  })
+  await page.route('**/api/auth/me', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        user: { username: 'xiaoman', nickname: '小满', role: 'user' },
+        prefs: fake.authPrefs(),
+      }),
+    }),
+  )
+  await page.route('**/api/auth/recovery-codes', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"remaining":7}',
+    }),
+  )
+  await page.route('**/api/setup/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"needed":false}',
+    }),
+  )
+  await installClock(page, new Date('2026-12-24T09:00:00+08:00'))
+  await page.goto('/calendar')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+}
+
+interface RealPointer {
+  drag: (x: number, y: number, dx: number, dy: number) => Promise<void>
+  tap: (x: number, y: number) => Promise<void>
+  close: () => Promise<void>
+}
+
+/** 安卓用 CDP 真触摸，苹果用真鼠标。 */
+async function makeRealPointer(
+  page: Page,
+  browserName: string,
+): Promise<RealPointer> {
+  if (browserName === 'chromium') {
+    const client = await page.context().newCDPSession(page)
+    const point = (x: number, y: number) => [
+      { x, y, id: 1, radiusX: 2, radiusY: 2, force: 1 },
+    ]
+    const touch = async (
+      type: 'touchStart' | 'touchMove' | 'touchEnd',
+      points: ReturnType<typeof point>,
+    ): Promise<void> => {
+      await client.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: points,
+      })
+    }
+    return {
+      drag: async (x, y, dx, dy) => {
+        await touch('touchStart', point(x, y))
+        for (let step = 1; step <= 4; step += 1) {
+          await touch(
+            'touchMove',
+            point(x + (dx * step) / 4, y + (dy * step) / 4),
+          )
+          await page.waitForTimeout(8)
+        }
+        await touch('touchEnd', [])
+      },
+      tap: async (x, y) => {
+        await touch('touchStart', point(x, y))
+        await touch('touchEnd', [])
+      },
+      close: async () => {
+        await client.detach()
+      },
+    }
+  }
+  return {
+    drag: async (x, y, dx, dy) => {
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      for (let step = 1; step <= 4; step += 1) {
+        await page.mouse.move(x + (dx * step) / 4, y + (dy * step) / 4)
+        await page.waitForTimeout(8)
+      }
+      await page.mouse.up()
+    },
+    tap: async (x, y) => {
+      void x
+      void y
+      // 松手后鼠标已经停在行里：直接按下去，不再多花一次移动的时间。
+      await page.mouse.down()
+      await page.mouse.up()
+    },
+    close: async () => undefined,
+  }
 }
 
 /** 等返回层把多余的备用历史记录退干净（回到基础记录）再按下一次返回。 */
@@ -2308,4 +2425,119 @@ test('22. 撤销提示条盖着最下一行时还能把日程拖过去，放完�
   await expect(bar(page, '2026-12-24', '盖住也拖')).toBeVisible()
   await expect(bar(page, '2026-12-31', '盖住也拖')).toHaveCount(0)
   await expect(bar(page, '2026-12-19', '先挪')).toBeVisible()
+})
+
+test('23. 日程左右、上下拖一下松手，50 毫秒内点那一行能打开；松手带出的点击不算点', async ({
+  page,
+  browserName,
+}) => {
+  await prepareMockDragCalendar(page)
+  await openDay(page, '2026-12-24')
+  const title = '拖后点开'
+  await expect(row(page, title)).toBeVisible()
+  const sheet = page.getByRole('dialog', { name: '改日程' })
+  const pointer = await makeRealPointer(page, browserName)
+  await page.evaluate(() => {
+    interface TapProbe {
+      down: number[]
+      up: number[]
+      clicks: number
+    }
+    const probe: TapProbe = { down: [], up: [], clicks: 0 }
+    ;(window as unknown as { __tapProbe?: TapProbe }).__tapProbe = probe
+    document.addEventListener(
+      'pointerdown',
+      (event) => {
+        if ((event as PointerEvent).isPrimary) probe.down.push(event.timeStamp)
+      },
+      true,
+    )
+    document.addEventListener(
+      'pointerup',
+      (event) => {
+        if ((event as PointerEvent).isPrimary) probe.up.push(event.timeStamp)
+      },
+      true,
+    )
+    document.addEventListener(
+      'click',
+      () => {
+        probe.clicks += 1
+      },
+      true,
+    )
+  })
+  const resetProbe = (): Promise<void> =>
+    page.evaluate(() => {
+      const probe = (
+        window as unknown as {
+          __tapProbe?: { down: number[]; up: number[]; clicks: number }
+        }
+      ).__tapProbe
+      if (probe) {
+        probe.down = []
+        probe.up = []
+        probe.clicks = 0
+      }
+    })
+  const readProbe = (): Promise<{
+    down: number[]
+    up: number[]
+    clicks: number
+  }> =>
+    page.evaluate(() => {
+      const probe = (
+        window as unknown as {
+          __tapProbe?: { down: number[]; up: number[]; clicks: number }
+        }
+      ).__tapProbe
+      return probe
+        ? { down: [...probe.down], up: [...probe.up], clicks: probe.clicks }
+        : { down: [], up: [], clicks: 0 }
+    })
+
+  try {
+    for (const direction of ['左右', '上下'] as const) {
+      // 左右滑一下、上下拉一下，松手那一下带出的点击不能打开改日程。
+      const firstBox = await row(page, title).boundingBox()
+      if (!firstBox) throw new Error('找不到可以拖的行')
+      const x = firstBox.x + firstBox.width * 0.45
+      const y = firstBox.y + firstBox.height / 2
+      const dx = direction === '左右' ? -12 : 0
+      const dy = direction === '上下' ? -12 : 0
+      await resetProbe()
+      await pointer.drag(x, y, dx, dy)
+      await page.waitForTimeout(420)
+      await expect(
+        sheet,
+        `${direction}拖完松手不该弹窗`,
+      ).toHaveCount(0)
+      const released = await readProbe()
+      expect(released.up.length).toBeGreaterThanOrEqual(1)
+      if (browserName !== 'chromium') {
+        expect(released.clicks).toBeGreaterThanOrEqual(1)
+      }
+
+      // 同一次拖动松手后 50 毫秒内，再新点一下那一行，弹窗要出来。
+      const box = await row(page, title).boundingBox()
+      if (!box) throw new Error('找不到操作后的行')
+      const tapX = box.x + box.width * 0.45
+      const tapY = box.y + box.height / 2
+      await resetProbe()
+      await pointer.drag(tapX, tapY, dx, dy)
+      await pointer.tap(tapX + dx, tapY + dy)
+      await waitSheetIn(sheet)
+      const probe = await readProbe()
+      expect(probe.down).toHaveLength(2)
+      expect(probe.up).toHaveLength(2)
+      const gap = probe.down[1]! - probe.up[0]!
+      expect(gap, `${direction}松手到再点隔了 ${gap.toFixed(1)}ms`).toBeGreaterThanOrEqual(0)
+      expect(gap, `${direction}松手到再点隔了 ${gap.toFixed(1)}ms`).toBeLessThan(50)
+      await sheet.getByRole('button', { name: '取消', exact: true }).click()
+      await expect(sheet).toHaveCount(0)
+      await expect(row(page, title)).toBeVisible()
+    }
+  } finally {
+    await pointer.close()
+  }
 })

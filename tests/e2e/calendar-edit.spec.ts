@@ -1,6 +1,11 @@
 /// <reference lib="dom" />
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { clickNav } from './helpers.ts'
+import {
+  clickNav,
+  createFakePrefs,
+  mockCalendarApi,
+  mockPrefsApi,
+} from './helpers.ts'
 import {
   cell,
   closeDay,
@@ -10,6 +15,7 @@ import {
   dayRow,
   dragMonth,
   heading,
+  installClock,
   openDay,
   patchOccurrenceTitle,
   undoToast,
@@ -46,6 +52,74 @@ async function openAdd(page: Page): Promise<Locator> {
 async function gotoCalendar(page: Page, month = '12月'): Promise<void> {
   await page.goto('/calendar')
   await expect(heading(page, month)).toBeVisible({ timeout: 15000 })
+}
+
+/** 新补的「刚打开日历按住农历小字」用例用假账号，推迟第一批日程数据到达。 */
+async function prepareMockCalendarWithHeldEvents(
+  page: Page,
+): Promise<{ release: () => void; started: Promise<void> }> {
+  const fake = createFakePrefs()
+  await mockPrefsApi(page, fake)
+  await mockCalendarApi(page, {
+    events: [
+      {
+        id: 'arrived-event',
+        kind: 'event',
+        title: '数据到了',
+        date: '2026-12-24',
+        startTime: '09:00',
+        endTime: '10:00',
+      },
+    ],
+  })
+  await page.route('**/api/auth/me', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        user: { username: 'xiaoman', nickname: '小满', role: 'user' },
+        prefs: fake.authPrefs(),
+      }),
+    }),
+  )
+  await page.route('**/api/auth/recovery-codes', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"remaining":7}',
+    }),
+  )
+  await page.route('**/api/setup/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"needed":false}',
+    }),
+  )
+  let release = (): void => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let markStarted = (): void => undefined
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve
+  })
+  await page.route(
+    (url) => url.pathname === '/api/events',
+    async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      markStarted()
+      await gate
+      await route.fallback()
+    },
+  )
+  await installClock(page, new Date('2026-12-24T09:00:00+08:00'))
+  await page.goto('/calendar')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 15000 })
+  return { release, started }
 }
 
 /** 等返回层把多余的备用历史记录退干净（回到基础记录）再按下一次返回。 */
@@ -3700,4 +3774,59 @@ test('44. 第 6 节 8：取得慢时先动手，一样能存、不一样锁住�
   releaseClosed()
   await expect(dayRow(page, '关掉后服务器')).toBeVisible({ timeout: 10000 })
   await page.unroute((url) => url.pathname === `/api/events/${closedId}`)
+})
+
+test('45. 刚打开日历按住今天那格的农历小字，松手前数据到了换掉字，仍然展开那一天', async ({
+  page,
+  browserName,
+}) => {
+  const { release, started } =
+    await prepareMockCalendarWithHeldEvents(page)
+  await started
+  const todayCell = cell(page, '2026-12-24')
+  const lunar = todayCell.locator('.hd-cell__lunar')
+  await expect(lunar).toHaveText('平安夜')
+  const oldLunar = await lunar.elementHandle()
+  if (!oldLunar) throw new Error('找不到今天那格的农历小字')
+  const box = await lunar.boundingBox()
+  if (!box) throw new Error('找不到今天那格的小字位置')
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+
+  // 安卓用 CDP 真触摸，苹果用真鼠标：按在农历小字上，先别松手。
+  const touchClient =
+    browserName === 'chromium'
+      ? await page.context().newCDPSession(page)
+      : null
+  if (touchClient) {
+    await touchClient.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x, y, id: 1, radiusX: 2, radiusY: 2, force: 1 }],
+    })
+  } else {
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+  }
+
+  // 松手前数据到了：格子里整块换掉，原来那个小字节点被换走。
+  release()
+  await expect(
+    todayCell.locator('.hd-bar').filter({ hasText: '数据到了' }),
+  ).toBeVisible()
+  expect(await oldLunar.evaluate((element) => element.isConnected)).toBe(false)
+  await expect(todayCell).toHaveAttribute('aria-current', 'date')
+
+  // 松手：仍然点中今天那格，展开那一天。
+  if (touchClient) {
+    await touchClient.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    })
+    await touchClient.detach()
+  } else {
+    await page.mouse.up()
+  }
+  await expect(todayCell).toHaveAttribute('aria-expanded', 'true')
+  await waitDaySettled(page)
+  await expect(dayCard(page)).toHaveAttribute('data-date', '2026-12-24')
 })

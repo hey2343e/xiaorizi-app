@@ -146,12 +146,18 @@ async function swipeWithTouch(
   target: Locator,
   startRatioX: number,
   endRatioX: number,
-  options: { steps?: number; delay?: number; yRatio?: number } = {},
+  options: {
+    steps?: number
+    delay?: number
+    yRatio?: number
+    waitBeforeUp?: number
+  } = {},
 ): Promise<void> {
   const box = await target.boundingBox()
   if (!box) throw new Error('missing swipe target')
   const steps = options.steps ?? 8
   const delay = options.delay ?? 18
+  const waitBeforeUp = options.waitBeforeUp ?? 0
   const y = box.y + box.height * (options.yRatio ?? 0.65)
   const startX = box.x + box.width * startRatioX
   const endX = box.x + box.width * endRatioX
@@ -170,6 +176,7 @@ async function swipeWithTouch(
     })
     await page.waitForTimeout(delay)
   }
+  if (waitBeforeUp > 0) await page.waitForTimeout(waitBeforeUp)
   await client.send('Input.dispatchTouchEvent', {
     type: 'touchEnd',
     touchPoints: [],
@@ -182,12 +189,18 @@ async function swipeWithMouse(
   target: Locator,
   startRatioX: number,
   endRatioX: number,
-  options: { steps?: number; delay?: number; yRatio?: number } = {},
+  options: {
+    steps?: number
+    delay?: number
+    yRatio?: number
+    waitBeforeUp?: number
+  } = {},
 ): Promise<void> {
   const box = await target.boundingBox()
   if (!box) throw new Error('missing swipe target')
   const steps = options.steps ?? 8
   const delay = options.delay ?? 20
+  const waitBeforeUp = options.waitBeforeUp ?? 0
   const y = box.y + box.height * (options.yRatio ?? 0.65)
   const startX = box.x + box.width * startRatioX
   const endX = box.x + box.width * endRatioX
@@ -198,6 +211,7 @@ async function swipeWithMouse(
     await page.mouse.move(x, y)
     await page.waitForTimeout(delay)
   }
+  if (waitBeforeUp > 0) await page.waitForTimeout(waitBeforeUp)
   await page.mouse.up()
 }
 
@@ -510,11 +524,19 @@ test.describe('选日期翻页', () => {
     await gotoDesign(page)
     const { trigger, dialog } = await openDatePicker(page)
     const swipeTarget = nowPage(dialog).locator('.hd-month')
-    const swipe = async (start: number, end: number): Promise<void> => {
+    const swipe = async (
+      start: number,
+      end: number,
+      options: {
+        steps?: number
+        delay?: number
+        waitBeforeUp?: number
+      } = {},
+    ): Promise<void> => {
       if (browserName === 'chromium') {
-        await swipeWithTouch(page, swipeTarget, start, end)
+        await swipeWithTouch(page, swipeTarget, start, end, options)
       } else {
-        await swipeWithMouse(page, swipeTarget, start, end)
+        await swipeWithMouse(page, swipeTarget, start, end, options)
       }
     }
     const expectStillOpen = async (): Promise<void> => {
@@ -527,8 +549,19 @@ test.describe('选日期翻页', () => {
       ).toBe('0px')
     }
 
-    // 没滑够（不到 24px）：放回去，月份不变。
-    await swipe(0.60, 0.55)
+    // 没滑够（慢慢挪不到 20px，停 120ms 再松手）：放回去，月份不变。
+    await swipe(0.60, 0.55, { delay: 30, waitBeforeUp: 120 })
+    await waitPagerSettled(dialog)
+    await expect(nowTitle(dialog)).toHaveText('2026年12月')
+    await expectStillOpen()
+
+    // 同样的距离快甩，会翻（docs/02 第 7.3 节）。
+    await swipe(0.60, 0.55, { steps: 2, delay: 4 })
+    await waitPagerSettled(dialog)
+    await expect(nowTitle(dialog)).toHaveText('2027年1月')
+    await expectStillOpen()
+    // 再快甩回来，接着验证下面的滑够。
+    await swipe(0.55, 0.60, { steps: 2, delay: 4 })
     await waitPagerSettled(dialog)
     await expect(nowTitle(dialog)).toHaveText('2026年12月')
     await expectStillOpen()
