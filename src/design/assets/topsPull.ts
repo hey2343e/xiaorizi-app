@@ -71,7 +71,7 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
     const grip = (e.target as Element).closest<HTMLElement>('.hd-grip');
     const fold = grip?.closest('.hd-page')?.querySelector<HTMLElement>('.hd-fold');
     if (!grip || !fold || !root.contains(grip)) return;
-    e.stopPropagation(); // 不要当成翻页
+    e.stopImmediatePropagation(); // 不要当成翻页、拖画布
     if (drag || !e.isPrimary || e.button !== 0) return;
     quiet = false;
     const from = fold.offsetHeight;
@@ -83,7 +83,7 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
   };
   const move = (e: PointerEvent): void => {
     if (!drag || e.pointerId !== drag.id) return;
-    e.stopPropagation();
+    e.stopImmediatePropagation();
     const dy = e.clientY - drag.y;
     if (!drag.moved && Math.abs(dy) < TAP) return;
     drag.moved = true;
@@ -93,7 +93,7 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
   };
   const up = (e: PointerEvent): void => {
     if (!drag || e.pointerId !== drag.id) return;
-    e.stopPropagation();
+    e.stopImmediatePropagation();
     const { fold, grip, most, moved } = drag;
     drag = null;
     delete grip.dataset.held;
@@ -107,7 +107,7 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
     const grip = (e.target as Element).closest<HTMLElement>('.hd-grip');
     const fold = grip?.closest('.hd-page')?.querySelector<HTMLElement>('.hd-fold');
     if (!fold) return;
-    e.stopPropagation();
+    e.stopImmediatePropagation();
     if (quiet) quiet = false;
     else slide(fold, fold.offsetHeight > 0 ? 0 : null);
   };
@@ -119,7 +119,7 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
     settle(next >= fold.scrollHeight ? null : Math.max(0, next));
   };
 
-  // 在外层先接住，翻页和拖画布才不会跟着动
+  // 在外层先接住，翻页和拖画布才不会跟着动。拖画布（dayTimeline.ts）也接在这一层，所以要比它先接上
   root.addEventListener('pointerdown', down, true);
   root.addEventListener('pointermove', move, true);
   root.addEventListener('pointerup', up, true);
