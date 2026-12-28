@@ -1,53 +1,64 @@
-# 任务 1a-07 第 2 份：周视图
+# 任务 0-14 第 1 份：装到桌面的底子（图标、离线外壳、有新版本提示）
 
-你是执行工程师，一次做完这一个任务。计划已经批准，样子用户已经定稿，不用再等确认。全程用中文写注释和报告。
+你是执行工程师，一次做完这一个任务。计划已经批准，样子用户已经定稿，新依赖 `vite-plugin-pwa` 用户已经同意，不用再等确认。全程用中文写注释和报告。
 
 ## 一、环境
-- 你在一次性的云端机器上，仓库已经装好依赖和浏览器（Chromium、WebKit）。不要部署，不要推送，不要连线上环境。
-- 在当前分支上直接提交，提交说明写 `[1a-07] …`。**提交说明里不要写「[派发DSH]」。** 每做完一大块就提交一次。
-- 总时间 100 分钟，88 分钟时停手写报告。**不要跑全套 e2e**。工具要直接调用，不要把调用写成文字。
-- 仓库是公开的：代码、测试、提交说明、报告里不写任何真实姓名、网址、密钥。
+- 一次性的云端机器，依赖和浏览器（Chromium、WebKit）已经装好。不要部署，不要推送，不要连线上环境。
+- 在当前分支上直接提交，提交说明写 `[0-14] …`，不要写「[派发DSH]」「[派发检查]」。每做完一块就提交一次。
+- 总时间 90 分钟，78 分钟时停手写报告。不要跑全套 e2e。工具要直接调用，不要把调用写成文字。仓库是公开的：不写真实姓名、网址、密钥。
 
 ## 二、先读
-`AGENTS.md`（第 2、3 节不适用）；`docs/02-设计规范.md` 第 9.7、9.6、7.1、8.3 节；`src/design/assets/README.md`「日视图、周视图」「今天的圈」；`src/design/assets/dayTimeline.ts`（直接用，不改）；原型 `docs/原型/日视图和周视图/day.tsx.txt` 里周视图的部分（`weekText`、`lay`、`TimePage`、`TimeView`）；第 1 份已经写好的日视图代码。
+`AGENTS.md`（第 2、3 节不适用）；`docs/02-设计规范.md` 第 8.6 节；`src/design/assets/README.md`「添加到桌面」；`docs/05` 第 10 节；`scripts/pack-pages.mjs`、`scripts/csp.mjs`、`tests/e2e/csp.spec.ts`、`tests/e2e/fixtures/static-server.ts`；`src/components/ui/UndoToast.tsx`、`src/main.tsx`、`index.html`；装好以后读 `node_modules/vite-plugin-pwa` 和 `workbox-build` 的类型和源码，不要凭记忆写选项。
 
 ## 三、只能改
-`src/modules/calendar/` 里日视图那几个文件（`TimeView.tsx`、`TimePage.tsx`、`WeekStrip.tsx`、`timeline.ts`、`hourHeight.ts`、`calendarSession.ts`）和测试，还有 `CalendarPage.tsx`、`MonthView.tsx`、`calendarView.ts`、`calendarMath.ts`、`calendarText.ts` 和测试，可以新建 `WeekPage.tsx`；新建 `tests/e2e/week-view.spec.ts`，`tests/e2e/accounts.ts` 和 `scripts/e2e-server.mjs` 只许为周视图加账号，账号照 `tests/e2e/accounts.ts` 的规矩领，每条测试用自己的；别的 e2e 只在必须时改，不能变弱。
+- `package.json`、`package-lock.json`：只加开发依赖 `vite-plugin-pwa`，写死 `2.0.0`。它自己带进来的 workbox 可以；别的依赖不加、不升级，锁文件里原有的包版本不能变。
+- `vite.config.ts`、`index.html`、`tsconfig*.json`（只为类型）、`eslint.config.*`（只为忽略生成的文件）、`scripts/pack-pages.mjs`、`scripts/csp.mjs`
+- `src/main.tsx`、`src/components/ui/UndoToast.tsx`、登记图标的 `Icon.tsx` 和它的测试、新目录 `src/modules/pwa/`、新文件 `src/lib/install.ts`
+- 测试：新建 `tests/e2e/pwa.spec.ts`、上面文件的单元测试；`csp.spec.ts`、`static-server.ts` 只在必须时改，不能变弱
 
-**不能改 `monthPager.ts` 和 `handdrawn.css` 里翻页的部分**（别人正在改），直接用现成的翻页。不能改 `src/design/assets/`、`docs/`、`worker/`、`shared/`、存日程的规则、数据库结构。不加依赖，不删文件。
+**另一个人同时在改 `src/App.tsx`、`src/app/`、`src/modules/settings/`、`src/modules/prefs/`、`src/modules/calendar/`、`shared/`、`worker/`、`docs/`、`tests/e2e/accounts.ts`、`scripts/e2e-server.mjs`，这些你一个字都不能改。** 需要它们配合的写进报告。也不能改 `src/design/assets/`。不删文件：`public/favicon.svg` 不再引用就行，留着。
+
+「添加到桌面」那一页、今天页的卡片、「外观」里那一行是第 2 份，这次不做。
 
 ## 四、做什么
-0. **先补日视图漏掉的一行**（单独提交）：色块第三行「分类 · 备注」没做。上一份报告说 `CalendarItem` 里没有，其实有：`shared/logic/calendarItems.ts` 的 `CalendarItem` 有 `note` 和 `categoryId`，分类名从现有的分类数据里按 `categoryId` 找（「改日程」就是这样拿的）。没备注时只写分类，备注里的换行变成空格，太长截断；高度不够时整行藏起来，不露半行。照 02 第 9.6 节「一条安排」，加测试。
-1. 分段切换选「周」时显示周视图，全部照 02 第 9.7 节，没写的照 9.6。切半夜、并排、现在的线、放大缩小、看不见时的提示、点空白加日程，都用日视图已经写好的，不要再写一份。
-2. 页头的字：一般、跨月、跨年三种。周一开头。
-3. 日期下面的色条：一天最多两条，多了只露一条和「+2」。
-4. 三条及以上挤在一起的画竖线，不画色块；整组一个按钮，去那一天的日视图，读屏要把每一条念全。
-5. 点日期、「+2」、竖线：去那一天的日视图，按返回回到周视图的同一周、同一个钟点。
-6. 点色块打开「改日程」；周视图里不能勾，勾了的划掉。跨半夜的，两天点开的都是开始那天的那一次。
-7. 左右滑换一周，跟「翻页效果」，不跟「日视图换天」。换到别的周选中周一，回到本周选中今天。
-8. 取数据：看的那一周、前后各一周所在的月份都要有。换视图时换范围，已有的不能闪；没取到、断网的写法和日视图一样。
-9. **时间**：「今天」「现在」「这一周」都按手机当地时间，用日视图那一套，不许写死北京时间；夏令时那两天一天是 23 或 25 小时，画布还是照 0:00 到 24:00 画。记住的视图里，周视图也要能回到原来那一周，过了零点、过了周日都不能出错。
-10. 流畅：放大缩小、翻页时不重新渲染；改一条只重新渲染它所在的那几天。
+1. **manifest**：名字、短名都是「小日子」，`display: standalone`，`id`、`start_url`、`scope` 都是 `/`，`lang: zh-CN`，竖屏，两个颜色都是 `#F4F0E6`。图标四条照 README，`any` 和 `maskable` 分开。图标只从 `src/design/assets/app-icon/` 读，不另存一份；打包后的文件名带内容哈希，以后换图、文件名不变时，manifest 里的地址要跟着变。
+2. **index.html**：标签图标换成 `favicon-48.png`；加 `apple-touch-icon`、iPhone 独立窗口、标题、状态栏（`default`）的标签。原来 `theme-color` 的换法不变。
+3. **离线外壳（service worker）**：用插件的 `generateSW`、`prompt` 方式。
+   - 只在正式打包里有，`npm run dev` 里没有，免得影响别的测试。注册代码不能是内联脚本（CSP 不许）。页面加载完再注册，不拖慢第一次打开。
+   - 预先存：`index.html`、JS、CSS、字体、manifest 和图标。不预先存 `/design` 页和看图教程的大图；带哈希的图片用到时再存，有数量上限。报告里写预先存了几个文件、多大。
+   - **`/api/` 开头的一律不经过缓存，任何方法都不存、不拿旧的顶**，断网时照实失败。页面跳转断网时给 `index.html`，`/api/` 除外。
+   - **存错东西要挡住**：Cloudflare 找不到文件时会用 200 回 `index.html`。给每个预先存的文件写 `integrity`（`manifestTransforms` 里按打包后的内容算，包括 `index.html`），对不上就整次安装失败、旧版照用，下次再试。先从 workbox 源码确认它真的会用 `integrity`。
+   - Cloudflare 会把 `/index.html` 用 308 转到 `/`，在这种转向下也要装得上、断网打得开，`integrity` 照样查。
+   - 旧版本留下的缓存要清掉。
+   - `pack:pages` 打出来的 `site/` 里要有这些文件，`_worker.js`、`_headers`、`_routes.json` 不能进预存清单；`_headers` 里给 `/sw.js` 加不缓存。CSP 不放宽。
+4. **有新版本提示**：组件放 `src/modules/pwa/`，挂在 `main.tsx` 里（在 `BrowserRouter` 里面、`App` 旁边）。样子、文字、停多久、什么时候先不出，照 02 第 8.6 节「有新版本」。
+   - 点「刷新」才换新版本、刷新这一页。**没点的任何页面都不能自己刷新，包括同时开着的另一个标签页**：插件自带的注册方式可能会让别的标签页一起刷新，先看源码，会的话就自己写注册。
+   - 第一次装上（以前没有旧版本）不提示。
+   - 页面一直开着不关：从后台回来、离上次查超过 30 分钟，就查一次有没有新版本。查失败不报错。
+   - 「弹窗开着、正在填写、正在拖动、撤销提示在显示」都要能认出来，结束后再出；点了刷新没反应（新版本没接管）时不能一直卡着，5 秒后直接刷新这一页。
+5. **`src/lib/install.ts`**（给第 2 份用，不显示任何东西）：在 `main.tsx` 最早处接住 `beforeinstallprompt` 和 `appinstalled`；提供：现在能不能弹安装框、弹出并返回接受还是取消（一个事件只能用一次）、是不是已经从桌面打开、是安卓 / iPhone / 电脑 / 微信里（iPad 装成电脑的也算 iPhone 那一类）、变了会通知。能用 React 的 `useSyncExternalStore` 接。
+6. 登记图标 `to-desktop.svg`。
 
 ## 五、测试
-期望值写死，不能用被测函数算出来，时间固定。
-- 纯计算：页头三种写法；挤在一起的分组（正好两条、三条连环、只挨着的不算、跨半夜的）；色条露几条。
-- 两个浏览器：左右滑换周，两种翻页效果；点日期、「+2」、竖线去日视图再返回；点色块改标题存好；跨半夜第二天那段点开的是昨天那一次；今天的线和别的日子的线；过零点、过周日换周；没取到、断网、空的一周；320 宽、125% 字号、浅色和夜间没有页面横向滚动；周、日、月来回切换；返回键旧测试照过。
-- 改坏试验 5 条：①三条挤在一起也画色块；②跨半夜第二天点开成当天；③「日视图换天」影响周视图；④换周不换取数范围；⑤+2 的数目算错。
+期望值写死，不能用被测函数算出来。e2e 照 `csp.spec.ts` 的做法自己打包、自己起静态服务器，要照 Cloudflare 的样子：`/index.html` 308 到 `/`、找不到的文件 200 回 `index.html`、带 `_headers` 里的头。WebKit 里 service worker 用不了的话写明，至少跑 manifest、标签、不报错。
+- manifest 每一格；图标地址能打开、尺寸对；换图后地址变。
+- 装上以后断网：重新打开 `/`、`/calendar`、`/settings/look` 都能出外壳；没有 CSP 报错。
+- `/api/` 的 GET 和 POST：缓存里搜不到，断网时失败，不会拿到 `index.html`。
+- 预存的 JS 被换成 HTML、`index.html` 是旧版：新版装不上，旧版照常能用。
+- 换新版本：出一次提示；不点不刷新；10 秒收起；点了换成新的；两个标签页只刷新点的那个；弹窗、输入框、撤销提示时先不出；重新打开就是新版。
+- 第一次装不提示。
+- 改坏试验 5 条：①`/api/` 也缓存；②去掉 `integrity`；③新版本自己接管；④不避开弹窗；⑤图标地址写死。各自要有测试失败，再还原。
 
-## 六、完成后运行
-
+## 六、最后跑
 ```
 npm run build
 npm run check
 npm run test:worker
-npm run e2e -- tests/e2e/week-view.spec.ts tests/e2e/day-view.spec.ts tests/e2e/calendar.spec.ts tests/e2e/agenda.spec.ts tests/e2e/back-key.spec.ts --trace off
-npm run e2e -- tests/e2e/year-view.spec.ts tests/e2e/calendar-edit.spec.ts tests/e2e/day-drag.spec.ts --trace off
-npm run e2e -- tests/e2e/week-view.spec.ts --repeat-each=2 --trace off
+npm run pack:pages
+npm run e2e -- tests/e2e/pwa.spec.ts tests/e2e/csp.spec.ts tests/e2e/self-only.spec.ts tests/e2e/theme.spec.ts --trace off
+npm run e2e -- tests/e2e/step6-feedback-examples.spec.ts tests/e2e/today.spec.ts --trace off
 ```
-
 时过时不过的先查原因，不要只重跑，也不要加长等待。
 
 ## 七、报告（不超过 800 字）
-
-1. 改了哪些文件；2. 每条命令过几个、不过几个、跳过几个；3. 第四节每条由哪条测试管着；4. 改坏试验；5. 旧测试改了哪里、为什么没有变弱；6. 没做完、没把握的、自己定的，没有就写「无」。
+1. 改了哪些文件，锁文件里新增了哪些包；2. 每条命令过几个、不过几个、跳过几个；3. 第四节每条由哪条测试管着；4. 改坏试验；5. 旧测试改了哪里、为什么没有变弱；6. 装过这个版本的手机，再传回没有 service worker 的旧包会怎样，你查到什么；7. 没做完、没把握的、自己定的，没有就写「无」。
