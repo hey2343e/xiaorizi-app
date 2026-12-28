@@ -1286,3 +1286,113 @@ test.describe('左滑宽度用到再量', () => {
     expect(Math.abs(offset + width)).toBeLessThanOrEqual(1)
   })
 })
+
+test('部分月份取到、部分失败：成功的月份算取到，墨块期间不请求，失败的可重试', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.history.replaceState(
+      {
+        usr: {
+          calendarFocus: { date: '2026-12-24', view: 'list' },
+        },
+        key: 'partial-failed-list',
+        idx: 0,
+      },
+      '',
+      '/calendar',
+    )
+  })
+  await page.clock.install({
+    time: new Date('2026-12-24T09:00:00+08:00'),
+  })
+  await mockAccount(page, [
+    {
+      id: 'dec',
+      kind: 'event',
+      title: '十二月安排',
+      date: '2026-12-24',
+      startTime: '09:00',
+      endTime: '10:00',
+    },
+    {
+      id: 'feb',
+      kind: 'event',
+      title: '二月安排',
+      date: '2027-02-10',
+      startTime: '09:00',
+      endTime: '10:00',
+    },
+  ])
+  let failFeb = true
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2027-02-01' &&
+      failFeb
+    ) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    await route.fallback()
+  })
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await expect(viewRadio(page, '列表')).toBeChecked()
+  await expect(page.getByText('安排没加载出来')).toBeVisible({
+    timeout: 15000,
+  })
+  await expect(
+    page.getByRole('button', { name: '重试', exact: true }),
+  ).toBeVisible()
+  const decDay = page.locator('.hd-agenda__day[data-day="2026-12-24"]')
+  await expect(decDay).toContainText('十二月安排')
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(page.getByText('今天没有安排')).toHaveCount(0)
+
+  // 切到月：成功的一段（11 月到 1 月）应该已经算取到，
+  // 墨块还没滑完时不发请求；日程照常显示。
+  const requests = spyEventRequests(page)
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+  await switchView(page, '月')
+  await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
+  await expect(monthPages(page)).toHaveCount(1)
+  await page.waitForTimeout(150)
+  expect(requests).toEqual([])
+  await expect(heading(page, '12月')).toBeVisible()
+  await expect(
+    page
+      .locator(
+        '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"] .hd-bar',
+      ),
+  ).toContainText('十二月安排')
+  await page.clock.resume()
+  await expect(monthPages(page)).toHaveCount(3, { timeout: 5000 })
+
+  // 回到列表：失败的 2 月仍算没取到，能重试，不写成没有安排。
+  await switchView(page, '列表')
+  await expect(page.getByText('安排没加载出来')).toBeVisible({
+    timeout: 15000,
+  })
+  await expect(
+    page.getByRole('button', { name: '重试', exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText('接下来没有安排')).toHaveCount(0)
+  await expect(
+    page.locator('.hd-agenda__day[data-day="2027-02-10"]'),
+  ).toHaveCount(0)
+  failFeb = false
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(
+    page.locator('.hd-agenda__day[data-day="2027-02-10"]'),
+  ).toContainText('二月安排', { timeout: 10000 })
+  await expect(page.getByText('安排没加载出来')).toHaveCount(0)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})

@@ -211,6 +211,8 @@ export function MonthCalendar({
   const showDateRef = useRef<string | undefined>(undefined)
   const onRangesChangeRef = useRef(onRangesChange)
   const onViewChangeRef = useRef(onViewChange)
+  const monthItemsRef = useRef(monthItems)
+  monthItemsRef.current = monthItems
   const agendaRef = useRef<AgendaHandle | null>(null)
   const activeRangeKeyRef = useRef('')
   const heavyReadyRef = useRef(true)
@@ -303,6 +305,21 @@ export function MonthCalendar({
     }
     if (rangeLoad.key === '' && rangeLoad.status === 'loaded') {
       loadedMonthsRef.current.clear()
+      return
+    }
+    if (rangeLoad.status === 'failed') {
+      // 几个月分几段一起取，有的段成功、有的段失败时，整批不会变成 loaded。
+      // 已经取出安排的段说明这段成功了，马上记进已取到的月份；
+      // 没有任何安排的段不猜，继续当没取到，留给重试。
+      for (const rangeKey of rangeLoad.key.split(',')) {
+        const months = monthsInRangesKey(rangeKey)
+        const hasItems = months.some((serial) => {
+          const list = monthItemsRef.current?.(serial)
+          return list !== undefined && list.length > 0
+        })
+        if (!hasItems) continue
+        for (const serial of months) loadedMonthsRef.current.add(serial)
+      }
       return
     }
     if (rangeLoad.status !== 'loaded') return
