@@ -394,21 +394,27 @@ test('2. 周视图：页头、周一开头、日期条色条最多两条和 +2�
     ),
   ).toBeLessThanOrEqual(2)
 
-  // 点 +2 也去那一天，返回还是同一周
-  // 「+2」压在短横线按得到的范围里：用真实坐标点一下，底下那一下要落到「+2」上
-  const more = nowPage(page).locator(
-    '.hd-tops[data-week] > button[data-date="2026-12-24"] .hd-cell__more',
-  )
-  const moreBox = await more.boundingBox()
-  if (!moreBox) throw new Error('找不到 +2')
-  await page.mouse.click(
-    moreBox.x + moreBox.width / 2,
-    moreBox.y + moreBox.height / 2,
-  )
-  await expect(title(page)).toHaveText('12月24日')
-  await page.goBack()
-  await expect(weekRoot(page)).toBeVisible()
-  await expect(weekSubtitle(page)).toHaveText('12月21日 – 27日')
+  // 点 +2 也去那一天，返回还是同一周：393 和 320 宽都点「+2」正中间
+  for (const width of [393, 320]) {
+    await page.setViewportSize({ width, height: 852 })
+    const more = nowPage(page).locator(
+      '.hd-tops[data-week] > button[data-date="2026-12-24"] .hd-cell__more',
+    )
+    await expect(more).toHaveText('+2')
+    const moreBox = await more.boundingBox()
+    if (!moreBox) throw new Error('找不到 +2')
+    await page.mouse.click(
+      moreBox.x + moreBox.width / 2,
+      moreBox.y + moreBox.height / 2,
+    )
+    await expect(title(page)).toHaveText('12月24日')
+    await expect(
+      page.locator('.hd-cal.hd-time[data-kind="day"]'),
+    ).toBeVisible()
+    await page.goBack()
+    await expect(weekRoot(page)).toBeVisible()
+    await expect(weekSubtitle(page)).toHaveText('12月21日 – 27日')
+  }
 })
 
 test('3. 周视图：正好两条并排、三条及以上画竖线、只挨着的不算，点竖线去日视图再返回', async ({

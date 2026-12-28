@@ -462,61 +462,11 @@ export function TimeView({
   }, [])
 
   // 最上面那几条能上下拉：日视图、周视图分开记在这台设备上。
-  // 先接它，再挡一下：按在短横线上时，别让后面的时间刻度把这一下当成拖画布。
+  // 必须在 attachTimeline 之前接上：按在短横线上的手势都由它接走，
+  // 后面的时间刻度才不会把这一下当成拖画布；组件里不用再拦，也不用转交点击。
   useLayoutEffect(() => {
     const root = rootRef.current
     if (!root) return
-    // 短横线按得到的范围比画出来的大，往上多出的那一截可能盖住最下面一条；
-    // 那一截里点下去，转给底下真正的那一条（勾选、点开、周视图「+2」）。
-    let mode: 'spill' | 'grip' | null = null
-    const spill = (event: Event): boolean => {
-      const target = event.target
-      if (!(target instanceof Element)) return false
-      const grip = target.closest<HTMLElement>('.hd-grip')
-      if (!grip) return false
-      const box = grip.getBoundingClientRect()
-      return event instanceof MouseEvent && event.clientY < box.top
-    }
-    const onDown = (event: Event): void => {
-      if (!(event instanceof PointerEvent) || !event.isPrimary) return
-      const target = event.target
-      const grip =
-        target instanceof Element
-          ? target.closest<HTMLElement>('.hd-grip')
-          : null
-      if (!grip) {
-        mode = null
-        return
-      }
-      mode = spill(event) ? 'spill' : 'grip'
-      if (mode === 'spill') event.stopImmediatePropagation()
-    }
-    const onMoveUp = (event: Event): void => {
-      if (mode === 'spill') event.stopImmediatePropagation()
-    }
-    const onClick = (event: MouseEvent): void => {
-      if (mode !== 'spill') return
-      mode = null
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      const hit = document
-        .elementsFromPoint(event.clientX, event.clientY)
-        .find((element) => !element.closest('.hd-grip'))
-      hit?.dispatchEvent(
-        new MouseEvent('click', {
-          bubbles: true,
-          cancelable: true,
-          clientX: event.clientX,
-          clientY: event.clientY,
-          button: 0,
-        }),
-      )
-    }
-    root.addEventListener('pointerdown', onDown, true)
-    root.addEventListener('pointermove', onMoveUp, true)
-    root.addEventListener('pointerup', onMoveUp, true)
-    root.addEventListener('pointercancel', onMoveUp, true)
-    root.addEventListener('click', onClick, true)
     const tops = attachTopsPull(root, {
       height: loadTopsHeight(isWeek ? 'week' : 'day'),
       onHeight: (height) => {
@@ -524,33 +474,8 @@ export function TimeView({
         timelineRef.current?.sync()
       },
     })
-    const guard = (event: Event): void => {
-      const target = event.target
-      if (
-        mode !== 'spill' &&
-        target instanceof Element &&
-        target.closest('.hd-grip')
-      ) {
-        event.stopImmediatePropagation()
-      }
-    }
-    root.addEventListener('pointerdown', guard, true)
-    root.addEventListener('pointermove', guard, true)
-    root.addEventListener('pointerup', guard, true)
-    root.addEventListener('pointercancel', guard, true)
-    root.addEventListener('click', guard, true)
     topsRef.current = tops
     return () => {
-      root.removeEventListener('pointerdown', onDown, true)
-      root.removeEventListener('pointermove', onMoveUp, true)
-      root.removeEventListener('pointerup', onMoveUp, true)
-      root.removeEventListener('pointercancel', onMoveUp, true)
-      root.removeEventListener('click', onClick, true)
-      root.removeEventListener('pointerdown', guard, true)
-      root.removeEventListener('pointermove', guard, true)
-      root.removeEventListener('pointerup', guard, true)
-      root.removeEventListener('pointercancel', guard, true)
-      root.removeEventListener('click', guard, true)
       tops.destroy()
       if (topsRef.current === tops) topsRef.current = null
     }

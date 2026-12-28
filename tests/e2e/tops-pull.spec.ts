@@ -243,11 +243,29 @@ test('1. 日视图最上面 0、1、3 条：折叠和短横线、右边写的字
         .evaluate((element) => element.clientHeight),
     )
     .toBe(124)
-  // 最下面那一条（短横线按得到的范围盖住它一点）勾选照旧能用
+  // 最下面那一条：在它正中间点一下能点开，点勾选框能勾
+  const bottomItem = nowPage(page).locator('.hd-top').last()
+  await expect(bottomItem).toContainText('再顶2')
+  const itemBox = await bottomItem.boundingBox()
+  if (!itemBox) throw new Error('找不到最下面那条')
+  await page.mouse.click(
+    itemBox.x + itemBox.width / 2,
+    itemBox.y + itemBox.height / 2,
+  )
+  const sheet = dialog(page, '改日程')
+  await waitSheetIn(sheet)
+  await expect(sheet.getByLabel('标题', { exact: true })).toHaveValue('再顶2')
+  await sheet.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
   const bottomCheck = nowPage(page).getByRole('checkbox', {
     name: '完成：再顶2',
   })
-  await bottomCheck.click()
+  const checkBox = await bottomCheck.boundingBox()
+  if (!checkBox) throw new Error('找不到最下面那条的勾选框')
+  await page.mouse.click(
+    checkBox.x + checkBox.width / 2,
+    checkBox.y + checkBox.height / 2,
+  )
   await expect(bottomCheck).toBeChecked()
 })
 
