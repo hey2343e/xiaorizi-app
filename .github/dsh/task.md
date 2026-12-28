@@ -1,30 +1,44 @@
-# 任务：翻页跟手合进来以后，把测试跟上
+# 任务 1a-07 补：最上面几条能上下拉，别的日子也有现在的线
 
-你是执行工程师，一次做完这一个小任务。计划已经批准，不用再等确认。全程用中文写注释和报告。总时间 60 分钟，50 分钟时停手写报告。
+你是执行工程师，一次做完这一个任务。计划已经批准，样子用户已经定稿，不用再等确认。全程用中文写注释和报告。
 
-## 环境
-一次性的云端机器，依赖和浏览器（Chromium、WebKit）已经装好。不要部署，不要推送，不要连线上环境。直接在当前分支提交，说明写 `[测试] …`，不要写「[派发DSH]」「[派发检查]」。不要跑全套 e2e。工具要直接调用。仓库是公开的：不写真实姓名、网址、密钥。
+## 一、环境
+- 一次性的云端机器，依赖和浏览器（Chromium、WebKit）已经装好。不要部署，不要推送，不要连线上环境。
+- 在当前分支上直接提交，提交说明写 `[1a-07] …`，不要写「[派发DSH]」「[派发检查]」。每做完一块就提交一次。
+- 总时间 75 分钟，65 分钟时停手写报告。不要跑全套 e2e。工具要直接调用，不要把调用写成文字。仓库是公开的：不写真实姓名、网址、密钥。
 
-## 起因
-`src/design/assets/monthPager.ts`、`dayTimeline.ts` 换成了跟手的写法：停下来以后，会先把下次要翻的纸做好藏着（`.hd-leaf[data-idle]`），测试按旧选择器会多数到。规范在 `docs/02-设计规范.md` 第 7.3 节，接法在 `src/design/assets/README.md`。
+## 二、先读
+`AGENTS.md`（第 2、3 节不适用）；`docs/02-设计规范.md` 第 9.6、9.7 节（样子和文字以它为准）；`src/design/assets/README.md`「日视图、周视图」；原型 `docs/原型/日视图和周视图/day.tsx.txt`；`src/design/assets/topsPull.ts`；`src/modules/calendar/hourHeight.ts`（放大到哪一档怎么存在这台设备上）。
 
-## 只能改
-`tests/e2e/`（只改下面说的）。`src/`、`worker/`、`shared/` 一个字都不能改；发现是产品的毛病就写进报告，不要绕开。不加依赖，不删文件。
+## 三、只能改
+- `src/modules/calendar/`：`TimePage.tsx`、`WeekPage.tsx`、`TimeView.tsx`，和新建的一个存高度的小文件
+- 测试：新建 `tests/e2e/tops-pull.spec.ts` 和单元测试，账号照 `tests/e2e/accounts.ts` 的规矩领（`accounts.ts`、`scripts/e2e-server.mjs` 只许为它加账号）；`week-view.spec.ts`、`day-view.spec.ts` 里和新规矩相反的断言
 
-## 做什么
-1. 把 `.github/dsh/翻页测试.diff` 用到 `tests/e2e/`（`git apply --3way`），逐处看过：只换选择器，断言和期望一条不少。用不上的地方照同样意思手改。
-2. `self-only.spec.ts` 的固定路由清单加上 `/settings/install`，并照清单里别的路由一样真的打开检查。
-3. 别的 e2e 里还有没有会数到藏着的纸的写法（`.hd-cell`、`.hd-page`、按文字找日期、数笔画），有就改成从 `.hd-page[data-at]` 往下找。
-4. 新加一条：在月视图按住往左、往右各慢慢拖 20、60、120 像素，纸边和手指走的距离相差不超过 10 像素；拖一点就松手会弹回，日期没有变；停下来以后藏着的纸读屏读不到、点不到、按 Tab 到不了。
-5. 藏着的纸做好以后，日程改了、放假笔迹换了、换了主题、过了零点，再翻时看到的是新的。每种各一条。不对就写进报告，那是产品的毛病。
+不能改 `src/design/assets/`、数据库结构。不加依赖，不删文件。列表、今天页的「还有 N 个」不动。
 
-## 最后跑（两个浏览器）
+## 四、做什么
+1. **能上下拉**：每一页（前一页、这一页、后一页）的 `.hd-tops` 外面套 `.hd-fold`，里面空的也要有；`.hd-frame` 里放 `button.hd-grip > i + span`，最上面有东西的那一页才放。日视图去掉「还有 N 个」「收起」，全部放进去；周视图的「+2」加 `data-n`。接 `attachTopsPull`，字、`aria-*`、`--hd-fold` 都由它写，组件不碰。
+2. **记住拉到哪**：日视图、周视图分开存在这台设备上，不跟账号走。日视图第一次用 `DEFAULT_TOPS_HEIGHT`，周视图第一次用 `null`。**`null`（全露）和「没存过」要分开**，存的值坏了当没存过，存不了时这次打开期间照样管用。
+3. **别的日子也有现在的线**：没有今天的页，每一列都放 `.hd-now__line`，`data-now="away"`，`.hd-now` 写 `data-away`；`--hd-now` 一直写真的分钟，`data-near-now` 也要算。圆点只在今天那一列。每分钟更新，过零点、手机换时区时也对。读屏不要在别的日子念「现在」。
+4. 拖短横线时不会翻页、不会拖动日程、不会左右拖画布；拖完那一下不会点到底下的东西。拖完以后画布上「上面还有 N 个」「下面还有 N 个」、放大缩小、自动滚到现在的位置，照旧对。
+5. 翻页不比以前多渲染；翻书的复印件里短横线和线都在，翻完清干净。
+
+## 五、测试（两个浏览器）
+期望值写死。
+- 0 条、1 条、3 条、8 条（超过半屏）；拖到一半、拖到头、轻点收放、键盘上下键；右边写的字；重开、换天、换周、日周来回切都记得住；坏的存值。
+- 拖短横线不翻页、不改日程；在这几条上长按拖动改日期、勾选、点开照旧能用（周视图也是）。
+- 换一天、换一周：灰线在同一个钟点、没有圆点；翻回今天是墨色。`week-view.spec.ts` 里「换周后没有线」改成「有灰色的线、没有圆点」。
+- 320 宽、125% 字号、浅色和夜间没有横向滚动。
+- 改坏试验 4 条：①`null` 当成没存过；②日周存在一起；③别的日子不画线；④拖短横线也翻页。各自要有测试失败，再还原。
+
+## 六、最后跑
 ```
+npm run build
 npm run check
-npm run e2e -- tests/e2e/page-flip.spec.ts tests/e2e/day-view.spec.ts tests/e2e/week-view.spec.ts tests/e2e/datetime-pickers.spec.ts --trace off
-npm run e2e -- tests/e2e/step0-06-supplement.spec.ts tests/e2e/self-only.spec.ts tests/e2e/day-drag.spec.ts tests/e2e/holiday-mark.spec.ts tests/e2e/calendar.spec.ts tests/e2e/calendar-switch-smooth.spec.ts --trace off
+npm run e2e -- tests/e2e/tops-pull.spec.ts tests/e2e/day-view.spec.ts tests/e2e/week-view.spec.ts --trace off
+npm run e2e -- tests/e2e/day-drag.spec.ts tests/e2e/page-flip.spec.ts tests/e2e/local-time.spec.ts --trace off
 ```
 时过时不过的先查原因，不要只重跑，也不要加长等待。
 
-## 报告（不超过 500 字）
-改了哪些测试文件、每处为什么没有变弱；命令结果；第 4、5 条结果；产品的毛病（怎么做 → 看到什么 → 应该是什么）；没把握的。
+## 七、报告（不超过 600 字）
+1. 改了哪些文件；2. 每条命令过几个、不过几个、跳过几个；3. 第四节每条由哪条测试管着；4. 改坏试验；5. 旧测试改了哪里、为什么没有变弱；6. 没做完、没把握的、自己定的，没有就写「无」。

@@ -88,6 +88,10 @@ jobs:
             git commit -m "DSH 留下的未提交改动"
           fi
           test -s "$RUNNER_TEMP/report.md" || echo "DSH 没有写出报告，请看运行日志。" > "$RUNNER_TEMP/report.md"
+          # 用了多少 token：只有数字，写进日志和报告末尾；算不出来也不影响结果
+          used=$(python3 "$GITHUB_WORKSPACE/.github/dsh/usage.py" "$RUNNER_TEMP/dsh-home/sessions" 2>&1 | tail -n 1) || true
+          echo "::notice::$used"
+          printf '\n\n%s\n' "$used" >> "$RUNNER_TEMP/report.md"
           cp "$RUNNER_TEMP/report.md" "$RUNNER_TEMP/out/report.md"
           if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
             git branch -f dsh-result HEAD
