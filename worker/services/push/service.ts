@@ -57,7 +57,11 @@ import {
   maskSendKey,
   sendServerchan,
 } from './serverchan.ts'
-import { ASSISTANT_FALLBACK_HINTS, sendAssistant } from './assistant.ts'
+import {
+  ASSISTANT_FALLBACK_HINTS,
+  sendAssistant,
+  type SendAssistantResult,
+} from './assistant.ts'
 import type { AssistantPushConfig } from '../../platform/secrets.ts'
 
 export interface PushServiceDeps {
@@ -66,6 +70,8 @@ export interface PushServiceDeps {
   cryptoKey?: PreparedEncryptionKey | null
   /** 管理员账号部署时配好的微信助理代发配置；别人没有。 */
   assistant?: AssistantPushConfig | null
+  /** 定时程序可选的 ASSISTANT 服务绑定：只有发微信助理时用它。 */
+  assistantFetch?: FetchLike
   /** 当前账号的角色，用来判断是不是那个管理员。 */
   role?: 'admin' | 'user'
   fetch: FetchLike
@@ -1644,6 +1650,26 @@ interface AttemptOutcome {
   attemptedVia: AttemptVia | null
   /** 这条发出去以后要把「几条没回」记成说过了 */
   markTenSaid?: boolean
+  /** 微信助理返回 404 且不是助理自己的 JSON：算没连上，不是助理出错 */
+  assistantUnreachable?: boolean
+}
+
+function logAssistantAttempt(result: SendAssistantResult): void {
+  if (result.status === 'sent') return
+  const category =
+    result.status === 'paused'
+      ? 'paused'
+      : result.status === 'unconfirmed'
+        ? result.reason
+        : result.reason === 'unreachable'
+          ? 'unreachable'
+          : 'error'
+  const code =
+    result.status === 'failed' && result.code !== null
+      ? ` status=${result.code}`
+      : ''
+  // 只写类别和 HTTP 状态码数字，不写网址、密钥、正文或响应原文。
+  console.log(`assistant send failed category=${category}${code}`)
 }
 
 async function attemptClawbotSend(
@@ -1777,8 +1803,9 @@ async function attemptAssistantSend(
   }
   const result = await sendAssistant(
     { url: config.url, key: config.key, text: text.text },
-    { fetch: deps.fetch, now: deps.now },
+    { fetch: deps.assistantFetch ?? deps.fetch, now: deps.now },
   )
+  logAssistantAttempt(result)
   if (result.status === 'sent') {
     return { token: 'sent', attemptedVia: 'assistant' }
   }
@@ -1788,7 +1815,11 @@ async function attemptAssistantSend(
   if (result.status === 'unconfirmed') {
     return { token: 'unconfirmed', attemptedVia: 'assistant' }
   }
-  return { token: 'failed', attemptedVia: 'assistant' }
+  return {
+    token: 'failed',
+    attemptedVia: 'assistant',
+    assistantUnreachable: result.reason === 'unreachable',
+  }
 }
 
 /**
@@ -1982,7 +2013,9 @@ export async function deliver(
       const hint =
         outcome.token === 'paused'
           ? ASSISTANT_FALLBACK_HINTS.paused
-          : ASSISTANT_FALLBACK_HINTS.failed
+          : outcome.assistantUnreachable === true
+            ? ASSISTANT_FALLBACK_HINTS.unreachable
+            : ASSISTANT_FALLBACK_HINTS.failed
       const fallback = await attemptServerchan(hint)
       recordTried(fallback)
       return finishFromServer(fallback, true)

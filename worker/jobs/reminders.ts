@@ -70,6 +70,8 @@ const BANNED_TITLE_REPLACEMENT = '打开小日子看'
 export interface ReminderJobDeps {
   key: Uint8Array | null
   assistant?: AssistantPushConfig | null
+  /** 定时程序可选的 ASSISTANT 服务绑定：只用于发微信助理。 */
+  assistantFetch?: FetchLike
   getDb: () => Database
   fetch: FetchLike
   now: () => number
@@ -1048,6 +1050,9 @@ export async function runReminderJob(
   const assistantActive = assistant !== null
   const budget = deps.budget ?? new RequestBudget()
   const fetchImpl = budget.wrap(deps.fetch)
+  const assistantFetchImpl = deps.assistantFetch
+    ? budget.wrap(deps.assistantFetch)
+    : undefined
   let cpuMs = 0
   let cpuMark = performance.now()
   const cpuPause = (): void => {
@@ -1404,6 +1409,7 @@ export async function runReminderJob(
     cryptoKey,
     assistant,
     fetch: fetchImpl,
+    assistantFetch: assistantFetchImpl,
     now: deps.now,
     random: deps.random ?? defaultRandom,
   }

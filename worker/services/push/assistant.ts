@@ -12,6 +12,7 @@ export const ASSISTANT_MAX_RESPONSE_BYTES = 64 * 1024
 export const ASSISTANT_FALLBACK_HINTS = {
   paused: '微信助理发不出去了，去跟它说一句话就能恢复。',
   failed: '微信助理出错了，去它的设置页看「最近一次出错」。',
+  unreachable: '没连上微信助理，看一下 xiaorizi-cron 的绑定。',
 } as const
 
 export interface AssistantDeps {
@@ -29,6 +30,7 @@ export type SendAssistantResult =
       reason:
         | 'invalidInput'
         | 'redirectStatus'
+        | 'unreachable'
         | 'http'
         | 'tooLarge'
         | 'invalidJson'
@@ -78,9 +80,12 @@ export async function sendAssistant(
     }
     return { status: 'failed', reason: raw.reason, code: null }
   }
-  const statusFailure = (): SendAssistantResult => {
+  const statusFailure = (notAssistantJson = false): SendAssistantResult => {
     if (raw.status >= 300 && raw.status < 400) {
       return { status: 'failed', reason: 'redirectStatus', code: raw.status }
+    }
+    if (raw.status === 404 && notAssistantJson) {
+      return { status: 'failed', reason: 'unreachable', code: 404 }
     }
     if (raw.status >= 400) {
       return { status: 'failed', reason: 'http', code: raw.status }
@@ -91,11 +96,11 @@ export async function sendAssistant(
   try {
     value = JSON.parse(raw.text)
   } catch {
-    return statusFailure()
+    return statusFailure(true)
   }
   if (!isRecord(value)) {
     if (raw.status >= 300) {
-      return statusFailure()
+      return statusFailure(true)
     }
     return { status: 'failed', reason: 'invalidResponse', code: null }
   }

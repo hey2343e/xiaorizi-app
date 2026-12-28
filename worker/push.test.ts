@@ -3613,6 +3613,133 @@ describe('微信助理代发', () => {
     expect(fake.serverchanCalls()).toHaveLength(0)
   })
 
+  it('改用 Server酱 最后一句：404 非助理 JSON 说没连上，401、404 JSON、超时说出错，queued 说停了', async () => {
+    const token = await addAdmin('admin4')
+    await bindServerchan(token, FAKE_SENDKEY)
+    const failedHint = '微信助理出错了，去它的设置页看「最近一次出错」。'
+    const cases: Array<{
+      key: string
+      fetch: PushServiceDeps['fetch']
+      expected: string
+    }> = [
+      {
+        key: 'k-fb-404-html',
+        fetch: async (input, init) => {
+          if (String(input) === ASSISTANT_URL) {
+            return new Response('<html><body>1042</body></html>', {
+              status: 404,
+              headers: { 'content-type': 'text/html' },
+            })
+          }
+          return fake.fetch(input, init)
+        },
+        // Server酱 正文按 Markdown 转义，短横线在原文里是 \-
+        expected: '没连上微信助理，看一下 xiaorizi\\-cron 的绑定。',
+      },
+      {
+        key: 'k-fb-404-json',
+        fetch: assistantResponse(404, { ok: false }),
+        expected: failedHint,
+      },
+      {
+        key: 'k-fb-401-json',
+        fetch: assistantResponse(401, { error: 'bad key' }),
+        expected: failedHint,
+      },
+      {
+        key: 'k-fb-queued',
+        fetch: assistantResponse(202, { queued: true }),
+        expected: '微信助理发不出去了，去跟它说一句话就能恢复。',
+      },
+    ]
+    for (const item of cases) {
+      const result = await deliverForAdmin(
+        item.key,
+        'auto',
+        item.fetch,
+        'admin4',
+      )
+      expect(result, item.key).toMatchObject({
+        status: 'sent',
+        via: 'serverchan',
+        fellBack: true,
+      })
+      const desp = fake.serverchanCalls().at(-1)?.get('desp') ?? ''
+      expect(desp.split('\n').at(-1), item.key).toBe(item.expected)
+    }
+
+    vi.useFakeTimers()
+    try {
+      const hanging: PushServiceDeps['fetch'] = async (input, init) => {
+        if (String(input) === ASSISTANT_URL) {
+          return new Promise<Response>(() => {})
+        }
+        return fake.fetch(input, init)
+      }
+      const pending = deliverForAdmin(
+        'k-fb-timeout',
+        'auto',
+        hanging,
+        'admin4',
+      )
+      await vi.advanceTimersByTimeAsync(15_000)
+      const result = await pending
+      expect(result).toMatchObject({
+        status: 'sent',
+        via: 'serverchan',
+        fellBack: true,
+      })
+      const desp = fake.serverchanCalls().at(-1)?.get('desp') ?? ''
+      expect(desp.split('\n').at(-1)).toBe(failedHint)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('微信助理失败日志只有类别和 HTTP 状态码数字', async () => {
+    await addAdmin('admin5')
+    const logs: string[] = []
+    const spies = ['log', 'info', 'warn', 'error', 'debug'] as const
+    const consoleSpies = spies.map((method) =>
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        logs.push(args.map((arg) => String(arg)).join(' '))
+      }),
+    )
+    try {
+      const raw = 'FAKERAWASSISTANTRESPONSEONLYFORTEST'
+      await deliverForAdmin(
+        'k-log-404-html',
+        'assistant',
+        async (input, init) => {
+          if (String(input) === ASSISTANT_URL) {
+            return new Response(`<html>${raw}</html>`, {
+              status: 404,
+              headers: { 'content-type': 'text/html' },
+            })
+          }
+          return fake.fetch(input, init)
+        },
+        'admin5',
+      )
+      await deliverForAdmin(
+        'k-log-401-json',
+        'assistant',
+        assistantResponse(401, { error: raw }),
+        'admin5',
+      )
+      expect(logs).toContain(
+        'assistant send failed category=unreachable status=404',
+      )
+      expect(logs).toContain('assistant send failed category=error status=401')
+      const all = logs.join('\n')
+      for (const forbidden of [ASSISTANT_URL, ASSISTANT_KEY, raw, '【小日子】']) {
+        expect(all).not.toContain(forbidden)
+      }
+    } finally {
+      consoleSpies.forEach((spy) => spy.mockRestore())
+    }
+  })
+
   it('点进去只试微信助理、不改用 Server酱；测试返回分得清停了和出错，别人传 assistant 是 400', async () => {
     const token = await addAdmin('admin2')
     await bindServerchan(token)

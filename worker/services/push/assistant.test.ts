@@ -4,7 +4,7 @@ import {
   getAssistantSendKey,
   getAssistantSendUrl,
 } from '../../platform/secrets.ts'
-import { sendAssistant } from './assistant.ts'
+import { ASSISTANT_FALLBACK_HINTS, sendAssistant } from './assistant.ts'
 
 const ASSISTANT_URL = 'https://assistant.example/send'
 const ASSISTANT_KEY = 'FAKE-ASSISTANT-KEY-FOR-TEST'
@@ -93,6 +93,18 @@ describe('微信助理密钥读取', () => {
 })
 
 describe('微信助理代发适配器', () => {
+  it('改用 Server酱 的提示：停在原处，出错原句，404 不是助理 JSON 才算没连上', () => {
+    expect(ASSISTANT_FALLBACK_HINTS.paused).toBe(
+      '微信助理发不出去了，去跟它说一句话就能恢复。',
+    )
+    expect(ASSISTANT_FALLBACK_HINTS.failed).toBe(
+      '微信助理出错了，去它的设置页看「最近一次出错」。',
+    )
+    expect(ASSISTANT_FALLBACK_HINTS.unreachable).toBe(
+      '没连上微信助理，看一下 xiaorizi-cron 的绑定。',
+    )
+  })
+
   it('发出去了：POST 完整网址，Bearer 密钥，JSON { text, keep: false }', async () => {
     const fake = recordingFetch(() => json(200, { ok: true }))
     const result = await sendAssistant(
@@ -229,5 +241,49 @@ describe('微信助理代发适配器', () => {
         expect(serialized).not.toContain(ASSISTANT_KEY)
       }
     }
+  })
+
+  it('404 的 HTML 或非对象 JSON 算没连上；404 的助理 JSON 仍算出错', async () => {
+    const html = recordingFetch(
+      () =>
+        new Response('<html><body>1042</body></html>', {
+          status: 404,
+          headers: { 'content-type': 'text/html' },
+        }),
+    )
+    const htmlResult = await sendAssistant(
+      { url: ASSISTANT_URL, key: ASSISTANT_KEY, text: 'x' },
+      { fetch: html.fetch },
+    )
+    expect(htmlResult).toEqual({
+      status: 'failed',
+      reason: 'unreachable',
+      code: 404,
+    })
+    expect(JSON.stringify(htmlResult)).not.toContain('assistant.example')
+
+    const arrayJson = recordingFetch(() => json(404, ['not', 'assistant']))
+    expect(
+      await sendAssistant(
+        { url: ASSISTANT_URL, key: ASSISTANT_KEY, text: 'x' },
+        { fetch: arrayJson.fetch },
+      ),
+    ).toEqual({ status: 'failed', reason: 'unreachable', code: 404 })
+
+    const assistantJson = recordingFetch(() => json(404, { ok: false }))
+    expect(
+      await sendAssistant(
+        { url: ASSISTANT_URL, key: ASSISTANT_KEY, text: 'x' },
+        { fetch: assistantJson.fetch },
+      ),
+    ).toEqual({ status: 'failed', reason: 'http', code: 404 })
+
+    const unauthorized = recordingFetch(() => json(401, { error: 'bad key' }))
+    expect(
+      await sendAssistant(
+        { url: ASSISTANT_URL, key: ASSISTANT_KEY, text: 'x' },
+        { fetch: unauthorized.fetch },
+      ),
+    ).toEqual({ status: 'failed', reason: 'http', code: 401 })
   })
 })
