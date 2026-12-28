@@ -865,6 +865,10 @@
     user-select: all;
   }
   .hd-codes li::before { counter-increment: code; content: counter(code); flex: none; width: 1em; color: var(--ink-2); font: 600 var(--text-small)/1 var(--font-sans); }
+  /* 只给看一次的码：新邀请码、帮朋友重置时的恢复码 */
+  .hd-onecode { margin: 0; text-align: center; font: 700 var(--text-display)/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .02em; white-space: nowrap; user-select: all; }
+  /* 卡片最下面并排的文字按钮，放不下就换行 */
+  .hd-form__links { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 20px; margin-block: -8px -10px; }
   /* 「我已经存好了」：整行都能点 */
   .hd-agree { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: var(--text-body); font-weight: 600; cursor: pointer; }
   @keyframes hd-sway { from { rotate: -22deg; } to { rotate: 10deg; } }
