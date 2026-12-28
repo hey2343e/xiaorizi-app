@@ -7,7 +7,7 @@
 
 /** 露多少 px；null = 有几条露几条（最多半屏） */
 export type TopsHeight = number | null;
-/** 第一次用时露这么多：三条 */
+/** 第一次用时露三条：字是平常大小时正好这么高。字调大了，这个数也按三条算，不按 px */
 export const DEFAULT_TOPS_HEIGHT = 124;
 
 export interface TopsPull {
@@ -26,9 +26,20 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
   let drag: { id: number; y: number; grip: HTMLElement; fold: HTMLElement; from: number; most: number; moved: boolean } | null = null;
   let quiet = false; // 刚拖完，跟着来的那一下点击不算
 
+  /** 三条现在有多高：一条 2.25rem，中间和上下的空一共 16px */
+  const three = (): number => Math.round(6.75 * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) + 16);
   const folds = (): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('.hd-pages > .hd-page > .hd-fold')];
   const gripOf = (fold: HTMLElement): HTMLElement | null => fold.parentElement?.querySelector<HTMLElement>('.hd-grip') ?? null;
   const still = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
+  // 字调大调小、屏幕变了，也要重新算
+  const size = typeof ResizeObserver === 'function' ? new ResizeObserver(() => sync()) : null;
+  const seen = new Set<Element>();
+  const watch = (): void => {
+    const list = new Set<Element>([root, ...folds().flatMap((fold) => [...fold.children])]);
+    for (const el of seen) if (!list.has(el) && seen.delete(el)) size?.unobserve(el);
+    for (const el of list) if (!seen.has(el) && seen.add(el)) size?.observe(el);
+  };
 
   /** 有几条、露了几条：露出不到一半的算没露出来 */
   const count = (fold: HTMLElement): void => {
@@ -46,12 +57,17 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
     const text = hidden === 0 ? '' : hidden === all ? `收着 ${all} 条` : `还有 ${hidden} 条`;
     const label = grip.querySelector('span');
     if (label && label.textContent !== text) label.textContent = text;
-    grip.setAttribute('aria-expanded', String(hidden < all));
-    grip.setAttribute('aria-label', `全天的和截止的，${text || `${all} 条都露着`}`);
+    // 一样就不写：写了会让备好的翻页纸以为页面变了，白白重做
+    const set = (name: string, value: string): void => {
+      if (grip.getAttribute(name) !== value) grip.setAttribute(name, value);
+    };
+    set('aria-expanded', String(hidden < all));
+    set('aria-label', `全天的和截止的，${text || `${all} 条都露着`}`);
   };
   const sync = (): void => {
+    watch();
     if (height === null) root.style.removeProperty('--hd-fold');
-    else root.style.setProperty('--hd-fold', `${height}px`);
+    else root.style.setProperty('--hd-fold', `${height === DEFAULT_TOPS_HEIGHT ? three() : height}px`);
     if (!drag) folds().forEach(count);
   };
   const settle = (next: TopsHeight): void => {
@@ -108,8 +124,9 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
     const fold = grip?.closest('.hd-page')?.querySelector<HTMLElement>('.hd-fold');
     if (!fold) return;
     e.stopImmediatePropagation();
-    if (quiet) quiet = false;
-    else slide(fold, fold.offsetHeight > 0 ? 0 : null);
+    const skip = quiet && e.detail !== 0; // 触摸拖完不会跟来点击，别把后面按键盘的那次吞了
+    quiet = false;
+    if (!skip) slide(fold, fold.offsetHeight > 0 ? 0 : null);
   };
   const key = (e: KeyboardEvent): void => {
     const fold = (e.target as Element).closest('.hd-grip')?.closest('.hd-page')?.querySelector<HTMLElement>('.hd-fold');
@@ -131,6 +148,7 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
     sync,
     destroy: () => {
       drag = null;
+      size?.disconnect();
       root.style.removeProperty('--hd-fold');
       root.removeEventListener('pointerdown', down, true);
       root.removeEventListener('pointermove', move, true);
