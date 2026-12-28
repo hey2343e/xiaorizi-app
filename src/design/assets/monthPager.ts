@@ -48,6 +48,9 @@ type Feel = 'now' | 'fast' | 'swipe';
 const feel = (): Feel => (document.documentElement.dataset.feel ?? 'swipe') as Feel;
 const QUICK = { turn: 0.028, slide: 0.034 };
 const COMMIT = 12;
+const heatOn = (): boolean => feel() !== 'now' && document.documentElement.dataset.heat !== '0';
+const LIFT = 0.7;
+const LIFT_MOST = 150;
 
 type Look = [el: HTMLElement, style: Record<string, string>];
 
@@ -55,7 +58,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
   let position = 0; // -1 = 翻到上个月，0 = 停在这个月，1 = 翻到下个月
   let flight: { to: -1 | 0 | 1; at: () => number; end: (landed: boolean) => void } | null = null; // 松手后自己走的那一段
   /** far：挪得够远，不是手抖了；from：按下时纸已经挪了多少（px，负数 = 往后翻）；ahead：往前多算了多少 px；box：按下时量好，拖的时候不再量 */
-  let drag: { gone?: boolean; id: number; x: number; y: number; on: boolean; far: boolean; from: number; ahead: number; box: DOMRect; track: [t: number, x: number][] } | null = null;
+  let drag: { gone?: boolean; lift: number; id: number; x: number; y: number; on: boolean; far: boolean; from: number; ahead: number; box: DOMRect; track: [t: number, x: number][] } | null = null;
   let grip = 0.45; // 捏在哪里：-1 最上面，1 最下面。点箭头时当作捏着下半边
   let held = grip; // 手指在多高的地方：-1 最上面，1 最下面
   let quietUntil = 0;
@@ -100,6 +103,8 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     start: () => void;
     rest: () => void;
     drop: () => void;
+    /** 手指一按下就透明地摆在起点，让手机先画好；false = 收走 */
+    heat: (dir: 1 | -1 | 0) => void;
   }
   let set: Scene | null = null; // 现在正摆着的
   const books = new Map<Element, Book>(); // 前一页、这一页、后一页各一叠，接着翻才不用现做
@@ -121,6 +126,11 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     },
   });
 
+  /** 离书脊 along（0 到 1）的地方弯了多少 */
+  const bend = (along: number, turned: number): number => {
+    const t = Math.min(1, Math.max(0, turned * (1 + LAG) - LAG * (1 - along)));
+    return Math.PI * t * t * (3 - 2 * t);
+  };
   const isOpen = (el: HTMLElement): boolean => el.querySelector('.hd-days[data-shown]') !== null;
   /** 给这一页做一叠复印件（先是空的，用到哪条做哪条） */
   const copyOf = (top: HTMLElement): Book => {
@@ -268,6 +278,25 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
         }
       },
       drop: () => leaf.remove(),
+      heat: (dir) => {
+        if (dir === 0) {
+          leaf.style.removeProperty('opacity');
+          return;
+        }
+        leaf.style.opacity = '0.01';
+        let x = cuts[0]!.from;
+        let z = 0;
+        cuts.forEach(({ from, each }, i) => {
+          show(i);
+          const angle = bend((from + each / 2) / width, 0.6 * (dir > 0 ? 0.002 : 0.998) ** 0.45);
+          const { strip, sheet, back } = cuts[i]!.made!;
+          strip.style.transform = `translate3d(${x.toFixed(2)}px, 0, ${z.toFixed(2)}px) rotateY(${(-(angle * 180) / Math.PI).toFixed(2)}deg)`;
+          sheet.style.transform = `translateX(${(-from).toFixed(2)}px)`;
+          back.style.opacity = angle > Math.PI * 0.48 ? '1' : '0';
+          x += each * Math.cos(angle);
+          z += each * Math.sin(angle);
+        });
+      },
     };
   };
   /**
@@ -286,12 +315,9 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
       books.set(top, (book = copyOf(top)));
     }
     const { width, height, cuts, tall, show } = book;
+    cool(book);
     book.start();
     top.dataset.leaf = '';
-    const bend = (along: number, turned: number): number => {
-      const t = Math.min(1, Math.max(0, turned * (1 + LAG) - LAG * (1 - along)));
-      return Math.PI * t * t * (3 - 2 * t);
-    };
     const shade = (angle: number): string => (Math.sin(Math.min(Math.PI, Math.max(0, angle))) ** 1.5).toFixed(3);
     /** 翻到这里时纸有多弯、斜多少 */
     const pose = (p: number): { turned: number; slant: number } => {
@@ -589,6 +615,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
 
   const settle = (): void => {
     drag = null;
+    cool();
     if (flight) finish();
     else if (root.dataset.moving !== undefined || position !== 0) rest();
   };
@@ -603,13 +630,40 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     } else run(direction, 0);
   };
 
+  let hot: Book[] = [];
+  let heating = 0;
+  /** 收走先画好的；keep 这一叠马上要用，不收 */
+  const cool = (keep?: Book): void => {
+    clearTimeout(heating);
+    for (const book of hot) {
+      book.heat(0);
+      if (book !== keep) book.rest();
+    }
+    hot = [];
+  };
+  /** 手指按下到开始动，中间有几十毫秒空着：先把两边要翻的纸透明地画好，一动就能掀 */
+  const heat = (dirs: (1 | -1)[]): void => {
+    const [dir, ...others] = dirs;
+    if (dir === undefined || !drag || set || flight) return;
+    const top = page(dir > 0 ? 'now' : 'prev');
+    changed(watch.takeRecords());
+    const book = top && books.get(top);
+    if (book && !book.stale && book.fits() && book.cuts.every((one) => one.made)) {
+      hot.push(book);
+      book.start();
+      book.heat(dir);
+    }
+    heating = window.setTimeout(heat, 90, others); // 另一边晚一点再画：多半只是点一下，别让展开慢下来
+  };
+
   const down = (e: PointerEvent): void => {
     pressedWhileMoving = root.dataset.moving !== undefined;
     if (drag?.on || !e.isPrimary || e.button !== 0) return;
     quietUntil = 0; // 新按下来的一下，照常能点
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, on: false, far: false, from: 0, ahead: 0, box: root.getBoundingClientRect(), track: [[e.timeStamp, e.clientX]] };
+    drag = { lift: 0, id: e.pointerId, x: e.clientX, y: e.clientY, on: false, far: false, from: 0, ahead: 0, box: root.getBoundingClientRect(), track: [[e.timeStamp, e.clientX]] };
     // 快翻完了又按下来，多半要接着翻：趁手指还没动先换好，滑起来才不顿
     if (flight && flight.to !== 0 && Math.abs(flight.at() - flight.to) < 0.3) finish();
+    if (heatOn() && !reduced() && kind() === 'turn') heat(drag.box.left + drag.box.width * 0.35 > e.clientX ? [-1, 1] : [1, -1]);
   };
   /** 手指上下挪，纸也跟着斜 */
   const hold = (y: number, box: DOMRect): void => {
@@ -627,7 +681,10 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
       const dy = Math.abs(e.clientY - drag.y);
       const flat = Math.abs(dx) >= dy * (Math.abs(dx) < SURE ? 1.2 : STEEP); // 刚动一点点时方向还不准，斜着的再等等
       // 明明白白在上下滑，或者早就松开了（松手被别的手势接走，没传到这里）：这一下不算
-      if (e.buttons === 0 || (!flat && dy > UPRIGHT)) drag = null;
+      if (e.buttons === 0 || (!flat && dy > UPRIGHT)) {
+        drag = null;
+        cool();
+      }
       if (!drag || !flat || Math.abs(dx) < LOCK) return;
       hold(e.clientY, drag.box);
       if (flight) {
@@ -640,6 +697,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
         } else finish();
       }
       drag.on = true;
+      if (feel() !== 'now' && kind() === 'turn' && drag.from === 0) drag.lift = Math.min(LIFT_MOST, LIFT * (dx < 0 ? drag.box.right - drag.x : drag.x - drag.box.left));
     }
     // 刚动一点就变成上下滑了：放平，这一下不算翻
     const rise = Math.abs(e.clientY - drag.y);
@@ -664,7 +722,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
       if (feel() === 'swipe' && Math.abs(far) >= COMMIT && Math.abs(dx) >= rise * 1.2 && position !== 0) {
         drag.gone = true;
         cancelAnimationFrame(easing);
-        launch(Math.sign(position) as 1 | -1, far, drag.ahead, speedOf(drag.track));
+        launch(Math.sign(position) as 1 | -1, far, drag.ahead, speedOf(drag.track), drag.lift);
       }
     }
   };
@@ -672,8 +730,8 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     const [first, last] = [track[0]!, track.at(-1)!];
     return last[0] > first[0] ? (last[1] - first[1]) / (last[0] - first[0]) : 0;
   };
-  const launch = (to: 1 | -1, gone: number, ahead: number, speed: number): void => {
-    const next = speed === 0 ? position : (set?.follow(gone + ahead + speed * 8) ?? position);
+  const launch = (to: 1 | -1, gone: number, ahead: number, speed: number, lift: number): void => {
+    const next = speed === 0 ? position : (set?.follow(raise(gone + ahead + speed * 8, lift)) ?? position);
     run(to, (next - position) / 8);
   };
   /** 手指最近走得多快，这一下画出来时大概又走了多少（px） */
@@ -686,13 +744,15 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     const most = Math.min(AHEAD_MOST, Math.abs(last[1] - drag!.x));
     return Math.max(-most, Math.min(most, more));
   };
+  /** 起步时纸多走一点，很快赶到手指底下：不然手指在中间划，纸只在边上动一点点，看着像没反应 */
+  const raise = (px: number, lift: number): number => px + Math.sign(px) * lift * (1 - Math.exp(-Math.max(0, Math.abs(px) - 3) / 12));
   let easing = 0;
   /** 从按下的地方算起，认出是翻页之前挪的那一点也算上，纸才不会一直落在手指后面 */
   const follow = (): void => {
     if (!drag?.on) return;
     const [at, x] = drag.track.at(-1)!;
     const far = drag.from + x - drag.x + drag.ahead;
-    paint(far === 0 ? 0 : (lay(far < 0 ? 1 : -1)?.follow(far) ?? 0));
+    paint(far === 0 ? 0 : (lay(far < 0 ? 1 : -1)?.follow(raise(far, drag.lift)) ?? 0));
     cancelAnimationFrame(easing);
     if (drag.ahead === 0) return;
     // 手指停下来就不再报位置了：把多算的那点收回来
@@ -712,7 +772,8 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
       quietUntil = e.timeStamp + 350;
       return;
     }
-    const { on, far: away, ahead, track, from, x, box } = drag;
+    if (!drag.on) cool();
+    const { on, far: away, ahead, track, from, x, box, lift } = drag;
     drag = null;
     soon();
     if (!on) return;
@@ -732,7 +793,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
       if (to !== 0) onChange(to);
     } else {
       // 手指一毫秒挪几个 px，换成纸一毫秒翻多少
-      const next = position === 0 || speed === 0 ? position : (set?.follow(gone + ahead + speed * 8) ?? position);
+      const next = position === 0 || speed === 0 ? position : (set?.follow(raise(gone + ahead + speed * 8, lift)) ?? position);
       run(to, (next - position) / 8);
     }
   };
@@ -762,6 +823,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     settle,
     destroy: () => {
       drag = null;
+      cool();
       flight?.end(false);
       ended = true;
       rest();
