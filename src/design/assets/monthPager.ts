@@ -426,6 +426,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
   };
   const prepare = (): void => {
     if (ended || drag || flight || set || reduced() || kind() !== 'turn' || root.clientWidth === 0) return;
+    if (root.closest('[data-dragging]')) return soon(); // 正拿着一条安排在挑日子（dayDrag.ts），放下以后再做
     if (stale) drop();
     if (page('now')?.querySelector('.hd-days[data-shown]')) return; // 点开着一天，多半不会翻，先不做
     for (const dir of [1, -1] as const) {
