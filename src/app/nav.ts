@@ -207,7 +207,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '邀请码和用户',
     parent: 'admin',
     icon: 'friends',
-    soon: true,
     admin: true,
   },
   design: {

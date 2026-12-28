@@ -211,6 +211,8 @@ export async function apiFetch<T>(
 }
 
 const CATEGORY_TIMEOUT_MS = 20000
+// 注册、管理员操作等收不到回应时按网络异常处理，不让按钮一直转。
+const ACTION_TIMEOUT_MS = 20000
 
 export interface MeUser {
   username: string
@@ -246,6 +248,40 @@ export interface SetupResult {
 export interface MeResult {
   user: MeUser
   prefs?: AuthPrefs
+}
+
+export interface AlertDto {
+  id: string
+  kind: string
+  message: string
+  createdAt: string
+}
+
+export interface AdminPeopleUser {
+  id: string
+  username: string
+  role: 'admin' | 'user'
+  createdAt: string
+}
+
+export interface AdminInvite {
+  id: string
+  createdAt: string
+  expiresAt: string
+  status: 'open' | 'used' | 'expired'
+  usedByUsername: string | null
+}
+
+export interface AdminPeopleResult {
+  users: AdminPeopleUser[]
+  invites: AdminInvite[]
+}
+
+export interface CreatedInvite {
+  id: string
+  code: string
+  createdAt: string
+  expiresAt: string
 }
 
 export interface ClawbotQrResult {
@@ -300,6 +336,16 @@ export const api = {
   setupStatus: () => apiFetch<{ needed: boolean }>('/api/setup/status'),
   setup: (body: { setupToken: string; username: string; password: string }) =>
     apiFetch<SetupResult>('/api/setup', jsonInit(body, 'POST')),
+  register: (body: {
+    inviteCode: string
+    username: string
+    password: string
+  }) =>
+    apiFetch<SetupResult>(
+      '/api/auth/register',
+      jsonInit(body, 'POST'),
+      { timeoutMs: ACTION_TIMEOUT_MS },
+    ),
   login: (body: { username: string; password: string }) =>
     apiFetch<MeResult>('/api/auth/login', jsonInit(body, 'POST')),
   recover: (body: {
@@ -322,6 +368,35 @@ export const api = {
     apiFetch<MeResult>('/api/auth/me', undefined, {
       handleUnauthorized: false,
     }),
+  alerts: () =>
+    apiFetch<{ alerts: AlertDto[] }>('/api/alerts', undefined, {
+      handleUnauthorized: false,
+    }),
+  dismissAlert: (id: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/alerts/${encodeURIComponent(id)}/dismiss`,
+      { method: 'POST' },
+      { handleUnauthorized: false },
+    ),
+  adminPeople: () => apiFetch<AdminPeopleResult>('/api/admin/people'),
+  adminCreateInvite: () =>
+    apiFetch<CreatedInvite>(
+      '/api/admin/invites',
+      { method: 'POST' },
+      { timeoutMs: ACTION_TIMEOUT_MS },
+    ),
+  adminRevokeInvite: (id: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/admin/invites/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      { timeoutMs: ACTION_TIMEOUT_MS },
+    ),
+  adminResetPassword: (id: string) =>
+    apiFetch<{ username: string; recoveryCode: string }>(
+      `/api/admin/users/${encodeURIComponent(id)}/reset-password`,
+      { method: 'POST' },
+      { timeoutMs: ACTION_TIMEOUT_MS },
+    ),
   prefs: () => apiFetch<ClientPrefs>('/api/prefs'),
   patchPrefs: (body: PrefsPatch) =>
     apiFetch<ClientPrefs>('/api/prefs', jsonInit(body, 'PATCH')),

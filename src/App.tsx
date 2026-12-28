@@ -19,6 +19,7 @@ import { PrefsProvider } from './modules/prefs/prefs'
 import { useAuth } from './modules/account/auth-context'
 import { AccountSettingsPage } from './modules/account/AccountSettingsPage'
 import { LoginPage } from './modules/account/LoginPage'
+import { RegisterPage } from './modules/account/RegisterPage'
 import { RecoverPage } from './modules/account/RecoverPage'
 import { RecoveryCodesProvider } from './modules/account/recovery-codes'
 import { useRecoveryCodes } from './modules/account/recovery-codes-context'
@@ -64,6 +65,12 @@ const InstallPage = createLazyPage(() =>
   })),
 )
 
+const AdminUsersPage = createLazyPage(() =>
+  import('./modules/admin/AdminUsersPage').then((module) => ({
+    default: module.AdminUsersPage,
+  })),
+)
+
 function AccountPaper({ children }: { children: ReactNode }) {
   return <div className="hd-paper min-h-dvh">{children}</div>
 }
@@ -87,6 +94,10 @@ function CalendarLoading() {
 }
 
 function PushLoading() {
+  return <Skeleton rows={3} label="正在加载" />
+}
+
+function AdminLoading() {
   return <Skeleton rows={3} label="正在加载" />
 }
 
@@ -221,6 +232,7 @@ function AppRoutes() {
       <ScrollManager />
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
         <Route path="/recover" element={<RecoverPage />} />
         <Route path="/setup" element={<SetupPage />} />
         <Route element={<RequireAuth />}>
@@ -289,7 +301,7 @@ function AppRoutes() {
               />
               <Route
                 path={PAGES.adminUsers.path}
-                element={<SettingsSoonRoute pageId="adminUsers" />}
+                element={<AdminUsersPage fallback={<AdminLoading />} />}
               />
             </Route>
           </Route>

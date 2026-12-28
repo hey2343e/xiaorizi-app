@@ -129,6 +129,14 @@ export async function mockPrefsApi(page: Page, fake: FakePrefs): Promise<void> {
   // 假登录的旧测试也会打开今天页：先补上一份空的日程和分类假接口，免得打到真服务器拿 401。
   // 之后显式调用 mockCalendarApi 的测试会覆盖这一份。
   await mockCalendarApi(page)
+  // 今天页的警告条也悄悄取；默认没有，避免旧测试打到真服务器拿 401。
+  await page.route('**/api/alerts', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"alerts":[]}',
+    }),
+  )
 }
 
 export interface FakeCalendarEvent {

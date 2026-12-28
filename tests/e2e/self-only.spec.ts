@@ -802,6 +802,10 @@ const KNOWN_ROUTES: readonly KnownRoute[] = [
   { path: '/social', howToOpen: '登录后打开；底部导航的「即将推出」页' },
   { path: '/me', howToOpen: '登录后打开；「我的」页' },
   { path: '/login', howToOpen: '没登录时直接打开；登录页' },
+  {
+    path: '/register',
+    howToOpen: '没登录时直接打开；邀请码注册页（登录后显示已经登录）',
+  },
   { path: '/recover', howToOpen: '没登录时直接打开；找回账号页' },
   { path: '/setup', howToOpen: '第一次设置时直接打开；/api/setup/status 返回 needed=true' },
   {
@@ -988,6 +992,26 @@ async function mockSignedIn(
       status: 200,
       contentType: 'application/json',
       body: '{"needed":false}',
+    }),
+  )
+  await page.route('**/api/admin/people', (route) =>
+    route.fulfill({
+      status: user.role === 'admin' ? 200 : 403,
+      contentType: 'application/json',
+      body:
+        user.role === 'admin'
+          ? JSON.stringify({
+              users: [
+                {
+                  id: 'u-admin',
+                  username: user.username,
+                  role: 'admin',
+                  createdAt: '2026-12-01T00:00:00.000Z',
+                },
+              ],
+              invites: [],
+            })
+          : '{"error":{"code":"FORBIDDEN","message":"没有权限"}}',
     }),
   )
 }

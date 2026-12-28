@@ -27,6 +27,7 @@ import type { CalendarItem } from '../calendar/types'
 import { useCalendarEditing } from '../calendar/useCalendarEditing'
 import type { CalendarEditingSaved } from '../calendar/useCalendarEditing'
 import { TodaySchedule } from './TodaySchedule'
+import { TodayAlerts } from './TodayAlerts'
 
 /**
  * 今天页：日期、以前没做完的、日程。
@@ -231,6 +232,7 @@ export function TodayPage() {
           />,
         ]}
       />
+      <TodayAlerts />
       {failed ? (
         <AlertBar
           tone="warning"

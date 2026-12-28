@@ -63,6 +63,26 @@ async function mockSignedIn(
       }),
     })
   })
+  await page.route('**/api/admin/people', (route) =>
+    route.fulfill({
+      status: user.role === 'admin' ? 200 : 403,
+      contentType: 'application/json',
+      body:
+        user.role === 'admin'
+          ? JSON.stringify({
+              users: [
+                {
+                  id: 'u-admin',
+                  username: user.username,
+                  role: 'admin',
+                  createdAt: '2026-12-01T00:00:00.000Z',
+                },
+              ],
+              invites: [],
+            })
+          : '{"error":{"code":"FORBIDDEN","message":"没有权限"}}',
+    }),
+  )
 }
 
 function nav(page: Page) {
