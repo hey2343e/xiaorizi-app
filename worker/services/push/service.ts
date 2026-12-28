@@ -1450,6 +1450,11 @@ export interface DeliverInput {
   userId: string
   title: string
   lines: readonly string[]
+  /**
+   * 每条提醒完整的文字（可能有好几行）。有它时 ClawBot 和微信助理按条拼，
+   * 一条好几行也照旧保住换行，「还有 N 条」也按提醒条数算。
+   */
+  items?: readonly string[]
   kind: PushLogKind
   dedupeKey?: string
   /** 同一分钟合并成一条时，按顺序列出所有 dedupe_key；第一条作为主 key。 */
@@ -1728,7 +1733,7 @@ async function attemptClawbotSend(
       if (!renderedClawbotTextHasBanned(rendered)) tenHint = rendered
     }
   }
-  const bodyLines = [input.title, ...input.lines]
+  const bodyLines = input.items ? [...input.items] : [input.title, ...input.lines]
   const hints = [hint, tenHint].filter(
     (line): line is string => line !== null,
   )
@@ -1816,7 +1821,7 @@ async function attemptAssistantSend(
 ): Promise<AttemptOutcome> {
   // 文字和 ClawBot 一样拼：不转义、1500 字封顶、开头【小日子】、拦词照旧；
   // 不加「还能再发几条」的提示，那是微信助理自己加的。
-  const bodyLines = [input.title, ...input.lines]
+  const bodyLines = input.items ? [...input.items] : [input.title, ...input.lines]
   const text = composePushText(bodyLines, { escapeMarkdown: false })
   if (!text.ok) {
     return { token: 'banned', attemptedVia: null }

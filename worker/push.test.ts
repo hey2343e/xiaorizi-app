@@ -2409,7 +2409,7 @@ describe('改用 Server酱 时正文最后多带一句', () => {
       const last = calls[calls.length - 1]
       expect(last.get('title'), item.name).toBe('标题')
       expect(last.get('desp'), item.name).toBe(
-        `${PREFIX}第一行\n${FALLBACK_RECOVER}`,
+        `${PREFIX}第一行\n\n${FALLBACK_RECOVER}`,
       )
       if (item.name === '没有会话标识') {
         expect(fake.clawbotSends().length, item.name).toBe(clawSendsBefore)
@@ -2438,7 +2438,7 @@ describe('改用 Server酱 时正文最后多带一句', () => {
     })
     let calls = fake.serverchanCalls()
     let last = calls[calls.length - 1]
-    expect(last.get('desp')).toBe(`${PREFIX}第一行\n${FALLBACK_REBIND}`)
+    expect(last.get('desp')).toBe(`${PREFIX}第一行\n\n${FALLBACK_REBIND}`)
     const sendsAfterFirst = fake.clawbotSends().length
     expect(sendsAfterFirst).toBe(1)
 
@@ -2460,7 +2460,7 @@ describe('改用 Server酱 时正文最后多带一句', () => {
     })
     calls = fake.serverchanCalls()
     last = calls[calls.length - 1]
-    expect(last.get('desp')).toBe(`${PREFIX}第一行\n${FALLBACK_REBIND}`)
+    expect(last.get('desp')).toBe(`${PREFIX}第一行\n\n${FALLBACK_REBIND}`)
     expect(fake.clawbotSends().length).toBe(sendsAfterFirst)
 
     // 解不开
@@ -2482,7 +2482,7 @@ describe('改用 Server酱 时正文最后多带一句', () => {
     })
     calls = fake.serverchanCalls()
     last = calls[calls.length - 1]
-    expect(last.get('desp')).toBe(`${PREFIX}第一行\n${FALLBACK_REBIND}`)
+    expect(last.get('desp')).toBe(`${PREFIX}第一行\n\n${FALLBACK_REBIND}`)
     const row = (await channelRows('u1')).find(
       (r) => r.provider === 'clawbot',
     )
@@ -2511,10 +2511,10 @@ describe('改用 Server酱 时正文最后多带一句', () => {
     const form = calls[calls.length - 1]
     expect(form.get('title')).toBe(`${rawTitle.slice(0, 31)}…`)
     const desp = form.get('desp') ?? ''
-    expect(desp.startsWith(`${PREFIX}${rawTitle.slice(PREFIX.length)}\n原提醒`)).toBe(
+    expect(desp.startsWith(`${PREFIX}${rawTitle.slice(PREFIX.length)}\n\n原提醒`)).toBe(
       true,
     )
-    expect(desp.endsWith(`\n${FALLBACK_RECOVER}`)).toBe(true)
+    expect(desp.endsWith(`\n\n${FALLBACK_RECOVER}`)).toBe(true)
     expect(desp.length).toBeLessThanOrEqual(1500)
   })
 
@@ -2863,7 +2863,7 @@ describe('发一条测试 POST /api/push/test', () => {
     const forms = fake.serverchanCalls()
     const last = forms[forms.length - 1]
     expect(last.get('title')).toBe(TEST_TEXT)
-    expect(last.get('desp')).toBe(`${TEST_TEXT}\n${FALLBACK_RECOVER}`)
+    expect(last.get('desp')).toBe(`${TEST_TEXT}\n\n${FALLBACK_RECOVER}`)
     expect(res.push.clawbot.state).toBe('paused')
 
     // 点在 Server酱 里面只试 Server酱，不改用 ClawBot

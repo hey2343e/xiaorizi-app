@@ -11,6 +11,7 @@ import {
   escapePushMarkdown,
   fitPushTitle,
 } from './pushText.ts'
+import { findBannedWord } from './notifyText.ts'
 
 const PREFIX = '【小日子】'
 
@@ -157,12 +158,18 @@ describe('多条合并和 1500 字上限', () => {
     })
   })
 
-  it('空列表给固定开头；每条内部换行压成一行', () => {
+  it('空列表给固定开头；每条内部的换行照旧保留，下一条另起一行', () => {
     expect(composePushText([])).toEqual({ ok: true, text: PREFIX })
     expect(composePushText(['', '  '])).toEqual({ ok: true, text: PREFIX })
     expect(composePushText(['第一行\n第二行', '第三条'])).toEqual({
       ok: true,
-      text: `${PREFIX}第一行 第二行\n第三条`,
+      text: `${PREFIX}第一行\n第二行\n第三条`,
+    })
+    expect(
+      composePushText(['甲\n\n乙', '丙', '丁\n\n戊']),
+    ).toEqual({
+      ok: true,
+      text: `${PREFIX}甲\n\n乙\n丙\n丁\n\n戊`,
     })
   })
 
@@ -199,7 +206,7 @@ describe('多条合并和 1500 字上限', () => {
     })
     expect(result).toEqual({
       ok: true,
-      text: `${PREFIX}&lt;img src=1&gt;\n\\[点我\\]\\(网址\\)`,
+      text: `${PREFIX}&lt;img src=1&gt;\n\n\\[点我\\]\\(网址\\)`,
     })
   })
 
@@ -288,6 +295,19 @@ describe('拦词：任何要发出去的文字都要返回不能发', () => {
       ok: false,
       error: '不能发',
     })
+    expect(composePushText(['今\n天\n月\n经'])).toEqual({
+      ok: false,
+      error: '不能发',
+    })
+    expect(composePushText(['月\n\n经'])).toEqual({
+      ok: false,
+      error: '不能发',
+    })
+    expect(composePushText(['月\u200b\n经'])).toEqual({
+      ok: false,
+      error: '不能发',
+    })
+    expect(findBannedWord('月\n\n经')).toBe('月经')
   })
 
   it('标题里命中拦词也不能发', () => {
@@ -313,7 +333,7 @@ describe('buildPushPayload 生成 Server酱 标题和正文', () => {
     ).toEqual({
       ok: true,
       title: '【小日子】今天',
-      desp: `${PREFIX}今天：2 节课\n日程 &lt;img src=1&gt;\n\\[点我\\]\\(网址\\)`,
+      desp: `${PREFIX}今天：2 节课\n\n日程 &lt;img src=1&gt;\n\n\\[点我\\]\\(网址\\)`,
     })
   })
 
@@ -326,7 +346,7 @@ describe('buildPushPayload 生成 Server酱 标题和正文', () => {
     // 正文开头只写一次【小日子】，完整标题内容仍在第一行
     expect(
       result.desp.startsWith(
-        `${PREFIX}${rawTitle.slice(PREFIX.length)}\n原提醒`,
+        `${PREFIX}${rawTitle.slice(PREFIX.length)}\n\n原提醒`,
       ),
     ).toBe(true)
   })
@@ -337,8 +357,68 @@ describe('buildPushPayload 生成 Server酱 标题和正文', () => {
     ).toEqual({
       ok: true,
       title: '第一行 第二行',
-      desp: `${PREFIX}第一行 第二行\n正文`,
+      desp: `${PREFIX}第一行 第二行\n\n正文`,
     })
+  })
+
+  it('Server酱 正文每一处显示的换行都是两个 \\n，没有孤零零的一个 \\n；转义先做且不丢', () => {
+    const result = buildPushPayload({
+      title: '标题',
+      lines: [
+        '第一行\n第二行',
+        '* 星号开头\n# 标题开头\n- 列表开头\n1. 编号开头',
+        '用户空一行\r\n\r\n后面',
+      ],
+    })
+    expect(result).toEqual({
+      ok: true,
+      title: '标题',
+      desp:
+        `${PREFIX}第一行\n\n第二行\n\n` +
+        `\\* 星号开头\n\n\\# 标题开头\n\n\\- 列表开头\n\n1\\. 编号开头\n\n` +
+        '用户空一行\n\n后面',
+    })
+    if (!result.ok) return
+    expect(result.desp).not.toMatch(/(^|[^\n])\n([^\n]|$)/)
+    expect(result.desp).not.toContain('\n\n\n')
+    for (const raw of [
+      '* 星号开头',
+      '# 标题开头',
+      '- 列表开头',
+      '1. 编号开头',
+    ]) {
+      expect(result.desp).not.toContain(`\n\n${raw}`)
+    }
+    expect(result.desp).toContain('\\* 星号开头')
+    expect(result.desp).toContain('\\# 标题开头')
+    expect(result.desp).toContain('\\- 列表开头')
+    expect(result.desp).toContain('1\\. 编号开头')
+  })
+
+  it('两条提醒合成一条、每条多行时照旧一条跟一条，条数按提醒算', () => {
+    expect(
+      buildPushPayload({
+        title: '【小日子】第一条',
+        lines: ['第二行\n第三行', '第二条\n第二行'],
+      }),
+    ).toEqual({
+      ok: true,
+      title: '【小日子】第一条',
+      desp:
+        `${PREFIX}第二行\n\n第三行\n\n第二条\n\n第二行`,
+    })
+    // 1500 字超过时数的是两条提醒，不是四行。
+    const longFirst = `${'甲'.repeat(400)}\n${'乙'.repeat(300)}\n${'丙'.repeat(300)}`
+    const result = composePushText([
+      longFirst,
+      '丁'.repeat(600),
+      '戊'.repeat(10),
+    ])
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.text.length).toBeLessThanOrEqual(PUSH_TEXT_MAX_LENGTH)
+    expect(result.text).toContain('还有 2 条，打开小日子看')
+    expect(result.text).toContain(longFirst)
   })
 
   it('escapeMarkdown 可关掉（给纯文字渠道用）', () => {
@@ -406,13 +486,13 @@ describe('改用 Server酱 时多带一句提示', () => {
     ).toEqual({
       ok: true,
       title: '标题',
-      desp: `${PREFIX}第一行\n第二行\n${hint}`,
+      desp: `${PREFIX}第一行\n\n第二行\n\n${hint}`,
     })
   })
 
   it('正文连提示刚好 1500 字时原样放下，提示在最后', () => {
     const bodyLength =
-      PUSH_TEXT_MAX_LENGTH - PREFIX.length - 1 - hint.length
+      PUSH_TEXT_MAX_LENGTH - PREFIX.length - 2 - hint.length
     const body = 'a'.repeat(bodyLength)
     const result = buildPushPayloadWithHint({
       title: '标题',
@@ -422,11 +502,11 @@ describe('改用 Server酱 时多带一句提示', () => {
     expect(result).toEqual({
       ok: true,
       title: '标题',
-      desp: `${PREFIX}${body}\n${hint}`,
+      desp: `${PREFIX}${body}\n\n${hint}`,
     })
     if (result.ok) {
       expect(result.desp.length).toBe(PUSH_TEXT_MAX_LENGTH)
-      expect(result.desp.endsWith(`\n${hint}`)).toBe(true)
+      expect(result.desp.endsWith(`\n\n${hint}`)).toBe(true)
     }
   })
 
@@ -442,8 +522,8 @@ describe('改用 Server酱 时多带一句提示', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.desp.length).toBeLessThanOrEqual(PUSH_TEXT_MAX_LENGTH)
-    expect(result.desp.endsWith(`\n${hint}`)).toBe(true)
-    expect(result.desp).toContain('\n还有 1 条，打开小日子看\n')
+    expect(result.desp.endsWith(`\n\n${hint}`)).toBe(true)
+    expect(result.desp).toContain('\n\n还有 1 条，打开小日子看\n\n')
     expect(result.desp).not.toContain(body)
   })
 
@@ -460,7 +540,7 @@ describe('改用 Server酱 时多带一句提示', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.desp.length).toBeLessThanOrEqual(PUSH_TEXT_MAX_LENGTH)
-    expect(result.desp.endsWith(`\n${rebind}`)).toBe(true)
+    expect(result.desp.endsWith(`\n\n${rebind}`)).toBe(true)
     expect(result.desp).toContain('还有')
     expect(result.desp).not.toContain(lines[19])
   })
@@ -475,10 +555,10 @@ describe('改用 Server酱 时多带一句提示', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.title).toBe(`${rawTitle.slice(0, 31)}…`)
-    expect(result.desp.startsWith(`${PREFIX}${rawTitle.slice(PREFIX.length)}\n原提醒`)).toBe(
+    expect(result.desp.startsWith(`${PREFIX}${rawTitle.slice(PREFIX.length)}\n\n原提醒`)).toBe(
       true,
     )
-    expect(result.desp.endsWith(`\n${hint}`)).toBe(true)
+    expect(result.desp.endsWith(`\n\n${hint}`)).toBe(true)
     expect(result.desp.length).toBeLessThanOrEqual(PUSH_TEXT_MAX_LENGTH)
   })
 
@@ -492,7 +572,7 @@ describe('改用 Server酱 时多带一句提示', () => {
     expect(result).toEqual({
       ok: true,
       title: '标题',
-      desp: `${PREFIX}&lt;img src=1&gt;\n\\[点我\\]\\(网址\\)\n${hint}`,
+      desp: `${PREFIX}&lt;img src=1&gt;\n\n\\[点我\\]\\(网址\\)\n\n${hint}`,
     })
   })
 

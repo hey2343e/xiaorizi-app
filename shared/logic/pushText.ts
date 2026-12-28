@@ -84,13 +84,89 @@ export type PushTextResult =
   | { ok: false; error: typeof PUSH_BANNED_ERROR }
 
 function normalizeLine(line: string): string {
-  const flattened = (typeof line === 'string' ? line : '')
-    .replace(/[\r\n]+/g, ' ')
-    .trim()
-  if (flattened.startsWith(NOTIFY_TEXT_PREFIX)) {
-    return flattened.slice(NOTIFY_TEXT_PREFIX.length).trim()
+  if (typeof line !== 'string') return ''
+  const lines = line
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u2028\u2029]/g, '\n')
+    .split('\n')
+    .map((part) => part.trim())
+  if (lines[0]?.startsWith(NOTIFY_TEXT_PREFIX)) {
+    const first = lines[0].slice(NOTIFY_TEXT_PREFIX.length).trim()
+    lines[0] = first
   }
-  return flattened
+  while (lines.length > 0 && lines[0] === '') lines.shift()
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  return lines.join('\n')
+}
+
+/**
+ * 整理一条要发出去的内容：保留里面用户写的换行；
+ * Server酱 先转义，再把内部要显示的换行写成两个 \n。
+ */
+function prepareLine(line: string, escape: boolean): string {
+  const normalized = normalizeLine(line)
+  if (normalized === '') return ''
+  if (!escape) return normalized
+  const escaped = escapePushMarkdown(normalized)
+  return escaped.replace(/\n+/g, '\n\n')
+}
+
+/**
+ * 按真正发出去的长度截取开头：不切开表情、转义记号、HTML 转义和成对的换行，
+ * Server酱 里不会剩下孤零零的一个 \n。
+ */
+function takePreparedWithinLength(
+  text: string,
+  maxLength: number,
+  escaped: boolean,
+): string {
+  const parts = Array.from(
+    graphemeSegmenter.segment(text),
+    (part) => part.segment,
+  )
+  const units: string[] = []
+  let index = 0
+  while (index < parts.length) {
+    const part = parts[index] ?? ''
+    if (escaped && part === '\\' && index + 1 < parts.length) {
+      units.push(part + (parts[index + 1] ?? ''))
+      index += 2
+      continue
+    }
+    if (escaped && part === '&') {
+      let joined = ''
+      let cursor = index
+      while (cursor < parts.length && joined.length < 5) {
+        joined += parts[cursor] ?? ''
+        cursor += 1
+      }
+      const match = joined.match(/^&(?:amp|lt|gt);/)
+      if (match) {
+        let consumed = ''
+        let end = index
+        while (end < parts.length && consumed.length < match[0].length) {
+          consumed += parts[end] ?? ''
+          end += 1
+        }
+        units.push(match[0])
+        index = end
+        continue
+      }
+    }
+    if (part === '\n' && parts[index + 1] === '\n') {
+      units.push('\n\n')
+      index += 2
+      continue
+    }
+    units.push(part)
+    index += 1
+  }
+  let result = ''
+  for (const unit of units) {
+    if (result.length + unit.length > maxLength) break
+    result += unit
+  }
+  return result
 }
 
 function hasBannedOutgoingText(texts: readonly string[]): boolean {
@@ -118,32 +194,38 @@ export function composePushText(
   }
   const escape = options.escapeMarkdown === true
   const normalized = rawLines
-    .map(normalizeLine)
+    .map((line) => prepareLine(line, escape))
     .filter((line) => line.length > 0)
-    .map((line) => (escape ? escapePushMarkdown(line) : line))
-  const body = normalized.join('\n')
+  const separator = escape ? '\n\n' : '\n'
+  const body = normalized.join(separator)
   const full = `${NOTIFY_TEXT_PREFIX}${body}`
   if (full.length <= PUSH_TEXT_MAX_LENGTH) {
     return { ok: true, text: full }
   }
   const total = normalized.length
   for (let keep = total - 1; keep >= 1; keep -= 1) {
-    const keptText = `${NOTIFY_TEXT_PREFIX}${normalized.slice(0, keep).join('\n')}`
-    const candidate = `${keptText}\n${moreHint(total - keep)}`
+    const keptText = `${NOTIFY_TEXT_PREFIX}${normalized
+      .slice(0, keep)
+      .join(separator)}`
+    const candidate = `${keptText}${separator}${moreHint(total - keep)}`
     if (candidate.length <= PUSH_TEXT_MAX_LENGTH) {
       return { ok: true, text: candidate }
     }
   }
   // 没有一条能完整放下时，留第一条开头，再写还有 N 条。
   const suffix = moreHint(total)
-  const fixed = `${NOTIFY_TEXT_PREFIX}${total > 0 ? '\n' : ''}${suffix}`
+  const fixed = `${NOTIFY_TEXT_PREFIX}${total > 0 ? separator : ''}${suffix}`
   const budget = PUSH_TEXT_MAX_LENGTH - fixed.length
   if (total > 0 && budget > 0) {
-    const first = takeGraphemesWithinLength(normalized[0], budget)
+    const first = takePreparedWithinLength(
+      normalized[0] ?? '',
+      budget,
+      escape,
+    )
     if (first.length > 0) {
       return {
         ok: true,
-        text: `${NOTIFY_TEXT_PREFIX}${first}\n${suffix}`,
+        text: `${NOTIFY_TEXT_PREFIX}${first}${separator}${suffix}`,
       }
     }
   }
@@ -171,23 +253,24 @@ export function composePushTextWithHints(
   }
   const escape = options.escapeMarkdown === true
   const normalized = rawLines
-    .map(normalizeLine)
+    .map((line) => prepareLine(line, escape))
     .filter((line) => line.length > 0)
-    .map((line) => (escape ? escapePushMarkdown(line) : line))
   const normalizedHints = rawHints
-    .map(normalizeLine)
+    .map((line) => prepareLine(line, escape))
     .filter((line) => line.length > 0)
-    .map((line) => (escape ? escapePushMarkdown(line) : line))
-  const suffix = normalizedHints.map((line) => `\n${line}`).join('')
-  const body = normalized.join('\n')
+  const separator = escape ? '\n\n' : '\n'
+  const suffix = normalizedHints.map((line) => `${separator}${line}`).join('')
+  const body = normalized.join(separator)
   const full = `${NOTIFY_TEXT_PREFIX}${body}${suffix}`
   if (full.length <= PUSH_TEXT_MAX_LENGTH) {
     return { ok: true, text: full }
   }
   const total = normalized.length
   for (let keep = total - 1; keep >= 1; keep -= 1) {
-    const keptText = `${NOTIFY_TEXT_PREFIX}${normalized.slice(0, keep).join('\n')}`
-    const candidate = `${keptText}\n${moreHint(total - keep)}${suffix}`
+    const keptText = `${NOTIFY_TEXT_PREFIX}${normalized
+      .slice(0, keep)
+      .join(separator)}`
+    const candidate = `${keptText}${separator}${moreHint(total - keep)}${suffix}`
     if (candidate.length <= PUSH_TEXT_MAX_LENGTH) {
       return { ok: true, text: candidate }
     }
@@ -197,11 +280,15 @@ export function composePushTextWithHints(
   }
   // 没有一条能完整放下时，留第一条开头，再写还有 N 条和提示。
   const more = moreHint(total)
-  const tail = `\n${more}${suffix}`
+  const tail = `${separator}${more}${suffix}`
   const budget =
     PUSH_TEXT_MAX_LENGTH - NOTIFY_TEXT_PREFIX.length - tail.length
   if (budget > 0) {
-    const first = takeGraphemesWithinLength(normalized[0], budget)
+    const first = takePreparedWithinLength(
+      normalized[0] ?? '',
+      budget,
+      escape,
+    )
     if (first.length > 0) {
       return {
         ok: true,
@@ -247,7 +334,7 @@ export function buildPushPayload(input: {
   }
   const fitted = fitPushTitle(rawTitle)
   const lines = fitted.overflow
-    ? [fitted.overflow, ...rawLines]
+    ? [fitted.overflow.replace(/[\r\n\u2028\u2029]+/g, ' '), ...rawLines]
     : rawLines
   const composed = composePushText(lines, {
     escapeMarkdown: input.escapeMarkdown !== false,
@@ -275,7 +362,7 @@ export function buildPushPayloadWithHint(input: {
   }
   const fitted = fitPushTitle(rawTitle)
   const lines = fitted.overflow
-    ? [fitted.overflow, ...rawLines]
+    ? [fitted.overflow.replace(/[\r\n\u2028\u2029]+/g, ' '), ...rawLines]
     : rawLines
   const composed = composePushTextWithHint(lines, hint, {
     escapeMarkdown: input.escapeMarkdown !== false,

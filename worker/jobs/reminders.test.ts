@@ -1200,7 +1200,7 @@ describe('开关、时间、文字与推送方式', () => {
     expect(send.kind).toBe('serverchan')
     if (send.kind !== 'serverchan') return
     expect(send.desp).toBe(
-      '【小日子】今天没有安排\n微信 ClawBot 发不出去了，去跟它说一句话就能恢复。',
+      '【小日子】今天没有安排\n\n微信 ClawBot 发不出去了，去跟它说一句话就能恢复。',
     )
     const logs = await logsFor(userId)
     expect(logs[0].status).toBe('sent')
@@ -1388,7 +1388,7 @@ describe('开关、时间、文字与推送方式', () => {
     if (send?.kind === 'serverchan') {
       // Server酱 正文按 Markdown 转义，短横线在原文里是 \-
       expect(send.desp).toBe(
-        '【小日子】今天没有安排\n没连上微信助理，看一下 xiaorizi\\-cron 的绑定。',
+        '【小日子】今天没有安排\n\n没连上微信助理，看一下 xiaorizi\\-cron 的绑定。',
       )
     }
     expect(output).toContain(
@@ -4720,5 +4720,245 @@ describe('提醒里带上备注（固定场景，走真的定时程序）', () =
     })
     await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
     expect(fake.texts()).toEqual(['【小日子】经'])
+  })
+})
+
+describe('提醒文字换行（固定场景，走真的定时程序）', () => {
+  const sudden = Date.parse('2026-12-14T23:30:00Z')
+
+  it('两条提醒合成一条：每条里的多行都保住，ClawBot 和 Server酱 两种发法都对', async () => {
+    const mkNotify = (): Notify =>
+      makeNotify({
+        summary: {
+          enabled: true,
+          time: '07:30',
+          text: '第一行\n第二行',
+        },
+        deadline: {
+          enabled: true,
+          daysBefore: 1,
+          time: '07:30',
+          text: '截止第一行\n第二行{备注}',
+        },
+        itemReminder: { enabled: false },
+      })
+
+    const clawUser = 'u-nl-merge-claw'
+    await seedClawbot(clawUser)
+    await setNotify(clawUser, mkNotify())
+    await seedEvent({
+      id: 'dl-nl-merge-claw',
+      userId: clawUser,
+      kind: 'deadline',
+      title: '高数作业',
+      note: '备注们',
+      date: '2026-12-16',
+      startTime: null,
+      endTime: null,
+      remindMinutes: null,
+    })
+    const clawFake = new FakePush()
+    await runScheduled(sudden, clawFake)
+    expect(clawFake.texts()).toEqual([
+      '【小日子】第一行\n第二行\n截止第一行\n第二行\n备注们',
+    ])
+
+    const serverUser = 'u-nl-merge-sc'
+    await insertUser(serverUser, 'u_nl_merge_sc')
+    await seedServerchan(serverUser)
+    await setNotify(serverUser, mkNotify())
+    await seedEvent({
+      id: 'dl-nl-merge-sc',
+      userId: serverUser,
+      kind: 'deadline',
+      title: '高数作业',
+      note: '备注们',
+      date: '2026-12-16',
+      startTime: null,
+      endTime: null,
+      remindMinutes: null,
+    })
+    const serverFake = new FakePush()
+    serverFake.registerServerchan(serverUser)
+    await runScheduled(sudden, serverFake)
+    expect(serverFake.sends).toEqual([
+      {
+        kind: 'serverchan',
+        userId: serverUser,
+        title: '【小日子】第一行',
+        desp: '【小日子】第二行\n\n截止第一行\n\n第二行\n\n备注们',
+      },
+    ])
+  })
+
+  it('Server酱 正文逐字对：每一处换行都是两个 \\n，Markdown 特殊开头行被转义', async () => {
+    const userId = 'u-nl-markdown'
+    await insertUser(userId, 'u_nl_markdown')
+    await seedServerchan(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: {
+          enabled: true,
+          time: '07:30',
+          text: '第一行\n* 星号\n# 标题\n- 列表\n1. 编号',
+        },
+        deadline: { enabled: false },
+      }),
+    )
+    const fake = new FakePush()
+    fake.registerServerchan(userId)
+    await runScheduled(sudden, fake)
+    expect(fake.sends).toEqual([
+      {
+        kind: 'serverchan',
+        userId,
+        title: '【小日子】第一行',
+        desp: '【小日子】\\* 星号\n\n\\# 标题\n\n\\- 列表\n\n1\\. 编号',
+      },
+    ])
+    const send = fake.sends[0]
+    if (send?.kind === 'serverchan') {
+      expect(send.desp).not.toMatch(/(^|[^\n])\n([^\n]|$)/)
+      expect(send.desp).not.toContain('\n\n* 星号')
+      expect(send.desp).not.toContain('\n\n# 标题')
+      expect(send.desp).not.toContain('\n\n- 列表')
+      expect(send.desp).not.toContain('\n\n1. 编号')
+    }
+  })
+
+  it('日程标题和备注里的换行照旧变空格，不多出一行；两种发法都测', async () => {
+    const clawUser = 'u-nl-flatten-claw'
+    await seedClawbot(clawUser)
+    await setNotify(
+      clawUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-nl-flatten-claw',
+      userId: clawUser,
+      title: '第一行\n第二行',
+      note: '备注\n换行',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+    })
+    const clawFake = new FakePush()
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), clawFake)
+    expect(clawFake.texts()).toEqual([
+      '【小日子】⏰ 15 分钟后：第一行 第二行\n备注 换行',
+    ])
+
+    const serverUser = 'u-nl-flatten-sc'
+    await insertUser(serverUser, 'u_nl_flatten_sc')
+    await seedServerchan(serverUser)
+    await setNotify(
+      serverUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-nl-flatten-sc',
+      userId: serverUser,
+      title: '第一行\n第二行',
+      note: '备注\n换行',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+    })
+    const serverFake = new FakePush()
+    serverFake.registerServerchan(serverUser)
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), serverFake)
+    expect(serverFake.sends).toEqual([
+      {
+        kind: 'serverchan',
+        userId: serverUser,
+        title: '【小日子】⏰ 15 分钟后：第一行 第二行',
+        desp: '【小日子】备注 换行',
+      },
+    ])
+  })
+
+  it('超过 1500 字按真正发出去的长度算；还有 N 条数的是提醒不是行', async () => {
+    const userId = 'u-nl-long-claw'
+    await seedClawbot(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    for (let index = 0; index < 24; index += 1) {
+      await seedEvent({
+        id: `ev-nl-long-${String(index).padStart(2, '0')}`,
+        userId,
+        title: `甲${String(index).padStart(2, '0')}`,
+        note: '备'.repeat(60),
+        date: '2026-12-15',
+        startTime: '10:00',
+        endTime: '11:00',
+        remindMinutes: 15,
+      })
+    }
+    const fake = new FakePush()
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.texts()).toHaveLength(1)
+    const text = fake.texts()[0] ?? ''
+    expect(text.length).toBeLessThanOrEqual(1500)
+    expect(text).toContain('\n')
+    const kept = text.split('⏰ 15 分钟后：').length - 1
+    const hint = text.match(/还有 (\d+) 条，打开小日子看/)
+    expect(hint).not.toBeNull()
+    expect(Number(hint?.[1])).toBe(24 - kept)
+    expect(text.endsWith('打开小日子看')).toBe(true)
+  })
+
+  it('带「回一句」的提示跟着多行提醒最后另起一行，算提示不算条数', async () => {
+    const userId = 'u-nl-near-hint'
+    await seedClawbot(userId)
+    const notify = makeNotify({
+      summary: {
+        enabled: true,
+        time: '07:30',
+        text: '第一行\n第二行',
+      },
+      deadline: { enabled: false },
+    })
+    notify.clawbot = {
+      ...notify.clawbot,
+      ten: { ...notify.clawbot.ten, enabled: false },
+    }
+    await setNotify(userId, notify)
+    const spokeAt = sudden - 30_000
+    for (let index = 0; index < 8; index += 1) {
+      await execSql(
+        `INSERT INTO push_log (
+           id, user_id, kind, dedupe_key, status, items, error, created_at
+         ) VALUES (?, ?, 'summary', ?, 'sent', ?, NULL, ?)`,
+        [
+          newUuidV7(),
+          userId,
+          `old-nl-${index}`,
+          JSON.stringify({
+            keys: [`old-nl-${index}`],
+            tried: [{ via: 'clawbot', result: 'sent' }],
+          }),
+          new Date(spokeAt + 20_000).toISOString(),
+        ],
+      )
+    }
+    const fake = new FakePush()
+    await runScheduled(sudden, fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】第一行\n第二行\n（还能再发 1 条，回我一个字就能接着收）',
+    ])
   })
 })

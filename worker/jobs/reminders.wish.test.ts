@@ -308,7 +308,7 @@ describe('开关、合并、单独发、同一分钟别的提醒、没节日的�
     await runAt('2026-12-24T23:30:00Z', fake)
     expect(fake.textsFor('u-wish-other')).toEqual([
       '【小日子】今天：1 个日程\n' +
-        '祝你今天收到礼物，没收到就自己拆一个。\n' +
+        '祝你今天收到礼物，没收到就自己拆一个。\n\n' +
         '⏰ 15 分钟后：站会',
     ])
     const rows = await logsFor('u-wish-other')

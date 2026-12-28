@@ -364,7 +364,7 @@ describe('直接跑 runReminderJob 的固定场景（期望写死）', () => {
     const second = await runAt(user, '2026-12-16T01:46:00Z')
     expect(second).toMatchObject({ sent: 1, failed: 0, skipped: 0 })
     expect(user.sends[1]).toBe(
-      '【小日子】⏰ 15 分钟后：删了一次\n⏰ 15 分钟后：勾掉了一次\n⏰ 15 分钟后：挪到明天',
+      '【小日子】⏰ 15 分钟后：删了一次\n⏰ 15 分钟后：勾掉了一次\n\n⏰ 15 分钟后：挪到明天',
     )
   })
 

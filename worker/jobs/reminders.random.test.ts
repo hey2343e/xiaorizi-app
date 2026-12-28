@@ -685,12 +685,21 @@ async function runSeed(seed: number): Promise<void> {
         `seed=${seed} ${key} 超过 10 分钟才发`,
       ).toBeLessThanOrEqual(10 * MINUTE_MS)
     }
-    const expectedMessage = `${NOTIFY_TEXT_PREFIX}${keys
-      .map(
-        (key) =>
-          expected.get(expectKey(row.user_id, key))?.text ?? '',
-      )
-      .join('\n')}`
+    const expectedTexts = keys.map(
+      (key) => expected.get(expectKey(row.user_id, key))?.text ?? '',
+    )
+    const firstText = expectedTexts[0] ?? ''
+    const firstBreak = firstText.indexOf('\n')
+    const firstLine =
+      firstBreak < 0 ? firstText : firstText.slice(0, firstBreak)
+    const restTexts =
+      firstBreak < 0
+        ? expectedTexts.slice(1)
+        : [firstText.slice(firstBreak + 1), ...expectedTexts.slice(1)]
+    const expectedMessage =
+      restTexts.length > 0
+        ? `${NOTIFY_TEXT_PREFIX}${firstLine}\n${restTexts.join('\n\n')}`
+        : `${NOTIFY_TEXT_PREFIX}${firstText}`
     const rawActual = actualMessages.get(
       `${row.user_id}|${sentMinute}`,
     )

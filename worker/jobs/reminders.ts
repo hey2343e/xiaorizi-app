@@ -1639,10 +1639,18 @@ export async function runReminderJob(
         cpuResume()
       }
       const keys = result.due.map((item) => item.key)
-      const message =
-        result.message ??
-        `${NOTIFY_TEXT_PREFIX}${result.due.map((item) => item.text).join('\n')}`
-      const [title, ...lines] = message.split('\n')
+      const items = result.due.map((item) => item.text)
+      const firstText = items[0] ?? ''
+      const firstBreak = firstText.indexOf('\n')
+      const firstLine =
+        firstBreak < 0 ? firstText : firstText.slice(0, firstBreak)
+      const firstRest =
+        firstBreak < 0 ? '' : firstText.slice(firstBreak + 1)
+      // 标题还是第一行的非空文字；Server酱 正文从第一行下面开始。
+      // 「还有 N 条」靠 items（一条提醒一项）来数，不会把一行算成一条。
+      const title = `${NOTIFY_TEXT_PREFIX}${firstLine}`
+      const lines =
+        firstRest.length > 0 ? [firstRest, ...items.slice(1)] : items.slice(1)
       const userDeps: PushServiceDeps = {
         ...baseServiceDeps,
         role: user.role === 'admin' ? 'admin' : 'user',
@@ -1654,6 +1662,7 @@ export async function runReminderJob(
           userId: user.userId,
           title,
           lines,
+          items,
           kind: result.due[0].kind as PushLogKind,
           dedupeKey: keys[0],
           dedupeKeys: keys,
