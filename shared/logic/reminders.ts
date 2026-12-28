@@ -92,6 +92,8 @@ const GRACE_MS = 10 * MINUTE_MS
 /** 只看最近 24 小时，再早的不管。 */
 const LOOKBACK_MS = 24 * HOUR_MS
 const OVERDUE_DAYS = 30
+const NOTE_MAX_LENGTH = 60
+const noteSegmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 
 const DEFAULT_SUMMARY_MINUTES = 7 * 60 + 30
 const DEFAULT_DEADLINE_MINUTES = 20 * 60
@@ -654,18 +656,47 @@ function cleanSpaces(text: string): string {
   return text.replace(/[ \t]{2,}/g, ' ').trim()
 }
 
+/** 备注整理：换行和连着的空白换成一个空格，去掉头尾空白；全空白的当作没填。 */
+function normalizeNote(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const collapsed = raw.replace(/\s+/g, ' ').trim()
+  return collapsed.length > 0 ? collapsed : null
+}
+
+/** 备注最多留 60 个字（按可见字符数，表情算一个，不切成半个）。 */
+function fitNote(note: string): string {
+  let count = 0
+  let kept = ''
+  for (const part of noteSegmenter.segment(note)) {
+    if (count >= NOTE_MAX_LENGTH) return `${kept}…`
+    kept += part.segment
+    count += 1
+  }
+  return kept
+}
+
+/** 在原句下面另起一行接备注；没填、全空白或命中拦词时原句原样返回。 */
+function appendNoteLine(sentence: string, rawNote: unknown): string {
+  const note = normalizeNote(rawNote)
+  if (note === null) return sentence
+  // 拦词看完整备注（截短前查），命中就整行不带。
+  if (findBannedWord(note) !== null) return sentence
+  return `${sentence}\n${fitNote(note)}`
+}
+
 function renderDeadlineText(
   title: string,
   daysBefore: number,
   customText: string | undefined,
+  rawNote: unknown,
 ): string {
   const when = daysBefore === 1 ? '明天' : `${daysBefore} 天后`
   const template = customText ?? NOTIFY_TEXT_META.deadline.defaultText
-  let text = renderNotifyText(template, { 几天后: when, 名字: title })
+  const text = renderNotifyText(template, { 几天后: when, 名字: title })
   if (findBannedWord(text) !== null) {
-    text = `📌 ${when}有一个截止`
+    return `📌 ${when}有一个截止`
   }
-  return text
+  return appendNoteLine(text, rawNote)
 }
 
 function renderItemReminderText(
@@ -673,20 +704,21 @@ function renderItemReminderText(
   labelBase: string,
   labelAfter: string,
   customText: string | undefined,
+  rawNote: unknown,
 ): string {
   const template = customText ?? NOTIFY_TEXT_META.itemReminder.defaultText
   // 「{多久}后」先整个换掉，0 分钟、全天分别换成「现在」「明天」「今天」。
   const prepared = template.split('{多久}后').join(labelAfter)
-  let text = renderNotifyText(prepared, {
+  const rendered = renderNotifyText(prepared, {
     多久: labelBase,
     名字: title,
     地点: '',
   })
-  text = cleanSpaces(text)
+  const text = cleanSpaces(rendered)
   if (findBannedWord(text) !== null) {
-    text = `⏰ ${labelAfter}有一个日程`
+    return `⏰ ${labelAfter}有一个日程`
   }
-  return text
+  return appendNoteLine(text, rawNote)
 }
 
 function renderHabitText(
@@ -978,6 +1010,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
             labelBase,
             labelAfter,
             readText(itemReminderSection),
+            item.note,
           )
           eventDue.push({ key, kind: 'event', dueAt, text })
           if (emitted === null) emitted = new Set<string>()
@@ -1056,6 +1089,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
             item.title,
             daysBefore,
             readText(deadlineSection),
+            item.note,
           )
           deadlineDue.push({ key, kind: 'deadline', dueAt, text })
           if (emitted === null) emitted = new Set<string>()

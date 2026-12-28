@@ -1029,7 +1029,7 @@ function narrowNotify(
 function safeItemsFor(expanded: ReturnType<typeof expandCalendar>) {
   return expanded.map((item) =>
     findBannedWord(item.title) !== null
-      ? { ...item, title: BANNED_TITLE_REPLACEMENT }
+      ? { ...item, title: BANNED_TITLE_REPLACEMENT, note: '' }
       : item,
   )
 }

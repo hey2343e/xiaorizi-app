@@ -2396,3 +2396,289 @@ describe('改了时间按新时间再提醒：新 key 与比较', () => {
     expect(losAngeles.due).toEqual([])
   })
 })
+
+describe('提醒里带上备注', () => {
+  const onlyItems = makeNotify({
+    summary: { enabled: false },
+    deadline: { enabled: false },
+    habit: { enabled: false },
+  })
+
+  it('日程、截止、全天都在原句下面另起一行写备注；没填、全空白和以前一个字不差', () => {
+    const event = run(bj('2026-12-15', '09:45'), {
+      notify: onlyItems,
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '交材料',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: '带身份证和两张照片',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(event, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
+    ).toBe('⏰ 15 分钟后：交材料\n带身份证和两张照片')
+    expect(event.message).toBe(
+      '【小日子】⏰ 15 分钟后：交材料\n带身份证和两张照片',
+    )
+
+    const deadline = run(bj('2026-12-15', '20:00'), {
+      notify: makeNotify({ summary: { enabled: false } }),
+      items: [
+        deadlineItem({
+          date: '2026-12-16',
+          title: '高数作业',
+          note: '写在第 3 页',
+        }),
+      ],
+    })
+    expect(dueByKey(deadline, 'deadline:dl1:2026-12-16')?.text).toBe(
+      '📌 明天截止：高数作业\n写在第 3 页',
+    )
+
+    const allDay = run(bj('2026-12-15', '20:00'), {
+      notify: onlyItems,
+      items: [
+        eventItem({
+          date: '2026-12-16',
+          title: '比赛',
+          allDay: true,
+          startTime: null,
+          endTime: null,
+          remindMinutes: 240,
+          note: '记得带伞',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(allDay, 'event:ev1:2026-12-16@2026-12-16Tday-240')?.text,
+    ).toBe('⏰ 明天：比赛\n记得带伞')
+
+    const noNote = run(bj('2026-12-15', '09:45'), {
+      notify: onlyItems,
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '交材料',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: '',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(noNote, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
+    ).toBe('⏰ 15 分钟后：交材料')
+
+    const blankNote = run(bj('2026-12-15', '09:45'), {
+      notify: onlyItems,
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '交材料',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: ' \n\t  ',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(blankNote, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
+    ).toBe('⏰ 15 分钟后：交材料')
+  })
+
+  it('备注里的换行和连着的空白换成一个空格，去掉头尾空白', () => {
+    const result = run(bj('2026-12-15', '09:45'), {
+      notify: onlyItems,
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '测试',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: '  第一行\n第二行 \t 三   四  ',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(result, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
+    ).toBe('⏰ 15 分钟后：测试\n第一行 第二行 三 四')
+  })
+
+  it('超过 60 个字留前 60 个再加省略号，表情算一个，不切成半个', () => {
+    const make = (note: string) =>
+      dueByKey(
+        run(bj('2026-12-15', '09:45'), {
+          notify: onlyItems,
+          items: [
+            eventItem({
+              date: '2026-12-15',
+              title: '测试',
+              startTime: '10:00',
+              remindMinutes: 15,
+              note,
+            }),
+          ],
+        }),
+        'event:ev1:2026-12-15@2026-12-15T10:00-15',
+      )?.text
+
+    expect(make('甲'.repeat(60))).toBe(
+      `⏰ 15 分钟后：测试\n${'甲'.repeat(60)}`,
+    )
+    expect(make('乙'.repeat(61))).toBe(
+      `⏰ 15 分钟后：测试\n${'乙'.repeat(60)}…`,
+    )
+    expect(make(`${'丙'.repeat(59)}👨‍👩‍👧‍👦`)).toBe(
+      `⏰ 15 分钟后：测试\n${'丙'.repeat(59)}👨‍👩‍👧‍👦`,
+    )
+    expect(make(`${'丁'.repeat(59)}👨‍👩‍👧‍👦戊`)).toBe(
+      `⏰ 15 分钟后：测试\n${'丁'.repeat(59)}👨‍👩‍👧‍👦…`,
+    )
+  })
+
+  it('用户自己写的文字后面也接备注，备注里的大括号不替换', () => {
+    const result = run(bj('2026-12-15', '09:45'), {
+      notify: makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        habit: { enabled: false },
+        itemReminder: { text: '提醒：{多久}后要做{名字} {地点}' },
+      }),
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '数学',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: '备注里有{名字}和{多久}',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(result, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
+    ).toBe('提醒：15 分钟后要做数学\n备注里有{名字}和{多久}')
+  })
+
+  it('几条合成一条时每条备注跟在自己那句下面；每日汇总不带备注', () => {
+    const result = run(bj('2026-12-15', '09:45'), {
+      notify: onlyItems,
+      items: [
+        eventItem({
+          eventId: 'ev1',
+          date: '2026-12-15',
+          title: '交材料',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: '带身份证',
+        }),
+        eventItem({
+          eventId: 'ev2',
+          date: '2026-12-15',
+          title: '带电脑',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: '充电器',
+        }),
+      ],
+    })
+    expect(result.message).toBe(
+      '【小日子】⏰ 15 分钟后：交材料\n带身份证\n⏰ 15 分钟后：带电脑\n充电器',
+    )
+
+    const summary = run(bj('2026-12-15', '07:30'), {
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '早课',
+          startTime: '07:45',
+          endTime: '08:45',
+          remindMinutes: 15,
+          note: '教室在二楼',
+        }),
+      ],
+    })
+    expect(summary.due.map((item) => item.kind)).toEqual([
+      'summary',
+      'event',
+    ])
+    expect(dueByKey(summary, 'summary:2026-12-15')?.text).toBe(
+      '今天：1 个日程',
+    )
+    expect(
+      dueByKey(summary, 'event:ev1:2026-12-15@2026-12-15T07:45-15')?.text,
+    ).toBe('⏰ 15 分钟后：早课\n教室在二楼')
+    expect(summary.message).toBe(
+      '【小日子】今天：1 个日程\n⏰ 15 分钟后：早课\n教室在二楼',
+    )
+  })
+
+  it('备注碰到拦词整行不带、标题那句照发；看完整备注不是截短以后的', () => {
+    const forbidden = run(bj('2026-12-15', '09:45'), {
+      notify: onlyItems,
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '交材料',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: '记得带姨妈巾',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(forbidden, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
+    ).toBe('⏰ 15 分钟后：交材料')
+
+    const afterSixty = run(bj('2026-12-15', '09:45'), {
+      notify: onlyItems,
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '交材料',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: `${'甲'.repeat(60)}月经`,
+        }),
+      ],
+    })
+    const afterSixtyText = dueByKey(
+      afterSixty,
+      'event:ev1:2026-12-15@2026-12-15T10:00-15',
+    )?.text
+    expect(afterSixtyText).toBe('⏰ 15 分钟后：交材料')
+    expect(findBannedWord(afterSixty.message ?? '')).toBeNull()
+
+    const bannedTitle = run(bj('2026-12-15', '09:45'), {
+      notify: onlyItems,
+      items: [
+        eventItem({
+          date: '2026-12-15',
+          title: '月经提醒',
+          startTime: '10:00',
+          remindMinutes: 15,
+          note: '不要出现的备注',
+        }),
+      ],
+    })
+    expect(
+      dueByKey(bannedTitle, 'event:ev1:2026-12-15@2026-12-15T10:00-15')?.text,
+    ).toBe('⏰ 15 分钟后有一个日程')
+
+    const bannedDeadline = run(bj('2026-12-15', '20:00'), {
+      notify: makeNotify({ summary: { enabled: false } }),
+      items: [
+        deadlineItem({
+          date: '2026-12-16',
+          title: '姨妈作业',
+          note: '不要出现的备注',
+        }),
+      ],
+    })
+    expect(dueByKey(bannedDeadline, 'deadline:dl1:2026-12-16')?.text).toBe(
+      '📌 明天有一个截止',
+    )
+  })
+})
