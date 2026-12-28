@@ -727,7 +727,11 @@ async function runIdleOnce(page: Page, remaining: number): Promise<boolean> {
 interface FiberLike {
   memoizedProps?: unknown
   memoizedState?: unknown
+  stateNode?: unknown
+  alternate?: FiberLike | null
   return?: FiberLike | null
+  child?: FiberLike | null
+  sibling?: FiberLike | null
 }
 
 function readYearViewHooksScript(): void {
@@ -738,19 +742,31 @@ function readYearViewHooksScript(): void {
     name.startsWith('__reactFiber$'),
   )
   if (!key) throw new Error('找不到 React fiber')
-  let fiber = (el as unknown as Record<string, FiberLike | undefined>)[key]
-  while (fiber) {
-    const props = fiber.memoizedProps
+  // DOM 节点上记的是第一次挂载时的 fiber；更新后会换成 alternate。
+  // 沿着 return 走到 HostRoot，再按 FiberRoot.current 认出真正在用的那一份。
+  const node = (el as unknown as Record<string, FiberLike | undefined>)[key]
+  let top = node
+  while (top?.return) top = top.return
+  const root = (top?.stateNode ?? null) as { current?: FiberLike } | null
+  const stack: FiberLike[] = root?.current ? [root.current] : []
+  let fiber: FiberLike | null = null
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (!current) continue
+    const props = current.memoizedProps
     if (
       props &&
       typeof props === 'object' &&
       'year' in props &&
       'today' in props &&
-      'inYear' in props
+      'inYear' in props &&
+      'active' in props
     ) {
+      fiber = current
       break
     }
-    fiber = fiber.return ?? undefined
+    if (current.sibling) stack.push(current.sibling)
+    if (current.child) stack.push(current.child)
   }
   if (!fiber) throw new Error('找不到 YearView fiber')
   ;(
@@ -770,19 +786,29 @@ async function yearViewDidNotRender(page: Page): Promise<boolean> {
       name.startsWith('__reactFiber$'),
     )
     if (!key) return false
-    let fiber = (el as unknown as Record<string, FiberLike | undefined>)[key]
-    while (fiber) {
-      const props = fiber.memoizedProps
+    const node = (el as unknown as Record<string, FiberLike | undefined>)[key]
+    let top = node
+    while (top?.return) top = top.return
+    const root = (top?.stateNode ?? null) as { current?: FiberLike } | null
+    const stack: FiberLike[] = root?.current ? [root.current] : []
+    let fiber: FiberLike | null = null
+    while (stack.length > 0) {
+      const current = stack.pop()
+      if (!current) continue
+      const props = current.memoizedProps
       if (
         props &&
         typeof props === 'object' &&
         'year' in props &&
         'today' in props &&
-        'inYear' in props
+        'inYear' in props &&
+        'active' in props
       ) {
+        fiber = current
         break
       }
-      fiber = fiber.return ?? undefined
+      if (current.sibling) stack.push(current.sibling)
+      if (current.child) stack.push(current.child)
     }
     if (!fiber) return false
     return (
@@ -801,10 +827,16 @@ async function yearViewActive(page: Page): Promise<boolean> {
       name.startsWith('__reactFiber$'),
     )
     if (!key) return false
-    let fiber = (el as unknown as Record<string, FiberLike | undefined>)[key]
+    const node = (el as unknown as Record<string, FiberLike | undefined>)[key]
+    let top = node
+    while (top?.return) top = top.return
+    const root = (top?.stateNode ?? null) as { current?: FiberLike } | null
+    const stack: FiberLike[] = root?.current ? [root.current] : []
     let active = false
-    while (fiber) {
-      const props = fiber.memoizedProps
+    while (stack.length > 0) {
+      const current = stack.pop()
+      if (!current) continue
+      const props = current.memoizedProps
       if (
         props &&
         typeof props === 'object' &&
@@ -814,8 +846,10 @@ async function yearViewActive(page: Page): Promise<boolean> {
         'active' in props
       ) {
         active = (props as { active?: boolean }).active === true
+        break
       }
-      fiber = fiber.return ?? undefined
+      if (current.sibling) stack.push(current.sibling)
+      if (current.child) stack.push(current.child)
     }
     return active
   })
@@ -1559,6 +1593,305 @@ test.describe('年视图（日历页）', () => {
     await expect(heading(page, '12月')).toBeVisible()
     await expect(page.locator('.hd-year')).toHaveCount(1)
     await waitZoomSettled(page, 'month')
+  })
+
+  test('年历、日视图、周视图、列表来回切 10 次：离开的都停了，监听、定时器、重画次数不涨', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000)
+    await installMiniDrawProbe(page)
+    await gotoCalendar(page, { events: [sampleEvent()] })
+    await waitPreparedMiniMonths(page)
+
+    // 在页面里数清现在真正挂着的监听、定时器和下一帧回调；只比较同一阶段的前后差值
+    await page.evaluate(() => {
+      interface LeakState {
+        listeners: Map<string, EventTarget>
+        timeouts: Set<number>
+        intervals: Set<number>
+        rafs: Set<number>
+      }
+      const state: LeakState = {
+        listeners: new Map(),
+        timeouts: new Set(),
+        intervals: new Set(),
+        rafs: new Set(),
+      }
+      ;(
+        window as unknown as { __leakProbe?: LeakState }
+      ).__leakProbe = state
+      const targetIds = new WeakMap<object, number>()
+      let nextTargetId = 1
+      const targetId = (target: object): number => {
+        let id = targetIds.get(target)
+        if (id === undefined) {
+          id = nextTargetId
+          nextTargetId += 1
+          targetIds.set(target, id)
+        }
+        return id
+      }
+      const listenerIds = new WeakMap<object, number>()
+      let nextListenerId = 1
+      const listenerId = (listener: object): number => {
+        let id = listenerIds.get(listener)
+        if (id === undefined) {
+          id = nextListenerId
+          nextListenerId += 1
+          listenerIds.set(listener, id)
+        }
+        return id
+      }
+      const captureOf = (options: unknown): boolean => {
+        if (typeof options === 'boolean') return options
+        if (options && typeof options === 'object') {
+          return Boolean((options as { capture?: unknown }).capture)
+        }
+        return false
+      }
+      const listenerKey = (
+        target: EventTarget,
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options: unknown,
+      ): string =>
+        `${targetId(target)}|${type}|${captureOf(options)}|${listenerId(
+          listener as object,
+        )}`
+
+      const add = EventTarget.prototype.addEventListener
+      const remove = EventTarget.prototype.removeEventListener
+      EventTarget.prototype.addEventListener = function (
+        this: EventTarget,
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions,
+      ): void {
+        if (
+          listener &&
+          (typeof listener === 'function' || typeof listener === 'object')
+        ) {
+          const key = listenerKey(this, type, listener, options)
+          if (!state.listeners.has(key)) state.listeners.set(key, this)
+        }
+        add.call(this, type, listener, options)
+      } as typeof EventTarget.prototype.addEventListener
+      EventTarget.prototype.removeEventListener = function (
+        this: EventTarget,
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | EventListenerOptions,
+      ): void {
+        if (
+          listener &&
+          (typeof listener === 'function' || typeof listener === 'object')
+        ) {
+          state.listeners.delete(listenerKey(this, type, listener, options))
+        }
+        remove.call(this, type, listener, options)
+      } as typeof EventTarget.prototype.removeEventListener
+
+      const rawSetTimeout = window.setTimeout as (
+        this: Window,
+        handler: TimerHandler,
+        timeout?: number,
+        ...args: unknown[]
+      ) => number
+      const rawClearTimeout = window.clearTimeout as (
+        this: Window,
+        id?: number,
+      ) => void
+      window.setTimeout = function (
+        handler: TimerHandler,
+        timeout?: number,
+        ...args: unknown[]
+      ): number {
+        let id = 0
+        const run =
+          typeof handler === 'function'
+            ? function (
+                this: unknown,
+                ...callbackArgs: unknown[]
+              ): unknown {
+                state.timeouts.delete(id)
+                return (
+                  handler as (...values: unknown[]) => unknown
+                ).apply(this, callbackArgs)
+              }
+            : handler
+        id = rawSetTimeout.call(window, run, timeout, ...args)
+        state.timeouts.add(id)
+        return id
+      } as typeof window.setTimeout
+      window.clearTimeout = function (id?: number): void {
+        if (id !== undefined) state.timeouts.delete(id)
+        rawClearTimeout.call(window, id)
+      } as typeof window.clearTimeout
+
+      const rawSetInterval = window.setInterval as (
+        this: Window,
+        handler: TimerHandler,
+        timeout?: number,
+        ...args: unknown[]
+      ) => number
+      const rawClearInterval = window.clearInterval as (
+        this: Window,
+        id?: number,
+      ) => void
+      window.setInterval = function (
+        handler: TimerHandler,
+        timeout?: number,
+        ...args: unknown[]
+      ): number {
+        const id = rawSetInterval.call(window, handler, timeout, ...args)
+        state.intervals.add(id)
+        return id
+      } as typeof window.setInterval
+      window.clearInterval = function (id?: number): void {
+        if (id !== undefined) state.intervals.delete(id)
+        rawClearInterval.call(window, id)
+      } as typeof window.clearInterval
+
+      const rawRaf = window.requestAnimationFrame as (
+        this: Window,
+        callback: FrameRequestCallback,
+      ) => number
+      const rawCancelRaf = window.cancelAnimationFrame as (
+        this: Window,
+        id: number,
+      ) => void
+      window.requestAnimationFrame = function (
+        callback: FrameRequestCallback,
+      ): number {
+        let id = 0
+        const run = (time: number): void => {
+          state.rafs.delete(id)
+          callback(time)
+        }
+        id = rawRaf.call(window, run)
+        state.rafs.add(id)
+        return id
+      } as typeof window.requestAnimationFrame
+      window.cancelAnimationFrame = function (id: number): void {
+        state.rafs.delete(id)
+        rawCancelRaf.call(window, id)
+      } as typeof window.cancelAnimationFrame
+    })
+    const leakSnapshot = (): Promise<{
+      listeners: number
+      timeouts: number
+      intervals: number
+      rafs: number
+    }> =>
+      page.evaluate(() => {
+        const state = (
+          window as unknown as {
+            __leakProbe?: {
+              listeners: Map<string, EventTarget>
+              timeouts: Set<number>
+              intervals: Set<number>
+              rafs: Set<number>
+            }
+          }
+        ).__leakProbe
+        if (!state) throw new Error('没有安装泄漏探针')
+        // 已经卸下来的节点连同它身上的监听一起被丢掉，不算还在的监听
+        let listeners = 0
+        for (const target of state.listeners.values()) {
+          if (
+            target === window ||
+            target === document ||
+            (target instanceof Element && target.isConnected)
+          ) {
+            listeners += 1
+          }
+        }
+        return {
+          listeners,
+          timeouts: state.timeouts.size,
+          intervals: state.intervals.size,
+          rafs: state.rafs.size,
+        }
+      })
+
+    const viewGroup = page.getByRole('radiogroup', { name: '看哪种' })
+    const oneRound = async (check: boolean): Promise<void> => {
+      await enterYear(page)
+      if (check) await expect.poll(() => yearViewActive(page)).toBe(true)
+      await page.locator('.hd-mini[data-ym="2026-12"]').click()
+      await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+      await waitZoomSettled(page, 'month')
+      if (check) {
+        await expect.poll(() => yearViewActive(page)).toBe(false)
+        await waitMiniDrawsQuiet(page)
+        const quiet = await readMiniDrawProbe(page)
+        await page.evaluate(() => {
+          document.documentElement.setAttribute('data-paper', 'dark')
+        })
+        await nextFrames(page)
+        expect(await readMiniDrawProbe(page)).toEqual(quiet)
+        await page.evaluate(() => {
+          document.documentElement.setAttribute('data-paper', 'light')
+        })
+        await nextFrames(page)
+        expect(await readMiniDrawProbe(page)).toEqual(quiet)
+      }
+
+      await viewGroup.getByRole('radio', { name: '日', exact: true }).click()
+      await expect(heading(page, '12月24日')).toBeVisible()
+      await expect(page.locator('.hd-year')).toHaveCount(0)
+      await expect(
+        page.locator('.hd-cal.hd-time[data-kind="day"]'),
+      ).toHaveCount(1)
+
+      await viewGroup.getByRole('radio', { name: '周', exact: true }).click()
+      await expect(heading(page, '12月')).toBeVisible()
+      await expect(page.locator('.hd-year')).toHaveCount(0)
+      await expect(
+        page.locator('.hd-cal.hd-time[data-kind="week"]'),
+      ).toHaveCount(1)
+
+      await viewGroup.getByRole('radio', { name: '列表', exact: true }).click()
+      await expectAgendaListReady(page)
+      await expect(page.locator('.hd-year')).toHaveCount(0)
+
+      await viewGroup.getByRole('radio', { name: '月', exact: true }).click()
+      await expect(heading(page, '12月')).toBeVisible()
+      await waitZoomSettled(page, 'month')
+      if (check) {
+        await expect.poll(() => yearViewActive(page)).toBe(false)
+      }
+    }
+
+    await oneRound(false)
+    await waitPreparedMiniMonths(page)
+    await page.waitForTimeout(700)
+    await nextFrames(page)
+    await resetMiniDrawProbe(page)
+    const baseline = await leakSnapshot()
+
+    for (let round = 0; round < 10; round += 1) {
+      await oneRound(true)
+    }
+    await waitPreparedMiniMonths(page)
+    await page.waitForTimeout(700)
+    await nextFrames(page)
+    expect(await leakSnapshot()).toEqual(baseline)
+    // 回到月历后年历已睡下：再换底色也不该重画小月历
+    await resetMiniDrawProbe(page)
+    await page.evaluate(() => {
+      document.documentElement.setAttribute('data-paper', 'dark')
+    })
+    await nextFrames(page)
+    await page.evaluate(() => {
+      document.documentElement.setAttribute('data-paper', 'light')
+    })
+    await nextFrames(page)
+    expect(await readMiniDrawProbe(page)).toEqual({
+      fillText: 0,
+      widthSets: 0,
+      heightSets: 0,
+    })
   })
 
   test('减少动态效果时直接切换', async ({ page }) => {

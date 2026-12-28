@@ -1627,6 +1627,33 @@ describe('返工 1：翻页按主键、日程与改动一致、批大小按字�
     expect(new TextEncoder().encode(raw ?? '').length).toBeGreaterThan(1_000_000)
   })
 
+  it('拆到只剩一行约 1.85 MB：存得下，能完整读回来', async () => {
+    await insertUser('u-onerow-185', 'u_onerow_185')
+    await setPrefs('u-onerow-185', { notify: JSON.stringify(quietNotify()) })
+    // 617,000 个汉字在 UTF-8 里是 1,851,000 字节，加上这一行的字段名和 JSON 转义约 1.85 MB。
+    const title = '汉'.repeat(617_000)
+    expect(new TextEncoder().encode(title).length).toBe(1_851_000)
+    await seedEvent({ userId: 'u-onerow-185', title })
+    await runScheduled(beijing('2026-12-15', '03:05'))
+    const raw = await readBackup('2026-12-15')
+    expect(raw).not.toBeNull()
+    const bytes = new TextEncoder().encode(raw ?? '').length
+    expect(bytes).toBeGreaterThan(1_850_000)
+    expect(bytes).toBeLessThan(1_900_000)
+    const parsed = JSON.parse(raw ?? '{}') as BackupJson
+    const rows = parsed.users[0]?.tables.events ?? []
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.title).toBe(title)
+    expect((await readState()).lastSuccessDate).toBe('2026-12-15')
+    const metadata = (
+      await (env.BACKUP as KVNamespace).getWithMetadata(
+        'backup/2026-12-15',
+        'text',
+      )
+    ).metadata as BackupMetadata | null
+    expect(metadata?.bytes).toBe(bytes)
+  })
+
   it('拆到只剩一行还超过 1.9 MB：备份失败，日志只写哪张表、不写内容', async () => {
     await insertUser('u-onerow', 'u_onerow')
     await setPrefs('u-onerow', { notify: JSON.stringify(quietNotify()) })

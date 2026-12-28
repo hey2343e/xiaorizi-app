@@ -1189,6 +1189,16 @@ test('翻页跟手：按住往左往右各慢慢拖 20、60、120 像素纸边�
       ),
     ).toBe(false)
   }
+
+  // 慢慢拖 60px（超过 24px 的门槛），停住再慢慢松手：不算甩也会翻过去
+  await holdDrag(page, 'left', 60)
+  await page.waitForTimeout(150)
+  await page.mouse.up()
+  await waitSettled(page)
+  await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-cell[data-date="2027-01-01"]'),
+  ).toHaveAttribute('data-selected', '')
 })
 
 test('藏着的纸做好后日程改了，再翻看到的是新的', async ({
