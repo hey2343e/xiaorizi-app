@@ -487,29 +487,18 @@ async function startCloudflareLikeServer(
 }
 
 async function buildSite(outDir: string, cacheDir: string, root = ROOT): Promise<string> {
-  const tempEnvDir = join(outDir, '..', `tmp-${Date.now()}`)
-  mkdirSync(tempEnvDir, { recursive: true })
-  const oldTemp = process.env.TEMP
-  const oldTmp = process.env.TMP
-  process.env.TEMP = tempEnvDir
-  process.env.TMP = tempEnvDir
-  try {
-    await build({
-      root,
-      configFile: join(ROOT, 'vite.config.ts'),
-      cacheDir,
-      logLevel: 'silent',
-      build: {
-        outDir,
-        emptyOutDir: true,
-      },
-    })
-  } finally {
-    if (oldTemp === undefined) delete process.env.TEMP
-    else process.env.TEMP = oldTemp
-    if (oldTmp === undefined) delete process.env.TMP
-    else process.env.TMP = oldTmp
-  }
+  // 不要改 process.env.TEMP/TMP：Workbox 依赖的 temp-dir 会把第一次读到的
+  // 临时目录缓存在全局，缓存目录被删掉后同一进程里的下一次打包就会失败。
+  await build({
+    root,
+    configFile: join(ROOT, 'vite.config.ts'),
+    cacheDir,
+    logLevel: 'silent',
+    build: {
+      outDir,
+      emptyOutDir: true,
+    },
+  })
   return join(outDir, 'client')
 }
 

@@ -1,6 +1,5 @@
 /// <reference lib="dom" />
 import {
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -83,30 +82,19 @@ test.beforeAll(async () => {
   tempDir = mkdtempSync(join(tmpdir(), 'xiaorizi-csp-'))
   const outDir = join(tempDir, 'build')
   const cacheDir = join(tempDir, 'vite-cache')
-  const tempEnvDir = join(tempDir, 'tmp')
-  mkdirSync(tempEnvDir, { recursive: true })
-  const oldTemp = process.env.TEMP
-  const oldTmp = process.env.TMP
-  process.env.TEMP = tempEnvDir
-  process.env.TMP = tempEnvDir
-  try {
-    // 直接调用 Vite 的打包接口，不走命令行，避免多个工人同时打包撞命令锁。
-    await build({
-      root: ROOT,
-      configFile: join(ROOT, 'vite.config.ts'),
-      cacheDir,
-      logLevel: 'silent',
-      build: {
-        outDir,
-        emptyOutDir: true,
-      },
-    })
-  } finally {
-    if (oldTemp === undefined) delete process.env.TEMP
-    else process.env.TEMP = oldTemp
-    if (oldTmp === undefined) delete process.env.TMP
-    else process.env.TMP = oldTmp
-  }
+  // 不要改 process.env.TEMP/TMP：Workbox 依赖的 temp-dir 会把第一次读到的
+  // 临时目录缓存在全局，缓存目录被删掉后同一进程里的下一次打包就会失败。
+  // 直接调用 Vite 的打包接口，不走命令行，避免多个工人同时打包撞命令锁。
+  await build({
+    root: ROOT,
+    configFile: join(ROOT, 'vite.config.ts'),
+    cacheDir,
+    logLevel: 'silent',
+    build: {
+      outDir,
+      emptyOutDir: true,
+    },
+  })
   const siteDir = join(outDir, 'client')
   const indexHtml = readFileSync(join(siteDir, 'index.html'), 'utf8')
   const csp: string = buildCsp(indexHtml)
