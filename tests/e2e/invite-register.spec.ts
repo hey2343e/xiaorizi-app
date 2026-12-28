@@ -386,6 +386,11 @@ test('2. 从链接进来已填好；自己打开、超长截掉、忽略 ? 参�
   await expect(page.getByLabel('邀请码')).toHaveValue('R6KW-3TYP')
   await expect(page.getByText('已经帮你填好了')).toBeVisible()
 
+  await page.goto('/register?from=wechat#R6KW-3TYP?from=wechat&scene=1')
+  await expect(page.getByLabel('邀请码')).toHaveValue('R6KW-3TYP')
+  await page.goto('/register#R6KW-3TYP#frag')
+  await expect(page.getByLabel('邀请码')).toHaveValue('R6KW-3TYP')
+
   await page.goto('/register')
   await expect(page.getByLabel('邀请码')).toHaveValue('')
   await expect(page.getByText('8 位，大小写都行')).toBeVisible()
