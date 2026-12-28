@@ -27,7 +27,6 @@ import { SetupPage } from './modules/account/SetupPage'
 import { CategoriesPage } from './modules/categories/CategoriesPage'
 import { MePage } from './modules/me/MePage'
 import { NotifySettingsPage } from './modules/settings/NotifySettingsPage'
-import { HolidayMarkPage } from './modules/settings/HolidayMarkPage'
 import { SettingsCategoryPage } from './modules/settings/SettingsCategoryPage'
 import { SoonPage } from './modules/settings/SoonPage'
 import { TodayPage } from './modules/today/TodayPage'
@@ -49,6 +48,12 @@ const CalendarPage = lazy(() =>
 const PushPage = lazy(() =>
   import('./modules/push/PushPage').then((module) => ({
     default: module.PushPage,
+  })),
+)
+
+const HolidayMarkPage = lazy(() =>
+  import('./modules/settings/HolidayMarkPage').then((module) => ({
+    default: module.HolidayMarkPage,
   })),
 )
 
@@ -258,7 +263,11 @@ function AppRoutes() {
             />
             <Route
               path={PAGES.holidays.path}
-              element={<HolidayMarkPage />}
+              element={
+                <Suspense fallback={<PushLoading />}>
+                  <HolidayMarkPage />
+                </Suspense>
+              }
             />
             {settingsSoonPages.map((page) => (
               <Route
