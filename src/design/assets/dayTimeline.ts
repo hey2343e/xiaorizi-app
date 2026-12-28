@@ -17,7 +17,9 @@ const MAX = 180;
 const ZOOM_MS = 260;
 const AIR = 14; // 停在最上面时留一点空，钟点的字才不会被切掉
 const DAY = 24 * 60;
-const LOCK = 8; // 和 monthPager.ts 一样：手指移动超过它，才决定是左右还是上下
+const LOCK = 6; // 和 monthPager.ts 一样：手指左右移动超过它，就算左右拖
+const STEEP = 0.7; // 也和 monthPager.ts 一样：斜着拖也算，左右至少有上下的这么多
+const UPRIGHT = 24; // 也一样：上下已经滑了这么多还不够斜，就不再等了
 const SPARE = 120; // 画布只宽出这么多以内，算「只多一小列」
 const EDGE = 12; // 离头只剩这么一点，就当已经到头
 const THROW = 180; // 松手时还有速度，就顺着多滑一段：速度（px/毫秒）乘它
@@ -58,7 +60,7 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
   const fingers = new Map<number, [number, number]>();
   let pan: { id: number; x: number; y: number; view: HTMLElement; left: number; on: boolean; lastX: number; lastT: number; speed: number } | null = null;
 
-  const views = (): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('.hd-scroll')];
+  const views = (): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('.hd-page[data-at] .hd-scroll')];
   const now = (): HTMLElement | null => root.querySelector<HTMLElement>('.hd-page[data-at="now"] .hd-scroll');
   const still = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   /** 0 点离滚动内容顶上多远 */
@@ -180,11 +182,9 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
     const dx = e.clientX - pan.x;
     if (!pan.on) {
       const dy = Math.abs(e.clientY - pan.y);
-      if (Math.max(Math.abs(dx), dy) < LOCK) return false;
-      if (dy >= Math.abs(dx)) {
-        pan = null; // 上下滑，交给滚动
-        return false;
-      }
+      const flat = Math.abs(dx) >= dy * STEEP;
+      if (e.buttons === 0 || (!flat && dy > UPRIGHT)) pan = null; // 上下滑，交给滚动
+      if (!pan || !flat || Math.abs(dx) < LOCK) return false;
       const { view } = pan;
       const room = dx > 0 ? view.scrollLeft : view.scrollWidth - view.clientWidth - view.scrollLeft;
       if (room <= EDGE && options.swipe?.()) {
@@ -192,11 +192,10 @@ export function attachTimeline(root: HTMLElement, options: TimelineOptions): Tim
         return false;
       }
       options.before();
+      // 从按下的地方算起，认出是左右拖之前挪的那一点也算上，画布才不会落在手指后面
       pan.on = true;
-      pan.x = e.clientX;
       pan.left = pan.view.scrollLeft;
       pan.view.setPointerCapture(e.pointerId);
-      return true;
     }
     const dt = e.timeStamp - pan.lastT;
     if (dt > 0) pan.speed = 0.6 * ((e.clientX - pan.lastX) / dt) + 0.4 * pan.speed;

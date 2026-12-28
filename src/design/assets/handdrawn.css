@@ -716,7 +716,10 @@
   .hd-page[data-leaf] { opacity: 0; } /* 不用 visibility 藏，不然键盘焦点会丢 */
   .hd-page[data-leaf="half"] { z-index: 1; opacity: 1; } /* 复印件还没做完：还平着的那一半先露出原来这页 */
   .hd-leaf { position: absolute; z-index: 2; left: 0; width: 100%; pointer-events: none; perspective: 2200px; perspective-origin: 50% 45%; }
-  .hd-leaf__strip { position: absolute; left: 0; overflow: hidden; transform-origin: 0 50%; will-change: transform; }
+  .hd-leaf__strip { position: absolute; left: 0; overflow: hidden; contain: strict; transform-origin: 0 50%; }
+  .hd-leaf__strip[data-on] { will-change: transform; }
+  .hd-leaf__strip:not([data-on]) { content-visibility: hidden; } /* 闲着时先做好的，还没轮到用 */
+  @supports not (content-visibility: hidden) { .hd-leaf__strip:not([data-on]) { visibility: hidden; } }
   .hd-leaf__sheet { position: absolute; overflow: hidden; will-change: transform; }
   .hd-leaf__edge { position: absolute; inset: 0 0 0 auto; width: 2px; background: var(--ink); transform-origin: 100% 50%; will-change: transform; } /* 纸边 */
   .hd-leaf__dim { position: absolute; transform-origin: 0 50%; will-change: transform; }

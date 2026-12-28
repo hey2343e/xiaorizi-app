@@ -143,8 +143,8 @@ pager.destroy()  // 组件卸载、换成编辑滚轮时调用，会自己清干
   2. 读**最新的**当前月份（`onChange` 刚改过），再算和目标差几个月。相同就不用翻。
   3. 用 `flushSync` 把那一侧的页换成目标月份，再 `go()`，只翻一次。
 - 键盘方向键跨月时不放动画：先 `settle()`，再直接换月份，焦点才跟得上。不用重新 `attachMonthPager`。
-- 翻页（翻书）时，`monthPager.ts` 把要翻的那一页复印成 12 条，放进 `.hd-pages` 里的 `.hd-leaf`（`inert`、`aria-hidden`），翻完自己拿走。为了省力，手指拖的时候先做看得见的几条，剩下的每一帧补一条，没做完时原来那页写 `data-leaf="half"`、裁掉弯起来的那半边；做完后 `data-leaf` 为空、变透明，焦点还在上面。组件和测试数格子时别数到 `.hd-leaf` 里：用 `.hd-page[data-at="now"]` 找。复印件上没有 `data-at`、`id`。
-- 复印的是翻起那一刻的样子，翻的过程中页面里变了什么，翻完才看得到。
+- 翻页（翻书）时，`monthPager.ts` 把要翻的那一页复印成 12 条，放进 `.hd-pages` 里的 `.hd-leaf`（`inert`、`aria-hidden`），翻完自己拿走。为了一动就跟手，**页面停下来 350ms 后，趁闲着先把往前、往后两份各 12 条做好藏着**（`.hd-leaf[data-idle]`，里面的条没有 `data-on`，用 `content-visibility: hidden` 藏）。页里有改动、翻完、大小变了，旧的自动扔掉重做；点开着一天时不做。没来得及做好就开始滑，也能现做。手指拖的时候先拿出看得见的几条，剩下的每一帧补一条，没拿完时原来那页写 `data-leaf="half"`、裁掉弯起来的那半边；拿完后 `data-leaf` 为空、变透明，焦点还在上面。组件和测试数格子时别数到 `.hd-leaf` 里：用 `.hd-page[data-at="now"]` 找。复印件上没有 `data-at`、`id`、`data-date`。停着时 `.hd-leaf[data-idle]` 一直在，要数「翻完有没有清掉」用 `.hd-leaf:not([data-idle])`；按类名找东西都从 `.hd-page[data-at]` 往下找。
+- 复印的是翻起之前最后停稳的样子，翻的过程中页面里变了什么，翻完才看得到。
 - 松手后用浏览器的动画（`element.animate`）放，不是每帧 `requestAnimationFrame`。测试要知道翻没翻，看 `.hd-pages` 上有没有 `data-moving`。
 - 页里新加了能滚动的一块，要把选择器加进 `monthPager.ts` 的 `ROLLS`，不然翻的时候会跳回最上面。
 - 翻的时候点日期一律不选中，按下时在翻、松手时翻完了也一样。组件里不用再拦，也不用自己清 `style` 和 `data-moving`。
