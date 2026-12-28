@@ -21,7 +21,10 @@ import {
 } from '../../shared/logic/calendarItems.ts'
 import {
   computeReminders,
+  deadlineReminderKey,
+  eventReminderKey,
   reminderDateRange,
+  type ReminderSentKey,
 } from '../../shared/logic/reminders.ts'
 import type { RecurrenceRule } from '../../shared/logic/recurrence.ts'
 import {
@@ -138,8 +141,12 @@ interface LocalClock {
 interface UserLogState {
   /** 算发过（sent/pending/skipped/分不清/暂时不能重试）的 key */
   settled: Set<string>
+  /** 每个 settled key 对应记录的创建时刻，旧 key 判断用 */
+  settledCreatedAt: Map<string, number>
   /** 确定没送到、还能重试的 failed 对应的 key */
   retryable: Set<string>
+  /** 可重试 failed 记录的创建时刻，旧 key 判断用 */
+  retryableCreatedAt: Map<string, number>
 }
 
 interface CandidateUser {
@@ -150,6 +157,7 @@ interface CandidateUser {
   clock: LocalClock
   dstAround: boolean
   settledKeys: Set<string>
+  sentEntries: ReminderSentKey[]
   priorityLag: number
   needsSummary: boolean
   retry: boolean
@@ -353,11 +361,26 @@ function keepLateSkippedKeys(
   if (keys.length === 0) return []
   const itemsByKey = new Map<string, CalendarItem>()
   for (const item of items) {
-    const prefix = item.kind === 'deadline' ? 'deadline:' : 'event:'
-    itemsByKey.set(
-      `${prefix}${item.eventId}:${item.originalDate}`,
-      item,
-    )
+    let key: string | null
+    if (item.kind === 'deadline') {
+      key = deadlineReminderKey(item.eventId, item.originalDate, item.date)
+    } else {
+      if (
+        typeof item.remindMinutes !== 'number' ||
+        !Number.isInteger(item.remindMinutes)
+      ) {
+        continue
+      }
+      key = eventReminderKey(
+        item.eventId,
+        item.originalDate,
+        item.date,
+        item.allDay,
+        item.startTime,
+        item.remindMinutes,
+      )
+    }
+    if (key !== null) itemsByKey.set(key, item)
   }
   const kept: string[] = []
   for (const key of keys) {
@@ -371,13 +394,20 @@ function keepLateSkippedKeys(
   return kept
 }
 
+function setMaxTime(map: Map<string, number>, key: string, time: number): void {
+  const previous = map.get(key)
+  if (previous === undefined || time > previous) map.set(key, time)
+}
+
 function buildLogState(
   rowsByUser: Map<string, ReminderLogRow[]>,
   userId: string,
   now: number,
 ): UserLogState {
   const settled = new Set<string>()
+  const settledCreatedAt = new Map<string, number>()
   const retryable = new Set<string>()
+  const retryableCreatedAt = new Map<string, number>()
   for (const row of rowsByUser.get(userId) ?? []) {
     const items = parsePushLogItems(row.items)
     const rowKeys = new Set<string>()
@@ -385,14 +415,54 @@ function buildLogState(
       rowKeys.add(row.dedupe_key)
     }
     for (const key of items.keys) rowKeys.add(key)
+    const createdMs = Date.parse(row.created_at)
+    const createdAt = Number.isFinite(createdMs) ? createdMs : null
     if (row.status === 'failed' && pushLogFailedCanRetry(row, now)) {
-      for (const key of rowKeys) retryable.add(key)
+      for (const key of rowKeys) {
+        retryable.add(key)
+        if (createdAt !== null) {
+          setMaxTime(retryableCreatedAt, key, createdAt)
+        }
+      }
       continue
     }
-    for (const key of rowKeys) settled.add(key)
+    for (const key of rowKeys) {
+      settled.add(key)
+      if (createdAt !== null) {
+        setMaxTime(settledCreatedAt, key, createdAt)
+      }
+    }
   }
   for (const key of settled) retryable.delete(key)
-  return { settled, retryable }
+  return { settled, settledCreatedAt, retryable, retryableCreatedAt }
+}
+
+/** 交给 computeReminders 的发过记录：旧 key 带记录创建时刻，可重试的单独标出来。 */
+function sentKeyEntriesFor(state: UserLogState): ReminderSentKey[] {
+  const entries: ReminderSentKey[] = []
+  for (const key of state.settled) {
+    const createdAt = state.settledCreatedAt.get(key)
+    entries.push(createdAt === undefined ? key : { key, createdAt })
+  }
+  for (const key of state.retryable) {
+    if (state.settled.has(key)) continue
+    const createdAt = state.retryableCreatedAt.get(key)
+    entries.push({
+      key,
+      ...(createdAt === undefined ? {} : { createdAt }),
+      retryable: true,
+    })
+  }
+  return entries
+}
+
+function emptyLogState(): UserLogState {
+  return {
+    settled: new Set<string>(),
+    settledCreatedAt: new Map<string, number>(),
+    retryable: new Set<string>(),
+    retryableCreatedAt: new Map<string, number>(),
+  }
 }
 
 interface CandidateTarget {
@@ -562,9 +632,10 @@ async function loadCandidateRows(
                       WHERE pl.user_id = b.user_id
                         AND pl.status IN ('sent', 'pending', 'skipped')
                         AND pl.dedupe_key =
-                          (CASE WHEN b.kind = 'deadline'
-                            THEN 'deadline:' ELSE 'event:' END)
-                          || b.id || ':' || b.date
+                          'event:' || b.id || ':' || b.date || '@' || b.date
+                          || 'T'
+                          || CASE WHEN b.all_day = 1 THEN 'day' ELSE b.start_time END
+                          || '-' || b.remind_minutes
                    )
                  )
                )
@@ -975,8 +1046,23 @@ function pruneCandidateRows(
     const ruleType = row.rule_type ?? 'none'
     if (ruleType !== 'rrule') {
       if (row.completed_at !== null) continue
-      const prefix = row.kind === 'deadline' ? 'deadline:' : 'event:'
-      if (settled.has(`${prefix}${row.id}:${row.date}`)) continue
+      let key: string | null = null
+      if (row.kind === 'deadline') {
+        key = deadlineReminderKey(row.id, row.date, row.date)
+      } else if (
+        typeof row.remind_minutes === 'number' &&
+        Number.isInteger(row.remind_minutes)
+      ) {
+        key = eventReminderKey(
+          row.id,
+          row.date,
+          row.date,
+          row.all_day === 1,
+          row.start_time,
+          row.remind_minutes,
+        )
+      }
+      if (key !== null && settled.has(key)) continue
     }
     keptIds.add(row.id)
     kept.push(row)
@@ -1200,10 +1286,9 @@ export async function runReminderJob(
   // 汇总/节假日只算固定钟点；单独提醒只展开碰上的那几条；截止只展开截止那一类。
   const evaluated = new Map<string, EvaluatedUser>()
   for (const user of preUsers) {
-    const logState =
-      logStates.get(user.userId) ??
-      { settled: new Set<string>(), retryable: new Set<string>() }
+    const logState = logStates.get(user.userId) ?? emptyLogState()
     const settled = logState.settled
+    const sentEntries = sentKeyEntriesFor(logState)
     const dueKeys: string[] = []
     const skippedKeys: string[] = []
     let needsSummary = false
@@ -1246,7 +1331,7 @@ export async function runReminderJob(
         now,
         notify: fixedNotify,
         items: [],
-        sentKeys: settled,
+        sentKeys: sentEntries,
       })
       addResult(result, true, fixedNotify, [])
     }
@@ -1282,7 +1367,7 @@ export async function runReminderJob(
           now,
           notify: itemNotify,
           items: itemItems,
-          sentKeys: settled,
+          sentKeys: sentEntries,
         })
         addResult(result, false, itemNotify, itemItems)
       }
@@ -1297,7 +1382,7 @@ export async function runReminderJob(
           now,
           notify: deadlineNotify,
           items: deadlineItems,
-          sentKeys: settled,
+          sentKeys: sentEntries,
         })
         addResult(result, false, deadlineNotify, deadlineItems)
       }
@@ -1322,9 +1407,7 @@ export async function runReminderJob(
   for (const user of preUsers) {
     const state = evaluated.get(user.userId)
     if (!state) continue
-    const logState =
-      logStates.get(user.userId) ??
-      { settled: new Set<string>(), retryable: new Set<string>() }
+    const logState = logStates.get(user.userId) ?? emptyLogState()
     const dueKeys = state.dueKeys.filter(
       (key) => !logState.settled.has(key),
     )
@@ -1338,6 +1421,7 @@ export async function runReminderJob(
       clock: user.clock,
       dstAround: user.dstAround,
       settledKeys: logState.settled,
+      sentEntries: sentKeyEntriesFor(logState),
       priorityLag: state.maxLagMs < 0 ? 0 : state.maxLagMs,
       needsSummary: state.needsSummary,
       retry,
@@ -1453,7 +1537,7 @@ export async function runReminderJob(
         now,
         notify: user.notify,
         items: safeItems,
-        sentKeys: user.settledKeys,
+        sentKeys: user.sentEntries,
       })
       const lateSkipped = keepLateSkippedKeys(
         result.skipped,
