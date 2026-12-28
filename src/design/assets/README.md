@@ -1,6 +1,6 @@
 # 手绘组件样式 · 接入说明
 
-由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`dayDrag.ts`、`yearView.ts`、`dayTimeline.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`push/`（微信推送的截图）、`app-icon/`（桌面图标）、`flowers/`、`icons/`、`decor/`。
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`dayDrag.ts`、`yearView.ts`、`dayTimeline.ts`、`topsPull.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`push/`（微信推送的截图）、`app-icon/`（桌面图标）、`flowers/`、`icons/`、`decor/`。
 样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
 
 ## 接入
@@ -434,22 +434,36 @@ setWhich((n) => nextCircle(n))                           // 切换视图、点�
   .hd-pages.hd-strip（只有日视图：日期条，三页是前一周、这一周、后一周）> .hd-page > .hd-weekhead + .hd-weekrow
   .hd-pages > 三页 .hd-page[data-at]，用日期（周视图用周一）做 key
     （周视图在这里放 .hd-weekhead + .hd-weekrow）
-    .hd-tops
-      日视图：每条 .hd-top > .hd-tops__label + .hd-block
-      周视图：写 data-week，7 格，每格 button > .hd-bar + .hd-cell__more，空的放空 span
-    .hd-frame > hr.hd-divider + .hd-scroll（tabIndex=0）> .hd-hours
-      25 个 .hd-hour（--hd-h：0 到 24；离现在太近、会和小标签叠在一起的写 data-near-now）
-      .hd-cols（--hd-now 现在是第几分钟、--hd-days 几列；有今天写 data-now；日视图再写 --hd-lanes，有安排写 data-busy）
+    .hd-fold > .hd-tops（.hd-fold 每一页都要有，里面空的也要）
+      日视图：每条 .hd-top > .hd-tops__label + .hd-block，全部放进去，不要只放前几条
+      周视图：写 data-week，7 格，每格 button > .hd-bar + .hd-cell__more（data-n：没露的几条），空的放空 span
+    .hd-frame > hr.hd-divider + button.hd-grip（最上面有东西才放）> i + span（空着）
+    .hd-frame > .hd-scroll（tabIndex=0）> .hd-hours
+      25 个 .hd-hour（--hd-h：0 到 24；离现在太近、会和小标签叠在一起的写 data-near-now，没有今天的那一页也要写）
+      .hd-cols（--hd-now 现在是第几分钟、--hd-days 几列；有今天写 data-now=""，没有今天写 data-now="away"；日视图再写 --hd-lanes，有安排写 data-busy）
         .hd-col（--hd-col：第几列，从 0 数；今天写 data-today）
           日视图 div.hd-block > button.hd-block__main + Checkbox；周视图 button.hd-block > span
           周视图三条以上：button.hd-lines > 每条一个 i
           button.hd-slot（点空白冒出来的框）
-          有今天的那一页，每一列都放 i.hd-now__line；只有今天那一列放 i.hd-now__dot
-      .hd-now > b（小标签，--hd-from：现在是第几分钟）
+          每一页、每一列都放 i.hd-now__line；只有今天那一列放 i.hd-now__dot
+      .hd-now > b（小标签，--hd-from：现在是第几分钟；没有今天的那一页写 data-away）
     button.hd-chip.hd-beyond[data-to="up|down"]（一条都看不见时，和三页并排放）
   .hd-turner（只有日视图选「按钮」时）> 两个 IconButton（variant="sketch"，chevron-right，第一个由样式翻过来）
 ```
 
+最上面那几条往上收、往下拉（`topsPull.ts`）：
+
+```tsx
+const tops = attachTopsPull(rootRef.current!, {        // root 是 .hd-time
+  height: saved ?? DEFAULT_TOPS_HEIGHT,                // 日视图第一次用 DEFAULT_TOPS_HEIGHT（三条）；周视图第一次用 null（全露）
+  onHeight: (h) => { save(h); time.sync() },           // 数字或 null，日、周视图分开存在这台设备上。null 是「全露」，和「没存过」要分得开
+})
+tops.sync()                 // 每次渲染后都调一次，放在 time.sync() 前面
+tops.destroy()
+```
+
+- 短横线里的字、`aria-label`、`aria-expanded` 和 `--hd-fold` 都由它写，组件不要碰；`.hd-grip` 不要加 `onClick`。
+- 找「现在的线」和小标签时，前后两页也有。只要正在看的那一页，从 `.hd-page[data-at="now"]` 往下找。
 - `.hd-turner` 必须放在 `.hd-pages` 外面，不然正在翻的时候点击会被吃掉，连点两下只算一下。
 - 每条安排写 `--hd-from`、`--hd-to`（从 0 点起第几分钟）、`--hd-lane`（第几列，从 0 数）、`--hd-lanes`（这一组几列）、`data-cat`、`data-part="whole|head|tail"`，完成了写 `data-done`；再写 `data-from`、`data-to`，数看不见的要用。最上面那几条不写位置。
 - `.hd-lines` 的 `--hd-from`、`--hd-to` 是整组的；里面每个 `i` 的从整组开始那一分钟数起，`data-from`、`data-to` 仍从 0 点数起。

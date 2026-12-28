@@ -1238,6 +1238,17 @@
   .hd-tops[data-week] > button { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 44px; padding: 0 1px; background: none; text-align: left; cursor: pointer; }
   .hd-tops[data-week] > button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; border-radius: 4px; }
 
+  /* 最上面那几条能往上收、往下拉（topsPull.ts）：停在哪就露多少，最多半屏；没露全的，那一块里自己能滚。
+     短横线压在分割线上，不另外占地方；按得到的范围比看见的大 */
+  .hd-fold { flex: none; max-height: min(var(--hd-fold, 100%), 50%); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; touch-action: pan-y; }
+  .hd-fold::-webkit-scrollbar { display: none; }
+  .hd-grip { position: absolute; z-index: 5; top: -8px; left: 50%; display: flex; align-items: center; gap: 6px; height: 16px; padding: 0 8px; border-radius: 8px; background: var(--paper); color: var(--ink-2); font-size: var(--text-micro); font-weight: 600; line-height: 1; white-space: nowrap; cursor: ns-resize; touch-action: none; transform: translateX(-50%); -webkit-user-select: none; user-select: none; }
+  .hd-grip::after { content: ""; position: absolute; inset: -14px -36px; }
+  .hd-grip > i { width: 34px; height: 4px; border-radius: 3px 2px 3px 2px / 2px 3px 2px 3px; background: currentColor; transition: background-color 120ms; }
+  .hd-grip > span:empty { display: none; }
+  .hd-grip[data-held] > i { background: var(--ink); }
+  .hd-grip:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+
   /* 能滚的那一块。自己有一层点阵，跟着钟点一起滚：一个钟头正好几行点 */
   .hd-frame { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .hd-frame > .hd-divider { position: absolute; z-index: 4; top: -5px; left: 0; color: var(--ink-2); opacity: .45; pointer-events: none; }
@@ -1382,12 +1393,16 @@
   /* 画布比屏幕宽时，同一条线接着往右画；接头处补一小段，不断开 */
   .hd-time[data-kind="day"] .hd-now__line::before { -webkit-mask: url("./decor/divider.svg") 0 0 / var(--hd-view) 100% repeat-x, linear-gradient(#000, #000) calc(var(--hd-view) - 4px) 4.1px / 8px 1.8px no-repeat; mask: url("./decor/divider.svg") 0 0 / var(--hd-view) 100% repeat-x, linear-gradient(#000, #000) calc(var(--hd-view) - 4px) 4.1px / 8px 1.8px no-repeat; }
   .hd-time[data-kind="day"] .hd-col > .hd-block::after { -webkit-mask-size: var(--hd-view) 100%, auto; mask-size: var(--hd-view) 100%, auto; -webkit-mask-repeat: repeat-x, repeat; mask-repeat: repeat-x, repeat; }
-  .hd-cols[data-now] > .hd-col:not([data-today]) > .hd-block::after { background: var(--ink-2); opacity: .5; -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; }
+  .hd-cols[data-now]:not([data-now="away"]) > .hd-col:not([data-today]) > .hd-block::after { background: var(--ink-2); opacity: .5; -webkit-mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; mask: url("./decor/divider.svg") 0 0 / 100% 100% no-repeat; }
+  /* 翻到没有今天的日子：现在的线也在，灰色虚线，小标签只有灰字（.hd-cols 写 data-now="away"，.hd-now 写 data-away） */
+  .hd-cols[data-now="away"] .hd-now__line { opacity: .8; -webkit-mask: repeating-linear-gradient(90deg, #000 0 var(--hd-dash), transparent var(--hd-dash) calc(var(--hd-dash) * 1.8)); mask: repeating-linear-gradient(90deg, #000 0 var(--hd-dash), transparent var(--hd-dash) calc(var(--hd-dash) * 1.8)); }
+  .hd-cols[data-now="away"] > .hd-col > .hd-block::after { background: var(--ink-2); opacity: .7; }
+  .hd-now[data-away] > b { background: var(--paper); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink-2) 55%, transparent); color: var(--ink-2); font-weight: 600; }
   .hd-col > .hd-block > * { z-index: 1; }
-  .hd-col[data-today] > .hd-block :is(.hd-block__title > span:first-child, .hd-block__sub > span) { background: var(--hd-cat-bg); }
-  .hd-col[data-today] > .hd-block .hd-block__title > span:first-child { box-shadow: -3px 0 var(--hd-cat-bg), 3px 0 var(--hd-cat-bg); }
-  .hd-col[data-today] > .hd-block .hd-block__sub > span:last-child { box-shadow: 3px 0 var(--hd-cat-bg); }
-  .hd-col[data-today] > .hd-block > .hd-check > svg { border-radius: 6px; background: var(--hd-cat-bg); }
+  :is(.hd-col[data-today], .hd-cols[data-now="away"] > .hd-col) > .hd-block :is(.hd-block__title > span:first-child, .hd-block__sub > span) { background: var(--hd-cat-bg); }
+  :is(.hd-col[data-today], .hd-cols[data-now="away"] > .hd-col) > .hd-block .hd-block__title > span:first-child { box-shadow: -3px 0 var(--hd-cat-bg), 3px 0 var(--hd-cat-bg); }
+  :is(.hd-col[data-today], .hd-cols[data-now="away"] > .hd-col) > .hd-block .hd-block__sub > span:last-child { box-shadow: 3px 0 var(--hd-cat-bg); }
+  :is(.hd-col[data-today], .hd-cols[data-now="away"] > .hd-col) > .hd-block > .hd-check > svg { border-radius: 6px; background: var(--hd-cat-bg); }
   .hd-now__dot { position: absolute; z-index: 1; top: calc(var(--hd-now) / 60 * var(--hd-hour)); left: -5px; width: 8px; height: 8px; margin-top: -4px; border-radius: 55% 45% 50% 50%; background: var(--ink); pointer-events: none; }
 
   /* 日视图右下角：前一天、后一天。左右滑只拖画布，换天点这里 */
