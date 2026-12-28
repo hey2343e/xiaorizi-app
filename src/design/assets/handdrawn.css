@@ -1455,6 +1455,31 @@
   .hd-row__more > span { color: var(--ink-2); }
   .hd-row__more > svg { width: 18px; height: 18px; }
 
+  /* ========== 打卡、习惯管理（docs/02 §9.10） ========== */
+  /* 小火苗 + 天数。今天还没打是空心的，打了写 data-lit，填上马克笔的颜色 */
+  .hd-streak { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: var(--text-sub); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.35; color: var(--ink-2); white-space: nowrap; }
+  .hd-tag:has(> .hd-streak) { display: flex; flex: none; }
+  .hd-streak > svg { width: 20px; height: 20px; }
+  .hd-streak .hd-flame { fill: transparent; transition: fill 240ms ease-out; }
+  .hd-streak[data-lit] { color: var(--ink); }
+  .hd-streak[data-lit] .hd-flame { fill: var(--marker); }
+  .hd-streak[data-lit] > svg { transform-origin: 50% 90%; animation: hd-flare 420ms cubic-bezier(.3, 0, .3, 1) 160ms backwards; } /* 等对勾画出来再点着 */
+  .hd-streak[data-still] > svg { animation: none; } /* 打开页面时就已经打过的，不跳 */
+  /* 小节标题右边放一个「管理 ›」 */
+  .hd-listhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .hd-listhead > :first-child { min-width: 0; }
+  /* 三条线的把手 */
+  .hd-handle { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; margin: -11px; padding: 0; border-radius: 8px; background: transparent; color: var(--ink-2); cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .hd-handle > svg { width: 22px; height: 22px; }
+  .hd-handle:disabled { opacity: .45; cursor: not-allowed; }
+  .hd-handle:focus-visible { outline: 2px solid var(--ink); outline-offset: -5px; }
+  [data-sorting] { -webkit-user-select: none; user-select: none; }
+  [data-sorting] .hd-handle { cursor: grabbing; }
+  [data-sorting] > .hd-row { transition: transform 200ms cubic-bezier(.2, 0, 0, 1); }
+  [data-sorting] > .hd-row[data-lifted] { z-index: 3; transition: none; }
+  [data-sorting] > .hd-row:is([data-lifted], [data-top])::before { display: none; }
+  [data-sorting] > .hd-row[data-lifted]::after { content: ""; position: absolute; z-index: -1; inset: 1px -10px; border: 2px solid var(--ink); border-radius: 14px 9px 13px 8px / 9px 13px 8px 14px; background: var(--card); }
+
   /* ========== 设置便利贴（stickyNote.ts 画卷角、影子和胶带） ========== */
   .hd-stick { position: relative; z-index: 2; }
   .hd-note {
@@ -1650,6 +1675,8 @@
     .hd-press, .hd-btn, .hd-icon-btn, .hd-chip, .hd-switch, .hd-switch__thumb,
     .hd-check > svg path:last-child, .hd-row .hd-row__title, .hd-row .hd-strike > svg, .hd-row[data-done] .hd-row__title, .hd-row[data-done] .hd-strike > svg, .hd-block .hd-strike > svg, .hd-block[data-done] .hd-strike > svg, .hd-swipe__content, .hd-sheet, .hd-topbar-mini, .hd-topbar-mini[data-visible] { transition: none; }
     :is(.hd-press, .hd-btn, .hd-icon-btn, .hd-chip):active:not(:disabled, [aria-disabled="true"], [data-loading]) { transform: none; }
+    .hd-streak .hd-flame, [data-sorting] > .hd-row { transition: none; }
+    .hd-streak[data-lit] > svg { animation: none; }
     .hd-cover[data-busy] .hd-brand .hd-flower, .hd-form[data-wrong],
     .hd-note[data-again], .hd-stick[data-off] .hd-behind,
     .hd-dots i, .hd-scrim, .hd-sheet, .hd-toast, .hd-chip--new, .hd-slot, .hd-dayview__list > *, .hd-bar[data-placed], .hd-day::before, .hd-day[aria-pressed="true"]::before,
@@ -1658,6 +1685,7 @@
 }
 
 @keyframes hd-hl-draw { from { clip-path: inset(-8px 102% -8px -12px); } to { clip-path: inset(-8px -14px -8px -12px); } }
+@keyframes hd-flare { 0% { transform: none; } 45% { transform: scale(1.28, 1.36) rotate(-5deg); } 72% { transform: scale(.96, .94) rotate(2deg); } 100% { transform: none; } }
 @keyframes hd-dot { 0%, 60%, 100% { transform: none; } 30% { transform: translateY(-4px); } }
 @keyframes hd-stick { from { opacity: 0; transform: translateY(-34px) rotate(-5deg) scale(1.05); } 60% { opacity: 1; } }
 @keyframes hd-pop { from { opacity: 0; transform: scale(.5); } }
