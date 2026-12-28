@@ -143,10 +143,13 @@ pager.destroy()  // 组件卸载、换成编辑滚轮时调用，会自己清干
   2. 读**最新的**当前月份（`onChange` 刚改过），再算和目标差几个月。相同就不用翻。
   3. 用 `flushSync` 把那一侧的页换成目标月份，再 `go()`，只翻一次。
 - 键盘方向键跨月时不放动画：先 `settle()`，再直接换月份，焦点才跟得上。不用重新 `attachMonthPager`。
-- 翻页（翻书）时，`monthPager.ts` 把要翻的那一页复印成 12 条，放进 `.hd-pages` 里的 `.hd-leaf`（`inert`、`aria-hidden`），翻完自己拿走。为了一动就跟手，**页面停下来 350ms 后，趁闲着先把往前、往后两份各 12 条做好藏着**（`.hd-leaf[data-idle]`，里面的条没有 `data-on`，用 `content-visibility: hidden` 藏）。页里有改动、翻完、大小变了，旧的自动扔掉重做；点开着一天时不做。没来得及做好就开始滑，也能现做。手指拖的时候先拿出看得见的几条，剩下的每一帧补一条，没拿完时原来那页写 `data-leaf="half"`、裁掉弯起来的那半边；拿完后 `data-leaf` 为空、变透明，焦点还在上面。组件和测试数格子时别数到 `.hd-leaf` 里：用 `.hd-page[data-at="now"]` 找。复印件上没有 `data-at`、`id`、`data-date`。停着时 `.hd-leaf[data-idle]` 一直在，要数「翻完有没有清掉」用 `.hd-leaf:not([data-idle])`；按类名找东西都从 `.hd-page[data-at]` 往下找。
+- 翻页（翻书）时，`monthPager.ts` 把要翻的那一页复印成 12 条，放进 `.hd-pages` 里的 `.hd-leaf`（`inert`、`aria-hidden`），翻完自己拿走。为了一动就跟手，**页面停下来 350ms 后，趁闲着先把前一页、这一页、后一页各做一叠、每叠 12 条藏着**，翻完这叠还能接着用，连着翻也不用现做；刚翻完 1 秒内只等 60ms 就开始补（`.hd-leaf[data-idle]`，里面的条没有 `data-on`，用 `content-visibility: hidden` 藏）。哪一页里有改动、大小变了，就只扔掉那一页的重做；`data-selected` 变了直接改到复印件上。点开着一天时不做。没来得及做好就开始滑，也能现做。手指拖的时候先拿出看得见的几条，剩下的每一帧补一条，没拿完时原来那页写 `data-leaf="half"`、裁掉弯起来的那半边；拿完后 `data-leaf` 为空、变透明，焦点还在上面。组件和测试数格子时别数到 `.hd-leaf` 里：用 `.hd-page[data-at="now"]` 找。复印件上没有 `data-at`、`id`、`data-date`。停着时 `.hd-leaf[data-idle]` 一直在（最多三叠），翻的时候另外两叠也还带着 `data-idle`，要数「翻完有没有清掉」用 `.hd-leaf:not([data-idle])`；按类名找东西都从 `.hd-page[data-at]` 往下找。
 - 复印的是翻起之前最后停稳的样子，翻的过程中页面里变了什么，翻完才看得到。
 - 松手后用浏览器的动画（`element.animate`）放，不是每帧 `requestAnimationFrame`。测试要知道翻没翻，看 `.hd-pages` 上有没有 `data-moving`。
 - 页里新加了能滚动的一块，要把选择器加进 `monthPager.ts` 的 `ROLLS`，不然翻的时候会跳回最上面。
+- 左右滑归我们管以后，`touchmove` 会 `preventDefault()`（日视图拖画布也一样）。不这样，Chrome 会当成页面还在惯性滑动，约 1 秒里整个页面点哪里都没反应。别处自己写左右滑（例如日程条左滑）也要这样做。
+- 手指挪 2.5px 就写 `data-moving`、纸就动；一共没挪到 6px 就松手算点一下，立刻放平，点击照常送到日期。测试里要试「翻」就挪 6px 以上。
+- 翻的时候 `monthPager.ts` 在正翻着的两页上写 `data-flip`（`turn` 或 `slide`）。要给翻着的页加样式就认它，**不要写 `.hd-pages[data-moving] 里面的什么`**：那样一动，浏览器会把三页和复印件里几千个元素全查一遍，第一下就慢。
 - 翻的时候点日期一律不选中，按下时在翻、松手时翻完了也一样。组件里不用再拦，也不用自己清 `style` 和 `data-moving`。
 - 手指左右滑、松手后翻或弹回、滑完防误点，都已处理；上下滑仍归弹窗。
 - 三页都有月份标题，对读屏隐藏；另放一个只给读屏的 `aria-live="polite"` 写当前月份。
@@ -325,7 +328,7 @@ day.destroy()           // 换月后 .hd-days 换了一个，要先 destroy 再�
 - 这一页的 `main`：纵向 flex、占满高度，间距 14px，上边 12px，底部给导航留 84px（都再加安全区）。
 - 展开时点同一周别的日期，只换选中的日子和卡片内容，不要再调 `open`。`.hd-dayview__list` 用日期做 `key`，入场动画才会重放。
 - 展开时左右滑不会换月，已处理。手指主要往左右走时归左滑操作，卡片不动；主要往下走才收起。安排放得下时，按在哪里都能下拉；放不下时只有把手、标题和那一周能拉。
-- `--hd-open`、`--hd-at`、`data-open`、`data-shown`、`data-moving`、`data-fresh`、`data-scrolls`、`data-pointer` 都由它写，组件不要碰。
+- `--hd-open`、`--hd-at`、`data-open`、`data-shown`、`data-moving`、`data-glide`、`data-fresh`、`data-scrolls`、`data-pointer` 都由它写，组件不要碰。
 - `--hd-open` 每帧都变，写在每一行星期、`.hd-dayview` 和它的直接子元素上，不写在 `.hd-days` 上，也不往下继承；写在外层会让里面每个日期、每条安排每帧重算一遍，日程多就卡。要用它的新元素，先加进 `dayOpen.ts` 的 `parts()`。
 - Esc 和系统返回要自己接：有弹窗开着时先关弹窗，没有才调 `day.close()`。
 - `--hd-row` 用 `ResizeObserver` 量 `.hd-days` 的高度来算；放得下几条色条照原型的 `fits()`。
@@ -408,7 +411,7 @@ const zoom = attachYearZoom(mainRef.current!, {
   onView: (view) => setInYear(view === 'year'),
 })
 zoom.toYear()               // 「‹ 2026年」、Esc
-zoom.toToday(2026, 12)      // 「今天」：在年历里，或在别的月份时。已经在本月就不用它
+zoom.toToday(2026, 12)      // 「今天」：在年历里，或和本月隔两个月以上时。已经在本月就不用它；在上个月、下个月时用 pager.go() 翻回来
 zoom.destroy()              // 换到周、日等别的视图时
 ```
 

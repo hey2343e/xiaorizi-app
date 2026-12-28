@@ -107,6 +107,10 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
     drag.fold.style.maxHeight = `${Math.max(0, Math.min(drag.most, drag.from + dy))}px`;
     count(drag.fold);
   };
+  // 告诉浏览器这一下归我们管。不说的话，Chrome 会以为页面还在惯性滑动，约 1 秒里点哪里都没反应
+  const claim = (e: TouchEvent): void => {
+    if (drag?.moved && e.cancelable) e.preventDefault();
+  };
   const up = (e: PointerEvent): void => {
     if (!drag || e.pointerId !== drag.id) return;
     e.stopImmediatePropagation();
@@ -141,6 +145,7 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
   root.addEventListener('pointermove', move, true);
   root.addEventListener('pointerup', up, true);
   root.addEventListener('pointercancel', up, true);
+  root.addEventListener('touchmove', claim, { passive: false });
   root.addEventListener('click', click, true);
   root.addEventListener('keydown', key);
   sync();
@@ -154,6 +159,7 @@ export function attachTopsPull(root: HTMLElement, options: { height: TopsHeight;
       root.removeEventListener('pointermove', move, true);
       root.removeEventListener('pointerup', up, true);
       root.removeEventListener('pointercancel', up, true);
+      root.removeEventListener('touchmove', claim);
       root.removeEventListener('click', click, true);
       root.removeEventListener('keydown', key);
     },

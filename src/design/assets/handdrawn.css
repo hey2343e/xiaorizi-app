@@ -705,14 +705,13 @@
   .hd-book > .hd-icon-btn { position: absolute; top: 0; left: 0; z-index: 3; }
   .hd-book:has(> [data-moving="slide"]) > .hd-icon-btn { background: var(--hd-page, var(--paper)); }
   .hd-book > .hd-pages ~ .hd-icon-btn { right: 0; left: auto; }
-  .hd-pages[data-moving] .hd-page { will-change: transform; }
-  .hd-pages[data-moving] .hd-day::before { animation: none; }
-  /* 翻的时候点不到日期，但手指仍可以接着滑 */
+  /* data-flip 由 monthPager.ts 写在正翻着的两页上。不要写成「.hd-pages[data-moving] 里面的什么」：那样一动，浏览器要把里面几千个元素都查一遍，第一下就慢 */
+  .hd-page[data-flip] { will-change: transform; }
+  /* 翻的时候手指仍可以接着滑（点到日期不算，monthPager.ts 会拦） */
   .hd-pages[data-moving] { pointer-events: auto; }
-  .hd-pages[data-moving] .hd-day { pointer-events: none; }
   /* 翻书：一张纸顺着弯的方向切成几条，由 monthPager.ts 一条条转过去，连起来是弯的。纸背是素的；明暗用很淡的渐变接起来，看着才是弯的（只有这里可以，别处照旧不用渐变） */
   .hd-page[data-shown] { visibility: visible !important; }
-  .hd-pages[data-moving="turn"] .hd-page { isolation: isolate; will-change: auto; } /* 两页本身不动，动的是复印出来的那张。各自成一层，不然下面那页的数字会浮到上面来 */
+  .hd-page[data-flip="turn"] { isolation: isolate; will-change: auto; } /* 两页本身不动，动的是复印出来的那张。各自成一层，不然下面那页的数字会浮到上面来 */
   .hd-page[data-leaf] { opacity: 0; } /* 不用 visibility 藏，不然键盘焦点会丢 */
   .hd-page[data-leaf="half"] { z-index: 1; opacity: 1; } /* 复印件还没做完：还平着的那一半先露出原来这页 */
   .hd-leaf { position: absolute; z-index: 2; left: 0; width: 100%; pointer-events: none; perspective: 2200px; perspective-origin: 50% 45%; }
@@ -725,6 +724,7 @@
   .hd-leaf__edge { position: absolute; inset: 0 0 0 auto; width: 2px; background: var(--ink); transform-origin: 100% 50%; will-change: transform; } /* 纸边 */
   .hd-leaf__dim { position: absolute; transform-origin: 0 50%; will-change: transform; }
   .hd-leaf .hd-page.hd-leaf__page { position: absolute; inset: 0 auto 0 0; box-sizing: border-box; isolation: isolate; visibility: visible; will-change: auto; }
+  .hd-leaf .hd-day::before { animation: none; }
   .hd-leaf .hd-leaf__page * { text-shadow: none !important; } /* 节日装扮时字外面描的那圈纸色：翻的时候没有东西从后面飘过，不用描，省很多 */
   .hd-leaf :is(.hd-scroll, .hd-fold), .hd-time[data-kind="day"] .hd-leaf .hd-cols { overflow: hidden; } /* 复印件停在原来滚到的地方，自己不滚 */
   :is(.hd-leaf__sheet > b, .hd-leaf__dim > i) { position: absolute; inset: 0; opacity: 0; will-change: opacity; }
@@ -1086,7 +1086,7 @@
   .hd-cal > .hd-pages { flex: 1; margin: -14px 0 0; }
   .hd-cal .hd-page { position: absolute; inset: 14px 0 0; display: flex; flex-direction: column; padding: 0; background: none; }
   /* 翻的时候才是一张有点阵的纸；--hd-dot-x、--hd-dot-y 让点阵和页面对齐，不会跳一下 */
-  .hd-cal .hd-pages[data-moving] .hd-page { background: radial-gradient(var(--paper-dot) 1px, transparent 1.2px) var(--hd-dot-x, 0) var(--hd-dot-y, 0) / 18px 18px var(--paper); }
+  .hd-cal :is(.hd-page[data-flip], .hd-leaf .hd-page) { background: radial-gradient(var(--paper-dot) 1px, transparent 1.2px) var(--hd-dot-x, 0) var(--hd-dot-y, 0) / 18px 18px var(--paper); }
   .hd-weekhead { flex: none; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); padding: 0 14px 6px 40px; text-align: center; color: var(--ink-2); }
   .hd-days { position: relative; flex: 1; min-height: 0; overflow: hidden; }
   /* --hd-row 每行多高，--hd-at 选中的是第几行，--hd-open 展开了多少（0 到 1）。
@@ -1101,7 +1101,7 @@
     height: var(--hd-row);
     transform: translateY(calc(var(--hd-i) * var(--hd-row) - var(--hd-open, 0) * var(--hd-at, 0) * var(--hd-row)));
   }
-  .hd-days[data-moving] :is(.hd-weekrow, .hd-dayview) { will-change: transform, opacity; }
+  .hd-days[data-glide] :is(.hd-weekrow, .hd-dayview) { will-change: transform, opacity; }
   .hd-weekrow > .hd-week { flex: 1; min-width: 0; }
   .hd-weekrow .hd-cell { min-height: 0; height: 100%; }
   /* 键盘焦点只描日期这一块，不描整格；用手指或鼠标点的不显示 */
