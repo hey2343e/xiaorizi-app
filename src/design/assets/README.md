@@ -462,6 +462,7 @@ tops.sync()                 // 每次渲染后都调一次，放在 time.sync() 
 tops.destroy()
 ```
 
+- 要在 `attachTimeline` 之前接上。按在短横线上的手势都由它接走，组件里不用再拦，也不用转交点击。
 - 短横线里的字、`aria-label`、`aria-expanded` 和 `--hd-fold` 都由它写，组件不要碰；`.hd-grip` 不要加 `onClick`。
 - 找「现在的线」和小标签时，前后两页也有。只要正在看的那一页，从 `.hd-page[data-at="now"]` 往下找。
 - `.hd-turner` 必须放在 `.hd-pages` 外面，不然正在翻的时候点击会被吃掉，连点两下只算一下。

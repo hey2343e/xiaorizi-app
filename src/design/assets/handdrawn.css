@@ -1243,7 +1243,7 @@
   .hd-fold { flex: none; max-height: min(var(--hd-fold, 100%), 50%); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; touch-action: pan-y; }
   .hd-fold::-webkit-scrollbar { display: none; }
   .hd-grip { position: absolute; z-index: 5; top: -8px; left: 50%; display: flex; align-items: center; gap: 6px; height: 16px; padding: 0 8px; border-radius: 8px; background: var(--paper); color: var(--ink-2); font-size: var(--text-micro); font-weight: 600; line-height: 1; white-space: nowrap; cursor: ns-resize; touch-action: none; transform: translateX(-50%); -webkit-user-select: none; user-select: none; }
-  .hd-grip::after { content: ""; position: absolute; inset: -14px -36px; }
+  .hd-grip::after { content: ""; position: absolute; inset: 8px -36px -20px; } /* 只往分割线下面放大，不盖住上面最后那条和「+2」 */
   .hd-grip > i { width: 34px; height: 4px; border-radius: 3px 2px 3px 2px / 2px 3px 2px 3px; background: currentColor; transition: background-color 120ms; }
   .hd-grip > span:empty { display: none; }
   .hd-grip[data-held] > i { background: var(--ink); }
