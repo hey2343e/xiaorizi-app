@@ -73,6 +73,11 @@ const WEEK_VIEW_USERNAMES = Array.from(
   { length: 45 },
   (_, index) => `weekview${index}`,
 )
+// 放假标记设置页测试专用。
+const HOLIDAY_MARK_USERNAMES = Array.from(
+  { length: 33 },
+  (_, index) => `holidaymark${index}`,
+)
 const EXPIRE_B_USERNAMES = ['expireb0', 'expireb1', 'expireb2']
 const RELOGIN_USERNAMES = ['relogin0', 'relogin1', 'relogin2']
 // 分类页测试用的普通用户：两套服务器都预置，不是管理员。
@@ -121,6 +126,7 @@ const PREFS_USERS = [
   ...DAY_DRAG_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...DAY_VIEW_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...WEEK_VIEW_USERNAMES.map((username) => ({ username, nickname: '小满' })),
+  ...HOLIDAY_MARK_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...EXPIRE_B_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...RELOGIN_USERNAMES.map((username) => ({ username, nickname: '小满' })),
   ...CATEGORY_USERNAMES.map((username) => ({ username, nickname: '小满' })),
@@ -283,6 +289,11 @@ const prefsInfo = {
     password: PREFS_PASSWORD,
   })),
   weekViewUsers: WEEK_VIEW_USERNAMES.map((username) => ({
+    username,
+    nickname: '小满',
+    password: PREFS_PASSWORD,
+  })),
+  holidayMarkUsers: HOLIDAY_MARK_USERNAMES.map((username) => ({
     username,
     nickname: '小满',
     password: PREFS_PASSWORD,

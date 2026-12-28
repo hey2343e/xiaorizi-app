@@ -17,6 +17,7 @@ export type AccountPool =
   | 'dayDragUsers'
   | 'dayViewUsers'
   | 'weekViewUsers'
+  | 'holidayMarkUsers'
   | 'categoryUsers'
   | 'backKeyUsers'
   | 'backKeyBrowserUsers'
@@ -41,6 +42,7 @@ const POOL_STRIDE: Record<AccountPool, number> = {
   dayDragUsers: 3,
   dayViewUsers: 3,
   weekViewUsers: 3,
+  holidayMarkUsers: 3,
   categoryUsers: 3,
   backKeyUsers: 3,
   backKeyBrowserUsers: 3,
@@ -335,6 +337,17 @@ export const ACCOUNT_ALLOCATIONS = {
   'weekViewUsers:12': { spec: 'week-view.spec.ts', title: '13. 周视图：取数范围是看的那一周前后各一周所在的月份，换视图换范围已有的不闪，换周跟着换，周日月来回切换' },
   'weekViewUsers:13': { spec: 'week-view.spec.ts', title: '14. 周视图：320 宽、125% 字号、浅色和夜间没有页面横向滚动' },
   'weekViewUsers:14': { spec: 'week-view.spec.ts', title: '15. 周视图：放大缩小和翻页时不重新渲染，改一条只重新渲染它所在的那几天' },
+  'holidayMarkUsers:0': { spec: 'holiday-mark.spec.ts', title: '1. 设置页：默认宽笔绿、两行、小样和读屏文字，刚进来没有重涂' },
+  'holidayMarkUsers:1': { spec: 'holiday-mark.spec.ts', title: '2. 换画法或颜色：小样重新涂，第二行等第一行涂完' },
+  'holidayMarkUsers:2': { spec: 'holiday-mark.spec.ts', title: '3. 连着快点几次：最后停在最后选的那个，服务器也是最后的' },
+  'holidayMarkUsers:3': { spec: 'holiday-mark.spec.ts', title: '4. 没存上：变回原来的并提示，小样也重新涂' },
+  'holidayMarkUsers:4': { spec: 'holiday-mark.spec.ts', title: '5. 断网：顶部断网条，画法和颜色两行都不能选' },
+  'holidayMarkUsers:5': { spec: 'holiday-mark.spec.ts', title: '6. 减少动态效果：换了直接变，没有动画' },
+  'holidayMarkUsers:6': { spec: 'holiday-mark.spec.ts', title: '7. 日历：选细笔和蓝色后月、日、周、列表日期在左都变，日历里不重新涂' },
+  'holidayMarkUsers:7': { spec: 'holiday-mark.spec.ts', title: '8. 年历：只跟着换颜色，已经画好的小月历也会重画' },
+  'holidayMarkUsers:8': { spec: 'holiday-mark.spec.ts', title: '9. 重新打开、换一个上下文登录还在' },
+  'holidayMarkUsers:9': { spec: 'holiday-mark.spec.ts', title: '10. 320 宽、125% 字号、浅色和夜间没有横向滚动' },
+  'holidayMarkUsers:10': { spec: 'holiday-mark.spec.ts', title: '11. 默认值：月、日、周视图的放假画法、颜色和笔迹都和原来一样' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();
