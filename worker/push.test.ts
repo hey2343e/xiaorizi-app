@@ -3545,17 +3545,15 @@ describe('微信助理代发', () => {
     expect(await channelRows('admin1')).toEqual(beforeRow)
   })
 
-  it('返回表：2xx ok / queued / ret=-2 / 超时 / 断线 / 401 / 404 / 5xx / 坏 JSON / 跳转 / 超大内容', async () => {
-    await addAdmin()
-    type Case = {
-      name: string
-      fetch?: PushServiceDeps['fetch']
-      expectedStatus: 'sent' | 'failed'
-      expectedError: string | null
-      expectedToken: string
-      expectedState: 'ok' | 'paused' | 'failed'
-    }
-    const cases: Case[] = [
+  type ReturnCase = {
+    name: string
+    fetch?: PushServiceDeps['fetch']
+    expectedStatus: 'sent' | 'failed'
+    expectedError: string | null
+    expectedToken: string
+    expectedState: 'ok' | 'paused' | 'failed'
+  }
+  const returnCases: ReturnCase[] = [
       {
         name: '202 ok',
         fetch: assistantResponse(202, { ok: true }),
@@ -3662,9 +3660,15 @@ describe('微信助理代发', () => {
         expectedToken: 'failed',
         expectedState: 'failed',
       },
-    ]
-    for (const item of cases) {
-      const result = await deliverForAdmin(`k-${item.name}`, 'assistant', item.fetch)
+  ]
+  for (const item of returnCases) {
+    it(`返回表：${item.name}`, async () => {
+      await addAdmin()
+      const result = await deliverForAdmin(
+        `k-${item.name}`,
+        'assistant',
+        item.fetch,
+      )
       expect(result.status, item.name).toBe(item.expectedStatus)
       expect(result.error, item.name).toBe(item.expectedError)
       const row = (await pushLogRows('admin1')).find(
@@ -3683,8 +3687,11 @@ describe('微信助理代发', () => {
         (status.assistant as { state: string }).state,
         item.name,
       ).toBe(item.expectedState)
-    }
+    })
+  }
 
+  it('返回表：超时', async () => {
+    await addAdmin()
     // 超时：同样算分不清、出错。
     vi.useFakeTimers()
     const hanging = async (input: string, init?: RequestInit) => {
