@@ -518,6 +518,7 @@ export function attachYearZoom(root: HTMLElement, options: YearZoomOptions): Yea
     return a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : 0;
   };
   const down = (e: PointerEvent): void => {
+    if (e.isPrimary) quietUntil = 0; // 新按下来的一下，照常能点；只拦捏完松手带出来的那次
     if (e.pointerType === 'mouse') return;
     if (e.isPrimary) fingers.clear(); // 上一次没收到松手也不会卡住
     fingers.set(e.pointerId, [e.clientX, e.clientY]);

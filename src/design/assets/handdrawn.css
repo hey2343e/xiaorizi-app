@@ -959,8 +959,10 @@
     line-height: 1.3;
     color: var(--ink-2);
   }
+  /* 格子里面的东西不接点按，都算点在格子上：按下到松手之间安排刚好取到，里面会整块换掉，Safari 用鼠标点就不算点击了 */
   .hd-cell__top {
     position: relative;
+    pointer-events: none;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1001,7 +1003,7 @@
   .hd-strip .hd-cell[data-selected] .hd-cell__num { font-weight: 800; }
   .hd-cell__circle[data-viewing] { color: var(--ink-2); stroke-dasharray: 4.6 3.6; }
   .hd-cell__flower { position: absolute; top: -4px; right: 0; width: 14px; height: 14px; }
-  .hd-cell__bars { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-top: 3px; }
+  .hd-cell__bars { pointer-events: none; display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-top: 3px; }
   .hd-cell__more { font-size: var(--text-micro); font-weight: 700; line-height: 1.3; color: var(--ink-2); text-align: right; }
 
   .hd-bar {

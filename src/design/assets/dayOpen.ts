@@ -90,6 +90,7 @@ export function attachDayOpen(root: HTMLElement, onChange: (open: boolean) => vo
   };
   const down = (e: PointerEvent): void => {
     root.dataset.pointer = '';
+    if (e.isPrimary) quietUntil = 0; // 新按下来的一下，照常能点；只拦拖完松手带出来的那次
     if (goal !== 1) return;
     e.stopPropagation(); // 展开时不左右换月
     if (drag || !e.isPrimary || e.button !== 0) return;
