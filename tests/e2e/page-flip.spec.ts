@@ -85,7 +85,7 @@ function mainPages(page: Page): Locator {
 }
 
 function leaf(page: Page): Locator {
-  return page.locator('.hd-cal .hd-leaf')
+  return page.locator('.hd-cal .hd-leaf:not([data-idle])')
 }
 
 function nowScroll(page: Page): Locator {
@@ -134,6 +134,166 @@ async function waitSettled(page: Page): Promise<void> {
       timeout: 5000,
     })
     .toBeNull()
+}
+
+/** 等月历把藏着的纸整张做好（12 条都在），后面检查「藏着」和「变旧」才有意义。 */
+async function waitFullIdleLeaf(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const leaves = document.querySelectorAll<HTMLElement>(
+            '.hd-cal > .hd-pages:not(.hd-strip) > .hd-leaf[data-idle]',
+          )
+          return [...leaves].some(
+            (leaf) => leaf.querySelectorAll('.hd-leaf__strip').length === 12,
+          )
+        }),
+      { timeout: 8000 },
+    )
+    .toBe(true)
+}
+
+/** 离手指那么高的地方，露出来的纸最右边在哪（px，相对视口）。 */
+async function activePaperRightEdge(page: Page, y: number): Promise<number> {
+  return page.evaluate((pointY) => {
+    const root = document.querySelector<HTMLElement>(
+      '.hd-cal > .hd-pages:not(.hd-strip)',
+    )
+    const leaf = root?.querySelector<HTMLElement>(
+      '.hd-leaf:not([data-idle])',
+    )
+    if (!root || !leaf) throw new Error('没有找到正在翻的纸')
+    // 纸平时不接指针；这里只为量它铺到了哪，量完马上恢复
+    const strips = [
+      ...leaf.querySelectorAll<HTMLElement>('.hd-leaf__strip[data-on]'),
+    ]
+    const sheets = strips.flatMap((strip) => [
+      ...strip.querySelectorAll<HTMLElement>('.hd-leaf__sheet'),
+    ])
+    leaf.style.pointerEvents = 'none'
+    for (const strip of strips) strip.style.pointerEvents = 'none'
+    for (const sheet of sheets) sheet.style.pointerEvents = 'auto'
+    leaf.inert = false
+    try {
+      const box = root.getBoundingClientRect()
+      let low = box.left
+      let high = box.right
+      const hitPaper = (x: number): boolean => {
+        const hit = document.elementFromPoint(x, pointY)
+        return Boolean(hit?.closest('.hd-leaf:not([data-idle])'))
+      }
+      if (!hitPaper(low + 0.5)) throw new Error('纸左边没有露出来')
+      if (hitPaper(high - 0.5)) throw new Error('纸右边没有收住')
+      for (let index = 0; index < 14; index += 1) {
+        const mid = (low + high) / 2
+        if (hitPaper(mid)) low = mid
+        else high = mid
+      }
+      return low
+    } finally {
+      leaf.inert = true
+      leaf.style.removeProperty('pointer-events')
+      for (const strip of strips) strip.style.removeProperty('pointer-events')
+      for (const sheet of sheets) sheet.style.removeProperty('pointer-events')
+    }
+  }, y)
+}
+
+interface HoldDragInfo {
+  startX: number
+  y: number
+}
+
+/** 在月历中间按住，慢慢拖 distance 像素，先不松手。 */
+async function holdDrag(
+  page: Page,
+  direction: 'left' | 'right',
+  distance: number,
+): Promise<HoldDragInfo> {
+  const box = await mainPagesRoot(page).boundingBox()
+  if (!box) throw new Error('找不到月历')
+  const y = box.y + box.height / 2
+  const startX =
+    direction === 'left'
+      ? box.x + box.width * 0.72
+      : box.x + box.width * 0.28
+  const sign = direction === 'left' ? -1 : 1
+  const steps = Math.max(4, Math.round(distance / 4))
+  await page.mouse.move(startX, y)
+  await page.mouse.down()
+  for (let step = 1; step <= steps; step += 1) {
+    await page.mouse.move(
+      startX + (sign * distance * step) / steps,
+      y,
+    )
+    await page.waitForTimeout(16)
+  }
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  )
+  return { startX, y }
+}
+
+/** 松手后等它停稳。 */
+async function releaseDrag(page: Page): Promise<void> {
+  await page.waitForTimeout(130)
+  await page.mouse.up()
+  await waitSettled(page)
+}
+
+/** 慢慢拖回按下的地方再松手，不算翻页。 */
+async function cancelDrag(
+  page: Page,
+  direction: 'left' | 'right',
+  distance: number,
+  info: HoldDragInfo,
+): Promise<void> {
+  const sign = direction === 'left' ? -1 : 1
+  const steps = Math.max(4, Math.round(distance / 4))
+  for (let step = steps - 1; step >= 0; step -= 1) {
+    await page.mouse.move(
+      info.startX + (sign * distance * step) / steps,
+      info.y,
+    )
+    await page.waitForTimeout(8)
+  }
+  await page.waitForTimeout(130)
+  await page.mouse.up()
+  await waitSettled(page)
+}
+
+async function liveUpdateEffects(
+  page: Page,
+  effects: Record<string, string>,
+): Promise<void> {
+  await page.evaluate(async (payload) => {
+    const modulePath = '/src/modules/prefs/prefsStore.ts'
+    const mod = (await import(modulePath)) as unknown as {
+      prefsStore: {
+        updateEffects: (patch: Record<string, string>) => void
+      }
+    }
+    mod.prefsStore.updateEffects(payload)
+  }, effects)
+}
+
+async function liveSetTheme(
+  page: Page,
+  theme: { v: 1; marker: 'yellow' | 'pink' | 'blue' | 'green'; base: 'light' | 'dark' },
+): Promise<void> {
+  await page.evaluate(async (payload) => {
+    const modulePath = '/src/modules/prefs/prefsStore.ts'
+    const mod = (await import(modulePath)) as unknown as {
+      prefsStore: {
+        setTheme: (value: typeof payload) => void
+      }
+    }
+    mod.prefsStore.setTheme(payload)
+  }, theme)
 }
 
 async function swipe(
@@ -264,7 +424,7 @@ async function expectNoLeafAfterFlip(page: Page): Promise<void> {
 async function auditLeaf(page: Page): Promise<void> {
   const result = await page.evaluate(() => {
     const root = document.querySelector<HTMLElement>(
-      '.hd-cal .hd-leaf',
+      '.hd-cal .hd-leaf:not([data-idle])',
     )
     if (!root) throw new Error('没有找到复印件')
     const ids = [...document.querySelectorAll<HTMLElement>('[id]')]
@@ -280,7 +440,7 @@ async function auditLeaf(page: Page): Promise<void> {
       inert: root.inert === true || root.hasAttribute('inert'),
       ariaHidden: root.getAttribute('aria-hidden'),
       pointerEvents: getComputedStyle(root).pointerEvents,
-      copyPages: root.querySelectorAll('.hd-leaf__page').length,
+      copyPages: root.querySelectorAll('.hd-leaf:not([data-idle]) .hd-leaf__page').length,
       copyWithDataAt: root.querySelectorAll('.hd-page[data-at]').length,
       copyIds: root.querySelectorAll('[id]').length,
       duplicateIds: [...new Set(duplicates)],
@@ -319,7 +479,7 @@ async function expectCopiesOutOfA11y(
   // 直接对复印件里的可聚焦元素调用 focus 也进不去
   const focusEntered = await page.evaluate(() => {
     const button = document.querySelector<HTMLElement>(
-      '.hd-leaf button, .hd-leaf [tabindex]',
+      '.hd-leaf:not([data-idle]) button, .hd-leaf:not([data-idle]) [tabindex]',
     )
     if (!button) throw new Error('复印件里没有可聚焦的元素')
     button.focus()
@@ -336,7 +496,7 @@ async function expectCopyUnclickable(page: Page): Promise<void> {
     )
     if (!root) throw new Error('找不到翻页区域')
     const copyButton = root.querySelector<HTMLElement>(
-      '.hd-leaf button',
+      '.hd-leaf:not([data-idle]) button',
     )
     const box = (copyButton ?? root).getBoundingClientRect()
     const x = box.left + box.width / 2
@@ -423,7 +583,7 @@ test('日视图翻页：翻完清掉复印件，翻时点不到、读屏念不�
   await expect
     .poll(() =>
       page
-        .locator('.hd-leaf .hd-scroll')
+        .locator('.hd-leaf:not([data-idle]) .hd-scroll')
         .first()
         .evaluate((element) => (element as HTMLElement).scrollTop),
     )
@@ -558,7 +718,7 @@ test('减少动态效果：翻页直接换，不留复印件、不播动画', as
     const probe = { leafSeen: false, movingSeen: false, animateCalls: 0 }
     w.__flipProbe = probe
     const check = (): void => {
-      if (document.querySelector('.hd-leaf')) probe.leafSeen = true
+      if (document.querySelector('.hd-leaf:not([data-idle])')) probe.leafSeen = true
       if (document.querySelector('.hd-pages[data-moving]')) {
         probe.movingSeen = true
       }
@@ -585,7 +745,7 @@ test('减少动态效果：翻页直接换，不留复印件、不播动画', as
   await swipe(page, mainPagesRoot(page), 'left')
   await expect(monthHeading(page)).toHaveText('1月', { timeout: 1000 })
   await waitSettled(page)
-  await expect(page.locator('.hd-leaf')).toHaveCount(0)
+  await expect(page.locator('.hd-leaf:not([data-idle])')).toHaveCount(0)
   expect(
     await page.evaluate(() => {
       const w = window as unknown as FlipWindow
@@ -607,7 +767,7 @@ test('减少动态效果：翻页直接换，不留复印件、不播动画', as
     const probe = { leafSeen: false, movingSeen: false, animateCalls: 0 }
     w.__flipProbe = probe
     const check = (): void => {
-      if (document.querySelector('.hd-leaf')) probe.leafSeen = true
+      if (document.querySelector('.hd-leaf:not([data-idle])')) probe.leafSeen = true
       if (document.querySelector('.hd-pages[data-moving]')) {
         probe.movingSeen = true
       }
@@ -636,7 +796,7 @@ test('减少动态效果：翻页直接换，不留复印件、不播动画', as
   await swipe(page, nowScroll(page), 'left')
   await expect(heading(page)).toHaveText('1月2日', { timeout: 1000 })
   await waitSettled(page)
-  await expect(page.locator('.hd-leaf')).toHaveCount(0)
+  await expect(page.locator('.hd-leaf:not([data-idle])')).toHaveCount(0)
   expect(
     await page.evaluate(() => {
       const w = window as unknown as FlipWindow
@@ -670,7 +830,7 @@ test('选平移时照旧：月视图和日视图都能滑，不出现复印件',
     await page.waitForTimeout(6)
   }
   await expect(mainPagesRoot(page)).toHaveAttribute('data-moving', 'slide')
-  await expect(page.locator('.hd-leaf')).toHaveCount(0)
+  await expect(page.locator('.hd-leaf:not([data-idle])')).toHaveCount(0)
   await page.mouse.up()
   await waitSettled(page)
   await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
@@ -698,7 +858,7 @@ test('选平移时照旧：月视图和日视图都能滑，不出现复印件',
     await page.waitForTimeout(6)
   }
   await expect(mainPagesRoot(page)).toHaveAttribute('data-moving', 'slide')
-  await expect(page.locator('.hd-leaf')).toHaveCount(0)
+  await expect(page.locator('.hd-leaf:not([data-idle])')).toHaveCount(0)
   await page.mouse.up()
   await waitSettled(page)
   await expect(heading(page)).toHaveText('12月25日', { timeout: 5000 })
@@ -906,4 +1066,274 @@ test('翻页途中点今天或日期条原来那天：停掉翻页回到原来�
       .filter({ hasText: '翻页途中存的那条' })
       .first(),
   ).toBeVisible()
+})
+
+test('翻页跟手：按住往左往右各慢慢拖 20、60、120 像素纸边跟手，拖一点松手弹回，藏着的纸读屏点不到也 Tab 不到', async ({
+  page,
+}, testInfo) => {
+  await prepareUser(page, testInfo, 'todayUsers', 11)
+  await gotoMonth(page)
+  const nowBox = await page.locator('.hd-page[data-at="now"]').boundingBox()
+  if (!nowBox) throw new Error('找不到当前月那页')
+  const todayCell = page.locator(
+    '.hd-page[data-at="now"] .hd-cell[aria-current="date"]',
+  )
+  const dayCard = page.locator('.hd-page[data-at="now"] .hd-dayview')
+  await expect(todayCell).toHaveAttribute('data-date', '2026-12-24')
+  await expect(dayCard).toHaveAttribute('aria-label', '12月24日的安排')
+  await waitFullIdleLeaf(page)
+
+  for (const direction of ['left', 'right'] as const) {
+    for (const distance of [20, 60, 120]) {
+      const info = await holdDrag(page, direction, distance)
+      const edge = await activePaperRightEdge(page, info.y)
+      const expected =
+        direction === 'left'
+          ? nowBox.x + nowBox.width - distance
+          : nowBox.x + distance
+      expect(
+        Math.abs(edge - expected),
+        `${direction === 'left' ? '往左' : '往右'}拖 ${distance}px，纸边在 ${edge.toFixed(1)}，应在 ${expected.toFixed(1)} 附近`,
+      ).toBeLessThanOrEqual(10)
+      if (distance < 120) {
+        // 拖一点慢慢松手：没滑够，弹回原处，日期不变
+        await releaseDrag(page)
+        await expect(monthHeading(page)).toHaveText('12月')
+        await expect(todayCell).toHaveAttribute('data-date', '2026-12-24')
+        await expect(dayCard).toHaveAttribute('aria-label', '12月24日的安排')
+      } else {
+        await cancelDrag(page, direction, distance, info)
+        await expect(monthHeading(page)).toHaveText('12月')
+        await expect(todayCell).toHaveAttribute('data-date', '2026-12-24')
+        await expect(dayCard).toHaveAttribute('aria-label', '12月24日的安排')
+      }
+    }
+  }
+
+  // 停下来以后，藏着的纸一直在：读屏读不到、点不到、Tab 也到不了
+  await waitFullIdleLeaf(page)
+  const idleLeaves = page.locator(
+    '.hd-cal > .hd-pages:not(.hd-strip) > .hd-leaf[data-idle]',
+  )
+  const idleState = await idleLeaves.evaluateAll((leaves) =>
+    leaves.map((leaf) => {
+      const element = leaf as HTMLElement
+      return {
+        inert: element.inert === true || element.hasAttribute('inert'),
+        ariaHidden: element.getAttribute('aria-hidden'),
+        pointerEvents: getComputedStyle(element).pointerEvents,
+        buttons: element.querySelectorAll('button').length,
+      }
+    }),
+  )
+  expect(idleState.length).toBeGreaterThan(0)
+  for (const one of idleState) {
+    expect(one.inert).toBe(true)
+    expect(one.ariaHidden).toBe('true')
+    expect(one.pointerEvents).toBe('none')
+    expect(one.buttons).toBeGreaterThan(0)
+  }
+  await expect(idleLeaves.getByRole('button')).toHaveCount(0)
+
+  // 点不到：在藏着的纸盖住的地方点下去，命中的是下面真正的日期格，不是复印件
+  const hitLeaf = await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>(
+      '.hd-cal > .hd-pages:not(.hd-strip)',
+    )
+    const idle = root?.querySelector<HTMLElement>('.hd-leaf[data-idle]')
+    const now = root?.querySelector<HTMLElement>('.hd-page[data-at="now"]')
+    if (!root || !idle || !now) throw new Error('找不到月历或藏着的纸')
+    const leafBox = idle.getBoundingClientRect()
+    const box = now.getBoundingClientRect()
+    const x = box.left + box.width * 0.5
+    const y = Math.min(
+      Math.max(box.top + box.height * 0.5, leafBox.top + 1),
+      leafBox.bottom - 1,
+    )
+    const hit = document.elementFromPoint(x, y)
+    return {
+      hitLeaf: Boolean(hit?.closest('.hd-leaf')),
+      hitNow: Boolean(hit?.closest('.hd-page[data-at="now"]')),
+    }
+  })
+  expect(hitLeaf.hitLeaf).toBe(false)
+  expect(hitLeaf.hitNow).toBe(true)
+
+  // Tab 到不了：直接 focus 进不去，从当前页最后一个可聚焦元素往后 Tab 也进不去
+  const focusEntered = await page.evaluate(() => {
+    const button = document.querySelector<HTMLElement>(
+      '.hd-leaf[data-idle] button',
+    )
+    if (!button) throw new Error('藏着的纸里没有按钮')
+    button.focus()
+    return Boolean(document.activeElement?.closest('.hd-leaf[data-idle]'))
+  })
+  expect(focusEntered).toBe(false)
+  await page
+    .locator('.hd-page[data-at="now"] button, .hd-page[data-at="now"] [tabindex]')
+    .last()
+    .focus()
+  for (let index = 0; index < 5; index += 1) {
+    await page.keyboard.press('Tab')
+    expect(
+      await page.evaluate(() =>
+        Boolean(document.activeElement?.closest('.hd-leaf[data-idle]')),
+      ),
+    ).toBe(false)
+  }
+})
+
+test('藏着的纸做好后日程改了，再翻看到的是新的', async ({
+  page,
+}, testInfo) => {
+  await prepareUser(page, testInfo, 'todayUsers', 12)
+  await gotoMonth(page)
+  await waitFullIdleLeaf(page)
+  await expect(
+    page.locator('.hd-leaf[data-idle]').first(),
+  ).not.toContainText('藏好以后加的', { timeout: 2000 })
+
+  await topAddButton(page).click()
+  const sheet = dialog(page, '添加日程')
+  await waitSheetIn(sheet)
+  await fillEventTitle(sheet, '藏好以后加的')
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0, { timeout: 10000 })
+  await expect(
+    page
+      .locator('.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]')
+      .locator('.hd-bar')
+      .filter({ hasText: '藏好以后加的' }),
+  ).toHaveCount(1)
+
+  await startPausedSwipe(page, mainPagesRoot(page), 'left')
+  await expect(
+    page
+      .locator('.hd-leaf:not([data-idle])')
+      .locator('.hd-bar')
+      .filter({ hasText: '藏好以后加的' })
+      .first(),
+  ).toBeAttached()
+  await finishPausedFlip(page)
+  await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
+  await waitSettled(page)
+})
+
+test('藏着的纸做好后放假笔迹换了，再翻看到的是新的', async ({
+  page,
+}, testInfo) => {
+  await prepareUser(page, testInfo, 'todayUsers', 13, {
+    time: new Date('2026-10-03T09:00:00+08:00'),
+  })
+  await page.goto('/calendar')
+  await expect(monthHeading(page)).toHaveText('10月', { timeout: 15000 })
+  await expect(mainPages(page)).toHaveCount(3, { timeout: 15000 })
+  await waitFullIdleLeaf(page)
+  await expect(
+    page
+      .locator('.hd-leaf[data-idle] .hd-cell[data-holiday="wide"]')
+      .first(),
+  ).toBeAttached()
+
+  await liveUpdateEffects(page, { holidayPen: 'thin', holidayInk: 'blue' })
+  await expect(
+    page.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-10-01"]',
+    ),
+  ).toHaveAttribute('data-holiday', 'thin')
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-week .hd-hl').first(),
+  ).toHaveAttribute('data-ink', 'blue')
+
+  await startPausedSwipe(page, mainPagesRoot(page), 'left')
+  const activeLeaf = page.locator('.hd-leaf:not([data-idle])')
+  await expect(
+    activeLeaf.locator('.hd-cell[data-holiday="thin"]').first(),
+  ).toBeAttached()
+  await expect(activeLeaf.locator('.hd-cell[data-holiday="wide"]')).toHaveCount(0)
+  await expect(activeLeaf.locator('.hd-week .hd-hl').first()).toHaveAttribute(
+    'data-ink',
+    'blue',
+  )
+  await finishPausedFlip(page)
+  await expect(monthHeading(page)).toHaveText('11月', { timeout: 5000 })
+  await waitSettled(page)
+})
+
+test('藏着的纸做好后换了主题，再翻看到的是新的', async ({
+  page,
+}, testInfo) => {
+  await prepareUser(page, testInfo, 'todayUsers', 14)
+  await gotoMonth(page)
+  await waitFullIdleLeaf(page)
+
+  await liveSetTheme(page, { v: 1, marker: 'blue', base: 'dark' })
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
+  await expect(page.locator('html')).toHaveAttribute('data-marker', 'blue')
+
+  await startPausedSwipe(page, mainPagesRoot(page), 'left')
+  const colors = await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>('.hd-paper')
+    const leaf = document.querySelector<HTMLElement>(
+      '.hd-cal .hd-leaf:not([data-idle])',
+    )
+    const leafPage = leaf?.querySelector<HTMLElement>(
+      '.hd-page.hd-leaf__page',
+    )
+    const leafCell = leafPage?.querySelector<HTMLElement>('.hd-cell')
+    const nowCell = document.querySelector<HTMLElement>(
+      '.hd-page[data-at="now"] .hd-cell',
+    )
+    if (!root || !leafPage || !leafCell || !nowCell) {
+      throw new Error('找不到主题颜色要对照的元素')
+    }
+    return {
+      rootBg: getComputedStyle(root).backgroundColor,
+      leafBg: getComputedStyle(leafPage).backgroundColor,
+      leafColor: getComputedStyle(leafCell).color,
+      nowColor: getComputedStyle(nowCell).color,
+      leafPaper: getComputedStyle(leafCell).getPropertyValue('--paper').trim(),
+      rootPaper: getComputedStyle(root).getPropertyValue('--paper').trim(),
+    }
+  })
+  expect(colors.leafPaper).toBe(colors.rootPaper)
+  expect(colors.leafColor).toBe(colors.nowColor)
+  expect(colors.leafBg).toBe(colors.rootBg)
+  await finishPausedFlip(page)
+  await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
+  await waitSettled(page)
+})
+
+test('藏着的纸做好后过了零点，再翻看到的是新的', async ({
+  page,
+}, testInfo) => {
+  await prepareUser(page, testInfo, 'todayUsers', 15, {
+    time: new Date('2026-12-24T23:59:00+08:00'),
+  })
+  await gotoMonth(page)
+  await waitFullIdleLeaf(page)
+  const idleToday = page
+    .locator('.hd-leaf[data-idle] .hd-cell[aria-current="date"]')
+    .first()
+  await expect(idleToday).toHaveAttribute('aria-label', /12月24日/)
+
+  await page.clock.fastForward(60_000)
+  await expect(
+    page.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-25"]',
+    ),
+  ).toHaveAttribute('aria-current', 'date', { timeout: 5000 })
+
+  await startPausedSwipe(page, mainPagesRoot(page), 'left')
+  const labels = await page
+    .locator('.hd-leaf:not([data-idle]) .hd-cell[aria-current="date"]')
+    .evaluateAll((elements) =>
+      elements.map((element) => element.getAttribute('aria-label') ?? ''),
+    )
+  expect(labels.length).toBeGreaterThan(0)
+  expect(labels.every((label) => label.includes('12月25日'))).toBe(true)
+  expect(labels.some((label) => label.includes('12月24日'))).toBe(false)
+  await finishPausedFlip(page)
+  await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
+  await waitSettled(page)
 })

@@ -1114,6 +1114,16 @@ test.describe('没取到数据与减少动态效果', () => {
     await armMotionProbe(page, '月')
     await switchView(page, '月')
     await expect(monthPages(page)).toHaveCount(3)
+    // 等下一帧探针记下来再读，免得还没跑到 rAF 就把探针拆掉
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as MotionWindow).__motionProbe
+              ?.firstFramePages ?? -1,
+        ),
+      )
+      .toBeGreaterThanOrEqual(0)
     const probe = await readProbe(page)
     expect(probe.dropSeen).toBe(false)
     expect(probe.firstFramePages).toBe(3)

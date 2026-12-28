@@ -813,6 +813,10 @@ const KNOWN_ROUTES: readonly KnownRoute[] = [
     howToOpen: '登录后打开；外观设置分类页',
   },
   {
+    path: '/settings/install',
+    howToOpen: '登录后打开；添加到桌面页',
+  },
+  {
     path: '/settings/festival',
     howToOpen: '登录后打开；节日装扮页',
   },

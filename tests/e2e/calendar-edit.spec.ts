@@ -115,10 +115,12 @@ async function waitDayStateStable(page: Page): Promise<void> {
       const state = await page.locator('.hd-cal').evaluate((root) => {
         const selected =
           root
-            .querySelector('.hd-cell[data-selected]')
+            .querySelector('.hd-page[data-at] .hd-cell[data-selected]')
             ?.getAttribute('data-date') ?? ''
         const expanded = Array.from(
-          root.querySelectorAll('.hd-cell[aria-expanded="true"]'),
+          root.querySelectorAll(
+            '.hd-page[data-at] .hd-cell[aria-expanded="true"]',
+          ),
           (element) => element.getAttribute('data-date') ?? '',
         ).join(',')
         return `${selected}|${expanded}`
@@ -136,17 +138,19 @@ async function showDay(page: Page, date: string): Promise<void> {
     await waitDaySettled(page)
     return
   }
-  const expanded = page.locator('.hd-cal .hd-cell[aria-expanded="true"]')
+  const expanded = page.locator(
+    '.hd-cal .hd-page[data-at] .hd-cell[aria-expanded="true"]',
+  )
   const openDate = await page.locator('.hd-cal').evaluate((root) => {
     return (
       root
-        .querySelector('.hd-cell[aria-expanded="true"]')
+        .querySelector('.hd-page[data-at] .hd-cell[aria-expanded="true"]')
         ?.getAttribute('data-date') ?? null
     )
   })
   if (openDate !== null) {
     const openCell = page.locator(
-      `.hd-cal .hd-cell[data-date="${openDate}"]`,
+      `.hd-cal .hd-page[data-at="now"] .hd-cell[data-date="${openDate}"]`,
     )
     // 只在它确实还开着时同步点一下；如果刚好被页面自己收起，不会再把它点开。
     await openCell.evaluate((element) => {

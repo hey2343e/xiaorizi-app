@@ -388,7 +388,7 @@ test.describe('选日期翻页', () => {
     await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
     await gotoDesign(page)
     const { dialog } = await openDatePicker(page)
-    const pages = dialog.locator('.hd-page')
+    const pages = dialog.locator('.hd-pages > .hd-page')
     await expect(pages).toHaveCount(3)
     await expect(dialog.locator('.hd-pages > .hd-page')).toHaveCount(3)
     for (const at of ['prev', 'now', 'next']) {
@@ -1093,7 +1093,7 @@ test.describe('动效、外观与适配', () => {
         await expect(dialog).toHaveAttribute('data-marker', markerKey)
         const colors = await dialog.evaluate((element) => {
           const selected = element.querySelector<HTMLElement>(
-            'button.hd-day[aria-pressed="true"]',
+            '.hd-page[data-at] button.hd-day[aria-pressed="true"]',
           )
           return {
             paper: getComputedStyle(element).backgroundColor,
@@ -1200,7 +1200,7 @@ test.describe('选日期补充修复', () => {
       const pagesRoot = element.querySelector<HTMLElement>('.hd-pages')
       if (!pagesRoot) return null
       const pages = [
-        ...pagesRoot.querySelectorAll<HTMLElement>('.hd-page'),
+        ...pagesRoot.querySelectorAll<HTMLElement>(':scope > .hd-page'),
       ]
       return {
         moving: pagesRoot.hasAttribute('data-moving'),
@@ -1437,11 +1437,11 @@ test.describe('选日期补充修复', () => {
           ;(element as HTMLElement).click()
         })
       await expect(
-        dialog.locator('button.hd-day[aria-pressed="true"]'),
+        dialog.locator('.hd-page[data-at] button.hd-day[aria-pressed="true"]'),
       ).toHaveCount(1)
       await expect(
         dialog.locator(
-          `button.hd-day[data-date="${TODAY}"][aria-pressed="true"]`,
+          `.hd-page[data-at] button.hd-day[data-date="${TODAY}"][aria-pressed="true"]`,
         ),
       ).toHaveCount(1)
       await waitPagerSettled(dialog)
@@ -2039,7 +2039,7 @@ test.describe('选日期补充修复', () => {
           const pagesRoot = element.querySelector<HTMLElement>('.hd-pages')
           if (!pagesRoot) return null
           const pages = [
-            ...pagesRoot.querySelectorAll<HTMLElement>('.hd-page'),
+            ...pagesRoot.querySelectorAll<HTMLElement>(':scope > .hd-page'),
           ]
           const parsed = pages.map((page) => {
             const title = page.querySelector('.hd-page__title')?.textContent

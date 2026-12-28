@@ -454,6 +454,8 @@ test('1. 不重复的日程、截止、全天、跨半夜：界面、接口、�
     startTime: null,
     endTime: null,
   })
+  // 撤销提示条浮在下面一行日期格上，等它自己收掉再拖，不然手指落在提示条上日期不会展开。
+  await expect(undoToast(page)).toHaveCount(0, { timeout: 8000 })
 
   // 跨过半夜的整条一起挪，结束时间还是第二天。
   await closeDay(page, '2026-12-26')

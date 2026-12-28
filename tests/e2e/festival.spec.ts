@@ -1764,7 +1764,9 @@ test.describe('节日装扮', () => {
       .poll(() => pages.getAttribute('data-moving'), { timeout: 5000 })
       .toBeNull()
 
-    const cell = page.locator('.hd-cell[data-date="2027-01-05"]')
+    const cell = page.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2027-01-05"]',
+    )
     await cell.click()
     await expect(cell).toHaveAttribute('aria-expanded', 'true')
     await expect(page.locator('.hd-dayview')).toBeVisible()
@@ -1864,7 +1866,9 @@ test.describe('节日装扮', () => {
     await waitPagerSettled()
     await expectNoHorizontalOverflow(page)
 
-    const cell = page.locator('.hd-cell[data-date="2026-12-24"]')
+    const cell = page.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
+    )
     await cell.click()
     await expect(cell).toHaveAttribute('aria-expanded', 'true')
     await expect(page.locator('.hd-dayview')).toBeVisible()

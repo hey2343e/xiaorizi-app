@@ -277,14 +277,14 @@ test.describe('选日期', () => {
 
     await expect(dialog.locator('.hd-page[data-at="now"] .hd-month > .hd-day')).toHaveCount(42)
     await expect(dialog.locator('.hd-page[data-at="now"] .hd-page__title')).toHaveText('2026年12月')
-    const selected = dialog.locator('.hd-day[aria-pressed="true"]')
+    const selected = dialog.locator('.hd-page[data-at] .hd-day[aria-pressed="true"]')
     await expect(selected).toHaveAttribute('aria-label', '12月22日 周二，今天')
     await expect(
-      dialog.locator('button.hd-day[aria-current="date"]'),
+      dialog.locator('.hd-page[data-at] button.hd-day[aria-current="date"]'),
     ).toHaveCount(1)
     await expect(
       dialog.locator(
-        'button.hd-day[aria-current="date"] .hd-cell__circle',
+        '.hd-page[data-at] button.hd-day[aria-current="date"] .hd-cell__circle',
       ),
     ).toHaveCSS('display', 'none')
 
@@ -299,7 +299,7 @@ test.describe('选日期', () => {
     await dialog.getByRole('button', { name: '明天', exact: true }).click()
     await expect(dialog.locator('.hd-page[data-at="now"] .hd-page__title')).toHaveText('2026年12月')
     await expect(
-      dialog.locator('button.hd-day[data-date="2026-12-23"]'),
+      dialog.locator('.hd-page[data-at] button.hd-day[data-date="2026-12-23"]'),
     ).toHaveAttribute('aria-pressed', 'true')
     await closeDialog(dialog, '取消')
     await expect(trigger).toHaveAccessibleName('日期输入框：12月22日 周二')
@@ -309,11 +309,15 @@ test.describe('选日期', () => {
     dialog = page.getByRole('dialog', { name: '选日期' })
     await waitSheetIn(dialog)
     await expect(dialog.locator('.hd-page[data-at="now"] .hd-page__title')).toHaveText('2026年12月')
-    const day31 = dialog.locator('button.hd-day[data-date="2026-12-31"]')
+    const day31 = dialog.locator(
+      '.hd-page[data-at] button.hd-day[data-date="2026-12-31"]',
+    )
     await day31.focus()
     await page.keyboard.press('ArrowRight')
     await expect(dialog.locator('.hd-page[data-at="now"] .hd-page__title')).toHaveText('2027年1月')
-    const day1 = dialog.locator('button.hd-day[data-date="2027-01-01"]')
+    const day1 = dialog.locator(
+      '.hd-page[data-at] button.hd-day[data-date="2027-01-01"]',
+    )
     await expect(day1).toBeFocused()
     await day1.click()
     await expect(day1).toHaveAttribute('aria-pressed', 'true')
@@ -328,7 +332,7 @@ test.describe('选日期', () => {
     await dialog.getByRole('button', { name: '今天', exact: true }).click()
     await expect(dialog.locator('.hd-page[data-at="now"] .hd-page__title')).toHaveText('2026年12月')
     await expect(
-      dialog.locator('button.hd-day[data-date="2026-12-22"]'),
+      dialog.locator('.hd-page[data-at] button.hd-day[data-date="2026-12-22"]'),
     ).toHaveAttribute('aria-pressed', 'true')
     await closeDialog(dialog, '取消')
     await expect(trigger).toHaveAccessibleName('日期输入框：2027年1月1日 周五')
@@ -349,16 +353,16 @@ test.describe('选日期', () => {
     await expect(dialog.locator('.hd-page[data-at="now"] .hd-page__title')).toHaveText('2026年2月')
     await expect(dialog.locator('.hd-page[data-at="now"] .hd-month > .hd-day')).toHaveCount(42)
     await expect(
-      dialog.locator('button.hd-day[data-date="2026-02-01"]'),
+      dialog.locator('.hd-page[data-at] button.hd-day[data-date="2026-02-01"]'),
     ).toHaveAttribute('aria-pressed', 'true')
     await expect(
-      dialog.locator('button.hd-day[data-date="2026-02-01"]'),
+      dialog.locator('.hd-page[data-at] button.hd-day[data-date="2026-02-01"]'),
     ).toHaveAttribute('aria-current', 'date')
     await expect(
-      dialog.locator('button.hd-day[data-date="2026-02-01"]'),
+      dialog.locator('.hd-page[data-at] button.hd-day[data-date="2026-02-01"]'),
     ).toHaveAttribute('data-weekend', '')
     await expect(
-      dialog.locator('button.hd-day[data-date="2026-02-02"]'),
+      dialog.locator('.hd-page[data-at] button.hd-day[data-date="2026-02-02"]'),
     ).not.toHaveAttribute('data-weekend')
     await closeDialog(dialog, '取消')
   })
@@ -1240,7 +1244,7 @@ test.describe('主题、尺寸与无障碍', () => {
     ).toBe('rgb(34, 33, 30)')
     expect(
       await datePicker.dialog
-        .locator('.hd-day[aria-pressed="true"]')
+        .locator('.hd-page[data-at] .hd-day[aria-pressed="true"]')
         .evaluate(
           (element) => getComputedStyle(element, '::before').backgroundColor,
         ),
@@ -1304,7 +1308,9 @@ test.describe('主题、尺寸与无障碍', () => {
         '.hd-sheet__body',
       )!
       const days = [
-        ...dialogElement.querySelectorAll<HTMLElement>('button.hd-day'),
+        ...dialogElement.querySelectorAll<HTMLElement>(
+          '.hd-page[data-at] button.hd-day',
+        ),
       ]
       return {
         documentOverflow:
@@ -1434,10 +1440,10 @@ test.describe('主题、尺寸与无障碍', () => {
     )
     const datePicker = await openPicker(page, '日期输入框', '选日期')
     await expect(
-      datePicker.dialog.locator('.hd-day[aria-current="date"]'),
+      datePicker.dialog.locator('.hd-page[data-at] .hd-day[aria-current="date"]'),
     ).toHaveAttribute('aria-current', 'date')
     await expect(
-      datePicker.dialog.locator('.hd-day[aria-pressed="true"]'),
+      datePicker.dialog.locator('.hd-page[data-at] .hd-day[aria-pressed="true"]'),
     ).toHaveAttribute('aria-pressed', 'true')
     await closeDialog(datePicker.dialog, '取消')
   })

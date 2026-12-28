@@ -999,7 +999,7 @@ async function jumpDatePanel(page: Page, year: number, month: number): Promise<v
     ({ targetYear, targetMonth }) => {
       for (let guard = 0; guard < 240; guard += 1) {
         const sheet = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find(
-          (item) => item.querySelector('.hd-pages .hd-page') !== null,
+          (item) => item.querySelector('.hd-pages > .hd-page[data-at]') !== null,
         )
         const title = sheet?.querySelector<HTMLElement>(
           '.hd-page[data-at="now"] .hd-page__title',

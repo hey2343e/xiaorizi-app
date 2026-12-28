@@ -1506,7 +1506,9 @@ test('21. 核对先发后回、换段取数后发先回：没合并的 1 月不�
     page.getByRole('heading', { name: '12月', level: 1 }),
   ).toBeVisible()
   await calendarGateSeen
-  const cell = page.locator('.hd-cell[data-date="2026-12-24"]')
+  const cell = page.locator(
+    '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]',
+  )
   await expect(cell).toContainText('核对用')
   await cell.click()
   const dayCard = page.locator('.hd-dayview')

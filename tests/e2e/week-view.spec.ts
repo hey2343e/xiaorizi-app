@@ -668,12 +668,12 @@ test('6. 周视图：今天的线和别的日子的线，每分钟更新，别�
     endTime: '11:00',
   })
   await gotoWeek(page)
-  await expect(page.locator('.hd-now b')).toHaveAttribute(
+  await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
     'aria-label',
     '现在 14:20',
   )
-  await expect(page.locator('.hd-now__line')).toHaveCount(7)
-  await expect(page.locator('.hd-now__dot')).toHaveCount(1)
+  await expect(page.locator('.hd-page[data-at] .hd-now__line')).toHaveCount(7)
+  await expect(page.locator('.hd-page[data-at] .hd-now__dot')).toHaveCount(1)
   await expect(
     col(page, '2026-12-24').locator('.hd-now__dot'),
   ).toHaveCount(1)
@@ -700,7 +700,7 @@ test('6. 周视图：今天的线和别的日子的线，每分钟更新，别�
   expect(otherOverBlock.mask).not.toContain('repeating-linear-gradient')
 
   await page.clock.fastForward(60_000)
-  await expect(page.locator('.hd-now b')).toHaveAttribute(
+  await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
     'aria-label',
     '现在 14:21',
   )
@@ -736,12 +736,12 @@ test.describe('当地时间', () => {
     )
     await expect(todayCell).toHaveAttribute('aria-current', 'date')
     await expect(todayCell.locator('.hd-cell__circle')).toHaveCount(1)
-    await expect(page.locator('.hd-now b')).toHaveAttribute(
+    await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
       'aria-label',
       '现在 23:59',
     )
     await page.clock.fastForward(60_000)
-    await expect(page.locator('.hd-now b')).toHaveAttribute(
+    await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
       'aria-label',
       '现在 00:00',
       { timeout: 5000 },
@@ -836,7 +836,7 @@ test('10. 周视图：过周日零点自动换到下一周，今天和现在跟�
   await expect(
     nowPage(page).locator('.hd-cell[data-date="2026-12-27"]'),
   ).toHaveAttribute('aria-current', 'date')
-  await expect(page.locator('.hd-now b')).toHaveAttribute(
+  await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
     'aria-label',
     '现在 23:59',
   )
@@ -848,7 +848,7 @@ test('10. 周视图：过周日零点自动换到下一周，今天和现在跟�
   await expect(
     nowPage(page).locator('.hd-cell[data-date="2026-12-28"]'),
   ).toHaveAttribute('aria-current', 'date')
-  await expect(page.locator('.hd-now b')).toHaveAttribute(
+  await expect(page.locator('.hd-page[data-at] .hd-now b')).toHaveAttribute(
     'aria-label',
     '现在 00:00',
   )
