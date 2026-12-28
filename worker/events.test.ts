@@ -3544,3 +3544,317 @@ describe('第 6 次返工：保存编号 save_id、GET 单条、勾完成与修�
     expect(deletedBody.overrides).toHaveLength(1)
   })
 })
+
+describe('截止的每天提醒：接口保存与 daily=1', () => {
+  const daily = 366 * 1440 + 1200
+  async function getOneEvent(
+    token: string,
+    id: string,
+  ): Promise<{
+    event: EventDtoLike & { saveId: string }
+    overrides: OverrideDtoLike[]
+  }> {
+    const res = await request('GET', `/api/events/${id}`, token)
+    expect(res.status).toBe(200)
+    return json(res)
+  }
+
+  it('截止可保存合法的每天提醒，别的数接口拒绝；单次、这次和以后、全部都能开和关', async () => {
+    const token = await createSession('u1')
+    const created = await createEvent(token, {
+      kind: 'deadline',
+      title: '交作业',
+      allDay: false,
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: daily,
+      date: '2027-01-01',
+      repeat: { type: 'none' },
+    })
+    expect(created.res.status).toBe(201)
+    const createdBody = await json<{ event: EventDtoLike }>(created.res)
+    expect(createdBody.event.remindMinutes).toBe(daily)
+
+    for (const bad of [15, 1440, 4 * 1440, 367 * 1440, 528240.5]) {
+      const rejected = await createEvent(token, {
+        kind: 'deadline',
+        title: '不对的值',
+        allDay: false,
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: bad,
+        date: '2027-01-01',
+        repeat: { type: 'none' },
+      })
+      expect(rejected.res.status, String(bad)).toBe(400)
+    }
+
+    const series = await createEvent(token, {
+      kind: 'deadline',
+      title: '每周截止',
+      allDay: false,
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      date: '2027-01-01',
+      repeat: { type: 'weekly' },
+    })
+    expect(series.res.status).toBe(201)
+    const one = await patchEvent(token, series.id, {
+      scope: 'one',
+      occurrenceDate: '2027-01-01',
+      input: input({
+        kind: 'deadline',
+        title: '每周截止',
+        date: '2027-01-01',
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: daily,
+        repeat: { type: 'weekly' },
+      }),
+    })
+    expect(one.status).toBe(200)
+    const afterOne = await getEvents(token, '2027-01-01', '2027-01-31')
+    const oneEvent = afterOne.events.find((item) => item.id === series.id)
+    expect(oneEvent?.remindMinutes).toBeNull()
+    expect(afterOne.overrides).toEqual([
+      expect.objectContaining({
+        eventId: series.id,
+        occurrenceDate: '2027-01-01',
+        patch: expect.objectContaining({ remindMinutes: daily }),
+      }),
+    ])
+
+    const seriesAll = await createEvent(token, {
+      kind: 'deadline',
+      title: '全部开',
+      allDay: false,
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      date: '2027-01-01',
+      repeat: { type: 'weekly' },
+    })
+    expect(seriesAll.res.status).toBe(201)
+    const all = await patchEvent(token, seriesAll.id, {
+      scope: 'all',
+      occurrenceDate: '2027-01-01',
+      baseSaveId: seriesAll.saveId,
+      input: input({
+        kind: 'deadline',
+        title: '全部开',
+        date: '2027-01-01',
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: daily,
+        repeat: { type: 'weekly' },
+      }),
+    })
+    expect(all.status).toBe(200)
+    const afterAll = await getOneEvent(token, seriesAll.id)
+    expect(afterAll.event.remindMinutes).toBe(daily)
+
+    const seriesAfter = await createEvent(token, {
+      kind: 'deadline',
+      title: '以后改',
+      allDay: false,
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      date: '2027-01-01',
+      repeat: { type: 'weekly' },
+    })
+    expect(seriesAfter.res.status).toBe(201)
+    const after = await patchEvent(token, seriesAfter.id, {
+      scope: 'after',
+      occurrenceDate: '2027-01-08',
+      baseSaveId: seriesAfter.saveId,
+      saveId: newUuidV7(),
+      newId: newUuidV7(),
+      input: input({
+        kind: 'deadline',
+        title: '以后改',
+        date: '2027-01-08',
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: daily,
+        repeat: { type: 'weekly' },
+      }),
+    })
+    expect(after.status).toBe(200)
+    const afterSplit = await json<{ event: EventDtoLike; newEvent: EventDtoLike }>(
+      after,
+    )
+    expect(afterSplit.event.remindMinutes).toBeNull()
+    expect(afterSplit.newEvent.remindMinutes).toBe(daily)
+  })
+
+  it('daily=1 只返回可能开着每天提醒的截止，连单次改动一起；不带参数一样；只能拿自己的', async () => {
+    const tokenA = await createSession('u1')
+    const tokenB = await createSession('u2')
+
+    const dailySingle = await createEvent(tokenA, {
+      kind: 'deadline',
+      title: '每天提醒的截止',
+      allDay: false,
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: daily,
+      date: '2027-01-01',
+      repeat: { type: 'none' },
+    })
+    const plainDeadline = await createEvent(tokenA, {
+      kind: 'deadline',
+      title: '普通截止',
+      allDay: false,
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      date: '2026-12-30',
+      repeat: { type: 'none' },
+    })
+    const plainEvent = await createEvent(tokenA, {
+      title: '普通日程',
+      date: '2026-12-30',
+      startTime: '14:00',
+      endTime: '15:00',
+      remindMinutes: 15,
+      repeat: { type: 'none' },
+    })
+    const seriesToDaily = await createEvent(tokenA, {
+      title: '某一次改截止',
+      date: '2026-12-01',
+      startTime: '14:00',
+      endTime: '15:00',
+      remindMinutes: 15,
+      repeat: WEEKLY_TUE,
+    })
+    const patchedToDaily = await patchEvent(tokenA, seriesToDaily.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-15',
+      baseSaveId: seriesToDaily.saveId,
+      saveId: newUuidV7(),
+      input: input({
+        title: '某一次改截止',
+        date: '2026-12-15',
+        kind: 'deadline',
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: daily,
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(patchedToDaily.status).toBe(200)
+    const seriesOverrideDaily = await createEvent(tokenA, {
+      kind: 'deadline',
+      title: '某一次开每天提醒',
+      allDay: false,
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      date: '2026-12-01',
+      repeat: WEEKLY_TUE,
+    })
+    const patchedOverride = await patchEvent(tokenA, seriesOverrideDaily.id, {
+      scope: 'one',
+      occurrenceDate: '2026-12-08',
+      baseSaveId: seriesOverrideDaily.saveId,
+      saveId: newUuidV7(),
+      input: input({
+        kind: 'deadline',
+        title: '某一次开每天提醒',
+        date: '2026-12-08',
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: daily,
+        repeat: WEEKLY_TUE,
+      }),
+    })
+    expect(patchedOverride.status).toBe(200)
+    const otherUserDaily = await createEvent(tokenB, {
+      kind: 'deadline',
+      title: '别人的截止',
+      allDay: false,
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: daily,
+      date: '2027-01-01',
+      repeat: { type: 'none' },
+    })
+    expect(otherUserDaily.res.status).toBe(201)
+
+    const dailyRes = await request(
+      'GET',
+      '/api/events?from=2026-12-01&to=2027-01-31&daily=1',
+      tokenA,
+    )
+    expect(dailyRes.status).toBe(200)
+    const dailyBody = await json<EventsResponse>(dailyRes)
+    expect(dailyBody.events.map((item) => item.id).sort()).toEqual(
+      [
+        dailySingle.id,
+        seriesToDaily.id,
+        seriesOverrideDaily.id,
+      ].sort(),
+    )
+    expect(dailyBody.events.map((item) => item.id)).not.toContain(
+      otherUserDaily.id,
+    )
+    expect(dailyBody.overrides.map((item) => item.eventId).sort()).toEqual(
+      [seriesToDaily.id, seriesOverrideDaily.id].sort(),
+    )
+    expect(
+      dailyBody.overrides.find((item) => item.eventId === seriesToDaily.id)
+        ?.patch,
+    ).toMatchObject({ kind: 'deadline', remindMinutes: daily })
+
+    const normalRes = await request(
+      'GET',
+      '/api/events?from=2026-12-01&to=2027-01-31',
+      tokenA,
+    )
+    expect(normalRes.status).toBe(200)
+    const normalBody = await json<EventsResponse>(normalRes)
+    expect(normalBody.events.map((item) => item.id).sort()).toEqual(
+      [
+        dailySingle.id,
+        plainDeadline.id,
+        plainEvent.id,
+        seriesToDaily.id,
+        seriesOverrideDaily.id,
+      ].sort(),
+    )
+    expect(Object.keys(dailyBody.events[0] ?? {}).sort()).toEqual(
+      Object.keys(normalBody.events[0] ?? {}).sort(),
+    )
+
+    // 最长 367 天；不带参数时还是 400 天的老规矩。
+    expect(
+      (
+        await request(
+          'GET',
+          '/api/events?from=2026-01-01&to=2027-01-02&daily=1',
+          tokenA,
+        )
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await request(
+          'GET',
+          '/api/events?from=2026-01-01&to=2027-01-03&daily=1',
+          tokenA,
+        )
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await request(
+          'GET',
+          '/api/events?from=2026-01-01&to=2027-01-03',
+          tokenA,
+        )
+      ).status,
+    ).toBe(200)
+  })
+})

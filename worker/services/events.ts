@@ -46,6 +46,7 @@ const STALE_MESSAGE = '这条安排已经变了，刷新一下再改'
 const NEVER_MESSAGE = '这样一次都轮不到，换个星期或者晚一点结束'
 const DEFAULT_TZ = 'Asia/Shanghai'
 const MAX_RANGE_DAYS = 400
+const MAX_DAILY_RANGE_DAYS = 367
 const UUID_V7_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -319,7 +320,7 @@ function dayNumber(date: string): number {
 export async function listEvents(
   db: Database,
   userId: string,
-  range: { from?: string; to?: string },
+  range: { from?: string; to?: string; daily?: boolean },
 ): Promise<EventListResult> {
   const fromResult = eventDateSchema.safeParse(range.from)
   if (!fromResult.success) throw invalidInput('日期不对，请重新选一天')
@@ -328,9 +329,34 @@ export async function listEvents(
   const from = fromResult.data
   const to = toResult.data
   if (from > to) throw invalidInput('开始日期不能晚于结束日期')
-  if (dayNumber(to) - dayNumber(from) + 1 > MAX_RANGE_DAYS) {
-    throw invalidInput(`一次最多看 ${MAX_RANGE_DAYS} 天`)
+  const dailyOnly = range.daily === true
+  const rangeDays = dayNumber(to) - dayNumber(from) + 1
+  const maxRangeDays = dailyOnly ? MAX_DAILY_RANGE_DAYS : MAX_RANGE_DAYS
+  if (rangeDays > maxRangeDays) {
+    throw invalidInput(`一次最多看 ${maxRangeDays} 天`)
   }
+
+  const dailyValueSql = (column: string): string =>
+    `(${column} IS NOT NULL AND ${column} = CAST(${column} AS INTEGER) AND ${column} BETWEEN 4320 AND 528479 AND CAST(${column} / 1440 AS INTEGER) IN (3, 7, 30, 366))`
+  const effectiveRemindSql = `(CASE json_type(ov.patch, '$.remindMinutes')
+    WHEN 'integer' THEN json_extract(ov.patch, '$.remindMinutes')
+    WHEN 'real' THEN json_extract(ov.patch, '$.remindMinutes')
+    WHEN 'null' THEN NULL
+    ELSE e.remind_minutes END)`
+  const dailyMatchSql = `(
+    (e.kind = 'deadline' AND ${dailyValueSql('e.remind_minutes')})
+    OR EXISTS (
+      SELECT 1 FROM event_overrides ov
+       WHERE ov.event_id = e.id AND ov.user_id = e.user_id
+         AND ov.action = 'modify'
+         AND json_valid(ov.patch)
+         AND (CASE json_type(ov.patch, '$.kind')
+                WHEN 'text' THEN json_extract(ov.patch, '$.kind')
+                ELSE e.kind END) = 'deadline'
+         AND ${dailyValueSql(effectiveRemindSql)}
+    )
+  )`
+  const dailyFilter = dailyOnly ? `AND ${dailyMatchSql}` : ''
 
   const ctx = await loadCategoryContext(db, userId)
   const eventRows = await queryRaw<EventRow>(
@@ -351,6 +377,7 @@ export async function listEvents(
            )
          )
        )
+     ${dailyFilter}
      ORDER BY e.date ASC, e.id ASC`,
     [userId, from, to, to, userId, from, to],
   )
@@ -369,7 +396,8 @@ export async function listEvents(
            AND json_extract(o.patch, '$.date') >= ?
            AND json_extract(o.patch, '$.date') <= ?
          )
-       )`,
+       )
+       ${dailyFilter}`,
     [userId, userId, from, to, from, to],
   )
   const filteredOverrides = overrideRows.filter((row) => {
