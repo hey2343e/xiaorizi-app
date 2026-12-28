@@ -1,40 +1,30 @@
-# 任务 0-14 返工：换新版本时另一个标签页白屏，和三处小的
+# 任务：翻页跟手合进来以后，把测试跟上
 
-你是执行工程师，一次做完这一个任务。计划已经批准，不用再等确认。全程用中文写注释和报告。
+你是执行工程师，一次做完这一个小任务。计划已经批准，不用再等确认。全程用中文写注释和报告。总时间 60 分钟，50 分钟时停手写报告。
 
-## 一、环境
-- 一次性的云端机器，依赖和浏览器（Chromium、WebKit）已经装好。不要部署，不要推送，不要连线上环境。
-- 在当前分支上直接提交，提交说明写 `[0-14] …`，不要写「[派发DSH]」「[派发检查]」。每修完一处就提交一次。
-- 总时间 60 分钟，50 分钟时停手写报告。不要跑全套 e2e。工具要直接调用，不要把调用写成文字。仓库是公开的：不写真实姓名、网址、密钥。
+## 环境
+一次性的云端机器，依赖和浏览器（Chromium、WebKit）已经装好。不要部署，不要推送，不要连线上环境。直接在当前分支提交，说明写 `[测试] …`，不要写「[派发DSH]」「[派发检查]」。不要跑全套 e2e。工具要直接调用。仓库是公开的：不写真实姓名、网址、密钥。
 
-## 二、只能改
-`vite.config.ts`、`src/main.tsx`、`src/App.tsx`、`src/modules/pwa/`、`src/lib/install.ts`、`tests/e2e/pwa.spec.ts`、`tests/e2e/csp.spec.ts` 和单元测试。别的文件别人在改，一个字都不要动。不加依赖，不删文件，不改 `src/design/assets/`。
+## 起因
+`src/design/assets/monthPager.ts`、`dayTimeline.ts` 换成了跟手的写法：停下来以后，会先把下次要翻的纸做好藏着（`.hd-leaf[data-idle]`），测试按旧选择器会多数到。规范在 `docs/02-设计规范.md` 第 7.3 节，接法在 `src/design/assets/README.md`。
 
-## 三、修什么
-1. **白屏（必须修）**：两个标签页都是旧版 A，页 1 点「刷新」换成 B，页 2 没刷新，接着点没加载过的「日历」，整页白屏。原因：B 接管时删掉了预存里 A 的 JS，服务器上也没有 A 的文件了（Cloudflare 回 200 的 `index.html`）。要求：
-   - 页 2 照常能打开所有还没加载过的页面，断网也行，用的是 A 自己的文件。**页 2 不能自己刷新。**
-   - 建议做法：页 1 点「刷新」、让新版接管以前，先把当前版本预存里的 JS、CSS 抄一份到单独的缓存；找 `/assets/` 里的文件时，预存没有就去这份里找，再没有才上网。只留上一版，再上一版的删掉。你有更稳的办法也可以，写进报告。
-   - 上网拿到的是 HTML 时，不能当成 JS、CSS 存起来，也不能当成 JS 交给页面。`/api/` 照旧完全不经过缓存。
-   - 直接全部关掉再打开的，不受影响。
-2. **兜底**：用到时才加载的页面，万一还是下载不到，不能白屏：用现成的 `ErrorState`（文字用 `App.tsx` 里已有的「加载失败，请稍后重试」「重试」），用户点「重试」时才重新加载这一页。切到别的页面以后出错的样子要清掉。只管「文件下载不到」这一种错，别的错照旧往外抛，不能盖住。注意 `React.lazy` 会记住失败的结果，光重新渲染没用，「重试」要真的重新下载。已经查实的例子：没装离线外壳时，断网点「设置 › 日历和课表 › 放假标记」，整页白屏，连上网也不恢复。每个懒加载的页面（日历、微信推送、放假标记、添加到桌面、`/design`）都要管到。
-3. 正在翻页（`data-moving`）时也不出「有新版本」，翻完再出。
-4. 页 2 上残留的旧提示：新版已经接管时，点「刷新」马上刷新，不用等 5 秒。
-5. **测试互相影响**：`pwa.spec.ts` 和 `csp.spec.ts` 在同一个进程里先后跑时，`pwa.spec.ts` 第一条会报 `Unable to write the service worker file. ENOENT … mkdir '/tmp/xiaorizi-csp-…/tmp/…'`（自动检查里红过）。找出谁改了临时目录没有还原，从根上改好，两种先后顺序都要过。
+## 只能改
+`tests/e2e/`（只改下面说的）。`src/`、`worker/`、`shared/` 一个字都不能改；发现是产品的毛病就写进报告，不要绕开。不加依赖，不删文件。
 
-## 四、测试
-- 两个版本的 JS 内容要真的不一样、文件名也不一样（以前的测试只改了 meta，所以漏掉了）。页 2 联网、断网各点一次「日历」和一个别的懒加载页；连着换 B、C 两版。
-- 服务器给 JS 回 HTML 时不会被存，页面出 `ErrorState`，恢复后点「重试」能好。
-- 改坏试验 3 条：①不抄旧文件；②去掉兜底；③翻页时也出提示。各自要有测试失败，再还原。
+## 做什么
+1. 把 `.github/dsh/翻页测试.diff` 用到 `tests/e2e/`（`git apply --3way`），逐处看过：只换选择器，断言和期望一条不少。用不上的地方照同样意思手改。
+2. `self-only.spec.ts` 的固定路由清单加上 `/settings/install`，并照清单里别的路由一样真的打开检查。
+3. 别的 e2e 里还有没有会数到藏着的纸的写法（`.hd-cell`、`.hd-page`、按文字找日期、数笔画），有就改成从 `.hd-page[data-at]` 往下找。
+4. 新加一条：在月视图按住往左、往右各慢慢拖 20、60、120 像素，纸边和手指走的距离相差不超过 10 像素；拖一点就松手会弹回，日期没有变；停下来以后藏着的纸读屏读不到、点不到、按 Tab 到不了。
+5. 藏着的纸做好以后，日程改了、放假笔迹换了、换了主题、过了零点，再翻时看到的是新的。每种各一条。不对就写进报告，那是产品的毛病。
 
-## 五、最后跑
+## 最后跑（两个浏览器）
 ```
-npm run build
 npm run check
-npm run pack:pages
-npm run e2e -- tests/e2e/csp.spec.ts tests/e2e/pwa.spec.ts --workers=1 --trace off
-npm run e2e -- tests/e2e/auth-states.spec.ts tests/e2e/layout.spec.ts tests/e2e/calendar-switch-smooth.spec.ts --trace off
+npm run e2e -- tests/e2e/page-flip.spec.ts tests/e2e/day-view.spec.ts tests/e2e/week-view.spec.ts tests/e2e/datetime-pickers.spec.ts --trace off
+npm run e2e -- tests/e2e/step0-06-supplement.spec.ts tests/e2e/self-only.spec.ts tests/e2e/day-drag.spec.ts tests/e2e/holiday-mark.spec.ts tests/e2e/calendar.spec.ts tests/e2e/calendar-switch-smooth.spec.ts --trace off
 ```
 时过时不过的先查原因，不要只重跑，也不要加长等待。
 
-## 六、报告（不超过 500 字）
-1. 改了哪些文件；2. 每条命令过几个、不过几个；3. 每一处由哪条测试管着；4. 改坏试验；5. 旧测试改了哪里、为什么没有变弱；6. 没做完、没把握的、自己定的，没有就写「无」。
+## 报告（不超过 500 字）
+改了哪些测试文件、每处为什么没有变弱；命令结果；第 4、5 条结果；产品的毛病（怎么做 → 看到什么 → 应该是什么）；没把握的。
