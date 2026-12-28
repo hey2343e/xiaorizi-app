@@ -1206,6 +1206,31 @@ test('正在拖动时先不出，结束后再出', async ({ context }) => {
   await expect(toast(page)).toContainText('有新版本')
 })
 
+test('正在翻页时先不出，翻完再出', async ({ context }) => {
+  const { page } = await openLoggedInPage(context)
+  await waitForServiceWorker(page)
+  await expect(page.getByRole('heading', { name: '今天', level: 1 })).toBeVisible({
+    timeout: 15000,
+  })
+  await page.evaluate(() => {
+    const pages = document.createElement('div')
+    pages.id = 'pwa-moving-marker'
+    pages.className = 'hd-pages'
+    pages.setAttribute('data-moving', 'slide')
+    document.body.appendChild(pages)
+  })
+
+  upgradeIndexToV2(liveSiteDir)
+  await triggerUpdateCheck(page)
+  await waitForWaitingWorker(page)
+  await page.waitForTimeout(500)
+  await expect(toast(page)).toHaveCount(0)
+  await page.evaluate(() => {
+    document.getElementById('pwa-moving-marker')?.removeAttribute('data-moving')
+  })
+  await expect(toast(page)).toContainText('有新版本')
+})
+
 test('从后台回来：不到 30 分钟不查，超过 30 分钟才查并提示', async ({
   context,
 }) => {

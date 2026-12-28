@@ -46,6 +46,7 @@ function readPromptBlockers(): PromptBlockers {
     dragging: Boolean(
       document.querySelector('[data-dragging], [data-lifted]'),
     ),
+    moving: Boolean(document.querySelector('[data-moving]')),
     otherToastVisible: Boolean(
       document.querySelector('.hd-toast:not(.hd-toast--pwa)'),
     ),
@@ -75,6 +76,7 @@ function usePromptBlocked(
         'data-state',
         'data-dragging',
         'data-lifted',
+        'data-moving',
         'open',
         'role',
       ],

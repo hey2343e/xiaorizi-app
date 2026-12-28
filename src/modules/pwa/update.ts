@@ -14,15 +14,17 @@ export interface PromptBlockers {
   dialogOpen: boolean
   editableFocused: boolean
   dragging: boolean
+  moving: boolean
   otherToastVisible: boolean
 }
 
-/** 弹窗、正在填写、正在拖动、撤销提示在显示时，新版本提示先等着。 */
+/** 弹窗、正在填写、正在拖动、正在翻页、撤销提示在显示时，新版本提示先等着。 */
 export function isUpdatePromptBlocked(blockers: PromptBlockers): boolean {
   return (
     blockers.dialogOpen ||
     blockers.editableFocused ||
     blockers.dragging ||
+    blockers.moving ||
     blockers.otherToastVisible
   )
 }

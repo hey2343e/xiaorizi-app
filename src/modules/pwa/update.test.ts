@@ -16,11 +16,12 @@ describe('新版本提示规则', () => {
     expect(shouldCheckForUpdate(last, last + 31 * 60 * 1000)).toBe(true)
   })
 
-  it('弹窗、正在填写、正在拖动、撤销提示任意一个在，就先不出', () => {
+  it('弹窗、正在填写、正在拖动、正在翻页、撤销提示任意一个在，就先不出', () => {
     const clear = {
       dialogOpen: false,
       editableFocused: false,
       dragging: false,
+      moving: false,
       otherToastVisible: false,
     }
     expect(isUpdatePromptBlocked(clear)).toBe(false)
@@ -29,6 +30,7 @@ describe('新版本提示规则', () => {
       true,
     )
     expect(isUpdatePromptBlocked({ ...clear, dragging: true })).toBe(true)
+    expect(isUpdatePromptBlocked({ ...clear, moving: true })).toBe(true)
     expect(isUpdatePromptBlocked({ ...clear, otherToastVisible: true })).toBe(
       true,
     )
