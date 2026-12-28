@@ -180,13 +180,13 @@ describe('提醒算力测量', () => {
     }
 
     let lastCpu = 0
-    async function runOnce(): Promise<number> {
+    async function runOnce(at: number = NOW): Promise<number> {
       const started = performance.now()
       await runReminderJob({
         key,
         getDb: () => createDb(testEnv()),
         fetch: fetchImpl,
-        now: () => NOW,
+        now: () => at,
         onCpu: (ms) => {
           lastCpu = ms
         },
@@ -198,15 +198,16 @@ describe('提醒算力测量', () => {
       label: string,
       expectedSends: number,
       reset: () => Promise<void>,
+      at: number = NOW,
     ): Promise<{ wall: Sample; cpu: Sample }> {
       await reset()
-      await runOnce()
+      await runOnce(at)
       const wallSamples: number[] = []
       const cpuSamples: number[] = []
       const before = serverchanCalls
       for (let round = 0; round < RUNS; round += 1) {
         await reset()
-        wallSamples.push(await runOnce())
+        wallSamples.push(await runOnce(at))
         cpuSamples.push(lastCpu)
       }
       const sent = serverchanCalls - before
@@ -277,6 +278,39 @@ describe('提醒算力测量', () => {
       )
     })
     expect(two.cpu.median).toBeLessThanOrEqual(6)
+
+    // 20 个人都开着节日祝福，那天是圣诞节（北京 2026-12-25 07:30）；
+    // 汇总关着，祝福单独发（一次最多 10 人），门槛还是和上面一样不放宽。
+    const FESTIVAL_NOW = Date.parse('2026-12-24T23:30:00Z')
+    for (let i = 0; i < USERS; i += 1) {
+      const userId = `u-perf-${String(i).padStart(2, '0')}`
+      await execSql(
+        `UPDATE user_prefs SET notify = ? WHERE user_id = ?`,
+        [
+          JSON.stringify({
+            ...DEFAULT_NOTIFY,
+            summary: { ...DEFAULT_NOTIFY.summary, enabled: false },
+            wish: {
+              enabled: true,
+              kinds: ['traditional', 'modern'],
+            },
+          }),
+          userId,
+        ],
+      )
+    }
+    const wish20 = await measure(
+      'wish-20-festival',
+      10,
+      async () => {
+        await execSql(
+          `DELETE FROM push_log
+            WHERE dedupe_key IN ('summary:2026-12-25', 'wish:2026-12-25')`,
+        )
+      },
+      FESTIVAL_NOW,
+    )
+    expect(wish20.cpu.median).toBeLessThanOrEqual(6)
 
     expect(
       (
