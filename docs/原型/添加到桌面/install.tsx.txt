@@ -1,0 +1,130 @@
+/* 0-14 添加到桌面：桌面图标、打开时的画面、今天页的提示、怎么添加、有新版本。预览稿，内容都是示例。 */
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router'
+import { AlertBar } from '../../xiaorizi/src/components/ui/AlertBar'
+import { BottomNav } from '../../xiaorizi/src/components/ui/BottomNav'
+import { BottomSheet } from '../../xiaorizi/src/components/ui/BottomSheet'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { Card } from '../../xiaorizi/src/components/ui/Card'
+import { Checkbox } from '../../xiaorizi/src/components/ui/Checkbox'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { RadioOptions } from '../../xiaorizi/src/components/ui/RadioOptions'
+import { Skeleton } from '../../xiaorizi/src/components/ui/Skeleton'
+import { UndoToast } from '../../xiaorizi/src/components/ui/UndoToast'
+import sun from './icons/sun.svg?inline'
+import page from './icons/page.svg?inline'
+import ri from './icons/ri.svg?inline'
+import './install.css'
+
+const q = new URLSearchParams(location.search)
+const INIT = { page: 'desk', icon: 'sun', shape: 'mi', tip: 'card', os: 'android', way: 'one', news: 'toast', paper: 'light', marker: 'yellow' }
+type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+const ICONS: Record<string, [string, string]> = { page: [page, '1 笑脸日历'], sun: [sun, '2 小太阳'], ri: [ri, '3 「日」字'] }
+const src = (o: Opt) => ICONS[o.icon]![0]
+
+/* 示意图里的小图形，照浏览器自己的样子简画，不是应用里的图标 */
+const S = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
+const Menu = () => <S d="M4 7h16M4 12h16M4 17h16" />, Dots = () => <S d="M5 12h.01M12 12h.01M19 12h.01" />, ShareI = () => <S d="M12 15V4M8 7.500l4-4 4 4M7 11H5v9h14v-9h-2" />, BackI = () => <S d="M15 5l-7 7 7 7" />, PlusI = () => <S d="M4 4h16v16H4zM12 8.500v7M8.500 12h7" />, Tab = () => <S d="M5 5h14v14H5z" />, PhoneI = () => <S d="M7 3h10v18H7zM12 8v7M9 12.500l3 3 3-3" />
+const ToDesk = () => <svg className="hd-row__icon" viewBox="0 0 28 28" aria-hidden="true"><path d="M20.500 11.500c.1-2.600.1-5-.1-7.300-4.200-.5-8.500-.5-12.700 0-.5 6.500-.5 13 0 19.500 4.200.5 8.500.5 12.700 0 .1-1.200.2-2.400.2-3.600M12.200 7.200c1.200-.1 2.400-.1 3.600 0M24.500 15.800c-3.300-.2-6.600-.2-10 .1M17.500 12.600c-1.200 1-2.200 2.100-3.200 3.300 1 1.100 2.100 2.200 3.300 3.200" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" fill="none" strokeWidth="2" /></svg>
+
+const Hit = ({ children }: { children: ReactNode }) => <span className="hd-step__hit">{children}</span>
+const Gray = ({ w }: { w: number }) => <div className="hd-step__line"><i data-kind="icon" /><i style={{ width: w }} /></div>
+const Step = ({ n, title, sub, children }: { n: number; title: string; sub?: string; children: ReactNode }) => <li className="hd-step"><span className="hd-step__n hd-text-strong hd-num">{n}</span><p className="hd-text-strong">{title}</p>{sub ? <p className="hd-text-sub">{sub}</p> : null}<div className="hd-step__pic" aria-hidden="true">{children}</div></li>
+
+const AndroidSteps = () => <ol className="hd-steps">
+  <Step n={1} title="点 Edge 右下角的菜单"><div className="hd-step__line hd-step__line--bar"><BackI /><i data-kind="url" /><Tab /><span style={{ width: 22 }} /><Hit><Menu /></Hit></div></Step>
+  <Step n={2} title="点「添加到手机」" sub="也可能写「添加到主屏幕」。没看到就往左滑，找下一页"><Gray w={72} /><div className="hd-step__line"><Hit><PhoneI /><b className="hd-marker">添加到手机</b></Hit></div><Gray w={96} /></Step>
+  <Step n={3} title="点「安装」或「添加」"><div className="hd-step__line hd-step__line--bar"><i style={{ width: 90 }} /><Hit><b className="hd-marker">安装</b></Hit></div></Step>
+</ol>
+const IosSteps = () => <ol className="hd-steps">
+  <Step n={1} title="点 Safari 右下角的「···」" sub="没有「···」，就直接做第 2 步"><div className="hd-step__line hd-step__line--bar"><BackI /><i data-kind="url" /><Hit><Dots /></Hit></div></Step>
+  <Step n={2} title="点「共享」" sub="就是这个方框加箭头的按钮"><div className="hd-step__line"><Hit><ShareI /><b className="hd-marker">共享</b></Hit></div><Gray w={84} /></Step>
+  <Step n={3} title="往下滑，点「添加到主屏幕」" sub="没看到就滑到最底下，点「编辑操作」把它加上"><Gray w={72} /><div className="hd-step__line"><Hit><PlusI /><b className="hd-marker">添加到主屏幕</b></Hit></div></Step>
+  <Step n={4} title="点「添加」" sub="看到「作为网页 App 打开」的开关，先把它打开"><div className="hd-step__line hd-step__line--bar"><i style={{ width: 60 }} /><Hit><b className="hd-marker">添加</b></Hit></div><div className="hd-step__line">作为网页 App 打开<i data-kind="on" /></div></Step>
+</ol>
+/* 装完桌面上没有图标，多半是小米没给浏览器这个权限 */
+const Miss = () => <List title="桌面上没有？"><ListRow setting title="小米、红米要先开一个权限" subtitle="手机的「设置」› 应用设置 › 应用管理 › Edge › 权限管理 › 打开「桌面快捷方式」，再添加一次" /><ListRow setting title="往后翻几页找找" subtitle="图标可能放到了最后一屏" /></List>
+
+function Install({ o, set, back }: { o: Opt; set: SetO; back: () => void }) {
+  const [ask, setAsk] = useState(false), [ok, setOk] = useState(q.has('ok'))
+  useEffect(() => { setOk(q.has('ok')) }, [o.os, o.way])
+  const one = o.os === 'android' && o.way === 'one'
+  return <><main className="main"><PageHeader title="添加到桌面" actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回" onClick={back} />]} />
+    <div className="flex min-w-0 items-center gap-4"><img className="hd-app-icon" src={src(o)} alt="小日子的图标" /><p className="hd-text-body min-w-0">像 App 一样从桌面打开，没有网址栏，也更快</p></div>
+    <RadioOptions label="哪种手机" value={o.os} onValueChange={set('os')} options={[{ value: 'android', label: '安卓' }, { value: 'ios', label: 'iPhone' }]} />
+    {o.os === 'ios' ? <><IosSteps /><AlertBar tone="info">第一次从桌面打开，可能要再登录一次。账号和记录都还在</AlertBar></>
+      : one ? <>{ok ? <AlertBar tone="success">加好了，去桌面找「小日子」</AlertBar> : <Button variant="primary" block onClick={() => setAsk(true)}>添加到桌面</Button>}{ok ? null : <Button variant="text" block onClick={() => set('way')('self')}>没反应？看看怎么自己加</Button>}{ok ? <Miss /> : null}</>
+      : <><AndroidSteps /><Miss /></>}
+  </main>
+  {ask ? <div className="sys"><div><div className="h"><img src={src(o)} alt="" />安装小日子？</div><small>这个框是浏览器弹的，样子和字以手机上的为准</small><div className="b"><button onClick={() => setAsk(false)}>取消</button><button onClick={() => { setAsk(false); setOk(true) }}>安装</button></div></div></div> : null}</>
+}
+
+const NAV = [{ key: 'today', to: '/', label: '今天', icon: 'nav-today' }, { key: 'calendar', to: '/calendar', label: '日历', icon: 'calendar' }, { key: 'study', to: '/study', label: '学习', icon: 'study' }, { key: 'social', to: '/social', label: '社交', icon: 'friends' }, { key: 'me', to: '/me', label: '我的', icon: 'me' }] as const
+function Today({ o, go, top }: { o: Opt; go: () => void; top?: ReactNode }) {
+  const [done, setDone] = useState(false), [tip, setTip] = useState(true)
+  return <main className="main" data-nav=""><PageHeader title="今天" subtitle="12月28日 周一" actions={[<IconButton key="r" icon="refresh" variant="sketch" aria-label="刷新" />, <IconButton key="a" icon="plus" variant="ink" aria-label="添加日程" />]} />
+    {top}
+    {o.page === 'tip' && o.tip === 'card' && tip ? <Card><div className="flex min-w-0 items-center gap-3"><img className="hd-app-icon" src={src(o)} alt="" /><div className="min-w-0"><p className="hd-text-strong">把小日子放到桌面</p><p className="hd-text-sub">像 App 一样打开，没有网址栏</p></div></div>
+      <div className="mt-3 flex items-center justify-end gap-2"><Button variant="text" onClick={() => setTip(false)}>不用了</Button><Button variant="secondary" onClick={go}>去添加</Button></div></Card> : null}
+    <List title="日程"><ListRow time="14:00" dot type="event" title="社团例会" tag="日程" /><ListRow time="23:59" dot type="deadline" title="高数作业" tag="今天截止" done={done} control={<Checkbox aria-label="高数作业" checked={done} onCheckedChange={(v) => setDone(v === true)} />} /></List>
+    <List title="待打卡"><ListRow dot type="checkin" title="背单词" subtitle="连续 12 天" /><ListRow dot type="checkin" title="阅读 30 分钟" subtitle="连续 3 天" /></List></main>
+}
+const Tag = ({ children }: { children: string }) => <span className="hd-text-sub">{children}</span>
+const Look = ({ go }: { go: () => void }) => <main className="main"><PageHeader title="外观" actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回" />]} />
+  <List><ListRow setting icon="palette" title="底色" end={<Tag>浅色纸</Tag>} arrow /><ListRow setting icon="nav-bar" title="导航栏" end={<Tag>即将推出</Tag>} arrow /><ListRow setting icon={<ToDesk />} title="添加到桌面" arrow onClick={go} /></List>
+  <p className="hd-text-sub">别的设置照旧，这里没有画出来</p></main>
+
+const FAKE = ['#6f9a86', '#c98b5f', '#7d84b5', '#b56f7b', '#5f8fa8', '#a39058', '#8a6fa8', '#5d9a9a', '#b07a4a', '#6d7f9a', '#9a5f6f']
+const SHAPE: Record<string, string> = { mi: '26%', round: '50%', ios: '23%' }
+const Desk = ({ o, set }: { o: Opt; set: SetO }) => <div className="desk" style={{ '--sh': SHAPE[o.shape] } as React.CSSProperties}>
+  <div className="big" role="group" aria-label="选图标">{Object.entries(ICONS).map(([k, [s, t]]) => <button key={k} aria-pressed={o.icon === k} onClick={() => set('icon')(k)}><img src={s} alt="" /><span>{t}{k === 'sun' ? <><br />先用这个</> : null}</span></button>)}</div>
+  <div className="grid">{FAKE.flatMap((c, i) => [...(i === 5 ? [<button key="me" className="app" onClick={() => set('page')('open')}><img src={src(o)} alt="打开小日子" /><span>小日子</span></button>] : []), <span key={c} className="app" aria-hidden="true"><i className="fake" style={{ background: c, '--in': i % 3 ? '50%' : '20%' } as React.CSSProperties} /><span>应用</span></span>])}</div>
+  <p style={{ textAlign: 'center' }}>点上面三个换图标，点「小日子」试着打开</p></div>
+
+function App() {
+  const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold')), [again, setAgain] = useState(0), [open, setOpen] = useState(true), [load, setLoad] = useState(false), scroll = useRef<HTMLDivElement>(null), phone = useRef<HTMLDivElement>(null)
+  const from = useRef('tip')
+  const set: SetO = (k) => (v) => { if (k !== 'icon' && k !== 'paper' && k !== 'marker') { setAgain((n) => n + 1); setOpen(true) } setO((x) => { if (k === 'page' && v === 'how' && x.page !== 'how') from.current = x.page === 'look' ? 'look' : 'tip'; return { ...x, [k]: v, ...(k === 'os' ? { shape: v === 'ios' ? 'ios' : 'mi' } : {}) } }) }
+  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper; d.marker = o.marker }, [o.paper, o.marker])
+  useLayoutEffect(() => { scroll.current?.scrollTo(0, 0) }, [o.page, o.os, o.way])
+  useEffect(() => { if (o.page !== 'open' || q.has('stay')) return; const t = setTimeout(() => set('page')('in'), 1300); return () => clearTimeout(t) }, [o.page])
+  useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
+  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, string][] }) =>
+    <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => set(k)(v)}>{t}</button>)}</div></div>
+  const p = o.page, web = p === 'tip' || p === 'how' || p === 'look', go = () => set('page')('how'), tabs = p === 'tip' || p === 'in' || p === 'news'
+  const reload = () => { setOpen(false); setLoad(true); setTimeout(() => setLoad(false), 700) }
+  return <>
+    <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
+      <div className="top"><strong>小日子 · 0-14 添加到桌面</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
+      <G k="page" label="看哪里" items={[['desk', '① 桌面图标'], ['tip', '② 提示放哪'], ['how', '③ 怎么添加'], ['news', '④ 有新版本']]} />
+      {p === 'desk' ? <G k="shape" label="图标形状" items={[['mi', '小米'], ['round', '圆的'], ['ios', 'iPhone']]} /> : null}
+      {p === 'tip' ? <G k="tip" label="提示放哪" items={[['card', '今天页一张卡片（建议）'], ['sheet', '登录后弹一次'], ['none', '不提示']]} /> : null}
+      {p === 'tip' || p === 'look' ? <div className="g"><b>设置里</b><div className="o"><button aria-pressed={p === 'look'} onClick={() => set('page')(p === 'look' ? 'tip' : 'look')}>「外观」里也有一行</button></div></div> : null}
+      {p === 'how' ? <G k="os" label="手机" items={[['android', '安卓'], ['ios', 'iPhone']]} /> : null}
+      {p === 'how' && o.os === 'android' ? <G k="way" label="安卓两种" items={[['one', '浏览器能直接装'], ['self', '要自己点菜单']]} /> : null}
+      {p === 'news' ? <><G k="news" label="提示样子" items={[['toast', '底部小条（建议）'], ['bar', '今天页顶上一条']]} />{open ? null : <div className="g"><b /><div className="o"><button onClick={() => { setAgain(again + 1); setOpen(true) }}>再看一次</button></div></div>}</> : null}
+      <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
+    </aside>
+    <div className="phone" ref={phone} data-browser={web ? '' : undefined}>
+      <div className="inner">
+      <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
+      {p === 'desk' ? <Desk o={o} set={set} /> : p === 'open' ? <div className="splash"><img src={src(o)} alt="" /><p>小日子</p></div> : <div className="scroll" ref={scroll}><div className="hd-paper">
+        {p === 'how' ? <Install o={o} set={set} back={() => set('page')(from.current)} /> : p === 'look' ? <Look go={go} />
+          : load ? <main className="main" data-nav=""><PageHeader title="今天" subtitle="12月28日 周一" /><Skeleton delay={0} rows={4} /></main>
+          : <Today key={again} o={o} go={go} top={p === 'news' && o.news === 'bar' && open ? <AlertBar tone="info" dismissLabel="刷新" onDismiss={reload}>有新版本</AlertBar> : null} />}
+      </div></div>}
+      {tabs ? <BottomNav items={NAV} active="today" onNavigate={(_, e) => e.preventDefault()} /> : null}
+      {p === 'news' ? <UndoToast open={open && o.news === 'toast'} toastKey={again} message="有新版本" actionLabel="刷新" duration={10000} onUndo={reload} onDismiss={() => setOpen(false)} /> : null}
+      </div>
+      {web ? <div className="brow" aria-hidden="true"><BackI /><span>网址栏</span>{o.os === 'ios' ? <Dots /> : <Menu />}</div> : null}
+      <div className="home" aria-hidden="true" />
+    </div>
+    {p === 'tip' && o.tip === 'sheet' ? <BottomSheet open={open} onOpenChange={setOpen} title="把小日子放到桌面" footer={<><Button variant="text" block onClick={() => setOpen(false)}>不用了</Button><Button variant="primary" block onClick={go}>去添加</Button></>}>
+      <div className="flex min-w-0 items-center gap-4"><img className="hd-app-icon" src={src(o)} alt="" /><p className="hd-text-body min-w-0">像 App 一样打开，没有网址栏。以后在「设置 › 外观」里也能找到</p></div></BottomSheet> : null}
+  </>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><App /></MemoryRouter>)

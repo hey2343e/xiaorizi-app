@@ -1,6 +1,6 @@
 # 手绘组件样式 · 接入说明
 
-由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`dayDrag.ts`、`yearView.ts`、`dayTimeline.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`push/`（微信推送的截图）、`flowers/`、`icons/`、`decor/`。
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`dayDrag.ts`、`yearView.ts`、`dayTimeline.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`push/`（微信推送的截图）、`app-icon/`（桌面图标）、`flowers/`、`icons/`、`decor/`。
 样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
 
 ## 接入
@@ -247,6 +247,26 @@ useLayoutEffect(() => {
 - **由微信助理代发**：原型里 `who` 是 `me` 的那一套，只换第一行和提示文字，用同一个页面，不要另写一页。
 - **省条数**：原型里的 `WordSheet`、`NudgeSheet`（两种提醒共用，`ten` 是「几条没回」），文字和规则见 02 第 8.5 节「省条数」。插入按钮用 `.hd-chip`，插到光标处，插完焦点回到输入框；拦词、「微信里会看到」和「消息提醒」的「自己写」一样，能共用就共用。没改过的提醒文字存成空的，以后换默认文字才会跟着变。
 - **外面那两行一直在**：两种各有自己的状态（ClawBot：没绑、正常、停了、断开了；Server酱：没绑、正常、用不了），文字按 02 第 8.5 节的表拼，不要按组合各写一页。
+
+## 添加到桌面
+
+样子和文字见 02 第 8.6 节，整页可以照 `docs/原型/添加到桌面/install.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.inner`、`.stat`、`.home`、`.desk`、`.splash`、`.brow`、`.sys` 是预览外壳，不要搬。新图标 `to-desktop.svg` 要在 `Icon.tsx` 登记。
+
+- **桌面图标**，都在 `app-icon/`：
+
+| 文件 | 用在哪 |
+|---|---|
+| `icon-192.png`、`icon-512.png` | manifest，`purpose: "any"`。四角已经切圆、透明 |
+| `maskable-192.png`、`maskable-512.png` | manifest，`purpose: "maskable"`。底色铺满，内容在中间 80% 的圆里 |
+| `apple-touch-icon.png` | 180px，iPhone。不透明，圆角由系统切 |
+| `favicon-48.png` | 浏览器标签，代替 `public/favicon.svg` |
+| `source.svg` | 原图，不用加载 |
+
+  `any` 和 `maskable` 分开写成四条，不要合成 `"any maskable"`。
+- **页面里的图标**：`img.hd-app-icon`，用 `icon-192.png`；旁边有文字说明时 `alt=""`。
+- **步骤**：`ol.hd-steps` > `li.hd-step` > `span.hd-step__n.hd-text-strong.hd-num`（数字）+ `p.hd-text-strong` + `p.hd-text-sub` + `div.hd-step__pic[aria-hidden="true"]`。
+- **示意图**：`.hd-step__pic` > 几个 `.hd-step__line`（工具栏那种加 `--bar`）。灰条是 `<i style="width:72px">`，另有 `i[data-kind="icon|url|on"]`（小方块、网址栏、打开的开关）。要点的那个套 `.hd-step__hit`，字放 `b.hd-marker`。里面的小图形照浏览器画，只在示意图里用，不进 `icons/`，照原型搬。
+- **今天页卡片**：`Card` + `.hd-app-icon` + 文字按钮、次要按钮。**有新版本**：`UndoToast`，`message="有新版本"`、`actionLabel="刷新"`、`duration={10000}`。
 
 ## 日历页
 
@@ -495,6 +515,7 @@ time.destroy()
 | 图标、装饰（icons/、decor/） | 用同名 SVG 覆盖 | 画布大小（viewBox）不变；线条用 `currentColor`，否则夜间不会变色 |
 | 单朵花（flower-pink / flower-yellow） | 用同名 WebP 覆盖 | 正方形、透明底，花占满画面；边长 192px 以上 |
 | 动画图集（flowers-pink / flowers-yellow） | 用同名 WebP 覆盖 | 一行正方形格子，花在前、花瓣在后。边长会自动识别；格数变了，改 flowerTransition.ts 里的 `FLOWER_CELLS` 和 `PETAL_CELLS` |
+| 桌面图标（app-icon/） | 用 `docs/原型/预览工具/做应用图标.cjs.txt` 从一张图重新生成，覆盖同名文件 | 正方形、底色铺满不透明、边长 1024 以上，要紧的内容在中间 80% 的圆里。已经装到桌面的不一定会变：iPhone 要删掉重新添加，安卓可能过几天自己换，也可能要重新添加 |
 | 颜色 | 改 docs/02 §2 和 tokens.css | 改之前先算对比度（02 §2.7） |
 | 手绘边框、墨滴、荧光笔 | 不是图片，是代码画的 | 找设计窗口改 |
 
