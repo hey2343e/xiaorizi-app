@@ -2,11 +2,16 @@
  * 日历数据仓库：不依赖 React。按范围取日程和分类，按 id 合并原始数据，
  * 只展开要看的月份；勾完成、删除、撤销分别在同目录的模块里。
  */
+import { addDays } from '../../../shared/logic/dateTime.ts'
+import { expandCalendar } from '../../../shared/logic/calendarItems.ts'
+import { isValidDailyReminderValue } from '../../../shared/logic/dailyReminder.ts'
 import { dateMonthSerial } from './calendarMath.ts'
 import type { CalendarDateRange } from './calendarMath.ts'
 import {
   applyLocalCompletionTo,
+  categoryColorFor,
   computeMonthItems,
+  hideByDelete,
   mergeRangeResponse,
   restoreDeleteSnapshotIn,
   sameCalendarItems,
@@ -17,6 +22,7 @@ import {
   deleteEvent as apiDeleteEvent,
   getEvent as apiGetEvent,
   listCategories as apiListCategories,
+  listDailyEvents as apiListDailyEvents,
   listEvents as apiListEvents,
   restoreEvent as apiRestoreEvent,
   setEventCompletion as apiSetEventCompletion,
@@ -33,6 +39,7 @@ import { createMoveActions } from './calendarMove.ts'
 import {
   isAborted,
   isUnauthorized,
+  overlayKey,
   type Batch,
   type CalendarSnapshot,
   type CalendarStoreContext,
@@ -57,6 +64,7 @@ export type {
 
 const defaultDeps: CalendarStoreDeps = {
   listEvents: apiListEvents,
+  listDailyEvents: apiListDailyEvents,
   listCategories: apiListCategories,
   setCompletion: apiSetEventCompletion,
   deleteEvent: apiDeleteEvent,
@@ -88,6 +96,12 @@ export function createCalendarStore(
   const monthCache = new Map<number, { revision: number; items: CalendarItem[] }>()
   const eventQueues = new Map<string, Promise<unknown>>()
   const activeRanges: CalendarDateRange[] = []
+  /** 今天页多取的那一段（今天起到 +366 天）的每日截止状态。 */
+  let dailyRange: CalendarDateRange | null = null
+  let dailyRequestSeq = 0
+  let dailyEventIds = new Set<string>()
+  let dailyCacheKey = ''
+  let dailyCacheItems: CalendarItem[] = []
   let categories: CategoryDto[] = []
   let snapshot: CalendarSnapshot = {
     status: 'loading',
@@ -498,6 +512,73 @@ export function createCalendarStore(
     return done
   }
 
+  const fetchDaily = (range: CalendarDateRange): Promise<boolean> => {
+    if (!authActive) return Promise.resolve(false)
+    const startedSession = session
+    dailyRequestSeq += 1
+    const seq = dailyRequestSeq
+    return deps.listDailyEvents
+      ? deps.listDailyEvents(range.from, range.to).then(
+          (result) => {
+            if (
+              !authActive ||
+              session !== startedSession ||
+              seq !== dailyRequestSeq
+            ) {
+              return false
+            }
+            if (
+              !dailyRange ||
+              dailyRange.from !== range.from ||
+              dailyRange.to !== range.to
+            ) {
+              return false
+            }
+            const nextIds = new Set(result.events.map((event) => event.id))
+            for (const id of dailyEventIds) {
+              if (nextIds.has(id)) continue
+              const event = events.get(id)
+              if (!event) continue
+              const covered = activeRanges.some((item) =>
+                event.rule.type === 'none'
+                  ? event.date >= item.from && event.date <= item.to
+                  : event.date <= item.to,
+              )
+              if (covered) continue
+              events.delete(id)
+              for (const [overrideId, override] of [...eventOverrides]) {
+                if (override.eventId === id) eventOverrides.delete(overrideId)
+              }
+            }
+            for (const event of result.events) events.set(event.id, event)
+            for (const override of result.overrides) {
+              setOverride(eventOverrides, override)
+            }
+            dailyEventIds = nextIds
+            setDataChanged()
+            emit()
+            return true
+          },
+          (error: unknown) => {
+            if (isUnauthorized(error) || isAborted(error)) return false
+            return false
+          },
+        )
+      : Promise.resolve(false)
+  }
+
+  const enterDailyRange = (today: string): void => {
+    if (!authActive) return
+    const range: CalendarDateRange = { from: today, to: addDays(today, 366) }
+    dailyRange = range
+    void fetchDaily(range)
+  }
+
+  const refreshDaily = (): Promise<boolean> => {
+    if (!authActive || !dailyRange) return Promise.resolve(false)
+    return fetchDaily(dailyRange)
+  }
+
   const clearAll = (): void => {
     session += 1
     for (const cleanup of [...sessionCleanups]) cleanup()
@@ -517,6 +598,11 @@ export function createCalendarStore(
     moveOverlays.clear()
     eventQueues.clear()
     activeRanges.length = 0
+    dailyRange = null
+    dailyRequestSeq += 1
+    dailyEventIds.clear()
+    dailyCacheKey = ''
+    dailyCacheItems = []
     fetchedMonths.clear()
     activeKey = ''
     rangeLoad = { key: '', status: 'loaded' }
@@ -637,6 +723,93 @@ export function createCalendarStore(
     }
     monthCache.set(serial, { revision: dataRevision, items: fresh })
     return fresh
+  }
+
+  /** 今天页要的每日截止：复用日历展开，只留截止且开着每天提醒的，套上本地临时改动。 */
+  const getDailyDeadlines = (from: string, to: string): readonly CalendarItem[] => {
+    if (from > to) return []
+    const key = `${dataRevision}|${from}|${to}`
+    if (dailyCacheKey === key) return dailyCacheItems
+    let sourceEvents = events
+    let sourceOverrides = eventOverrides
+    if (moveOverlays.size > 0) {
+      const nextEvents = new Map(events)
+      const nextOverrides = new Map(eventOverrides)
+      for (const move of moveOverlays.values()) {
+        const event = nextEvents.get(move.eventId)
+        if (!event) continue
+        if (event.rule.type === 'none' || !move.recurring) {
+          nextEvents.set(event.id, { ...event, date: move.to })
+          continue
+        }
+        let existing: EventOverrideDto | undefined
+        for (const override of nextOverrides.values()) {
+          if (
+            override.eventId === move.eventId &&
+            override.occurrenceDate === move.occurrenceDate
+          ) {
+            existing = override
+          }
+        }
+        if (existing?.action === 'cancel') continue
+        const patch =
+          existing?.action === 'modify'
+            ? { ...(existing.patch ?? {}), date: move.to }
+            : { date: move.to }
+        setOverride(nextOverrides, {
+          id: existing?.id ?? `move:${move.eventId}:${move.occurrenceDate}`,
+          eventId: move.eventId,
+          occurrenceDate: move.occurrenceDate,
+          action: 'modify',
+          patch,
+          completedAt:
+            existing?.action === 'modify'
+              ? (existing.completedAt ?? null)
+              : null,
+        })
+      }
+      sourceEvents = nextEvents
+      sourceOverrides = nextOverrides
+    }
+    const expanded = expandCalendar(
+      [...sourceEvents.values()],
+      [...sourceOverrides.values()],
+      from,
+      to,
+    )
+    const deletes = deleteOps.filter((op) => op.hide)
+    const items: CalendarItem[] = []
+    for (const item of expanded) {
+      if (
+        item.kind !== 'deadline' ||
+        !isValidDailyReminderValue(item.remindMinutes)
+      ) {
+        continue
+      }
+      if (hideByDelete(deletes, item)) continue
+      const completedOverride = completionOverlay.get(
+        overlayKey(item.eventId, item.originalDate),
+      )
+      items.push({
+        eventId: item.eventId,
+        originalDate: item.originalDate,
+        date: item.date,
+        kind: item.kind,
+        title: item.title,
+        color: categoryColorFor(categories, item.categoryId),
+        note: item.note,
+        categoryId: item.categoryId,
+        allDay: item.allDay,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        completed: completedOverride ?? item.completed,
+        recurring: item.recurring,
+        remindMinutes: item.remindMinutes,
+      })
+    }
+    dailyCacheKey = key
+    dailyCacheItems = items
+    return items
   }
 
   const scheduleConfirmRefresh = (): number | null => {
@@ -788,6 +961,7 @@ export function createCalendarStore(
       }
     },
     setAuth, signOut, setRanges, enterRanges, refresh, retry, verifyRanges, getMonthItems,
+    enterDailyRange, refreshDaily, getDailyDeadlines,
     toggleItem: toggleActions.toggleItem,
     moveItem: moveActions.moveItem,
     deleteItem: deleteActions.deleteItem,

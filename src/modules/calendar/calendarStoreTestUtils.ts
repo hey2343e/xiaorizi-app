@@ -65,6 +65,8 @@ export function createHarness(options: Partial<CalendarStoreDeps> = {}) {
   const state = {
     listHandler: options.listEvents ??
       (async (): Promise<EventListResult> => ({ events: [], overrides: [] })),
+    dailyListHandler: options.listDailyEvents ??
+      (async (): Promise<EventListResult> => ({ events: [], overrides: [] })),
     categoryHandler: options.listCategories ??
       (async () => ({ categories: CATEGORIES })),
     completionHandler: options.setCompletion ??
@@ -84,6 +86,7 @@ export function createHarness(options: Partial<CalendarStoreDeps> = {}) {
   }
   const calls = {
     list: [] as Array<{ from: string; to: string }>,
+    listDaily: [] as Array<{ from: string; to: string }>,
     completion: [] as Array<{
       eventId: string
       occurrenceDate: string
@@ -102,6 +105,10 @@ export function createHarness(options: Partial<CalendarStoreDeps> = {}) {
     listEvents: (from, to) => {
       calls.list.push({ from, to })
       return state.listHandler(from, to)
+    },
+    listDailyEvents: (from, to) => {
+      calls.listDaily.push({ from, to })
+      return state.dailyListHandler(from, to)
     },
     listCategories: () => state.categoryHandler(),
     setCompletion: (eventId, occurrenceDate, completed) => {

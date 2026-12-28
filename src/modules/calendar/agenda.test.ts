@@ -15,6 +15,8 @@ import {
   isAgendaListDate,
   lateDeadlines,
   nextTailEnd,
+  upcomingDailyDeadlines,
+  upcomingDailyTimeLabel,
 } from './agenda'
 import { agendaDayHeading, agendaDayNote } from './calendarText'
 import type { CalendarItem } from './types'
@@ -496,5 +498,121 @@ describe('日期在左：时间和月份行', () => {
     const next = agreeMonthStarts(first, ['2026-12-24', '2027-02-01'])
     expect(next).not.toBe(first)
     expect([...next]).toEqual(['2027-02-01'])
+  })
+})
+
+
+describe('今天页排在今天后面的每天提醒截止', () => {
+  const TODAY = '2026-12-28'
+  const NOW = Date.parse('2026-12-28T14:00:00+08:00')
+  const TZ = 'Asia/Shanghai'
+  const DAILY = 366 * 1440 + 20 * 60
+  const deadline = (
+    patch: Partial<CalendarItem> & { eventId: string },
+  ): CalendarItem =>
+    item({
+      kind: 'deadline',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: DAILY,
+      ...patch,
+    })
+
+  it('按日期先后排，同一天按钟点、标题；左边的字明天或 N 天后', () => {
+    const list = upcomingDailyDeadlines({
+      today: TODAY,
+      now: NOW,
+      timeZone: TZ,
+      items: [
+        deadline({ eventId: 'b', date: '2027-01-02' }),
+        deadline({ eventId: 'a', date: '2027-01-01' }),
+        deadline({ eventId: 'c', date: '2027-01-02', startTime: '09:00' }),
+        deadline({ eventId: 'd', date: '2026-12-29' }),
+      ],
+    })
+    expect(list.map((entry) => entry.eventId)).toEqual(['d', 'a', 'c', 'b'])
+    expect(upcomingDailyTimeLabel('2026-12-29', TODAY)).toBe('明天')
+    expect(upcomingDailyTimeLabel('2027-01-01', TODAY)).toBe('4 天后')
+  })
+
+  it('今天到期的不出现两次（这里只放今天以后的）', () => {
+    const list = upcomingDailyDeadlines({
+      today: TODAY,
+      now: NOW,
+      timeZone: TZ,
+      items: [
+        deadline({ eventId: 'today', date: TODAY }),
+        deadline({ eventId: 'later', date: '2026-12-30' }),
+      ],
+    })
+    expect(list.map((entry) => entry.eventId)).toEqual(['later'])
+  })
+
+  it('从开始提醒那天起才出现', () => {
+    const sevenDays = 7 * 1440 + 20 * 60
+    const list = upcomingDailyDeadlines({
+      today: TODAY,
+      now: NOW,
+      timeZone: TZ,
+      items: [
+        deadline({ eventId: 'started', date: '2027-01-01' }),
+        deadline({
+          eventId: 'later-start',
+          date: '2027-01-10',
+          remindMinutes: sevenDays,
+        }),
+      ],
+    })
+    expect(list.map((entry) => entry.eventId)).toEqual(['started'])
+  })
+
+  it('重复的只取最近那一次；勾了那一次就停，不跳到下一次；勾了先留着', () => {
+    const occurrences = [
+      deadline({ eventId: 'week', date: '2027-01-01', recurring: true }),
+      deadline({ eventId: 'week', date: '2027-01-08', recurring: true }),
+    ]
+    expect(
+      upcomingDailyDeadlines({
+        today: TODAY,
+        now: NOW,
+        timeZone: TZ,
+        items: occurrences,
+      }).map((entry) => entry.date),
+    ).toEqual(['2027-01-01'])
+    expect(
+      upcomingDailyDeadlines({
+        today: TODAY,
+        now: NOW,
+        timeZone: TZ,
+        items: occurrences.map((entry) =>
+          entry.date === '2027-01-01' ? { ...entry, completed: true } : entry,
+        ),
+      }),
+    ).toEqual([])
+    const kept = upcomingDailyDeadlines({
+      today: TODAY,
+      now: NOW,
+      timeZone: TZ,
+      keptKeys: new Set(['week|2027-01-01']),
+      items: occurrences.map((entry) =>
+        entry.date === '2027-01-01' ? { ...entry, completed: true } : entry,
+      ),
+    })
+    expect(kept.map((entry) => entry.date)).toEqual(['2027-01-01'])
+    expect(kept[0]?.completed).toBe(true)
+  })
+
+  it('关着或者不是每天提醒的截止不在这一块', () => {
+    const list = upcomingDailyDeadlines({
+      today: TODAY,
+      now: NOW,
+      timeZone: TZ,
+      items: [
+        deadline({ eventId: 'off', date: '2026-12-30', remindMinutes: null }),
+        deadline({ eventId: 'once', date: '2026-12-30', remindMinutes: 1440 }),
+        deadline({ eventId: 'event', date: '2026-12-30', kind: 'event' }),
+      ],
+    })
+    expect(list).toEqual([])
   })
 })

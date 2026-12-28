@@ -284,6 +284,52 @@ describe('只挪日期：用服务器最新内容合并', () => {
       }),
     ).toEqual({ kind: 'canceled' })
   })
+
+  it('截止的每天提醒在拖动时也带着（含单次改动里的每天提醒）', () => {
+    const daily = 366 * 1440 + 20 * 60
+    const single = buildMoveInput({
+      event: event({
+        id: 'd1',
+        kind: 'deadline',
+        date: '2026-12-24',
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: daily,
+      }),
+      overrides: [],
+      occurrenceDate: '2026-12-24',
+      to: '2026-12-19',
+    })
+    expect(single).toMatchObject({
+      kind: 'ok',
+      input: { kind: 'deadline', remindMinutes: daily, date: '2026-12-19' },
+    })
+    const recurring = buildMoveInput({
+      event: {
+        ...weekly('d2', '2026-12-03'),
+        kind: 'deadline',
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: null,
+      },
+      overrides: [
+        {
+          id: 'o1',
+          eventId: 'd2',
+          occurrenceDate: '2026-12-17',
+          action: 'modify',
+          patch: { remindMinutes: daily },
+          completedAt: null,
+        },
+      ],
+      occurrenceDate: '2026-12-17',
+      to: '2026-12-18',
+    })
+    expect(recurring).toMatchObject({
+      kind: 'ok',
+      input: { kind: 'deadline', remindMinutes: daily, date: '2026-12-18' },
+    })
+  })
 })
 
 describe('只挪日期的动作', () => {

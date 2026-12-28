@@ -4,11 +4,7 @@
  * 这里不引用农历，直接随首页加载。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import {
-  addDays,
-  currentTimeZone,
-  localClock,
-} from '../../../shared/logic/dateTime'
+import { addDays, localClock } from '../../../shared/logic/dateTime'
 import { List } from '../../components/ui/List'
 import type { StrikeKind } from '../../design/assets/strike'
 import { AgendaRows, LateRows } from '../calendar/ItemRow'
@@ -19,6 +15,7 @@ import {
   agendaOccurrenceKey,
   lateDeadlines,
   nextTailEnd,
+  upcomingDailyDeadlines,
 } from '../calendar/agenda'
 import { sortCalendarItems } from '../calendar/calendarMath'
 import type { CalendarItem } from '../calendar/types'
@@ -28,12 +25,15 @@ const NO_ITEMS: readonly CalendarItem[] = []
 
 export interface TodayScheduleProps {
   today: string
+  timeZone: string
   monthItems: (monthSerial: number) => readonly CalendarItem[]
   dataVersion: number
   online: boolean
   strike: StrikeKind
-  /** 点刷新时加一：把这次勾掉的「以前没做完的」收走 */
+  /** 点刷新时加一：把这次勾掉的「以前没做完的」和每日截止收走 */
   refreshToken: number
+  /** 今天起往后一段里，开了每天提醒的截止（只多那一个 daily=1 请求取回来的） */
+  dailyItems?: readonly CalendarItem[]
   onToggle: (item: CalendarItem) => void
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void
@@ -43,11 +43,13 @@ export interface TodayScheduleProps {
 
 export function TodaySchedule({
   today,
+  timeZone,
   monthItems,
   dataVersion,
   online,
   strike,
   refreshToken,
+  dailyItems = NO_ITEMS,
   onToggle,
   onEdit,
   onDelete,
@@ -88,7 +90,6 @@ export function TodaySchedule({
     return { raw, todayOwn, yesterdayItems }
   }, [today, monthItems, dataVersion])
 
-  const timeZone = currentTimeZone()
   const nowTime = localClock(nowMs, timeZone).time
   const entries = useMemo(
     () =>
@@ -104,6 +105,17 @@ export function TodaySchedule({
   const late = useMemo(
     () => lateDeadlines({ items: data.raw, today, keptKeys: kept }),
     [data.raw, today, kept],
+  )
+  const upcoming = useMemo(
+    () =>
+      upcomingDailyDeadlines({
+        items: dailyItems,
+        today,
+        now: Date.now(),
+        timeZone,
+        keptKeys: kept,
+      }),
+    [dailyItems, today, timeZone, kept],
   )
   const clock = useDeadlineClock(data.todayOwn)
 
@@ -142,7 +154,10 @@ export function TodaySchedule({
 
   const handleToggle = useCallback(
     (item: CalendarItem) => {
-      if (item.kind === 'deadline' && item.date < todayRef.current) {
+      if (
+        item.kind === 'deadline' &&
+        item.date !== todayRef.current
+      ) {
         const key = agendaOccurrenceKey(item)
         setKept((previous) => {
           if (previous.has(key)) return previous
@@ -156,7 +171,18 @@ export function TodaySchedule({
     [onToggle],
   )
 
-  const hasContent = late.length > 0 || entries.length > 0
+  const allEntries = useMemo(
+    () => [
+      ...entries,
+      ...upcoming.map((item) => ({
+        item,
+        date: item.date,
+        upcoming: true,
+      })),
+    ],
+    [entries, upcoming],
+  )
+  const hasContent = late.length > 0 || allEntries.length > 0
   useLayoutEffect(() => {
     onPresenceRef.current(hasContent)
   }, [hasContent])
@@ -180,10 +206,10 @@ export function TodaySchedule({
           />
         </List>
       ) : null}
-      {entries.length > 0 ? (
+      {allEntries.length > 0 ? (
         <List title="日程">
           <AgendaRows
-            entries={entries}
+            entries={allEntries}
             today={today}
             clockDate={clock.date}
             clockTime={clock.time}

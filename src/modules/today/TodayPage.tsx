@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { useNavigate } from 'react-router'
-import { formatDateLabel } from '../../../shared/logic/dateTime'
+import { addDays, formatDateLabel } from '../../../shared/logic/dateTime'
 import { AlertBar } from '../../components/ui/AlertBar'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { IconButton } from '../../components/ui/IconButton'
@@ -35,7 +35,7 @@ import { TodayAlerts } from './TodayAlerts'
  * 单独动态加载。小字没加载到只不写小字，不出提示条。
  */
 export function TodayPage() {
-  const { today } = useLocalToday()
+  const { today, timeZone } = useLocalToday()
   const online = useBrowserOnline()
   const navigate = useNavigate()
   const { effects } = usePrefs()
@@ -63,6 +63,7 @@ export function TodayPage() {
   const [noteAttempt, setNoteAttempt] = useState(0)
   const noteLoadedRef = useRef(false)
   const enteredKeyRef = useRef('')
+  const enteredDailyKeyRef = useRef('')
   const [presence, setPresence] = useState<{
     today: string
     hasContent: boolean
@@ -76,15 +77,24 @@ export function TodayPage() {
     calendarStore.enterRanges(todayRanges)
   }, [requiredKey, todayRanges])
 
+  // 首页多取一个 daily=1 请求；拿不到时不影响今天的内容。
+  useEffect(() => {
+    if (enteredDailyKeyRef.current === today) return
+    enteredDailyKeyRef.current = today
+    calendarStore.enterDailyRange(today)
+  }, [today])
+
   // 切回前台、恢复联网时安静刷新。
   useEffect(() => {
     const onVisibility = (): void => {
       if (document.visibilityState === 'visible') {
         void calendarStore.refresh()
+        void calendarStore.refreshDaily()
       }
     }
     const onOnline = (): void => {
       void calendarStore.refresh()
+      void calendarStore.refreshDaily()
     }
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('online', onOnline)
@@ -184,6 +194,7 @@ export function TodayPage() {
   const handleRefresh = useCallback(() => {
     setRefreshToken((value) => value + 1)
     void calendarStore.refresh()
+    void calendarStore.refreshDaily()
   }, [])
 
   const rangeMatches = snapshot.rangeLoad.key === requiredKey
@@ -201,6 +212,7 @@ export function TodayPage() {
     if (rangeFailed) void calendarStore.retry()
   }
 
+  const dailyItems = calendarStore.getDailyDeadlines(today, addDays(today, 366))
   const note = dateNote.date === today ? dateNote.note : ''
   const subtitle = [formatDateLabel(today, today), note]
     .filter(Boolean)
@@ -249,11 +261,13 @@ export function TodayPage() {
       {rangeLoaded || failed ? (
         <TodaySchedule
           today={today}
+          timeZone={timeZone}
           monthItems={calendarStore.getMonthItems}
           dataVersion={snapshot.version}
           online={online}
           strike={effects.strike}
           refreshToken={refreshToken}
+          dailyItems={dailyItems}
           onToggle={handleToggle}
           onEdit={requestEdit}
           onDelete={requestDelete}
