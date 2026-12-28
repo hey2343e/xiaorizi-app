@@ -944,6 +944,14 @@ test('新版本：出一次提示、不点不刷新、10 秒收起（按着不�
       () => (window as unknown as { __pwaStay?: number }).__pwaStay ?? 0,
     ),
   ).toBe(1)
+  // 还没点刷新，新版本必须还在等着，不能自己接管。
+  await page.waitForTimeout(500)
+  expect(
+    await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration()
+      return Boolean(registration?.waiting)
+    }),
+  ).toBe(true)
 
   // 手指按着时不收。
   await toast(page).dispatchEvent('pointerdown', { pointerType: 'touch' })
