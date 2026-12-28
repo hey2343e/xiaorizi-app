@@ -1142,7 +1142,10 @@ export function MonthCalendar({
       for (const key of keys) {
         if (!seenMonthsRef.current.has(key)) {
           seenMonthsRef.current.add(key)
-          progressiveMonthsRef.current.add(key)
+          // 点日期跳月、墨块里跳月时要马上能翻到目标月，那一页不能先空着
+          if (key !== side.prev && key !== side.next) {
+            progressiveMonthsRef.current.add(key)
+          }
         }
       }
     }
@@ -1366,7 +1369,11 @@ export function MonthCalendar({
                         : null
                     }
                     placed={placed}
-                    progressive={progressiveMonthsRef.current.has(monthSerial)}
+                    progressive={
+                      progressiveMonthsRef.current.has(monthSerial) &&
+                      monthSerial !== side.prev &&
+                      monthSerial !== side.next
+                    }
                   >
                     {at === 'now' ? (
                       <DayView

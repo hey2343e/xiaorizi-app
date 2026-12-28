@@ -356,7 +356,11 @@ export const MonthPage = memo(function MonthPage({
     progressive ? 0 : weeks.length,
   )
   useEffect(() => {
-    if (!defer || revealed >= weeks.length) return
+    if (!defer) {
+      if (revealed !== weeks.length) setRevealed(weeks.length)
+      return
+    }
+    if (revealed >= weeks.length) return
     const timer = window.setTimeout(() => {
       calendarPerf.deferredStep()
       setRevealed((count) => Math.min(weeks.length, count + 1))
