@@ -25,6 +25,7 @@ const AUTH_WHITELIST: ReadonlyArray<readonly [string, string]> = [
   ['POST', '/api/auth/login'],
   ['POST', '/api/auth/logout'],
   ['POST', '/api/auth/recover'],
+  ['POST', '/api/auth/register'],
 ]
 
 /** 所有 /api/ 响应加 Cache-Control: no-store 和 nosniff。 */
@@ -199,4 +200,10 @@ export function requireAdmin(c: {
   if (!user || user.role !== 'admin') {
     throw new ApiError(403, ERROR_CODES.FORBIDDEN, '没有权限')
   }
+}
+
+/** /api/admin/* 的统一守卫：先由 auth 中间件保证已登录（401），这里再查管理员（403）。 */
+export const adminOnly: MiddlewareHandler = async (c, next) => {
+  requireAdmin(c)
+  await next()
 }

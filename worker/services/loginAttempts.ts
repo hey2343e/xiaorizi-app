@@ -1,6 +1,8 @@
 // 登录/恢复码等口令类操作的错误计数与锁定。
 // 计数存在 login_attempts 表，key 是 HMAC-SHA256(SESSION_PEPPER, "scope:" + 规范化标识)，
 // 不存用户名等原文。登录和恢复码共用同一个 scope 和计数（docs/07 A15）。
+// 邀请码注册用单独的 scope "register"，标识是网络地址（CF-Connecting-IP，
+// IPv6 取前 64 位，缺省用 unknown），不与登录的计数混在一起。
 import { and, eq, isNull, lte, lt, or } from 'drizzle-orm'
 import { sql } from 'drizzle-orm'
 import { hmacSha256Hex } from '../auth/crypto.ts'
@@ -24,7 +26,7 @@ export const ATTEMPT_LOCK_SECONDS: ReadonlyArray<{
 export const ATTEMPT_LOCK_THRESHOLD = ATTEMPT_LOCK_SECONDS[0].minFailedCount
 export const ATTEMPT_RETENTION_MS = 24 * 60 * 60 * 1000
 
-/** 生成计数用的键；scope 固定传 "login"，恢复码与登录共用同一个计数（docs/07 A15）。 */
+/** 生成计数用的键；登录/恢复码用 "login"，邀请码注册用 "register"。 */
 export async function attemptKey(
   pepper: string,
   scope: string,
@@ -157,6 +159,33 @@ export async function clearAttempts(
   key: string,
 ): Promise<void> {
   await db.delete(loginAttempts).where(eq(loginAttempts.key, key))
+}
+
+/**
+ * 撤销刚刚成功记上的一次尝试（只用于「邀请码对了但用户名被占」：
+ * 这次不算失败次数）。只把次数减 1、清掉本次写入的锁定；从 1 减到 0 就删行。
+ * 调用前的那一次 incrementAttempt 必须是 allowed: true，所以原来的状态一定
+ * 是未锁定的；恢复成 locked_until = NULL、次数减 1 即可。
+ */
+export async function revertAttemptIncrement(
+  db: Database,
+  key: string,
+  nowMs: number,
+): Promise<void> {
+  const now = new Date(nowMs).toISOString()
+  await batchRaw(db, [
+    {
+      sql: `DELETE FROM login_attempts
+        WHERE key = ? AND failed_count <= 1`,
+      params: [key],
+    },
+    {
+      sql: `UPDATE login_attempts
+        SET failed_count = failed_count - 1, locked_until = NULL, updated_at = ?
+        WHERE key = ? AND failed_count > 1`,
+      params: [now, key],
+    },
+  ])
 }
 
 /** 清理一天前更新、且当前没在锁定中的行。 */

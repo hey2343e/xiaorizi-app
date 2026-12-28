@@ -427,6 +427,7 @@ describe('中间件', () => {
       'POST /api/auth/login',
       'POST /api/auth/logout',
       'POST /api/auth/recover',
+      'POST /api/auth/register',
     ])
     const methods = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'])
     const routes = app.routes.filter(
