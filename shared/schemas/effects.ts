@@ -11,6 +11,12 @@ export type ListStyle = (typeof LIST_STYLES)[number]
 export const DAY_TURNS = ['button', 'turn', 'slide'] as const
 export type DayTurn = (typeof DAY_TURNS)[number]
 
+/** 放假荧光笔：画法宽笔（默认）、细笔；颜色绿（默认）、蓝、黄、橙、紫。 */
+export const HOLIDAY_PENS = ['wide', 'thin'] as const
+export type HolidayPen = (typeof HOLIDAY_PENS)[number]
+export const HOLIDAY_INKS = ['green', 'blue', 'yellow', 'orange', 'purple'] as const
+export type HolidayInk = (typeof HOLIDAY_INKS)[number]
+
 /** 和 shared/logic/festival.ts 的 FESTIVAL_FOREVER_VALUES 一致；这里单独放，避免 schema 把农历库带进主包。 */
 export const FESTIVAL_FOREVER_VALUES = [
   'none',
@@ -33,6 +39,8 @@ export const effectsSchema = z
     strike: z.enum(['marker', 'pen']),
     monthTurn: z.enum(['turn', 'slide']),
     dayTurn: z.enum(DAY_TURNS),
+    holidayPen: z.enum(HOLIDAY_PENS),
+    holidayInk: z.enum(HOLIDAY_INKS),
     listStyle: z.enum(LIST_STYLES),
     noteFlat: z.boolean(),
     festival: z.boolean(),
@@ -52,6 +60,8 @@ export const effectsPatchSchema = z
     strike: z.enum(['marker', 'pen']).optional(),
     monthTurn: z.enum(['turn', 'slide']).optional(),
     dayTurn: z.enum(DAY_TURNS).optional(),
+    holidayPen: z.enum(HOLIDAY_PENS).optional(),
+    holidayInk: z.enum(HOLIDAY_INKS).optional(),
     listStyle: z.enum(LIST_STYLES).optional(),
     noteFlat: z.boolean().optional(),
     festival: z.boolean().optional(),
@@ -76,6 +86,8 @@ export const DEFAULT_EFFECTS: Effects = {
   strike: 'pen',
   monthTurn: 'turn',
   dayTurn: 'button',
+  holidayPen: 'wide',
+  holidayInk: 'green',
   listStyle: 'card',
   noteFlat: false,
   festival: true,
@@ -104,6 +116,22 @@ function parseDayTurn(value: unknown): DayTurn {
   return value === 'button' || value === 'turn' || value === 'slide'
     ? value
     : DEFAULT_EFFECTS.dayTurn
+}
+
+function parseHolidayPen(value: unknown): HolidayPen {
+  return value === 'wide' || value === 'thin'
+    ? value
+    : DEFAULT_EFFECTS.holidayPen
+}
+
+function parseHolidayInk(value: unknown): HolidayInk {
+  return value === 'green' ||
+    value === 'blue' ||
+    value === 'yellow' ||
+    value === 'orange' ||
+    value === 'purple'
+    ? value
+    : DEFAULT_EFFECTS.holidayInk
 }
 
 function parseListStyle(value: unknown): ListStyle {
@@ -146,6 +174,8 @@ export function parseEffects(raw: unknown): Effects {
     strike: parseStrike(record.strike),
     monthTurn: parseMonthTurn(record.monthTurn),
     dayTurn: parseDayTurn(record.dayTurn),
+    holidayPen: parseHolidayPen(record.holidayPen),
+    holidayInk: parseHolidayInk(record.holidayInk),
     listStyle: parseListStyle(record.listStyle),
     noteFlat: parseBool(record.noteFlat, DEFAULT_EFFECTS.noteFlat),
     festival: parseBool(record.festival, DEFAULT_EFFECTS.festival),

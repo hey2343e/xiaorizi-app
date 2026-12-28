@@ -948,6 +948,102 @@ describe('日视图换天设置', () => {
   })
 })
 
+describe('放假标记设置', () => {
+  it('改画法只发 holidayPen，改颜色只发 holidayInk，另一格不变', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('wide')
+    expect(h.store.getSnapshot().effects.holidayInk).toBe('green')
+    h.store.updateEffects({ holidayPen: 'thin' })
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+    expect(h.store.getSnapshot().effects.holidayInk).toBe('green')
+    expect(h.backend.calls).toEqual([
+      { effects: { holidayPen: 'thin' } },
+    ])
+    h.backend.resolveNext()
+    await flushAsync()
+    h.store.updateEffects({ holidayInk: 'blue' })
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+    expect(h.store.getSnapshot().effects.holidayInk).toBe('blue')
+    expect(h.backend.calls).toEqual([
+      { effects: { holidayPen: 'thin' } },
+      { effects: { holidayInk: 'blue' } },
+    ])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects).toEqual({
+      ...DEFAULT_EFFECTS,
+      holidayPen: 'thin',
+      holidayInk: 'blue',
+    })
+  })
+
+  it('没存上只退回失败的那一格并提示，另一格保留', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    h.store.updateEffects({ holidayPen: 'thin' })
+    h.backend.resolveNext()
+    await flushAsync()
+    h.store.updateEffects({ holidayInk: 'blue' })
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().toast).not.toBeNull()
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+    expect(h.store.getSnapshot().effects.holidayInk).toBe('green')
+  })
+
+  it('连着快点几次同一格：最后停在最后选的，只多发一次', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    h.store.updateEffects({ holidayPen: 'thin' })
+    h.store.updateEffects({ holidayPen: 'wide' })
+    h.store.updateEffects({ holidayPen: 'thin' })
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+    expect(h.backend.calls).toEqual([
+      { effects: { holidayPen: 'thin' } },
+    ])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+    expect(h.backend.calls).toEqual([
+      { effects: { holidayPen: 'thin' } },
+      { effects: { holidayPen: 'thin' } },
+    ])
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('thin')
+  })
+
+  it('服务器旧数据没有这两格时读成宽笔绿，别的格不受影响', () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: {
+        ...DEFAULT_EFFECTS,
+        strike: 'marker',
+        holidayPen: undefined,
+        holidayInk: undefined,
+      } as unknown as typeof DEFAULT_EFFECTS,
+    })
+    expect(h.store.getSnapshot().effects.holidayPen).toBe('wide')
+    expect(h.store.getSnapshot().effects.holidayInk).toBe('green')
+    expect(h.store.getSnapshot().effects.strike).toBe('marker')
+  })
+})
+
 describe('悄悄存时区', () => {
   it('和存着的一样不发；不一样只 PATCH tz、不弹提示、别的设置不变', async () => {
     const h = createHarness()

@@ -788,6 +788,8 @@ describe('节日装扮的 8 格设置', () => {
       strike: 'marker',
       monthTurn: 'slide',
       dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
       listStyle: 'card',
       noteFlat: true,
       festival: false,
@@ -862,6 +864,105 @@ describe('节日装扮的 8 格设置', () => {
       ck,
     )
     expect(bad.status).toBe(400)
+  })
+
+  it('放假标记：旧数据没有两格、只有一格、值不对都读成宽笔绿；只改一格别的格不变；老客户端不冲掉已存的值', async () => {
+    await execSql(
+      `INSERT INTO user_prefs (user_id, effects) VALUES ('u1', ?)`,
+      [
+        JSON.stringify({
+          strike: 'marker',
+          monthTurn: 'slide',
+          noteFlat: true,
+        }),
+      ],
+    )
+    const token = await createSession('u1')
+    const ck = { cookie: cookieHeader(token) }
+    const old = (await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )).effects
+    expect(old.holidayPen).toBe('wide')
+    expect(old.holidayInk).toBe('green')
+    expect(old.strike).toBe('marker')
+    expect(old.monthTurn).toBe('slide')
+    expect(old.noteFlat).toBe(true)
+
+    await execSql(`UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`, [
+      JSON.stringify({ holidayPen: 'thin', strike: 'marker' }),
+    ])
+    const one = (await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )).effects
+    expect(one.holidayPen).toBe('thin')
+    expect(one.holidayInk).toBe('green')
+    expect(one.strike).toBe('marker')
+
+    await execSql(`UPDATE user_prefs SET effects = ? WHERE user_id = 'u1'`, [
+      JSON.stringify({
+        holidayPen: 'swipe',
+        holidayInk: 'pink',
+        strike: 'marker',
+      }),
+    ])
+    const bad = (await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )).effects
+    expect(bad.holidayPen).toBe('wide')
+    expect(bad.holidayInk).toBe('green')
+    expect(bad.strike).toBe('marker')
+
+    const pen = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { holidayPen: 'thin' } },
+      ck,
+    )
+    expect(pen.status).toBe(200)
+    const afterPen = (await json<typeof DEFAULT_CLIENT_PREFS>(pen)).effects
+    expect(afterPen.holidayPen).toBe('thin')
+    expect(afterPen.holidayInk).toBe('green')
+    expect(afterPen.strike).toBe('marker')
+
+    const ink = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { holidayInk: 'blue' } },
+      ck,
+    )
+    expect(ink.status).toBe(200)
+    const afterInk = (await json<typeof DEFAULT_CLIENT_PREFS>(ink)).effects
+    expect(afterInk.holidayPen).toBe('thin')
+    expect(afterInk.holidayInk).toBe('blue')
+    expect(afterInk.strike).toBe('marker')
+
+    // 老版本客户端只发它认识的格子：已经存的两格不能被冲回默认。
+    const oldClient = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { strike: 'pen', monthTurn: 'turn' } },
+      ck,
+    )
+    expect(oldClient.status).toBe(200)
+    const afterOld = (await json<typeof DEFAULT_CLIENT_PREFS>(oldClient))
+      .effects
+    expect(afterOld.holidayPen).toBe('thin')
+    expect(afterOld.holidayInk).toBe('blue')
+    expect(afterOld.strike).toBe('pen')
+    expect(afterOld.monthTurn).toBe('turn')
+
+    const badPatch = await request(
+      'PATCH',
+      '/api/prefs',
+      { effects: { holidayInk: 'pink' } },
+      ck,
+    )
+    expect(badPatch.status).toBe(400)
+    const afterBad = (await json<typeof DEFAULT_CLIENT_PREFS>(
+      await request('GET', '/api/prefs', undefined, ck),
+    )).effects
+    expect(afterBad.holidayPen).toBe('thin')
+    expect(afterBad.holidayInk).toBe('blue')
   })
 
   it('旧数据没有列表样子、或者列表样子不认识：读成卡片，别的格原样保留；存好看的样子换设备一致', async () => {

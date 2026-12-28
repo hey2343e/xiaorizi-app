@@ -93,11 +93,13 @@ describe('默认值', () => {
     expect(parseCalendar(undefined)).toEqual(DEFAULT_CALENDAR)
   })
 
-  it('effects 9 格默认值：细笔 + 翻页 + 列表卡片 + 不粘角；节日装扮全开、正常堆积、不过哪个节、没放过跨年', () => {
+  it('effects 默认值：细笔 + 翻页 + 日视图按钮 + 列表卡片 + 不粘角 + 宽笔绿放假；节日装扮全开、正常堆积、不过哪个节、没放过跨年', () => {
     expect(DEFAULT_EFFECTS).toEqual({
       strike: 'pen',
       monthTurn: 'turn',
       dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
       listStyle: 'card',
       noteFlat: false,
       festival: true,
@@ -221,6 +223,8 @@ describe('读取容错', () => {
       strike: 'marker',
       monthTurn: 'turn',
       dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
       listStyle: 'card',
       noteFlat: false,
       festival: true,
@@ -236,6 +240,8 @@ describe('读取容错', () => {
       strike: 'pen',
       monthTurn: 'slide',
       dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
       listStyle: 'card',
       noteFlat: false,
       festival: true,
@@ -265,6 +271,8 @@ describe('读取容错', () => {
       strike: 'marker',
       monthTurn: 'slide',
       dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
       listStyle: 'card',
       noteFlat: true,
       festival: false,
@@ -294,6 +302,8 @@ describe('读取容错', () => {
       strike: 'pen',
       monthTurn: 'turn',
       dayTurn: 'button',
+      holidayPen: 'wide',
+      holidayInk: 'green',
       listStyle: 'card',
       noteFlat: false,
       festival: true,
@@ -364,6 +374,79 @@ describe('读取容错', () => {
     expect(
       effectsPatchSchema.parse({ dayTurn: 'turn' }),
     ).toEqual({ dayTurn: 'turn' })
+  })
+
+  it('effects 的放假标记：旧数据没有两格、只有一格、值不认识都读成默认（宽笔绿），认识的值保留', () => {
+    const missing = parseEffects({
+      strike: 'marker',
+      monthTurn: 'slide',
+      listStyle: 'side',
+    })
+    expect(missing.holidayPen).toBe('wide')
+    expect(missing.holidayInk).toBe('green')
+    expect(missing.strike).toBe('marker')
+    expect(missing.monthTurn).toBe('slide')
+    expect(missing.listStyle).toBe('side')
+
+    const penOnly = parseEffects({ holidayPen: 'thin' })
+    expect(penOnly.holidayPen).toBe('thin')
+    expect(penOnly.holidayInk).toBe('green')
+
+    const inkOnly = parseEffects({ holidayInk: 'purple' })
+    expect(inkOnly.holidayPen).toBe('wide')
+    expect(inkOnly.holidayInk).toBe('purple')
+
+    const bad = parseEffects({
+      holidayPen: 'swipe',
+      holidayInk: 'pink',
+      strike: 'marker',
+    })
+    expect(bad.holidayPen).toBe('wide')
+    expect(bad.holidayInk).toBe('green')
+    expect(bad.strike).toBe('marker')
+
+    expect(parseEffects({ holidayPen: 'thin', holidayInk: 'blue' })).toEqual({
+      strike: 'pen',
+      monthTurn: 'turn',
+      dayTurn: 'button',
+      holidayPen: 'thin',
+      holidayInk: 'blue',
+      listStyle: 'card',
+      noteFlat: false,
+      festival: true,
+      festivalSway: true,
+      festivalDrift: true,
+      festivalFireworks: true,
+      festivalPile: 'normal',
+      festivalForever: 'none',
+      festivalSolo: false,
+      festivalNewYear: 0,
+    })
+
+    for (const ink of ['green', 'blue', 'yellow', 'orange', 'purple'] as const) {
+      expect(parseEffects({ holidayInk: ink }).holidayInk).toBe(ink)
+      expect(
+        effectsSchema.parse({ ...DEFAULT_EFFECTS, holidayInk: ink }).holidayInk,
+      ).toBe(ink)
+    }
+    expect(
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, holidayPen: 'thin' }).holidayPen,
+    ).toBe('thin')
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, holidayPen: 'swipe' }),
+    ).toThrow()
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, holidayInk: 'pink' }),
+    ).toThrow()
+    expect(effectsPatchSchema.parse({ holidayPen: 'thin' })).toEqual({
+      holidayPen: 'thin',
+    })
+    expect(effectsPatchSchema.parse({ holidayInk: 'orange' })).toEqual({
+      holidayInk: 'orange',
+    })
+    expect(() =>
+      effectsPatchSchema.parse({ holidayInk: 'pink' }),
+    ).toThrow()
   })
 
   it('notify 的 text 不合格/空/等于默认文字时当作没写过，合格的保留', () => {
