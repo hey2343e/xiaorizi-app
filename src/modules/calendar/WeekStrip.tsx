@@ -5,6 +5,10 @@
 import type { CSSProperties } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { getHoliday, isMakeupWorkday } from '../../../shared/logic/holidays'
+import type {
+  HolidayInk,
+  HolidayPen,
+} from '../../../shared/schemas/effects'
 import { highlight } from '../../design/assets/highlighter'
 import {
   CIRCLE_VIEW_BOX,
@@ -27,6 +31,8 @@ export interface WeekStripProps {
   today: string
   /** 今天的圈用第几个，和月视图共用 */
   which?: number
+  holidayPen?: HolidayPen
+  holidayInk?: HolidayInk
   onPick: (date: string) => void
   countOf?: (date: string) => number
 }
@@ -40,6 +46,8 @@ export function WeekStrip({
   selected,
   today,
   which = 0,
+  holidayPen = 'wide',
+  holidayInk = 'green',
   onPick,
   countOf,
 }: WeekStripProps) {
@@ -68,13 +76,13 @@ export function WeekStrip({
                 fromPrevious: segment.fromPrevious,
                 toNext: segment.toNext,
               },
-              'wide',
+              holidayPen,
             )
             return (
               <svg
                 key={`${segment.startIndex}-${segment.seed}`}
                 className="hd-hl"
-                data-ink="green"
+                data-ink={holidayInk}
                 viewBox={paths.viewBox}
                 preserveAspectRatio="none"
                 aria-hidden="true"
@@ -116,7 +124,7 @@ export function WeekStrip({
                 className="hd-cell"
                 data-date={date}
                 data-selected={date === selected ? '' : undefined}
-                data-holiday={holiday ? 'wide' : undefined}
+                data-holiday={holiday ? holidayPen : undefined}
                 aria-current={date === today ? 'date' : undefined}
                 aria-pressed={hasSelection ? date === selected : undefined}
                 aria-label={label}

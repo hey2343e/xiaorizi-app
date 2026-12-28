@@ -2,6 +2,10 @@ import { memo, useMemo } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { getHoliday } from '../../../shared/logic/holidays'
+import type {
+  HolidayInk,
+  HolidayPen,
+} from '../../../shared/schemas/effects'
 import { Icon } from '../../components/ui/Icon'
 import { highlight } from '../../design/assets/highlighter'
 import {
@@ -36,6 +40,8 @@ export interface MonthPageProps {
   today: string
   /** 今天的圈用第几个 */
   which?: number
+  holidayPen?: HolidayPen
+  holidayInk?: HolidayInk
   items: readonly CalendarItem[]
   onPick: (date: string, week: number) => void
   lifted?: LiftedMark | null
@@ -53,6 +59,8 @@ export const MonthPage = memo(function MonthPage({
   open,
   today,
   which = 0,
+  holidayPen = 'wide',
+  holidayInk = 'green',
   items,
   onPick,
   lifted,
@@ -119,13 +127,13 @@ export const MonthPage = memo(function MonthPage({
                       fromPrevious: segment.fromPrevious,
                       toNext: segment.toNext,
                     },
-                    'wide',
+                    holidayPen,
                   )
                   return (
                     <svg
                       key={`${segment.startIndex}-${segment.seed}`}
                       className="hd-hl"
-                      data-ink="green"
+                      data-ink={holidayInk}
                       viewBox={paths.viewBox}
                       preserveAspectRatio="none"
                       aria-hidden="true"
@@ -160,7 +168,9 @@ export const MonthPage = memo(function MonthPage({
                       className="hd-cell"
                       data-date={date}
                       data-selected={selectedCell ? '' : undefined}
-                      data-holiday={getHoliday(date) ? 'wide' : undefined}
+                      data-holiday={
+                        getHoliday(date) ? holidayPen : undefined
+                      }
                       aria-current={date === today ? 'date' : undefined}
                       aria-expanded={isNow && open && date === selected}
                       aria-label={buildCellAriaLabel({

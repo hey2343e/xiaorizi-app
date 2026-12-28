@@ -116,6 +116,8 @@ export function MonthCalendar({
   today,
   monthTurn,
   dayTurn = 'button',
+  holidayPen = 'wide',
+  holidayInk = 'green',
   strike,
   categories = [],
   listStyle = 'card',
@@ -1232,6 +1234,8 @@ export function MonthCalendar({
             online={online}
             strike={strike}
             listStyle={listStyle}
+            holidayPen={holidayPen}
+            holidayInk={holidayInk}
             which={which}
             initialScrollDate={agendaRestoreDate}
             lateExpanded={lateExpanded}
@@ -1259,6 +1263,8 @@ export function MonthCalendar({
             categories={categories}
             monthTurn={monthTurn}
             dayTurn={dayTurn}
+            holidayPen={holidayPen}
+            holidayInk={holidayInk}
             status={status}
             loadFailed={loadFailed}
             pendingFor={view === 'week' ? weekPendingFor : dayPendingFor}
@@ -1289,6 +1295,8 @@ export function MonthCalendar({
                     open={at === 'now' && open}
                     today={today}
                     which={which}
+                    holidayPen={holidayPen}
+                    holidayInk={holidayInk}
                     items={listFor(monthSerial)}
                     onPick={pick}
                     lifted={
@@ -1329,6 +1337,7 @@ export function MonthCalendar({
               inYear={inYear}
               built={yearBuilt}
               active={yearAwake}
+              holidayInk={holidayInk}
               onTopYear={setTopYear}
             />
             <span className="sr-only" aria-live="polite">

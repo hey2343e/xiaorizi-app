@@ -19,6 +19,10 @@ import {
 import type { TimelineEntry, WeekLaidEntry } from './timeline'
 import type { CalendarItem } from './types'
 import type { StrikeKind } from '../../design/assets/strike'
+import type {
+  HolidayInk,
+  HolidayPen,
+} from '../../../shared/schemas/effects'
 
 export interface WeekPageProps {
   at: 'prev' | 'now' | 'next'
@@ -33,6 +37,8 @@ export interface WeekPageProps {
   pending: boolean
   failed: boolean
   strike: StrikeKind
+  holidayPen?: HolidayPen
+  holidayInk?: HolidayInk
   slot: TimeSlot | null
   onSeeDay: (date: string) => void
   onEdit?: (item: CalendarItem) => void
@@ -237,6 +243,8 @@ export const WeekPage = memo(function WeekPage({
   online,
   pending,
   failed,
+  holidayPen = 'wide',
+  holidayInk = 'green',
   slot,
   onSeeDay,
   onEdit,
@@ -267,6 +275,8 @@ export const WeekPage = memo(function WeekPage({
         selected=""
         today={today}
         which={which}
+        holidayPen={holidayPen}
+        holidayInk={holidayInk}
         onPick={onSeeDay}
         countOf={(date) => entriesFor(date).length}
       />

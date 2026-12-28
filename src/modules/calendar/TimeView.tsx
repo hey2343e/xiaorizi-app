@@ -29,6 +29,10 @@ import { attachTimeline } from '../../design/assets/dayTimeline'
 import type { Timeline } from '../../design/assets/dayTimeline'
 import type { StrikeKind } from '../../design/assets/strike'
 import type { DayTurn } from '../../../shared/schemas/effects'
+import type {
+  HolidayInk,
+  HolidayPen,
+} from '../../../shared/schemas/effects'
 import {
   dateMonthSerial,
   isMonthSerialInRange,
@@ -70,6 +74,8 @@ export interface TimeViewProps {
   categories?: readonly CategoryDto[]
   monthTurn: PagerKind
   dayTurn: DayTurn
+  holidayPen?: HolidayPen
+  holidayInk?: HolidayInk
   status: 'loading' | 'ready' | 'error'
   loadFailed: boolean
   /** 某一天（周视图是一周）要的数据还没取到 */
@@ -173,6 +179,8 @@ export function TimeView({
   categories,
   monthTurn,
   dayTurn,
+  holidayPen = 'wide',
+  holidayInk = 'green',
   status,
   loadFailed,
   pendingFor,
@@ -642,6 +650,8 @@ export function TimeView({
                 }
                 today={today}
                 which={which}
+                holidayPen={holidayPen}
+                holidayInk={holidayInk}
                 onPick={(date) => goToRef.current(date)}
                 countOf={countOf}
               />
@@ -667,6 +677,8 @@ export function TimeView({
                   pending={status !== 'ready' || pendingFor(date)}
                   failed={failed}
                   strike={strike}
+                  holidayPen={holidayPen}
+                  holidayInk={holidayInk}
                   slot={at === 'now' ? slot : null}
                   onSeeDay={seeDay}
                   onEdit={onEdit}

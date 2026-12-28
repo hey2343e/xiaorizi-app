@@ -1,6 +1,11 @@
 import type { PagerKind } from '../../design/assets/monthPager'
 import type { StrikeKind } from '../../design/assets/strike'
-import type { DayTurn, ListStyle } from '../../../shared/schemas/effects'
+import type {
+  DayTurn,
+  HolidayInk,
+  HolidayPen,
+  ListStyle,
+} from '../../../shared/schemas/effects'
 import { addDays, weekdayIndexMonday } from '../../../shared/logic/dateTime'
 import { dateMonthSerial, monthRangeGroups } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
@@ -117,6 +122,9 @@ export interface MonthCalendarProps {
   listStyle?: ListStyle
   /** 外观 → 日视图换天；不传按按钮 */
   dayTurn?: DayTurn
+  /** 放假标记：画法（默认宽笔）和颜色（默认绿） */
+  holidayPen?: HolidayPen
+  holidayInk?: HolidayInk
   /** 同一个账号在应用里离开再回来时，用来记住列表停在哪一天 */
   sessionKey?: string
 }

@@ -10,7 +10,11 @@ import {
 } from 'react'
 import type { Dispatch, Ref, SetStateAction } from 'react'
 import { addDays } from '../../../shared/logic/dateTime'
-import type { ListStyle } from '../../../shared/schemas/effects'
+import type {
+  HolidayInk,
+  HolidayPen,
+  ListStyle,
+} from '../../../shared/schemas/effects'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { Skeleton } from '../../components/ui/Skeleton'
 import type { StrikeKind } from '../../design/assets/strike'
@@ -60,6 +64,9 @@ export interface AgendaViewProps {
   strike: StrikeKind
   /** 外观 → 列表样子，默认卡片 */
   listStyle?: ListStyle
+  /** 放假标记：画法（默认宽笔）和颜色（默认绿） */
+  holidayPen?: HolidayPen
+  holidayInk?: HolidayInk
   /** 今天的圈用第几个，和月视图共用 */
   which?: number
   /** 从外观回来：停在原来那一天 */
@@ -113,6 +120,8 @@ function AgendaViewInner({
   online,
   strike,
   listStyle = 'card',
+  holidayPen = 'wide',
+  holidayInk = 'green',
   which = 0,
   initialScrollDate,
   lateExpanded,
@@ -731,6 +740,8 @@ function AgendaViewInner({
                 online={online}
                 side={side}
                 which={which}
+                holidayPen={holidayPen}
+                holidayInk={holidayInk}
                 monthStarts={monthStarts}
                 onToggle={handleToggle}
                 onEdit={onEdit}

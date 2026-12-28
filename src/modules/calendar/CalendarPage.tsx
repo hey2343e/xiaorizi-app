@@ -181,6 +181,8 @@ export function CalendarPage() {
         today={today}
         monthTurn={effects.monthTurn}
         dayTurn={effects.dayTurn}
+        holidayPen={effects.holidayPen}
+        holidayInk={effects.holidayInk}
         strike={effects.strike}
         categories={snapshot.categories}
         listStyle={effects.listStyle}

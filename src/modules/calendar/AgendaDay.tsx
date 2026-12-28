@@ -1,6 +1,10 @@
 import { memo, useMemo } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { getHoliday } from '../../../shared/logic/holidays'
+import type {
+  HolidayInk,
+  HolidayPen,
+} from '../../../shared/schemas/effects'
 import { Card } from '../../components/ui/Card'
 import { Icon } from '../../components/ui/Icon'
 import { highlight } from '../../design/assets/highlighter'
@@ -31,6 +35,8 @@ interface RowActions {
   side?: boolean
   /** 今天的圈用第几个（和月视图共用日历页最外面的 which） */
   which?: number
+  holidayPen?: HolidayPen
+  holidayInk?: HolidayInk
   onToggle: (item: CalendarItem) => void
   onEdit?: (item: CalendarItem) => void
   onDelete?: (item: CalendarItem) => void
@@ -60,6 +66,8 @@ export const AgendaDay = memo(function AgendaDay({
   online,
   side = false,
   which = 0,
+  holidayPen = 'wide',
+  holidayInk = 'green',
   onToggle,
   onEdit,
   onDelete,
@@ -82,7 +90,7 @@ export const AgendaDay = memo(function AgendaDay({
     side && getHoliday(date)
       ? highlight(
           { days: 1, seed: Number(date.replaceAll('-', '')) },
-          'wide',
+          holidayPen,
         )
       : null
   const rows = entries.length > 0 ? (
@@ -122,7 +130,7 @@ export const AgendaDay = memo(function AgendaDay({
               {hl ? (
                 <svg
                   className="hd-hl"
-                  data-ink="green"
+                  data-ink={holidayInk}
                   viewBox={hl.viewBox}
                   preserveAspectRatio="none"
                   aria-hidden="true"
@@ -203,6 +211,8 @@ export const AgendaDayChunk = memo(function AgendaDayChunk({
   online,
   side = false,
   which = 0,
+  holidayPen = 'wide',
+  holidayInk = 'green',
   monthStarts,
   onToggle,
   onEdit,
@@ -226,6 +236,8 @@ export const AgendaDayChunk = memo(function AgendaDayChunk({
             online={online}
             side={side}
             which={which}
+            holidayPen={holidayPen}
+            holidayInk={holidayInk}
             turnLabel={
               side && monthStarts?.has(day.date)
                 ? agendaMonthHeading(day.date, today)
