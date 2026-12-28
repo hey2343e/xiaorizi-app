@@ -18,6 +18,7 @@ export type AccountPool =
   | 'dayViewUsers'
   | 'weekViewUsers'
   | 'holidayMarkUsers'
+  | 'installUsers'
   | 'categoryUsers'
   | 'backKeyUsers'
   | 'backKeyBrowserUsers'
@@ -43,6 +44,7 @@ const POOL_STRIDE: Record<AccountPool, number> = {
   dayViewUsers: 3,
   weekViewUsers: 3,
   holidayMarkUsers: 3,
+  installUsers: 3,
   categoryUsers: 3,
   backKeyUsers: 3,
   backKeyBrowserUsers: 3,
@@ -348,6 +350,13 @@ export const ACCOUNT_ALLOCATIONS = {
   'holidayMarkUsers:8': { spec: 'holiday-mark.spec.ts', title: '9. 重新打开、换一个上下文登录还在' },
   'holidayMarkUsers:9': { spec: 'holiday-mark.spec.ts', title: '10. 320 宽、125% 字号、浅色和夜间没有横向滚动' },
   'holidayMarkUsers:10': { spec: 'holiday-mark.spec.ts', title: '11. 默认值：月、日、周视图的放假画法、颜色和笔迹都和原来一样' },
+  'installUsers:0': { spec: 'install.spec.ts', title: '1. 安卓能弹安装框：文字、同意成功、取消不显示成功、按钮不能再用、安装事件只弹一次' },
+  'installUsers:1': { spec: 'install.spec.ts', title: '2. 安卓不能弹、iPhone 和电脑：每句文字、切换单选、不是自己的手机不出现主按钮' },
+  'installUsers:2': { spec: 'install.spec.ts', title: '3. 卡片出现和「不用了」：桌面/微信/从桌面打开不出现，重开和换账号都没有，存不了时本次打开不出' },
+  'installUsers:3': { spec: 'install.spec.ts', title: '3. 卡片出现和「不用了」：桌面/微信/从桌面打开不出现，重开和换账号都没有，存不了时本次打开不出' },
+  'installUsers:4': { spec: 'install.spec.ts', title: '4. 卡片：首屏立刻出现不被顶开，有警告条时排在它后面，装好后不再出现' },
+  'installUsers:5': { spec: 'install.spec.ts', title: '5. 外观最后一行、返回键、断网照样能打开、今天页不下载步骤那一页的代码' },
+  'installUsers:6': { spec: 'install.spec.ts', title: '6. 320 宽、125% 字号、浅色和夜间没有横向滚动，字不被切' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();
