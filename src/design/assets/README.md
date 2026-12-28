@@ -539,6 +539,15 @@ time.destroy()
 
 顺带修了两处，已经在用的列表也会变：能左滑的列表卡片上下多留 6px，不再盖住手绘框弯下来的一角；`.hd-swipe` 改成 `overflow: clip`，点勾选框时整行不会再往左挪 11px。
 
+## 每天提醒，直到截止
+
+样子、文字和怎么发见 02 第 9.4、8.2 节，可以照 `docs/原型/每天提醒/daily.tsx.txt` 搬（`DailySheet`、`plan`、`dailyText`、`RepeatSheet` 里 `dead` 那几处、`Today` 里的 `soon`）。全部用现有组件，没有新图标、新样式。
+
+- 开关那张卡片：`List` > `ListRow setting`（`bell`，`control` 放 `Switch`）+ `hr.hd-divider` + `ListRow setting`（`clock`，带箭头）。开、关时第二行直接出现和消失，不加动画。
+- 「改成每天提醒」那张：`.hd-card`，里面 `hd-text-body` 一句 + `Button variant="secondary" block`，间距 12px。
+- 今天页那一行就是平常的安排行，`time` 传「4 天后」。勾、改都用截止那天的日期，不是今天。
+- 原型里 `where`、`today` 两个选项和 `Wechat` 是给用户比较用的，不要搬。`TODAY`、`NOW` 写死了，正式的按手机的时间。
+
 ## 分类页
 
 样子和文字见 02 第 9.5 节，可以照 `docs/原型/分类页/category.tsx.txt` 搬。没有新图标。
