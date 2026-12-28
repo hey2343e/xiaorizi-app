@@ -26,3 +26,5 @@ npm run e2e -- tests/e2e/year-view.spec.ts tests/e2e/page-flip.spec.ts tests/e2e
 
 ## 五、报告（不超过 300 字）
 每条的原因、怎么修的、测试在哪；命令结果；没把握的、自己定的，没有就写「无」。
+
+（12-28 重派一次：上次装软件时网络出错，没跑起来。）
