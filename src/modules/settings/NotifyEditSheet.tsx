@@ -162,10 +162,11 @@ export function NotifyEditSheet({
   }
 
   const insertField = (name: string): void => {
-    if (write === null) return
+    if (write === null || !textKey) return
     const textarea = textareaRef.current
     const start = textarea?.selectionStart ?? write.length
     const end = textarea?.selectionEnd ?? start
+    const tokens = NOTIFY_TEXT_META[textKey].fields.map((field) => `{${field}}`)
     const token = `{${name}}`
     const result = insertWriteToken(
       write,
@@ -174,6 +175,7 @@ export function NotifyEditSheet({
       token,
       NOTIFY_TEXT_MAX_LENGTH,
       notifyTextLength,
+      tokens,
     )
     if (!result) return
     pendingCaretRef.current = result.caret
@@ -238,6 +240,7 @@ export function NotifyEditSheet({
             lengthOf={notifyTextLength}
             maxLines={NOTIFY_TEXT_MAX_LINES}
             allowNewline
+            tokens={NOTIFY_TEXT_META[textKey].fields.map((field) => `{${field}}`)}
             error={error ?? undefined}
             note="大括号里的会自动换成真的内容"
             onChange={handleWriteChange}

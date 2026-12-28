@@ -9,6 +9,9 @@ import {
   NOTIFY_TEXT_PREFIX,
   clampNotifyTextLength,
   clampNotifyTextEdit,
+  deleteNotifyTokenAt,
+  notifyTokenDeletionRange,
+  resolveNotifyTokenSelection,
   findBannedWord,
   normalizeNotifyText,
   notifyMessageSample,
@@ -523,6 +526,159 @@ describe('输入框截短：只截新输入的一段', () => {
     expect(clampNotifyTextLength(`${'a'.repeat(38)}😀`, 39)).toBe(
       'a'.repeat(38),
     )
+  })
+})
+
+describe('输入框里认得的记号：光标、选中和删除', () => {
+  const tokens = ['{名字}', '{备注}']
+  const line = 'ab{名字}cd'
+
+  it('光标落在记号里插入位置挪到记号后面；记号前后不动；不认识的大括号当普通字', () => {
+    expect(resolveNotifyTokenSelection(line, 3, 3, tokens)).toEqual({
+      start: 6,
+      end: 6,
+    })
+    expect(resolveNotifyTokenSelection(line, 4, 4, tokens)).toEqual({
+      start: 6,
+      end: 6,
+    })
+    expect(resolveNotifyTokenSelection(line, 2, 2, tokens)).toEqual({
+      start: 2,
+      end: 2,
+    })
+    expect(resolveNotifyTokenSelection(line, 6, 6, tokens)).toEqual({
+      start: 6,
+      end: 6,
+    })
+    const unknown = 'ab{自定}cd'
+    expect(resolveNotifyTokenSelection(unknown, 4, 4, tokens)).toEqual({
+      start: 4,
+      end: 4,
+    })
+  })
+
+  it('选中一段切到记号一半，把整个记号算进去', () => {
+    expect(resolveNotifyTokenSelection(line, 1, 4, tokens)).toEqual({
+      start: 1,
+      end: 6,
+    })
+    expect(resolveNotifyTokenSelection(line, 4, 7, tokens)).toEqual({
+      start: 2,
+      end: 7,
+    })
+    expect(resolveNotifyTokenSelection(line, 3, 5, tokens)).toEqual({
+      start: 2,
+      end: 6,
+    })
+    expect(resolveNotifyTokenSelection(line, 2, 6, tokens)).toEqual({
+      start: 2,
+      end: 6,
+    })
+    expect(resolveNotifyTokenSelection(line, 1, 7, tokens)).toEqual({
+      start: 1,
+      end: 7,
+    })
+  })
+
+  it('删除键碰到记号：向后删在内部或紧贴后面，向前删在内部或紧贴前面', () => {
+    expect(notifyTokenDeletionRange(line, 3, 'backward', tokens)).toEqual({
+      start: 2,
+      end: 6,
+      token: '{名字}',
+    })
+    expect(notifyTokenDeletionRange(line, 6, 'backward', tokens)).toEqual({
+      start: 2,
+      end: 6,
+      token: '{名字}',
+    })
+    expect(notifyTokenDeletionRange(line, 2, 'backward', tokens)).toBeNull()
+    expect(notifyTokenDeletionRange(line, 2, 'forward', tokens)).toEqual({
+      start: 2,
+      end: 6,
+      token: '{名字}',
+    })
+    expect(notifyTokenDeletionRange(line, 3, 'forward', tokens)).toEqual({
+      start: 2,
+      end: 6,
+      token: '{名字}',
+    })
+    expect(notifyTokenDeletionRange(line, 6, 'forward', tokens)).toBeNull()
+    expect(notifyTokenDeletionRange('ab{自定}cd', 4, 'backward', tokens)).toBeNull()
+    expect(deleteNotifyTokenAt(line, 6, 'backward', tokens)).toMatchObject({
+      value: 'abcd',
+      caret: 2,
+    })
+    expect(deleteNotifyTokenAt(line, 2, 'forward', tokens)).toMatchObject({
+      value: 'abcd',
+      caret: 2,
+    })
+  })
+
+  it('在记号里打字、粘贴、换行都放到记号后面，光标跟过去', () => {
+    const prev = '记得{名字}交'
+    expect(
+      clampNotifyTextEdit(prev, '记得{名你字}交', {
+        maxLength: 40,
+        tokens,
+        selectionBefore: { start: 4, end: 4 },
+      }),
+    ).toEqual({ value: '记得{名字}你交', caret: 7 })
+    expect(
+      clampNotifyTextEdit(prev, '记得{名你字}交', {
+        maxLength: 40,
+        tokens,
+      }),
+    ).toEqual({ value: '记得{名字}你交', caret: 7 })
+    // 插入的字符和记号里已有的字一样、甚至像括号，也不能把记号弄坏。
+    expect(
+      clampNotifyTextEdit('a{名字}b', 'a{}名字}b', {
+        maxLength: 40,
+        tokens,
+        selectionBefore: { start: 2, end: 2 },
+      }),
+    ).toEqual({ value: 'a{名字}}b', caret: 6 })
+    expect(
+      clampNotifyTextEdit(prev, '记得{名字}\n交', {
+        maxLength: 40,
+        tokens,
+        selectionBefore: { start: 4, end: 4 },
+      }),
+    ).toEqual({ value: '记得{名字}\n交', caret: 7 })
+  })
+
+  it('选中一段切到记号一半再替换，把整个记号一起换掉', () => {
+    expect(
+      clampNotifyTextEdit('记得{名字}交', '记得你字}交', {
+        maxLength: 40,
+        tokens,
+        selectionBefore: { start: 2, end: 4 },
+      }),
+    ).toEqual({ value: '记得你交', caret: 3 })
+  })
+
+  it('删除碰到记号一次删掉整个记号，光标停在原处', () => {
+    expect(
+      clampNotifyTextEdit(line, 'ab{名}cd', {
+        maxLength: 40,
+        tokens,
+      }),
+    ).toEqual({ value: 'abcd', caret: 2 })
+    expect(
+      clampNotifyTextEdit(line, 'ab{名字cd', {
+        maxLength: 40,
+        tokens,
+      }),
+    ).toEqual({ value: 'abcd', caret: 2 })
+  })
+
+  it('只认这个输入框认得的记号，别的括号当普通字', () => {
+    expect(
+      clampNotifyTextEdit('{自定}', '{你自定}', {
+        maxLength: 40,
+        tokens: ['{名字}'],
+        selectionBefore: { start: 1, end: 1 },
+      }),
+    ).toEqual({ value: '{你自定}', caret: 2 })
   })
 })
 
