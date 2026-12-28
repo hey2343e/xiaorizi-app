@@ -1,12 +1,11 @@
-import { memo, useMemo } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
-import { getHoliday } from '../../../shared/logic/holidays'
 import type {
   HolidayInk,
   HolidayPen,
 } from '../../../shared/schemas/effects'
-import { Icon } from '../../components/ui/Icon'
+import alertIcon from '../../design/assets/icons/alert.svg?raw'
 import { highlight } from '../../design/assets/highlighter'
 import {
   CIRCLE_VIEW_BOX,
@@ -17,17 +16,20 @@ import {
   calcRowHeight,
   fitBarCount,
   firstDateOfMonth,
+  holidayAt,
   holidaySegments,
   groupItemsByDate,
-  itemKey,
   yearMonthOf,
 } from './calendarMath'
+import type { HolidaySegment } from './calendarMath'
 import { WEEKDAY_LABELS } from './calendarPlainText'
 import {
   buildCellAriaLabel,
   safeCellNote,
   safeIsoWeekNumber,
 } from './calendarText'
+import type { CalendarCellNote } from '../../../shared/logic/lunar'
+import { calendarPerf } from './calendarPerf'
 import type { CalendarItem, LiftedMark, PlacedMark } from './types'
 
 export interface MonthPageProps {
@@ -46,8 +48,279 @@ export interface MonthPageProps {
   onPick: (date: string, week: number) => void
   lifted?: LiftedMark | null
   placed?: PlacedMark | null
+  /** 翻完以后新挂出来的前后月页：先画空壳，再分几次把周补上 */
+  progressive?: boolean
   children?: ReactNode
 }
+
+/** 没安排的格子共用同一个空数组，格子记忆时不会因为每次新建 [] 重画。 */
+const NO_ITEMS: readonly CalendarItem[] = []
+
+/** 荧光笔笔迹只跟这一段的日期和画法有关，算过的直接接着用。 */
+const highlightCache = new Map<
+  string,
+  { viewBox: string; ink: string; again: string }
+>()
+
+function highlightFor(
+  segment: HolidaySegment,
+  pen: HolidayPen,
+): { viewBox: string; ink: string; again: string } {
+  const key = `${pen}|${segment.startIndex}|${segment.days}|${segment.seed}|${segment.fromPrevious ? 1 : 0}|${segment.toNext ? 1 : 0}`
+  const cached = highlightCache.get(key)
+  if (cached) return cached
+  calendarPerf.highlight()
+  const paths = highlight(
+    {
+      days: segment.days,
+      seed: segment.seed,
+      fromPrevious: segment.fromPrevious,
+      toNext: segment.toNext,
+    },
+    pen,
+  )
+  const result = {
+    viewBox: paths.viewBox,
+    ink: paths.ink,
+    again: paths.again,
+  }
+  highlightCache.set(key, result)
+  return result
+}
+
+interface DayCellProps {
+  date: string
+  items: readonly CalendarItem[]
+  note: CalendarCellNote
+  day: number
+  isToday: boolean
+  selectedCell: boolean
+  expanded: boolean
+  holiday: boolean
+  holidayPen: HolidayPen
+  which: number
+  rowHeight: number
+  rem: number
+  weekIndex: number
+  onPick: (date: string, week: number) => void
+  lifted?: LiftedMark | null
+  placed?: PlacedMark | null
+}
+
+const ALERT_SVG = alertIcon
+  .trim()
+  .replace('<svg ', '<svg aria-hidden="true" ')
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+/** 格子里整块用字符串拼好一次交给浏览器，省掉 React 逐个建子元素；文字都转义过。 */
+function cellHtml(
+  date: string,
+  day: number,
+  isToday: boolean,
+  note: CalendarCellNote,
+  which: number,
+  items: readonly CalendarItem[],
+  show: number,
+  lifted: LiftedMark | null,
+  placed: PlacedMark | null,
+): string {
+  const circle = isToday
+    ? `<svg class="hd-cell__circle" data-drawn="" viewBox="${CIRCLE_VIEW_BOX}" aria-hidden="true"><path d="${todayCircle(Number(date.replaceAll('-', '')), which)}"/></svg>`
+    : ''
+  const lunarSpecial = note.kind !== 'lunar' ? ' data-special=""' : ''
+  const bars = items.slice(0, show).map((item) => {
+    const isLifted =
+      lifted !== null &&
+      item.eventId === lifted.eventId &&
+      item.originalDate === lifted.occurrenceDate &&
+      date === lifted.from
+    const isPlaced =
+      placed !== null &&
+      item.eventId === placed.eventId &&
+      item.originalDate === placed.originalDate &&
+      item.date === placed.date
+    const done = item.completed ? ' data-done=""' : ''
+    const liftedAttr = isLifted ? ' data-lifted=""' : ''
+    const placedAttr = isPlaced ? ' data-placed=""' : ''
+    const alert =
+      item.kind === 'deadline' && !item.completed ? ALERT_SVG : ''
+    return `<span class="hd-bar" data-cat="${escapeHtml(item.color)}"${done}${liftedAttr}${placedAttr}>${alert}${escapeHtml(item.title)}</span>`
+  })
+  const more =
+    items.length > show
+      ? `<span class="hd-cell__more">+${items.length - show}</span>`
+      : ''
+  return `<span class="hd-cell__top"><span class="hd-cell__num">${day}${circle}</span><span class="hd-cell__lunar"${lunarSpecial}>${escapeHtml(note.text)}</span></span><span class="hd-cell__bars">${bars.join('')}${more}</span>`
+}
+
+const DayCell = memo(function DayCell({
+  date,
+  items,
+  note,
+  day,
+  isToday,
+  selectedCell,
+  expanded,
+  holiday,
+  holidayPen,
+  which,
+  rowHeight,
+  rem,
+  weekIndex,
+  onPick,
+  lifted,
+  placed,
+}: DayCellProps) {
+  calendarPerf.cell(date)
+  const show = fitBarCount(items.length, rowHeight, rem)
+  return (
+    <button
+      type="button"
+      className="hd-cell"
+      data-date={date}
+      data-selected={selectedCell ? '' : undefined}
+      data-holiday={holiday ? holidayPen : undefined}
+      aria-current={isToday ? 'date' : undefined}
+      aria-expanded={expanded}
+      aria-label={buildCellAriaLabel({
+        date,
+        today: isToday ? date : '',
+        items,
+        note: note.text,
+      })}
+      onClick={() => onPick(date, weekIndex)}
+      dangerouslySetInnerHTML={{
+        __html: cellHtml(
+          date,
+          day,
+          isToday,
+          note,
+          which,
+          items,
+          show,
+          lifted ?? null,
+          placed ?? null,
+        ),
+      }}
+    />
+  )
+})
+
+interface WeekBodyProps {
+  dates: readonly (string | null)[]
+  month: number
+  itemsByDate: ReadonlyMap<string, CalendarItem[]>
+  selected: string
+  open: boolean
+  today: string
+  which: number
+  holidayPen: HolidayPen
+  holidayInk: HolidayInk
+  rowHeight: number
+  rem: number
+  weekIndex: number
+  onPick: (date: string, week: number) => void
+  lifted?: LiftedMark | null
+  placed?: PlacedMark | null
+}
+
+/** 一周里的荧光笔和 7 个格子；这一周没变就不重画。 */
+const WeekBody = memo(function WeekBody({
+  dates,
+  month,
+  itemsByDate,
+  selected,
+  open,
+  today,
+  which,
+  holidayPen,
+  holidayInk,
+  rowHeight,
+  rem,
+  weekIndex,
+  onPick,
+  lifted,
+  placed,
+}: WeekBodyProps) {
+  calendarPerf.week(`${dates[0] ?? month}-${weekIndex}`)
+  const segments = useMemo(() => holidaySegments(dates), [dates])
+  const firstDate =
+    dates.find((date): date is string => date !== null) ??
+    firstDateOfMonth(month)
+  const weekNumber = useMemo(() => safeIsoWeekNumber(firstDate), [firstDate])
+  return (
+    <>
+      <span className="hd-weekno" aria-label={`第 ${weekNumber} 周`}>
+        {weekNumber}
+      </span>
+      <div className="hd-week">
+        {segments.map((segment) => {
+          const paths = highlightFor(segment, holidayPen)
+          return (
+            <svg
+              key={`${segment.startIndex}-${segment.seed}`}
+              className="hd-hl"
+              data-ink={holidayInk}
+              viewBox={paths.viewBox}
+              preserveAspectRatio="none"
+              aria-hidden="true"
+              style={
+                {
+                  '--hd-from': segment.startIndex,
+                  '--hd-days': segment.days,
+                } as CSSProperties
+              }
+            >
+              <path className="hd-hl__ink" d={paths.ink} />
+              <path className="hd-hl__again" d={paths.again} />
+            </svg>
+          )
+        })}
+        {dates.map((date, column) => {
+          if (date === null) {
+            return <span key={`blank-${column}`} />
+          }
+          const items = itemsByDate.get(date) ?? NO_ITEMS
+          const parts = parseDateParts(date)
+          const day = parts?.day ?? 0
+          const isToday = date === today
+          const selectedCell =
+            date === selected &&
+            (open || date !== today)
+          return (
+            <DayCell
+              key={date}
+              date={date}
+              items={items}
+              note={safeCellNote(date)}
+              day={day}
+              isToday={isToday}
+              selectedCell={selectedCell}
+              expanded={open && date === selected}
+              holiday={holidayAt(date) !== null}
+              holidayPen={holidayPen}
+              which={which}
+              rowHeight={rowHeight}
+              rem={rem}
+              weekIndex={weekIndex}
+              onPick={onPick}
+              lifted={lifted}
+              placed={placed}
+            />
+          )
+        })}
+      </div>
+    </>
+  )
+})
 
 /** 月历里的一页（上个月、本月、下个月三页叠着翻）。 */
 export const MonthPage = memo(function MonthPage({
@@ -65,17 +338,39 @@ export const MonthPage = memo(function MonthPage({
   onPick,
   lifted,
   placed,
+  progressive = false,
   children,
 }: MonthPageProps) {
+  calendarPerf.page()
   const itemsByDate = useMemo(() => groupItemsByDate(items), [items])
   const { year, month: monthNumber } = yearMonthOf(month)
   const weeks = useMemo(
     () => buildMonthWeeks(year, monthNumber),
     [year, monthNumber],
   )
+  // 新挂出来的前后月页不急：空壳先挂上，再每次任务补一周，翻完那一下不会卡住
+  const alwaysFullRef = useRef(!progressive)
+  if (at === 'now') alwaysFullRef.current = true
+  const defer = !alwaysFullRef.current && at !== 'now'
+  const [revealed, setRevealed] = useState(() =>
+    progressive ? 0 : weeks.length,
+  )
+  useEffect(() => {
+    if (!defer || revealed >= weeks.length) return
+    const timer = window.setTimeout(() => {
+      calendarPerf.deferredStep()
+      setRevealed((count) => Math.min(weeks.length, count + 1))
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [defer, revealed, weeks.length])
+  const shownWeeks = defer
+    ? Math.min(revealed, weeks.length)
+    : weeks.length
   const rowHeight = calcRowHeight(height, weeks.length, rem)
-  const selectedWeek = weeks.findIndex((week) => week.includes(selected))
   const isNow = at === 'now'
+  const selectedWeek = isNow
+    ? weeks.findIndex((week) => week.includes(selected))
+    : -1
 
   return (
     <div
@@ -93,14 +388,10 @@ export const MonthPage = memo(function MonthPage({
         className="hd-days"
         style={{ '--hd-row': `${rowHeight}px` } as CSSProperties}
       >
-        {weeks.map((dates, weekIndex) => {
-          const segments = holidaySegments(dates)
-          const firstDate =
-            dates.find((date): date is string => date !== null) ??
-            firstDateOfMonth(month)
-          const weekNumber = safeIsoWeekNumber(firstDate)
+        {weeks.slice(0, shownWeeks).map((dates, weekIndex) => {
           const inertRow =
             isNow && open && selectedWeek >= 0 && weekIndex !== selectedWeek
+          const weekSelected = dates.includes(selected) ? selected : ''
           return (
             <div
               key={weekIndex}
@@ -115,141 +406,23 @@ export const MonthPage = memo(function MonthPage({
               inert={inertRow}
               style={{ '--hd-i': weekIndex } as CSSProperties}
             >
-              <span className="hd-weekno" aria-label={`第 ${weekNumber} 周`}>
-                {weekNumber}
-              </span>
-              <div className="hd-week">
-                {segments.map((segment) => {
-                  const paths = highlight(
-                    {
-                      days: segment.days,
-                      seed: segment.seed,
-                      fromPrevious: segment.fromPrevious,
-                      toNext: segment.toNext,
-                    },
-                    holidayPen,
-                  )
-                  return (
-                    <svg
-                      key={`${segment.startIndex}-${segment.seed}`}
-                      className="hd-hl"
-                      data-ink={holidayInk}
-                      viewBox={paths.viewBox}
-                      preserveAspectRatio="none"
-                      aria-hidden="true"
-                      style={
-                        {
-                          '--hd-from': segment.startIndex,
-                          '--hd-days': segment.days,
-                        } as CSSProperties
-                      }
-                    >
-                      <path className="hd-hl__ink" d={paths.ink} />
-                      <path className="hd-hl__again" d={paths.again} />
-                    </svg>
-                  )
-                })}
-                {dates.map((date, column) => {
-                  if (date === null) {
-                    return <span key={`blank-${column}`} />
-                  }
-                  const items = itemsByDate.get(date) ?? []
-                  const note = safeCellNote(date)
-                  const show = fitBarCount(items.length, rowHeight, rem)
-                  const day = parseDateParts(date)?.day ?? 0
-                  const selectedCell =
-                    isNow &&
-                    date === selected &&
-                    (open || date !== today)
-                  return (
-                    <button
-                      key={date}
-                      type="button"
-                      className="hd-cell"
-                      data-date={date}
-                      data-selected={selectedCell ? '' : undefined}
-                      data-holiday={
-                        getHoliday(date) ? holidayPen : undefined
-                      }
-                      aria-current={date === today ? 'date' : undefined}
-                      aria-expanded={isNow && open && date === selected}
-                      aria-label={buildCellAriaLabel({
-                        date,
-                        today,
-                        items,
-                        note: note.text,
-                      })}
-                      onClick={() => onPick(date, weekIndex)}
-                    >
-                      <span className="hd-cell__top">
-                        <span className="hd-cell__num">
-                          {day}
-                          {date === today ? (
-                            <svg
-                              className="hd-cell__circle"
-                              data-drawn=""
-                              viewBox={CIRCLE_VIEW_BOX}
-                              aria-hidden="true"
-                            >
-                              <path
-                                d={todayCircle(
-                                  Number(date.replaceAll('-', '')),
-                                  which,
-                                )}
-                              />
-                            </svg>
-                          ) : null}
-                        </span>
-                        <span
-                          className="hd-cell__lunar"
-                          data-special={
-                            note.kind !== 'lunar' ? '' : undefined
-                          }
-                        >
-                          {note.text}
-                        </span>
-                      </span>
-                      <span className="hd-cell__bars">
-                        {items.slice(0, show).map((item) => {
-                          const isLifted =
-                            lifted !== null &&
-                            lifted !== undefined &&
-                            item.eventId === lifted.eventId &&
-                            item.originalDate === lifted.occurrenceDate &&
-                            date === lifted.from
-                          const isPlaced =
-                            placed !== null &&
-                            placed !== undefined &&
-                            item.eventId === placed.eventId &&
-                            item.originalDate === placed.originalDate &&
-                            item.date === placed.date
-                          return (
-                            <span
-                              key={itemKey(item)}
-                              className="hd-bar"
-                              data-cat={item.color}
-                              data-done={item.completed ? '' : undefined}
-                              data-lifted={isLifted ? '' : undefined}
-                              data-placed={isPlaced ? '' : undefined}
-                            >
-                              {item.kind === 'deadline' &&
-                              !item.completed ? (
-                                <Icon name="alert" />
-                              ) : null}
-                              {item.title}
-                            </span>
-                          )
-                        })}
-                        {items.length > show ? (
-                          <span className="hd-cell__more">
-                            +{items.length - show}
-                          </span>
-                        ) : null}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
+              <WeekBody
+                dates={dates}
+                month={month}
+                itemsByDate={itemsByDate}
+                selected={weekSelected}
+                open={open}
+                today={today}
+                which={which}
+                holidayPen={holidayPen}
+                holidayInk={holidayInk}
+                rowHeight={rowHeight}
+                rem={rem}
+                weekIndex={weekIndex}
+                onPick={onPick}
+                lifted={lifted}
+                placed={placed}
+              />
             </div>
           )
         })}

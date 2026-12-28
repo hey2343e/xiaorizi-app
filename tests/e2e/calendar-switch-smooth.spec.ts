@@ -1858,3 +1858,122 @@ test.describe('SwipeRow 真触摸和监听清理', () => {
       .toBe(0)
   })
 })
+
+interface CalendarPerfSnapshot {
+  cells: number
+  weeks: number
+  pages: number
+  noteComputes: number
+  holidayComputes: number
+  highlightComputes: number
+  deferredSteps: number
+  uniqueCells: number
+  uniqueWeeks: number
+}
+
+interface CalendarPerfWindow extends Window {
+  __calendarPerf?: {
+    reset: () => void
+    snapshot: () => CalendarPerfSnapshot
+  }
+}
+
+async function resetCalendarPerf(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const perf = (window as unknown as CalendarPerfWindow).__calendarPerf
+    if (!perf) throw new Error('没有找到日历渲染计数')
+    perf.reset()
+  })
+}
+
+async function readCalendarPerf(page: Page): Promise<CalendarPerfSnapshot> {
+  return page.evaluate(() => {
+    const perf = (window as unknown as CalendarPerfWindow).__calendarPerf
+    if (!perf) throw new Error('没有找到日历渲染计数')
+    return perf.snapshot()
+  })
+}
+
+async function waitMonthSettled(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page
+          .locator('.hd-cal > .hd-pages:not(.hd-strip)')
+          .getAttribute('data-moving'),
+      { timeout: 5000 },
+    )
+    .toBeNull()
+}
+
+test('翻完只重画新月份和选了的那几格，农历算过不再算，新月份分几次补上', async ({
+  page,
+}) => {
+  await openCalendar(page)
+  const root = page.locator('.hd-cal > .hd-pages:not(.hd-strip)')
+  await expect(
+    page.locator('.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"]'),
+  ).toHaveCount(1)
+
+  await resetCalendarPerf(page)
+  await dragHorizontal(page, root, 'left')
+  await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+  await waitMonthSettled(page)
+  await expect
+    .poll(() => page.locator('.hd-page[data-at="next"] .hd-cell').count())
+    .toBe(28)
+  const forward = await readCalendarPerf(page)
+  // 1 月的格子原来就在；只该重画新挂出来的 2 月 28 格和前后两天选中的那两格
+  expect(forward.uniqueCells).toBeLessThanOrEqual(32)
+  expect(forward.uniqueWeeks).toBeLessThanOrEqual(8)
+  // 新的 2 月分几次补上，不是翻完一下全画完
+  expect(forward.deferredSteps).toBeGreaterThanOrEqual(4)
+  // 农历只给新出现的 2 月算，原来页上的格子不再算
+  expect(forward.noteComputes).toBeLessThanOrEqual(28)
+
+  // 翻回 12 月：新挂出来的 11 月农历一开始就算过，这次一次也不重算
+  await resetCalendarPerf(page)
+  await dragHorizontal(page, root, 'right')
+  await expect(heading(page, '12月')).toBeVisible({ timeout: 5000 })
+  await waitMonthSettled(page)
+  await expect
+    .poll(() => page.locator('.hd-page[data-at="prev"] .hd-cell').count())
+    .toBe(30)
+  const back = await readCalendarPerf(page)
+  expect(back.noteComputes).toBe(0)
+  expect(back.uniqueCells).toBeLessThanOrEqual(34)
+
+  // 再到 1 月：2 月已经算过，仍旧不用再算农历，照样分几次补上
+  await resetCalendarPerf(page)
+  await dragHorizontal(page, root, 'left')
+  await expect(heading(page, '1月')).toBeVisible({ timeout: 5000 })
+  await waitMonthSettled(page)
+  await expect
+    .poll(() => page.locator('.hd-page[data-at="next"] .hd-cell').count())
+    .toBe(28)
+  const again = await readCalendarPerf(page)
+  expect(again.noteComputes).toBe(0)
+  expect(again.deferredSteps).toBeGreaterThanOrEqual(4)
+})
+
+test('连着快滑 5 下停在对的月份，放假、农历、选中的日子都对', async ({
+  page,
+}) => {
+  await openCalendar(page)
+  const root = page.locator('.hd-cal > .hd-pages:not(.hd-strip)')
+  for (let index = 0; index < 5; index += 1) {
+    await dragHorizontal(page, root, 'left')
+  }
+  await expect(heading(page, '5月')).toBeVisible({ timeout: 10000 })
+  await waitMonthSettled(page)
+  const payday = page.locator(
+    '.hd-page[data-at="now"] .hd-cell[data-date="2027-05-01"]',
+  )
+  await expect(payday).toHaveAttribute('data-selected', '')
+  await expect(payday).toHaveAttribute('data-holiday', 'wide')
+  await expect(payday.locator('.hd-cell__lunar')).toHaveText('劳动节')
+  await expect(page.locator('.hd-cell[aria-current="date"]')).toHaveCount(0)
+  await expect(
+    page.locator('.hd-cal .hd-leaf:not([data-idle])'),
+  ).toHaveCount(0)
+})
