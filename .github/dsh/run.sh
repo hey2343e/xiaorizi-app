@@ -3,6 +3,7 @@
 # 1. 模型把工具调用写成了普通文字，DSH 就当它答完了，活只干了一点。检查要看到「【检查写完】」才算完，写代码只看是不是停在工具调用上。
 # 2. 模型那边临时出错（SERVER: 5xx、upstream_error、连接断了），等一分钟再接着。密钥不对、找不到模型这些不重试。
 # 3. 明确说额度或余额用完了：换备用的密钥（SPARE_KEY）接着做，只换一次。备用的也用完就停。
+# 4. 检查用的 Kimi K3.2 Flash 报找不到模型：换成 Eco 从头来（用户 2026-12-28 同意）。
 # 用法：run.sh <dsh 程序> <报告文件> <任务文件> [dsh 的其他参数…]；ROLE=review 或 write
 set -o pipefail
 dsh=$1 report=$2 task=$3
@@ -47,13 +48,25 @@ ask() {
   return "$code"
 }
 
-{
-  cat "$task"
-  if [ "$ROLE" = review ]; then
-    printf '\n\n---\n全部查完、最后的报告也写完以后，在报告最后单独写一行：【检查写完】。没查完不要写这一行。\n'
-  fi
-} | ask "$@"
+first() {
+  {
+    cat "$task"
+    if [ "$ROLE" = review ]; then
+      printf '\n\n---\n全部查完、最后的报告也写完以后，在报告最后单独写一行：【检查写完】。没查完不要写这一行。\n'
+    fi
+  } | ask "$@"
+}
+first "$@"
 code=$?
+patch="$(dirname "$task")/review.patch.yml"
+if [ "$code" -ne 0 ] && [ "$ROLE" = review ] && tail -n 5 "$err" | grep -q 'model_not_found' && grep -q 'model: kimi-k3.2-flash$' "$patch"; then
+  echo "::notice::找不到 Kimi K3.2 Flash，换成 Eco 从头来"
+  sed -i 's/model: kimi-k3.2-flash$/model: kimi-k3.2-flash-eco/' "$patch"
+  rm -rf "$DSH_HOME/sessions"
+  printf '\n【换成了 Kimi K3.2 Flash Eco】\n' > "$report"
+  first "$@"
+  code=$?
+fi
 
 # 最早建的那个会话就是这次的（子代理的会话后建）
 session=$(find "$DSH_HOME/sessions" -mindepth 2 -maxdepth 2 -name 'session-*' -printf '%B@ %f\n' | sort -n | head -n 1 | cut -d' ' -f2)
