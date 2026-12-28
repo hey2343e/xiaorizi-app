@@ -4,6 +4,8 @@ import type { ReactNode } from 'react'
 import { useBackLayer } from '../../lib/backLayers'
 
 const MOVE_THRESHOLD = 8
+// 按住超过这么久算长按（可能在选字或弹出系统菜单），不当作点击收键盘。
+const LONG_PRESS_MS = 500
 
 type DragSource = 'handle' | 'body'
 
@@ -94,9 +96,21 @@ export function BottomSheet({
       }
     }
 
-    let tapStart: { x: number; y: number; moved: boolean } | null = null
+    let tapStart: {
+      x: number
+      y: number
+      startedAt: number
+      moved: boolean
+      cancelled: boolean
+    } | null = null
     const beginTap = (x: number, y: number): void => {
-      tapStart = { x, y, moved: false }
+      tapStart = {
+        x,
+        y,
+        startedAt: performance.now(),
+        moved: false,
+        cancelled: false,
+      }
     }
     const moveTap = (x: number, y: number): void => {
       if (!tapStart) return
@@ -135,7 +149,8 @@ export function BottomSheet({
     const isTapToDismiss = (event: MouseEvent): void => {
       const started = tapStart
       tapStart = null
-      if (!started || started.moved) return
+      if (!started || started.moved || started.cancelled) return
+      if (performance.now() - started.startedAt > LONG_PRESS_MS) return
       if (event.detail === 0) return
       // 按钮、选项、开关、另一个输入框：不提前收键盘，保证一次点中；
       // 点另一个输入框时焦点直接转过去，键盘不会先收再弹。
@@ -386,6 +401,19 @@ export function BottomSheet({
       isTapToDismiss(event)
     }
 
+    // 长按弹出系统菜单、选中文字时，后面松手产生的 click 都不算点。
+    const onContextMenu = (): void => {
+      if (tapStart) tapStart.cancelled = true
+    }
+    const onSelectionChange = (): void => {
+      if (!tapStart) return
+      const selection = window.getSelection()
+      if (selection && !selection.isCollapsed) tapStart.cancelled = true
+    }
+    const onSelectStart = (): void => {
+      if (tapStart) tapStart.cancelled = true
+    }
+
     sheet.addEventListener('touchstart', onTouchStart, { passive: true })
     sheet.addEventListener('touchmove', onTouchMove, { passive: false })
     sheet.addEventListener('touchend', onTouchEnd, { passive: true })
@@ -395,6 +423,9 @@ export function BottomSheet({
     window.addEventListener('pointerup', onPointerUp)
     window.addEventListener('pointercancel', onPointerUp)
     sheet.addEventListener('click', onClickCapture, true)
+    sheet.addEventListener('contextmenu', onContextMenu)
+    document.addEventListener('selectionchange', onSelectionChange)
+    document.addEventListener('selectstart', onSelectStart)
 
     return () => {
       viewport?.removeEventListener('resize', updateKeyboard)
@@ -409,6 +440,9 @@ export function BottomSheet({
       window.removeEventListener('pointerup', onPointerUp)
       window.removeEventListener('pointercancel', onPointerUp)
       sheet.removeEventListener('click', onClickCapture, true)
+      sheet.removeEventListener('contextmenu', onContextMenu)
+      document.removeEventListener('selectionchange', onSelectionChange)
+      document.removeEventListener('selectstart', onSelectStart)
       sheet.style.removeProperty('--hd-keyboard')
       sheet.removeAttribute('data-dragging')
       dragRef.current = null

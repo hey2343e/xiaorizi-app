@@ -279,6 +279,64 @@ test('1. 从右上角 + 三步添加日程：月历马上看到、颜色对、�
   await expect(imeTitle).toBeFocused()
   await expect(imeSheet).toBeVisible()
 
+  // 按住超过 500 毫秒再松手算长按，不收起键盘。
+  await imeTitle.focus()
+  const longPressPoint = {
+    x: imeHeadBox!.x + 6,
+    y: imeHeadBox!.y + 6,
+  }
+  await page.mouse.move(longPressPoint.x, longPressPoint.y)
+  await page.mouse.down()
+  await page.clock.runFor(700)
+  await page.mouse.up()
+  await expect(imeTitle).toBeFocused()
+  await expect(imeSheet).toBeVisible()
+
+  // 按住时弹出过系统菜单，松手也不算点。
+  await imeTitle.focus()
+  await page.mouse.move(longPressPoint.x, longPressPoint.y)
+  await page.mouse.down()
+  await page.clock.runFor(100)
+  await page.evaluate(({ x, y }) => {
+    const element = document.elementFromPoint(x, y)
+    element?.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+      }),
+    )
+  }, longPressPoint)
+  await page.mouse.up()
+  await expect(imeTitle).toBeFocused()
+  await expect(imeSheet).toBeVisible()
+
+  // 按住期间选中过文字，松手也不算点。
+  await imeTitle.focus()
+  await page.mouse.move(longPressPoint.x, longPressPoint.y)
+  await page.mouse.down()
+  await page.evaluate(() => {
+    const title = document.querySelector('.hd-text-title')
+    const text = title?.firstChild
+    if (text) {
+      title?.dispatchEvent(
+        new Event('selectstart', { bubbles: true, cancelable: true }),
+      )
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+    }
+  })
+  await page.evaluate(() => {
+    window.getSelection()?.removeAllRanges()
+  })
+  await page.mouse.up()
+  await expect(imeTitle).toBeFocused()
+  await expect(imeSheet).toBeVisible()
+
   // 多行备注：回车换行，点空白收键盘；焦点直接点到另一个输入框只点一次。
   await imeSheet.locator('button.hd-row').filter({ hasText: '更多选项' }).click()
   const noteInput = imeSheet.getByLabel('备注', { exact: true })
