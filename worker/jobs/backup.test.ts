@@ -3,7 +3,6 @@
 import { env } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { encryptText } from '../platform/crypto.ts'
-import { createDb } from '../platform/db.ts'
 import { getEncryptionKey } from '../platform/secrets.ts'
 import { newUuidV7 } from '../platform/id.ts'
 import {
@@ -156,7 +155,8 @@ function makeKv(overrides: {
 }
 
 function makeFailingDb(failUserId: string, isActive: () => boolean): Env['DB'] {
-  return new Proxy(env.DB, {
+  const rawDb = Reflect.get(env, 'DB') as Env['DB']
+  return new Proxy(rawDb, {
     get(target, prop) {
       const value = Reflect.get(target, prop, target)
       if (prop !== 'prepare' || typeof value !== 'function') {
@@ -164,7 +164,7 @@ function makeFailingDb(failUserId: string, isActive: () => boolean): Env['DB'] {
       }
       return (sql: string) => {
         const statement = (
-          value as (text: string) => D1PreparedStatement
+          value as (text: string) => ReturnType<Env['DB']['prepare']>
         ).call(target, sql)
         return new Proxy(statement, {
           get(stmt, stmtProp) {
@@ -183,11 +183,13 @@ function makeFailingDb(failUserId: string, isActive: () => boolean): Env['DB'] {
                 throw new Error('fake user fetch error')
               }
               return (
-                stmtValue as (...args: unknown[]) => D1PreparedStatement
+                stmtValue as (
+                  ...args: unknown[]
+                ) => ReturnType<Env['DB']['prepare']>
               ).apply(stmt, params)
             }
           },
-        }) as D1PreparedStatement
+        }) as ReturnType<Env['DB']['prepare']>
       }
     },
   }) as Env['DB']

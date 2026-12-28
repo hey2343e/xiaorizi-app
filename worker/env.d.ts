@@ -15,4 +15,10 @@ declare global {
     /** 自动备份与备份状态用的 KV；没绑时定时任务照常跑，只是不备份。 */
     BACKUP?: KVNamespace
   }
+  namespace Cloudflare {
+    interface Env {
+      /** 测试与定时程序里的 KV 绑定。 */
+      BACKUP?: KVNamespace
+    }
+  }
 }
