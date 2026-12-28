@@ -1,23 +1,25 @@
-# 检查任务：翻页跟手的新手感、翻完不顿、小毛病第 4 批
+# 检查任务：提醒开头能自己改，日程和课程分开
 
 你是检查的人，没有参与写这段代码。**只看、只试、只报告，不修产品代码。** 临时改坏的、临时脚本，做完都会被丢掉，不用提交。全程用中文。
 
 - **每查完一条，马上把结论追加到仓库根目录的 `检查报告.md`**，再查下一条。工具要直接调用，不要把调用写成文字。
 - 自己一个人查，不开子代理。总时间 45 分钟，36 分钟时开始写报告。没查完的写「没查」，不要编；没有实际跑过的，写明「只看了代码」。命令输出先截短再看，不要把整份日志、整个大文件读进来。
 - 不要部署，不要推送，不要连线上环境，不要连微信的真接口。报告会公开：不写真实姓名、网址、密钥。
-- 会丢东西、存错、打不开、点不到、用不了、看到错的内容的，算「必须修」；别的写进「可以以后修」。
+- 会漏提醒、多发、发错字、丢掉用户写过的文字、存错、用不了的，算「必须修」；别的写进「可以以后修」。
 
-翻页看 `git diff c828265 9484896 -- src/design src/modules/calendar`，小毛病看 `git diff c828265 9484896 -- shared worker src/modules/settings src/modules/account src/modules/push`。规矩在 `docs/02-设计规范.md` 第 7.3、9、11 节。用户的手机是安卓。
+看 `git diff 97fce0b d0d0b0d`（不看 `.github/`）。规矩在 `docs/02-设计规范.md` 第 8.3、8.5、9.4 节，`docs/07` 第 5 节。
 
-1. **记住旧结果会不会露出错的内容（最要紧）**：翻页的格子、农历、分块现在会记住不重算。改字号、转屏、换主题、开关节日装扮、改放假标记、改分类颜色、换人登录、换时区、过零点、放半小时以后再翻；翻到的那个月有新加、改、删、勾掉、长按拖过来的日程；断网再连上。每样做完翻两三下，格子里的日程、「+N」、今天的圈、选中、周数、放假荧光笔都和刷新后一模一样。写一个脚本随机做 200 步，每 10 步和刷新后的画面文字比一次。
-2. **分块补画**：电脑放慢 4 倍，翻完马上点最下面一周的日期、马上再翻、马上点「今天」、马上长按拖日程、马上切日/周/年：都点得到，点到的是对的日期，没有空着的周留下来；日程不闪、不晚出现半秒以上；返回键和网址都对。
-3. **手感**：真的触摸（CDP），手指按下还没挪时看不出变化，松开就是普通点击；按下后上下滚、长按拖日程、点日期都不被备纸影响；快划四下翻四页；划 30px 就翻、不到 24px 弹回；往回拉能取消；选日期面板、日视图、周视图一样。
-4. **截止那几条**：轻点收放、很快连点两下、边滑边重画，停下来后字和真的露出来的条数一致。
-5. **输入框的记号**：光标在 `{备注}`、`{名字}` 里和紧挨着时打字、粘贴、回车、删除、向前删、选中一半再打字；中文输入法组字（CDP `Input.imeSetComposition`）中途、选字、取消；撤销重做；`{{名字}}`、`{别的}`、表情挨着记号。字不吞、不重、记号不坏，40 字和 5 行的限制照旧。
-6. **注册页**：`#` 后的码换了跟着换，手改过不覆盖；后退前进、粘贴同一个链接两次。**备份**：一行 1.0、1.5、1.89、1.91 MB 各试一次，存得下的能完整读回来；8 点那条微信超时后，次数和下次发送都对。
-7. 挑两处改坏试测试管不管得住；旧测试没有变松（看 `page-flip.spec.ts`、`agenda.spec.ts`、`festival.spec.ts` 的改动）。
+1. **没改过文字的人收到的一个字不差**：用 `97fce0b` 和现在的代码，对同一批随机用户（至少 500 组：汇总、截止、日程、每天提醒、节日祝福、几条合成一条、超过 1500 字、改用 Server酱、几条没回那句、拦词）跑真的 `runReminderJob`，比 ClawBot 正文、Server酱 标题和正文。没填备注、没填地点的都要有。有差的，逐个说明是规则要求变的，还是错。
+2. **以前写过的不丢**：库里直接放旧数据（没有 `full`、没有 `course`；有没有 `noNote`；含 `{地点}`、`{备注}`、多行、只有 `{地点}`、旧默认、40 字刚好满、脏值），打开设置、存一条别的设置、改日程、改课程、关开关，各做一遍，看日程和课程各剩什么；重点是**第一次存日程时课程那份有没有先留下来**。旧版页面（没有这两个字段）存来的，再用新版打开，也不丢、不变两个开头。
+3. **删掉开头**：六条各自删掉、改成别的、只删一半、整框清空；存了再打开、换一台手机打开、再存别的设置，都照用户写的。发出去的和「微信里会看到」逐字一样。几条合成一条时，「【小日子】」只留最前面出现的那一个，自己写的别的开头不动。渲染出来是空的（只有 `{备注}` 又没备注），发默认文字，不发空消息；Server酱 标题不空。
+4. **不能自己写的那几条**（祝福、备份、更新放假安排、系统警告、密码重置、测试、快满一天、自动回的话、省条数）还是带一个「【小日子】」，不多不少。
+5. **同时存**：两个标签页、两台手机差不多同时一个改日程、一个改课程、一个改汇总，都留下；断网重发不重不丢；数据库结构没动。
+6. **设置页**：日程、课程两行的字、图标、副文字、插入按钮、示例照 8.3；320 宽、125% 字号、夜间、键盘弹出、读屏名；输入框里开头当普通字，光标、粘贴、换行、删 `{备注}` 照旧对；40 字、5 行、拦词照旧，前后端一样。
+7. **每天提醒那两处修好没有**：截止 12:00、每天提醒 11:55，12:04 才跑 → 不发；20:05 新加、每天 20:00 → 弹窗写的条数、第一条和真的发的一样。逐分钟跑真的任务，随机 300 组。
+8. 每分钟那次的算力没有明显变多（20 人各 5 条，和 `97fce0b` 比）。
+9. 挑三处改坏试测试管不管得住；改了期望的旧测试逐条看，是不是规则真的变了，有没有变松。
 
-跑：`npm run check`、`npm run e2e -- tests/e2e/day-drag.spec.ts tests/e2e/page-flip.spec.ts tests/e2e/calendar.spec.ts tests/e2e/today.spec.ts --trace off`（day-drag 写代码的人没跑完，一定要跑）。红的先单独再跑 3 次，写明几次红。`tests/e2e/step0-06-supplement.spec.ts:505` 已知要跟着新规则改，不用查。
+跑：`npm run check`、`npm run test:worker`、`npm run e2e -- tests/e2e/prefs.spec.ts tests/e2e/deadline-daily.spec.ts tests/e2e/push.spec.ts --trace off`。前两个不要同时跑。红的先单独再跑 3 次，写明几次红。`tests/e2e/year-view.spec.ts:2947` 已知在修，不用查。
 
 ## 报告（不超过 500 字）
 
@@ -35,16 +37,16 @@ DSH 报告
 
 【换了备用】
 
-改了 `MonthPage.tsx`、`MonthView.tsx`、`MonthPage`/`TimePage`/`WeekStrip` 的记忆拆分、`calendarMath.ts`、`calendarText.ts`、`calendarPerf.ts`、`useCalendarLayout.ts`、`useDeadlineClock.ts`；测试改了 `page-flip.spec.ts`、`calendar-switch-smooth.spec.ts`、`accounts.ts`。
+已提交 `998b27f`。
+文件：docs/01、07；shared 的 notifyText、pushText、reminders、dailyReminder、schemas/notify 及测试；worker 的 prefs、push/service、jobs/reminders 及测试；src 的 deadlineDaily、NotifyEditSheet、NotifyWriteShared 及测试；e2e/prefs.spec。
+命令：check 通过（1137）；test:worker 首轮 1 红（push.test 5 秒超时，重跑该条通过）；e2e 前 3 轮均因旧期望未随新规则/新增 full 更新而 2 红，逐条更新后最终整条命令 172 通过。
+例子测试：开头/合并/Server酱在 reminders.test、pushText.test、worker/jobs/reminders.test；日程课程迁移/存取顺序/并发/full 在 schemas.test、worker/prefs.test；新旧对照在 notifyOpeningRegression.test；每日两处在 dailyReminder.test、reminders.test（随机 1000 组）、deadlineDaily.test、reminders.daily.test（真 runReminderJob 逐分钟）。
+改旧期望：开头改为内容自带、默认含开头、日程默认/示例更新、Server酱正文去前缀（单行正文=标题）、旧文字补开头；未变弱。
+改坏试验：①不补开头 6 红②不先抄 course 1 红③不去重 3 红，均已还原。
+自定：full 表示完整文字（删开头也写 true），非提醒系统消息沿用旧兼容；统一截止跨午夜极窄窗口仍会补发，按要求未改。
 
-放慢 4 倍、各量 10 次取中位，翻完那一下最长一段 / 总共：改前 270.5 / 333ms，改后 54 / 54ms。最长一段仍约 54ms，比 50ms 目标多 4ms，主要剩新月份页挂载后的布局和开发模式 React 提交。
 
-`npm run check` 通过（1114 单测）。e2e 双端跑了 page-flip、calendar-switch-smooth、day-view、week-view、holiday-mark、calendar、tops-pull：256 过、2 跳过；2 条「墨块里跳月」因目标月分块先空着挂了，已改成显式跳月立即完整，复测双端通过。day-drag 未跑完。
-
-自定：新增 `calendarPerf` 计数给测试用；新挂的前后月页分块补周；翻页后的取数范围延后到下一任务。剩余风险：「紧接着再翻」若在分块未完成时发生，会当场补齐目标页，那一瞬仍可能偏长。
-
-
-【用量】请求 137 次；输入 202,084，命中缓存 31,096,960，输出 180,017，合计 31,479,061 token
+【用量】请求 184 次；输入 403,995，命中缓存 74,537,600，输出 184,297，合计 75,125,892 token
 
 DSH 报告
 
@@ -54,16 +56,17 @@ DSH 报告
 
 【换了备用】
 
-1. 输入框：`notifyText.ts` 增加对已识别记号的选区、删除和输入后的整理逻辑；`NotifyWriteShared.tsx` 在打字、粘贴、回车和输入法组字结束后处理，组字中不改文字，删除整个记号并保留撤销；两处调用处把已识别字段作为记号传入。测试：`notifyText.test.ts`、`prefs.spec.ts`。
-2. 注册页：监听 `hashchange`、`popstate` 事件，让输入框跟随网址 `#` 后的邀请码；用户手改过则不覆盖，改邀请码时清掉「没收到结果」。测试：`invite-register.spec.ts` 6j。
-3. 备份：单行批 1MB 至 1.9MB 照存，超过 1.9MB 才失败；算力按中位数判定，最大值门槛放宽到 25ms、30ms；告警服务给未实际发送的尝试单独计数，超时后 `wechatTryCount` 不再上涨。同步修改 `docs/04`、`docs/07`。测试：`backup.test.ts`、`backup.perf.test.ts`。
-4. 不稳测试：均查明是测试本身的问题。`agenda.spec.ts` 在切换列表前补等月历首屏取完；`festival.spec.ts` 改为等旧页面堆积真正清掉，避免误把常驻导航旧堆积当新页。未改产品代码。
+改了：`src/modules/settings/{notifyConfig.ts,NotifySettingsPage.tsx,NotifyEditSheet.tsx}`、`src/modules/calendar/deadlineDaily.test.ts`、`tests/e2e/{accounts.ts,prefs.spec.ts,deadline-daily.spec.ts,step0-06-supplement.spec.ts,festival.spec.ts}`。
 
-命令结果：`npm run check` 通过（965 个单测）；`npm run test:worker` 通过（678 个）；e2e 首轮 208 通过、2 失败（`agenda.spec.ts` 第 8 条被新增等待卡住，安卓、苹果各红 1 次），修正后重跑 `agenda.spec.ts` 70 条全过；其余三个 e2e 文件已全过。
+结果：`npm run check` 通过（1138 单测）；e2e 安卓+苹果 328 通过。
 
-自定：festival 故障本地未复现，按等待缺陷修稳；微信超时后计数不再上涨，但仍可能每 5 分钟做一次不发请求的占位检查。
+测试：开头/清空/旧文字/各改各的/插入按钮在 `prefs.spec.ts:2945`；分开存和断网在 `prefs.spec.ts:3253`；每天提醒预览在 `deadline-daily.spec.ts:866`；翻页在 `step0-06-supplement.spec.ts:531`；减少动态效果在 `festival.spec.ts:2075`。
+
+改坏试验：预览多加开头、课程存到日程，各失败一次，均已还原。
+
+自己定：课程副文字先写死「课表做好以后才会发」并留 1e-04 注释；festival 的 0.001 未复现，按取样舍入原因改为直接比对路径几何。
 
 
-【用量】请求 79 次；输入 257,428，命中缓存 19,334,272，输出 134,154，合计 19,725,854 token
+【用量】请求 88 次；输入 234,496，命中缓存 17,902,208，输出 76,129，合计 18,212,833 token
 
 
