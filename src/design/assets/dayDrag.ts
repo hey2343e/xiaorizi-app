@@ -33,6 +33,7 @@ export interface DayDragOptions {
 const HOLD_MS = 420; // 长按多久拿起来
 const SLOP = 8; // 没拿起来之前动了这么多，就是滑动，不是长按
 const WAIT_MS = 700;
+const FRESH_MS = 1500; // 刚拖出来的这么久以内，经过哪天都不展开。只管展开，松手、翻月照旧
 const TURN_AGAIN_MS = 950; // 一直停在边上，隔这么久再翻一个月
 const START = 24; // 拿起来以后至少移动这么远，才开始挑日子。原地松手不会挪到手指下面碰巧的那天
 const LEAVE = 60; // 展开以后移开这么远，就收回去接着挑
@@ -46,7 +47,7 @@ type Spot = { key: string; date?: string; cell?: HTMLElement; turn?: 1 | -1 };
 /** root 是 .hd-cal */
 export function attachDayDrag(root: HTMLElement, options: DayDragOptions): () => void {
   let press: { id: number; x: number; y: number; row: HTMLElement; timer: number } | null = null;
-  let drag: { pointer: number; id: string; from: string; startX: number; startY: number; away: boolean; x: number; y: number; paper: HTMLElement; line: HTMLElement } | null = null;
+  let drag: { pointer: number; id: string; from: string; startX: number; startY: number; away: boolean; fresh: number; x: number; y: number; paper: HTMLElement; line: HTMLElement } | null = null;
   let spot: Spot = { key: '' };
   let timer = 0;
   let opened: { date: string; x: number; y: number } | null = null;
@@ -123,13 +124,14 @@ export function attachDayDrag(root: HTMLElement, options: DayDragOptions): () =>
       if (spot.key === 'moving') timer = window.setTimeout(look, 60);
       return;
     }
+    const early = date && drag ? drag.fresh - performance.now() : 0; // 还在刚拖出来的那一会儿：一直停着，也要等它过了
     timer = window.setTimeout(() => {
       if (find().key !== spot.key) return look();
       if (turn) {
         options.onTurn(turn);
         timer = window.setTimeout(() => (find().key === spot.key ? wait() : look()), TURN_AGAIN_MS - (options.wait?.() ?? WAIT_MS));
       } else if (date) show(date);
-    }, options.wait?.() ?? WAIT_MS);
+    }, Math.max(options.wait?.() ?? WAIT_MS, early));
   };
   const look = (): void => {
     if (!drag?.away || opened) return;
@@ -169,7 +171,7 @@ export function attachDayDrag(root: HTMLElement, options: DayDragOptions): () =>
     const from = row.closest<HTMLElement>('.hd-dayview')?.dataset.date;
     drop();
     if (!from || !row.isConnected) return;
-    drag = { pointer: id, id: row.dataset.event ?? '', from, startX: x, startY: y, away: false, x, y, ...makePaper(row) };
+    drag = { pointer: id, id: row.dataset.event ?? '', from, startX: x, startY: y, away: false, fresh: 0, x, y, ...makePaper(row) };
     drag.line.textContent = options.text(from, from);
     place();
     if (!still()) drag.paper.animate([{ opacity: 0, scale: 1.15 }, { opacity: 1, scale: 1 }], { duration: 160, easing: 'cubic-bezier(.2, 0, 0, 1)' });
@@ -245,6 +247,7 @@ export function attachDayDrag(root: HTMLElement, options: DayDragOptions): () =>
     if (!drag.away) {
       if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < START) return;
       drag.away = true;
+      drag.fresh = performance.now() + FRESH_MS;
     }
     if (opened) {
       if (Math.hypot(drag.x - opened.x, drag.y - opened.y) < LEAVE) return;
