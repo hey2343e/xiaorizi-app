@@ -7,6 +7,7 @@ import {
   type Notify,
 } from '../../shared/schemas/notify.ts'
 import { parseJsonValue } from '../../shared/schemas/parse.ts'
+import { parseEffects } from '../../shared/schemas/effects.ts'
 import {
   ALL_DAY_REMINDER_MAX,
   ALL_DAY_REMINDER_MIN,
@@ -26,6 +27,7 @@ import {
   reminderDateRange,
   type ReminderSentKey,
 } from '../../shared/logic/reminders.ts'
+import { hasWishFestival } from '../../shared/logic/wish.ts'
 import type { RecurrenceRule } from '../../shared/logic/recurrence.ts'
 import {
   DEFAULT_TIME_ZONE,
@@ -96,6 +98,7 @@ interface UserRow {
   user_id: string
   role: string | null
   notify: string | null
+  effects: string | null
   has_channel: number
 }
 
@@ -156,6 +159,7 @@ interface CandidateUser {
   tz: string
   clock: LocalClock
   dstAround: boolean
+  festivalSolo: boolean
   settledKeys: Set<string>
   sentEntries: ReminderSentKey[]
   priorityLag: number
@@ -170,6 +174,16 @@ function parseStoredNotify(raw: unknown): Notify {
     return parseNotify(JSON.parse(raw))
   } catch {
     return parseNotify(DEFAULT_NOTIFY)
+  }
+}
+
+/** 只需要 effects.festivalSolo；坏数据当作默认（保护计划关）。 */
+function parseStoredSolo(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false
+  try {
+    return parseEffects(JSON.parse(raw)).festivalSolo === true
+  } catch {
+    return false
   }
 }
 
@@ -262,6 +276,34 @@ export function holidayCandidateKeys(
   return keys
 }
 
+export function wishCandidateKeys(
+  notify: Notify,
+  clock: LocalClock,
+  dstAround: boolean,
+  solo: boolean,
+): string[] {
+  if (!notify.wish || !notify.wish.enabled) return []
+  const today = clock.date
+  const yesterday = shiftLocalDate(today, -1)
+  const options = { kinds: notify.wish.kinds, solo }
+  const dates: string[] = []
+  if (dstAround) {
+    dates.push(today, yesterday)
+  } else {
+    const minutes =
+      parseMinutes(notify.summary.time) ?? DEFAULT_SUMMARY_MINUTES
+    if (clockDiff(clock.nowMin, minutes) > LATE_SKIP_MINUTES) return []
+    dates.push(clock.nowMin >= minutes ? today : yesterday)
+  }
+  const keys: string[] = []
+  for (const date of dates) {
+    if (hasWishFestival(date, options)) {
+      keys.push(`wish:${date}`)
+    }
+  }
+  return keys
+}
+
 function timeFromMinutes(total: number): string {
   const mod = ((total % 1440) + 1440) % 1440
   return `${String(Math.floor(mod / 60)).padStart(2, '0')}:${String(
@@ -277,6 +319,13 @@ function dueAtForSkippedKey(
 ): number | null {
   if (key.startsWith('summary:')) {
     const date = key.slice('summary:'.length)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
+    const minutes =
+      parseMinutes(notify.summary.time) ?? DEFAULT_SUMMARY_MINUTES
+    return zonedDateTimeToInstant(date, timeFromMinutes(minutes), timeZone)
+  }
+  if (key.startsWith('wish:')) {
+    const date = key.slice('wish:'.length)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
     const minutes =
       parseMinutes(notify.summary.time) ?? DEFAULT_SUMMARY_MINUTES
@@ -803,6 +852,7 @@ function kindForKey(key: string): PushLogKind {
   if (key.startsWith('deadline:')) return 'deadline'
   if (key.startsWith('habit:')) return 'habit'
   if (key.startsWith('holiday-data:')) return 'holiday'
+  if (key.startsWith('wish:')) return 'holiday'
   if (key.startsWith('backup:')) return 'backup'
   return 'alert'
 }
@@ -1001,6 +1051,7 @@ function narrowNotify(
     deadline?: boolean
     itemReminder?: boolean
     holiday?: boolean
+    wish?: boolean
   },
 ): Notify {
   return {
@@ -1020,6 +1071,10 @@ function narrowNotify(
     holiday: {
       ...notify.holiday,
       enabled: keep.holiday === true && notify.holiday.enabled,
+    },
+    wish: {
+      ...notify.wish,
+      enabled: keep.wish === true && notify.wish.enabled,
     },
     habit: { ...notify.habit, enabled: false },
     backup: { ...notify.backup, enabled: false },
@@ -1151,6 +1206,7 @@ export async function runReminderJob(
   const userRows = await queryRaw<UserRow>(
     db,
     `SELECT u.id AS user_id, u.role AS role, up.notify AS notify,
+            up.effects AS effects,
             CASE
               WHEN ? = 1 AND u.role = 'admin' THEN 1
               WHEN EXISTS (
@@ -1180,6 +1236,8 @@ export async function runReminderJob(
     dstAround: boolean
     summaryKeys: string[]
     holidayKeys: string[]
+    wishKeys: string[]
+    festivalSolo: boolean
     deadlinePossible: boolean
     itemReminderEnabled: boolean
   }> = []
@@ -1199,6 +1257,9 @@ export async function runReminderJob(
     const dstAround = zone.dstAround
     const summaryKeys = summaryCandidateKeys(notify, clock, dstAround)
     const holidayKeys = holidayCandidateKeys(notify, clock)
+    const festivalSolo =
+      notify.wish && notify.wish.enabled ? parseStoredSolo(row.effects) : false
+    const wishKeys = wishCandidateKeys(notify, clock, dstAround, festivalSolo)
     const deadlineMinutes =
       parseMinutes(notify.deadline.time) ?? DEFAULT_DEADLINE_MINUTES
     const deadlinePossible =
@@ -1209,6 +1270,7 @@ export async function runReminderJob(
     if (
       summaryKeys.length === 0 &&
       holidayKeys.length === 0 &&
+      wishKeys.length === 0 &&
       !deadlinePossible &&
       !itemReminderEnabled
     ) {
@@ -1223,6 +1285,8 @@ export async function runReminderJob(
       dstAround,
       summaryKeys,
       holidayKeys,
+      wishKeys,
+      festivalSolo,
       deadlinePossible,
       itemReminderEnabled,
     })
@@ -1305,7 +1369,7 @@ export async function runReminderJob(
         if (lag > maxLagMs) maxLagMs = lag
         if (
           fixedKinds &&
-          (item.kind === 'summary' || item.kind === 'holiday')
+          (item.kind === 'summary' || item.key.startsWith('holiday-data:'))
         ) {
           needsSummary = true
         }
@@ -1321,17 +1385,24 @@ export async function runReminderJob(
       }
     }
 
-    const roughFixedKeys = [...user.summaryKeys, ...user.holidayKeys]
+    const roughFixedKeys = [
+      ...user.summaryKeys,
+      ...user.holidayKeys,
+      ...user.wishKeys,
+    ]
     if (roughFixedKeys.some((key) => !settled.has(key))) {
       const fixedNotify = narrowNotify(user.notify, {
         summary: true,
         holiday: true,
+        wish: true,
       })
       const result = computeReminders({
         now,
         notify: fixedNotify,
         items: [],
         sentKeys: sentEntries,
+        userId: user.userId,
+        festivalSolo: user.festivalSolo,
       })
       addResult(result, true, fixedNotify, [])
     }
@@ -1368,6 +1439,8 @@ export async function runReminderJob(
           notify: itemNotify,
           items: itemItems,
           sentKeys: sentEntries,
+          userId: user.userId,
+          festivalSolo: user.festivalSolo,
         })
         addResult(result, false, itemNotify, itemItems)
       }
@@ -1383,6 +1456,8 @@ export async function runReminderJob(
           notify: deadlineNotify,
           items: deadlineItems,
           sentKeys: sentEntries,
+          userId: user.userId,
+          festivalSolo: user.festivalSolo,
         })
         addResult(result, false, deadlineNotify, deadlineItems)
       }
@@ -1420,6 +1495,7 @@ export async function runReminderJob(
       tz: user.tz,
       clock: user.clock,
       dstAround: user.dstAround,
+      festivalSolo: user.festivalSolo,
       settledKeys: logState.settled,
       sentEntries: sentKeyEntriesFor(logState),
       priorityLag: state.maxLagMs < 0 ? 0 : state.maxLagMs,
@@ -1538,6 +1614,8 @@ export async function runReminderJob(
         notify: user.notify,
         items: safeItems,
         sentKeys: user.sentEntries,
+        userId: user.userId,
+        festivalSolo: user.festivalSolo,
       })
       const lateSkipped = keepLateSkippedKeys(
         result.skipped,

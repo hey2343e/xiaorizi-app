@@ -1305,6 +1305,51 @@ test('消息提醒：右边文字、改时间、截止 3 天、取消与下滑�
   await expect(notificationRow(page, '截止日期')).toContainText(
     '提前 3 天 20:00',
   )
+
+  // 节日祝福：示例是真句子；换一句只在选了的类里换；保存后别的设置没变。
+  const beforeWish = (await readServerPrefs(page)) as {
+    notify: Record<string, unknown>
+    [key: string]: unknown
+  }
+  const wishDialog = await openNotificationRow(page, '节日祝福')
+  await wishDialog.getByRole('switch', { name: '给我发' }).click()
+  const wishPreview = wishDialog.locator('.hd-card .hd-text-body')
+  await expect(wishPreview).toHaveText(
+    '【小日子】今年最后一顿饭，慢慢吃。明年见。',
+  )
+  await wishDialog.getByRole('button', { name: '换一句', exact: true }).click()
+  await expect(wishPreview).toHaveText(
+    '【小日子】除夕啦。这一年辛苦了，今晚什么都不用做。',
+  )
+  // 去掉传统类，只剩现代类：从元旦第一句开始，换一句也只出现现代类。
+  await wishDialog
+    .getByRole('button', { name: '春节、中秋这些', exact: true })
+    .click()
+  await expect(wishPreview).toHaveText(
+    '【小日子】新年好！今天写日期的时候，记得年份加一。',
+  )
+  const modernSamples = [
+    '【小日子】新的一年第一天，不急着立目标，先吃顿好的。',
+    '【小日子】新年快乐，愿你今年少熬夜，多笑几回。',
+    '【小日子】日历换新的了，每一格都还空着，慢慢填。',
+    '【小日子】情人节快乐。花不花钱都行，话说好听一点。',
+  ]
+  for (const sample of modernSamples) {
+    await wishDialog.getByRole('button', { name: '换一句', exact: true }).click()
+    await expect(wishPreview).toHaveText(sample)
+  }
+  await wishDialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(wishDialog).toHaveCount(0)
+  await expect(notificationRow(page, '节日祝福')).toContainText('开')
+  await expect
+    .poll(async () => await readServerPrefs(page))
+    .toEqual({
+      ...beforeWish,
+      notify: {
+        ...beforeWish.notify,
+        wish: { enabled: true, kinds: ['modern'] },
+      },
+    })
 })
 
 test('自己写：插入、40 字、拦词、用回原来的、清空、写好了以后取消不存', async ({

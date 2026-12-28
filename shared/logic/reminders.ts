@@ -18,6 +18,8 @@ import {
 } from './notifyText.ts'
 import type { NotifyTextKey } from './notifyText.ts'
 import type { Notify } from '../schemas/notify.ts'
+import { pickWishForDate } from './wish.ts'
+import type { WishKind } from './wishTexts.ts'
 import {
   ALL_DAY_REMINDER_MAX,
   ALL_DAY_REMINDER_MIN,
@@ -80,6 +82,10 @@ export interface ReminderInput {
   sentKeys?: Iterable<ReminderSentKey>
   /** 备份功能做好之前默认 false，false 时备份提醒不发 */
   backupReady?: boolean
+  /** 这个人的 id；挑节日祝福的句子要用，不传时不算节日祝福。 */
+  userId?: string
+  /** 单身狗保护计划（effects.festivalSolo）：开着时七夕和情人节当作没有。 */
+  festivalSolo?: boolean
 }
 
 export interface ReminderDateRange {
@@ -100,11 +106,12 @@ const DEFAULT_DEADLINE_MINUTES = 20 * 60
 const DEFAULT_HABIT_MINUTES = 21 * 60
 
 const PRIORITY_SUMMARY = 0
-const PRIORITY_EVENT = 1
-const PRIORITY_DEADLINE = 2
-const PRIORITY_HABIT = 3
-const PRIORITY_HOLIDAY = 4
-const PRIORITY_BACKUP = 5
+const PRIORITY_WISH = 1
+const PRIORITY_EVENT = 2
+const PRIORITY_DEADLINE = 3
+const PRIORITY_HABIT = 4
+const PRIORITY_HOLIDAY = 5
+const PRIORITY_BACKUP = 6
 
 const HOLIDAY_TEXT = '📅 明年的放假安排该更新了'
 const BACKUP_TEXT = '💾 本月该导出一次备份了'
@@ -358,6 +365,23 @@ function readDaysBefore(section: unknown, fallback: number): number {
     return value
   }
   return fallback
+}
+
+function readWishKinds(section: unknown): WishKind[] {
+  const record = asRecord(section)
+  if (record === null || !Array.isArray(record.kinds)) {
+    return ['traditional', 'modern']
+  }
+  const kinds: WishKind[] = []
+  for (const raw of record.kinds) {
+    if (
+      (raw === 'traditional' || raw === 'modern') &&
+      !kinds.includes(raw)
+    ) {
+      kinds.push(raw)
+    }
+  }
+  return kinds.length > 0 ? kinds : ['traditional', 'modern']
 }
 
 function readText(key: NotifyTextKey, section: unknown): string | undefined {
@@ -839,6 +863,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   const yesterdayDate = formatDay(yesterdayDay)
 
   const summaryDue: ReminderDueItem[] = []
+  const wishDue: ReminderDueItem[] = []
   const eventDue: ReminderDueItem[] = []
   const deadlineDue: ReminderDueItem[] = []
   const habitDue: ReminderDueItem[] = []
@@ -852,10 +877,19 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   const habitSection = notifyRecord.habit
   const holidaySection = notifyRecord.holiday
   const backupSection = notifyRecord.backup
+  const wishSection = notifyRecord.wish
+  const sharedSummaryMinutes = readTimeMinutes(
+    summarySection,
+    DEFAULT_SUMMARY_MINUTES,
+  )
+  const wishUserId =
+    typeof input.userId === 'string' && input.userId.length > 0
+      ? input.userId
+      : null
 
   // 每日汇总
   if (isSectionEnabled(summarySection)) {
-    const minutes = readTimeMinutes(summarySection, DEFAULT_SUMMARY_MINUTES)
+    const minutes = sharedSummaryMinutes
     for (let offset = -1; offset <= 0; offset += 1) {
       const dateText = offset === -1 ? yesterdayDate : todayDate
       const key = `summary:${dateText}`
@@ -880,6 +914,42 @@ export function computeReminders(input: ReminderInput): ReminderResult {
         skippedEntries.push({
           key,
           priority: PRIORITY_SUMMARY,
+          dueAt,
+        })
+        if (emitted === null) emitted = new Set<string>()
+        emitted.add(key)
+      }
+    }
+  }
+
+  // 节日祝福：按当地日期和每日汇总的时间发；汇总关着也照样在这个时间单独发。
+  if (wishUserId !== null && isSectionEnabled(wishSection)) {
+    const kinds = readWishKinds(wishSection)
+    const solo = input.festivalSolo === true
+    for (let offset = -1; offset <= 0; offset += 1) {
+      const dateText = offset === -1 ? yesterdayDate : todayDate
+      const key = `wish:${dateText}`
+      if (sent !== null && sent.exact.has(key)) continue
+      if (emitted !== null && emitted.has(key)) continue
+      const wish = pickWishForDate(wishUserId, dateText, { kinds, solo })
+      if (wish === null) continue
+      const dayNumber = todayDay + offset
+      const dueAt = epochAt(dayNumber, sharedSummaryMinutes, timeZone)
+      const lag = now - dueAt
+      if (lag < 0 || lag >= LOOKBACK_MS) continue
+      if (lag <= GRACE_MS) {
+        wishDue.push({
+          key,
+          kind: 'holiday',
+          dueAt,
+          text: wish.text,
+        })
+        if (emitted === null) emitted = new Set<string>()
+        emitted.add(key)
+      } else {
+        skippedEntries.push({
+          key,
+          priority: PRIORITY_WISH,
           dueAt,
         })
         if (emitted === null) emitted = new Set<string>()
@@ -1106,10 +1176,6 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   }
 
   // 更新放假安排：每年 12 月 1 日，时间跟每日汇总一样；汇总关着也照样发。
-  const sharedSummaryMinutes = readTimeMinutes(
-    summarySection,
-    DEFAULT_SUMMARY_MINUTES,
-  )
   if (isSectionEnabled(holidaySection)) {
     for (let offset = -1; offset <= 0; offset += 1) {
       const dateText = offset === -1 ? yesterdayDate : todayDate
@@ -1176,6 +1242,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   }
 
   sortDueBucket(summaryDue)
+  sortDueBucket(wishDue)
   sortDueBucket(eventDue)
   sortDueBucket(deadlineDue)
   sortDueBucket(habitDue)
@@ -1183,6 +1250,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   sortDueBucket(backupDue)
   const due: ReminderDueItem[] = [
     ...summaryDue,
+    ...wishDue,
     ...eventDue,
     ...deadlineDue,
     ...habitDue,
