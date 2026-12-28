@@ -1,0 +1,94 @@
+/* 「放假标记」设置页：画法、颜色。用户 2026-12-27 定稿，规范见 docs/02 第 9.1、2.8 节。 */
+import { useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router'
+import { getCalendarCellNote, getIsoWeek } from '../../xiaorizi/shared/logic/lunar'
+import { BottomSheet } from '../../xiaorizi/src/components/ui/BottomSheet'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { Icon } from '../../xiaorizi/src/components/ui/Icon'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { OfflineBar } from '../../xiaorizi/src/components/ui/OfflineBar'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { RadioOptions } from '../../xiaorizi/src/components/ui/RadioOptions'
+import { highlight } from '../../xiaorizi/src/design/assets/highlighter'
+import type { HighlightStyle } from '../../xiaorizi/src/design/assets/highlighter'
+import './holimark.css'
+
+const q = new URLSearchParams(location.search)
+const INIT = { page: 'mark', state: 'ok', paper: 'light', marker: 'yellow', pen: 'wide', ink: 'green', where: 'in', chip: 'text', draw: 'draw' }
+type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+
+const PEN: [string, string][] = [['wide', '宽笔'], ['thin', '细笔']]
+const INK: [string, string][] = [['green', '绿'], ['blue', '蓝'], ['yellow', '黄'], ['orange', '橙'], ['purple', '紫']]
+
+/* ===== 小样：固定用 2026 年国庆，正好跨两周 ===== */
+const WEEKS: (number | null)[][] = [[null, null, null, 1, 2, 3, 4], [5, 6, 7, 8, 9, 10, 11]]
+const SEGS = [{ from: 3, days: 4, seed: 20261001, toNext: true, wait: 0 }, { from: 0, days: 3, seed: 20261005, fromPrevious: true, wait: 4 }]
+const iso = (d: number) => `2026-10-${String(d).padStart(2, '0')}`
+function Sample({ pen, ink, draw }: { pen: string; ink: string; draw: boolean }) {
+  const first = useRef(pen + ink), moved = useRef(false)
+  if (first.current !== pen + ink) moved.current = true // 刚进来不涂，换了才涂
+  return <div className="hd-hl-sample" role="img" aria-label={`示例：10月1日到7日放假，${PEN.find(([v]) => v === pen)![1]}，${INK.find(([v]) => v === ink)![1]}色`}>
+    <div className="hd-weekhead hd-text-small">{[...'一二三四五六日'].map((w) => <span key={w}>{w}</span>)}</div>
+    {WEEKS.map((days, i) => { const s = SEGS[i]!, p = highlight(s, pen as HighlightStyle)
+      return <div key={i} className="hd-hl-sample__row"><span className="hd-weekno">{getIsoWeek(iso(days.find((d) => d)!)).week}</span><div className="hd-week">
+        <svg key={pen + ink} className="hd-hl" data-ink={ink} data-draw={draw && moved.current ? '' : undefined} viewBox={p.viewBox} preserveAspectRatio="none" style={{ '--hd-from': s.from, '--hd-days': s.days, '--hd-wait': s.wait } as CSSProperties}><path className="hd-hl__ink" d={p.ink} /><path className="hd-hl__again" d={p.again} /></svg>
+        {days.map((d, c) => { if (!d) return <span key={c} />; const note = getCalendarCellNote(iso(d))
+          return <span key={c} className="hd-cell" data-holiday={d < 8 && pen === 'wide' ? 'wide' : undefined}><span className="hd-cell__top"><span className="hd-cell__num">{d}</span><span className="hd-cell__lunar" data-special={note.kind !== 'lunar' ? '' : undefined}>{note.text}</span></span></span> })}
+      </div></div> })}
+  </div>
+}
+
+/* ===== 放假标记 ===== */
+function Mark({ o, set }: { o: Opt; set: SetO }) {
+  const off = o.state === 'off', [see, setSee] = useState(q.get('see') === '1'), [toast, setToast] = useState(q.get('toast') === '1'), timer = useRef(0)
+  /* 没存上：先换过去，再变回来并提示 */
+  const pick = (k: 'pen' | 'ink') => (v: string) => { const old = o[k]; if (v === old) return; set(k)(v); if (o.state === 'fail') { clearTimeout(timer.current); timer.current = window.setTimeout(() => { set(k)(old); setToast(true) }, 900) } }
+  const chip = (v: string, t: string): ReactNode => o.chip === 'swatch' ? <><span className="hd-hlswatch" aria-hidden="true" style={{ '--c': `var(--hl-${v})` } as CSSProperties} />{t}</> : t
+  const pen = <RadioOptions label="画法" value={o.pen} disabled={off} onValueChange={pick('pen')} options={PEN.map(([value, label]) => ({ value, label }))} />
+  const ink = <RadioOptions label="颜色" value={o.ink} disabled={off} onValueChange={pick('ink')} options={INK.map(([value, t]) => ({ value, label: chip(value, t) }))} />
+  const Row = ({ t, children }: { t: string; children: ReactNode }) => <div className="hd-row hd-row--pick"><span className="hd-text-strong">{t}</span>{children}</div>
+  const sample = <Sample pen={o.pen} ink={o.ink} draw={o.draw === 'draw'} />
+  return <main className="main"><PageHeader title="放假标记" actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回" onClick={() => set('page')('list')} />]} />
+    <List>
+      {Row({ t: '画法', children: o.where === 'in' ? pen : <div className="hd-row__pick">{pen}<button type="button" className="hd-row__more" aria-label="预览放假标记" onClick={() => setSee(true)}><span className="hd-text-sub">预览</span><Icon name="chevron-right" /></button></div> })}
+      {Row({ t: '颜色', children: ink })}
+    </List>
+    {o.where === 'in' ? sample : null}
+    {see && o.where !== 'in' ? <BottomSheet open onOpenChange={(x) => !x && setSee(false)} title="放假标记" footer={<Button variant="primary" block onClick={() => setSee(false)}>好了</Button>}><div className="flex min-w-0 flex-col gap-4">{pen}{ink}{sample}</div></BottomSheet> : null}
+    {toast ? <div className="hd-toast hd-toast--low" role="status">没存上，已经改回来了<button type="button" className="hd-btn" onClick={() => setToast(false)}>知道了</button></div> : null}
+  </main>
+}
+const Soon = <span className="hd-text-sub">即将推出</span>
+const Cat = ({ set }: { set: SetO }) => <main className="main"><PageHeader title="日历和课表" actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回" onClick={() => {}} />]} />
+  <List><ListRow setting icon="study" title="学期与作息" end={Soon} arrow onClick={() => {}} /><ListRow setting icon="note" title="课表导入" end={Soon} arrow onClick={() => {}} /><ListRow setting icon="calendar" title="放假标记" arrow onClick={() => set('page')('mark')} /></List></main>
+
+/* ===== 预览外壳 ===== */
+function App() {
+  const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold')), phone = useRef<HTMLDivElement>(null)
+  const set: SetO = (k) => (v) => setO((x) => ({ ...x, [k]: v }))
+  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper; d.marker = o.marker }, [o.paper, o.marker])
+  useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
+  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, string][] }) =>
+    <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => set(k)(v)}>{t.replace('*', '')}{t.endsWith('*') ? <i>我的建议</i> : null}</button>)}</div></div>
+  return <>
+    <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
+      <div className="top"><strong>小日子 · 放假标记</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
+      <G k="where" label="小样" items={[['in', '直接摆在下面*'], ['sheet', '点「预览」才看']]} />
+      <G k="chip" label="颜色按钮" items={[['text', '只有字*'], ['swatch', '带小色块']]} />
+      <G k="draw" label="换的时候" items={[['draw', '重新涂一遍*'], ['none', '直接变']]} />
+      <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
+      <G k="state" label="情况" items={[['ok', '平时'], ['off', '断网'], ['fail', '没存上']]} />
+    </aside>
+    <div className="phone" ref={phone}>
+      <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
+      {o.state === 'off' ? <OfflineBar online={false} /> : null}
+      <div className="scroll"><div className="hd-paper">{o.page === 'list' ? <Cat set={set} /> : <Mark key={o.state} o={o} set={set} />}</div></div>
+      <div className="home" aria-hidden="true" />
+    </div>
+  </>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><App /></MemoryRouter>)
