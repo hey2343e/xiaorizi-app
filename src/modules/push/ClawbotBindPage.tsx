@@ -29,6 +29,10 @@ const LazyQrCode = lazy(() =>
 )
 
 const MAX_AUTO_RENEW = 3
+// 回到前台先让旧请求跑满这么久，有结果就用；还没动静才掐掉换新的。
+const FOREGROUND_GRACE_MS = 3000
+// 后台连着失败时的等待：越等越久，最长 30 秒。
+const BACKGROUND_RETRY_MS = [1000, 2000, 5000, 10000, 30000] as const
 
 type Phase =
   | 'starting'
@@ -217,7 +221,8 @@ export function ClawbotBindPage({
     void requestNewQr()
   }
 
-  function registerFailure(context: FailContext): boolean {
+  function registerFailure(context: FailContext, background = false): boolean {
+    if (background) return true
     failRef.current += 1
     if (failRef.current >= 3) {
       setFailedFrom(context)
@@ -251,6 +256,7 @@ export function ClawbotBindPage({
 
   function handleCheckResult(
     result: Awaited<ReturnType<typeof api.checkClawbot>>,
+    background = false,
   ): boolean {
     switch (result.status) {
       case 'waiting':
@@ -296,12 +302,13 @@ export function ClawbotBindPage({
         setPhase('hello')
         return false
       case 'failed':
-        return registerFailure('scan')
+        return registerFailure('scan', background)
     }
   }
 
   function handleHelloResult(
     result: Awaited<ReturnType<typeof api.helloClawbot>>,
+    background = false,
   ): boolean {
     switch (result.status) {
       case 'waiting':
@@ -322,7 +329,7 @@ export function ClawbotBindPage({
         handleExpired()
         return false
       case 'failed':
-        return registerFailure('hello')
+        return registerFailure('hello', background)
     }
   }
 
@@ -453,21 +460,31 @@ export function ClawbotBindPage({
   }, [qrInfo, phase, online])
 
   // 扫码状态和「差一句话」共用一套循环：一次只有一个请求，回来至少隔 1 秒。
-  // 切到后台也接着查；回到前台时如果手上的请求被浏览器冻住/掐掉，马上换新的，不算失败。
+  // 切到后台也接着查；回到前台先等旧请求 3 秒（它可能正带着「你好」的回应），
+  // 3 秒还没动静才掐掉换新的。后台连着失败时越等越久，成功或回前台从头来。
   useEffect(() => {
     if (!online) return
     if (phase !== 'scan' && phase !== 'hello') return
     if (pendingRef.current === null) return
     let cancelled = false
     let timer: number | null = null
+    let graceTimer: number | null = null
     let active: { controller: AbortController; requestId: number } | null = null
     let nextRequestId = 0
     let hiddenDuringRequest = document.visibilityState === 'hidden'
+    let backgroundFailures = 0
 
     const clearTimer = (): void => {
       if (timer !== null) {
         window.clearTimeout(timer)
         timer = null
+      }
+    }
+
+    const clearGrace = (): void => {
+      if (graceTimer !== null) {
+        window.clearTimeout(graceTimer)
+        graceTimer = null
       }
     }
 
@@ -479,8 +496,31 @@ export function ClawbotBindPage({
       }, delay)
     }
 
+    const scheduleBackgroundFailure = (): void => {
+      const index = Math.min(
+        backgroundFailures,
+        BACKGROUND_RETRY_MS.length - 1,
+      )
+      backgroundFailures += 1
+      schedule(BACKGROUND_RETRY_MS[index] ?? 30000)
+    }
+
+    const armForegroundGrace = (): void => {
+      clearGrace()
+      if (document.visibilityState !== 'visible' || active === null) return
+      const current = active
+      graceTimer = window.setTimeout(() => {
+        graceTimer = null
+        if (cancelled || active !== current) return
+        active = null
+        current.controller.abort()
+        schedule(0)
+      }, FOREGROUND_GRACE_MS)
+    }
+
     const tick = async (): Promise<void> => {
       if (cancelled || active !== null) return
+      clearGrace()
       const currentPhase = phaseRef.current
       if (currentPhase !== 'scan' && currentPhase !== 'hello') return
       const pendingNow = pendingRef.current
@@ -491,7 +531,10 @@ export function ClawbotBindPage({
       active = { controller, requestId }
       pollAbortRef.current = controller
       hiddenDuringRequest = document.visibilityState === 'hidden'
+      const startedHidden = hiddenDuringRequest
       try {
+        let failed = false
+        let keepGoing = false
         if (currentPhase === 'hello') {
           const result = await api.helloClawbot(
             { pending: pendingNow },
@@ -504,8 +547,8 @@ export function ClawbotBindPage({
           ) {
             return
           }
-          const keepGoing = handleHelloResult(result)
-          if (keepGoing && !cancelled) schedule(1000)
+          failed = result.status === 'failed'
+          keepGoing = handleHelloResult(result, startedHidden)
         } else {
           const result = await api.checkClawbot(
             { pending: pendingNow },
@@ -518,8 +561,15 @@ export function ClawbotBindPage({
           ) {
             return
           }
-          const keepGoing = handleCheckResult(result)
-          if (keepGoing && !cancelled) schedule(1000)
+          failed = result.status === 'failed'
+          keepGoing = handleCheckResult(result, startedHidden)
+        }
+        if (!failed) backgroundFailures = 0
+        if (!keepGoing || cancelled) return
+        if (failed && document.visibilityState === 'hidden') {
+          scheduleBackgroundFailure()
+        } else {
+          schedule(1000)
         }
       } catch (error) {
         if (
@@ -530,16 +580,17 @@ export function ClawbotBindPage({
         ) {
           return
         }
-        // 切到后台时浏览器可能自己把请求掐掉：回来马上接着查，不算失败次数。
-        if (
-          document.visibilityState === 'hidden' ||
-          hiddenDuringRequest
-        ) {
-          if (!cancelled) {
-            schedule(document.visibilityState === 'hidden' ? 1000 : 0)
-          }
+        if (document.visibilityState === 'hidden') {
+          if (!cancelled) scheduleBackgroundFailure()
           return
         }
+        // 后台期间被浏览器冻死/掐掉：回到前台马上换新的，不算失败次数。
+        if (hiddenDuringRequest) {
+          backgroundFailures = 0
+          if (!cancelled) schedule(0)
+          return
+        }
+        backgroundFailures = 0
         const context: FailContext =
           phaseRef.current === 'hello'
             ? 'hello'
@@ -548,7 +599,10 @@ export function ClawbotBindPage({
               : 'scan'
         if (registerFailure(context) && !cancelled) schedule(1000)
       } finally {
-        if (active?.requestId === requestId) active = null
+        if (active?.requestId === requestId) {
+          active = null
+          clearGrace()
+        }
         if (pollAbortRef.current === controller) pollAbortRef.current = null
       }
     }
@@ -556,15 +610,18 @@ export function ClawbotBindPage({
     const onVisibilityChange = (): void => {
       if (cancelled) return
       if (document.visibilityState === 'hidden') {
+        clearGrace()
         if (active !== null) hiddenDuringRequest = true
         return
       }
-      // 回到前台：手上的请求可能已经死了，不能一直等它，立刻换新的。
       clearTimer()
+      clearGrace()
+      backgroundFailures = 0
+      // 回到前台：先让手上的旧请求接着走，3 秒内有结果就用它的；
+      // 这段时间不再发新请求，保证同一时刻只有一个。
       if (active !== null) {
-        const current = active
-        active = null
-        current.controller.abort()
+        armForegroundGrace()
+        return
       }
       schedule(0)
     }
@@ -574,6 +631,7 @@ export function ClawbotBindPage({
     return () => {
       cancelled = true
       clearTimer()
+      clearGrace()
       document.removeEventListener('visibilitychange', onVisibilityChange)
       active?.controller.abort()
       active = null

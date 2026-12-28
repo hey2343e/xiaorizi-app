@@ -156,6 +156,7 @@ interface FakeWechatBridge {
   resetLogs: () => void
   storageEvents: () => Array<{ type: string; key: string; value: string | null }>
   historyCalls: () => string[]
+  abortedHellos: () => number
 }
 
 /**
@@ -224,6 +225,7 @@ async function installFakeWechat(
     let checkCount = 0
     let helloCount = 0
     let boundCount = 0
+    let abortedHelloCount = 0
 
     const boundPush = () => ({
       ready: true,
@@ -323,6 +325,7 @@ async function installFakeWechat(
       },
       storageEvents: () => [...storageEvents],
       historyCalls: () => [...historyCalls],
+      abortedHellos: () => abortedHelloCount,
     }
     ;(
       window as unknown as { __fakeWechat: FakeWechatBridge }
@@ -371,6 +374,20 @@ async function installFakeWechat(
       }
       if (path === '/api/push/clawbot/hello' && method === 'POST') {
         helloCount += 1
+        const signal = init?.signal
+        if (signal) {
+          if (signal.aborted) {
+            abortedHelloCount += 1
+          } else {
+            signal.addEventListener(
+              'abort',
+              () => {
+                abortedHelloCount += 1
+              },
+              { once: true },
+            )
+          }
+        }
         const body = JSON.parse(String(init?.body ?? '{}')) as {
           pending?: string
         }
@@ -4563,7 +4580,7 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
     await expect(page).toHaveURL('/settings/push', { timeout: 5000 })
   })
 
-  test('④ 两次结果同时回来只写一次', async ({ page }) => {
+  test('④ 回到前台不重发请求，结果只写一次', async ({ page }) => {
     await setupPush(page, notBoundState())
     await installFakeWechat(page, { confirmed: true })
     await page.goto('/settings/push/clawbot/bind')
@@ -4572,13 +4589,12 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
       .poll(async () => (await wechatCounts(page)).activeHello)
       .toBe(1)
 
-    // 切后台再回来：旧请求被换掉、新请求马上开始；假微信两边都回。
+    // 切后台再回来：旧请求还在，不另发新的。
     await setPageHidden(page, true)
     await setPageHidden(page, false)
     await page.clock.runFor(20)
-    await expect
-      .poll(async () => (await wechatCounts(page)).activeHello)
-      .toBe(2)
+    expect((await wechatCounts(page)).hello).toBe(1)
+    expect((await wechatCounts(page)).activeHello).toBe(1)
     await page.evaluate(() => {
       ;(
         window as unknown as {
@@ -4596,7 +4612,9 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
     await page.clock.runFor(20)
 
     await expect(page).toHaveURL('/settings/push', { timeout: 5000 })
-    expect((await wechatCounts(page)).bound).toBe(2)
+    const counts = await wechatCounts(page)
+    expect(counts.hello).toBe(1)
+    expect(counts.bound).toBe(1)
     const events = await page.evaluate(() =>
       (
         window as unknown as {
@@ -4625,6 +4643,297 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
       ).__fakeWechat.historyCalls(),
     )
     expect(historyCalls.filter((call) => call === 'go:-1')).toHaveLength(0)
+  })
+
+  test('⑥ 响应在页面隐藏时到达，回前台后结果被用上', async ({ page }) => {
+    await setupPush(page, notBoundState())
+    await installFakeWechat(page, { confirmed: true })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '微信推送')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(async () => (await wechatCounts(page)).activeHello)
+      .toBe(1)
+
+    // 在同一个任务里：切后台 -> 回应到达 -> 切回前台，旧请求还没来得及被处理。
+    await page.evaluate(() => {
+      const bridge = (
+        window as unknown as {
+          __fakeWechat: { addMessage: (text: string) => void }
+        }
+      ).__fakeWechat
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+      bridge.addMessage('你好')
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await page.clock.runFor(20)
+
+    await expect(page).toHaveURL('/settings/push', { timeout: 5000 })
+    const counts = await wechatCounts(page)
+    expect(counts.hello).toBe(1)
+    expect(counts.bound).toBe(1)
+  })
+
+  test('⑦ 请求被冻住时回前台等 3 秒才换新的，期间只有一个请求', async ({
+    page,
+  }) => {
+    await setupPush(page, notBoundState())
+    await installFakeWechat(page, { confirmed: true })
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '微信推送')).toBeVisible({ timeout: 15000 })
+    await expect
+      .poll(async () => (await wechatCounts(page)).activeHello)
+      .toBe(1)
+
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+    await setPageHidden(page, true)
+    await setPageHidden(page, false)
+    await page.clock.runFor(2999)
+    let counts = await wechatCounts(page)
+    let aborted = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __fakeWechat: { abortedHellos: () => number }
+        }
+      ).__fakeWechat.abortedHellos(),
+    )
+    expect(counts.hello).toBe(1)
+    expect(counts.activeHello).toBe(1)
+    expect(aborted).toBe(0)
+
+    await page.clock.runFor(1)
+    await page.clock.runFor(1)
+    await expect
+      .poll(async () => (await wechatCounts(page)).hello)
+      .toBe(2)
+    counts = await wechatCounts(page)
+    aborted = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __fakeWechat: { abortedHellos: () => number }
+        }
+      ).__fakeWechat.abortedHellos(),
+    )
+    expect(counts.hello).toBe(2)
+    expect(aborted).toBe(1)
+  })
+
+  test('⑧ 后台一直失败时越等越久：1、2、5、10、30 秒，不出错误条', async ({
+    page,
+  }) => {
+    await setupPush(page, notBoundState())
+    await page.addInitScript(
+      ({ qrUrl, pending, expiresAt }) => {
+        const state = { mode: 'waiting', times: [] as number[] }
+        ;(window as unknown as { __checkFake: typeof state }).__checkFake =
+          state
+        const original = window.fetch.bind(window)
+        window.fetch = async (input, init) => {
+          const rawUrl =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url
+          const path = new URL(rawUrl, location.href).pathname
+          const method = init?.method ?? 'GET'
+          if (path === '/api/push/clawbot/qr' && method === 'POST') {
+            return new Response(
+              JSON.stringify({ url: qrUrl, pending, expiresAt }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            )
+          }
+          if (path === '/api/push/clawbot/check' && method === 'POST') {
+            state.times.push(Date.now())
+            const body = JSON.parse(String(init?.body ?? '{}')) as {
+              pending?: string
+            }
+            const result =
+              state.mode === 'waiting'
+                ? { status: 'waiting', pending: body.pending }
+                : { status: 'failed' }
+            return new Response(JSON.stringify(result), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          }
+          return original(input, init)
+        }
+      },
+      {
+        qrUrl: FAKE_QR_URL,
+        pending: FAKE_PENDING,
+        expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+      },
+    )
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByText('连好以后，这里会自己变', { exact: true })).toBeVisible()
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+    await page.evaluate(() => {
+      ;(
+        window as unknown as { __checkFake: { mode: string } }
+      ).__checkFake.mode = 'failed'
+    })
+    await setPageHidden(page, true)
+    const getTimes = () =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as { __checkFake: { times: number[] } }
+          ).__checkFake.times,
+      )
+    await page.clock.runFor(1000)
+    await page.evaluate(() => undefined)
+    let times = await getTimes()
+    expect(times).toHaveLength(2)
+    const mark = await page.evaluate(() => Date.now())
+    await page.clock.runFor(999)
+    await page.evaluate(() => undefined)
+    expect(await getTimes()).toHaveLength(2)
+    await page.clock.runFor(1)
+    await page.evaluate(() => undefined)
+    times = await getTimes()
+    expect(times).toHaveLength(3)
+    expect(times[2]! - mark).toBe(1000)
+    for (const delay of [2000, 5000, 10000, 30000]) {
+      const previous = times[times.length - 1]!
+      await page.clock.runFor(delay)
+      await page.evaluate(() => undefined)
+      times = await getTimes()
+      expect(times[times.length - 1]! - previous).toBe(delay)
+    }
+    expect(times).toHaveLength(7)
+    await expect(
+      page.getByText('没连上，点重试接着来', { exact: true }),
+    ).toHaveCount(0)
+  })
+
+  test('⑨ 后台失败成功一次或回到前台就从头来', async ({ page }) => {
+    await setupPush(page, notBoundState())
+    await page.addInitScript(
+      ({ qrUrl, pending, expiresAt }) => {
+        const state = { mode: 'waiting', times: [] as number[] }
+        ;(window as unknown as { __checkFake: typeof state }).__checkFake =
+          state
+        const original = window.fetch.bind(window)
+        window.fetch = async (input, init) => {
+          const rawUrl =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url
+          const path = new URL(rawUrl, location.href).pathname
+          const method = init?.method ?? 'GET'
+          if (path === '/api/push/clawbot/qr' && method === 'POST') {
+            return new Response(
+              JSON.stringify({ url: qrUrl, pending, expiresAt }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            )
+          }
+          if (path === '/api/push/clawbot/check' && method === 'POST') {
+            state.times.push(Date.now())
+            const body = JSON.parse(String(init?.body ?? '{}')) as {
+              pending?: string
+            }
+            const result =
+              state.mode === 'waiting'
+                ? { status: 'waiting', pending: body.pending }
+                : { status: 'failed' }
+            return new Response(JSON.stringify(result), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          }
+          return original(input, init)
+        }
+      },
+      {
+        qrUrl: FAKE_QR_URL,
+        pending: FAKE_PENDING,
+        expiresAt: new Date(FIXED_NOW_MS + 60 * 60_000).toISOString(),
+      },
+    )
+    await page.goto('/settings/push/clawbot/bind')
+    await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByText('连好以后，这里会自己变', { exact: true })).toBeVisible()
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+    const setMode = (mode: 'waiting' | 'failed') =>
+      page.evaluate((value) => {
+        ;(
+          window as unknown as { __checkFake: { mode: string } }
+        ).__checkFake.mode = value
+      }, mode)
+    const getTimes = () =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as { __checkFake: { times: number[] } }
+          ).__checkFake.times,
+      )
+
+    await setPageHidden(page, true)
+    await setMode('failed')
+    await page.clock.runFor(1000)
+    await page.evaluate(() => undefined)
+    let times = await getTimes()
+    expect(times).toHaveLength(2)
+    let mark = await page.evaluate(() => Date.now())
+    await page.clock.runFor(1000)
+    await page.evaluate(() => undefined)
+    times = await getTimes()
+    expect(times).toHaveLength(3)
+    expect(times[2]! - mark).toBe(1000)
+
+    // 成功一次：之前的等待清零，下一次失败又从 1 秒开始。
+    await setMode('waiting')
+    await page.clock.runFor(2000)
+    await page.evaluate(() => undefined)
+    times = await getTimes()
+    expect(times).toHaveLength(4)
+    expect(times[3]! - times[2]!).toBe(2000)
+    await setMode('failed')
+    await page.clock.runFor(1000)
+    await page.evaluate(() => undefined)
+    times = await getTimes()
+    expect(times).toHaveLength(5)
+    expect(times[4]! - times[3]!).toBe(1000)
+    await page.clock.runFor(1000)
+    await page.evaluate(() => undefined)
+    times = await getTimes()
+    expect(times).toHaveLength(6)
+    expect(times[5]! - times[4]!).toBe(1000)
+
+    // 回到前台：不等原来的 2 秒，马上问一次，之后失败又从 1 秒开始。
+    mark = await page.evaluate(() => Date.now())
+    await setPageHidden(page, false)
+    await page.clock.runFor(1)
+    await page.evaluate(() => undefined)
+    times = await getTimes()
+    expect(times).toHaveLength(7)
+    expect(times[6]! - mark).toBeLessThan(2)
+    expect(times[6]! - times[5]!).toBeLessThan(1000)
+    mark = await page.evaluate(() => Date.now())
+    await setPageHidden(page, true)
+    await page.clock.runFor(1000)
+    await page.evaluate(() => undefined)
+    times = await getTimes()
+    expect(times).toHaveLength(8)
+    expect(times[7]! - mark).toBe(1000)
+    mark = await page.evaluate(() => Date.now())
+    await page.clock.runFor(1000)
+    await page.evaluate(() => undefined)
+    times = await getTimes()
+    expect(times).toHaveLength(9)
+    expect(times[8]! - mark).toBe(1000)
   })
 
   test('⑤ 离开绑定页以后就不再有请求', async ({ page }) => {
