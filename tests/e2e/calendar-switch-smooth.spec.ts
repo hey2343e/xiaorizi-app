@@ -1396,3 +1396,103 @@ test('部分月份取到、部分失败：成功的月份算取到，墨块期�
   await expect(page.getByText('安排没加载出来')).toHaveCount(0)
   await page.unrouteAll({ behavior: 'ignoreErrors' })
 })
+
+test('跨月重复日程：取失败的月份不会因为有日程就被当成取到了，切月视图仍会重取', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.history.replaceState(
+      {
+        usr: {
+          calendarFocus: { date: '2026-12-24', view: 'list' },
+        },
+        key: 'cross-month-recurring',
+        idx: 0,
+      },
+      '',
+      '/calendar',
+    )
+  })
+  await page.clock.install({
+    time: new Date('2026-12-24T09:00:00+08:00'),
+  })
+  const weekly: FakeCalendarEvent = {
+    id: 'weekly-cross',
+    kind: 'event',
+    title: '跨月重复',
+    note: '',
+    categoryId: null,
+    date: '2026-12-01',
+    allDay: false,
+    startTime: '09:00',
+    endTime: '10:00',
+    tz: 'Asia/Shanghai',
+    remindMinutes: null,
+    completedAt: null,
+    repeat: { type: 'weekly' },
+    rule: { type: 'rrule', rrule: 'FREQ=WEEKLY;BYDAY=TU;WKST=MO' },
+    saveId: 'save-weekly-cross',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  }
+  // 每天都有安排，让列表第一屏放满，不再自动往后加载更多天。
+  const daily: FakeCalendarEvent = {
+    ...weekly,
+    id: 'daily-cross',
+    title: '每天重复',
+    repeat: { type: 'daily' },
+    rule: { type: 'rrule', rrule: 'FREQ=DAILY' },
+    saveId: 'save-daily-cross',
+  }
+  await mockAccount(page, [weekly, daily])
+  let failFirstSegment = true
+  await page.route('**/api/events**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (
+      request.method() === 'GET' &&
+      url.pathname === '/api/events' &&
+      url.searchParams.get('from') === '2026-11-01' &&
+      failFirstSegment
+    ) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
+      })
+      return
+    }
+    if (request.method() === 'GET' && url.pathname === '/api/events') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ events: [weekly, daily], overrides: [] }),
+      })
+      return
+    }
+    await route.fallback()
+  })
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await expect(viewRadio(page, '列表')).toBeChecked()
+  await expect(page.getByText('安排没加载出来')).toBeVisible({
+    timeout: 15000,
+  })
+  const requests = spyEventRequests(page)
+  requests.length = 0
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
+  await switchView(page, '月')
+  await expect(page.locator('.hd-ink-drop')).toHaveCount(1)
+  await expect(monthPages(page)).toHaveCount(1)
+  // 11 月到 1 月这一段其实失败了：哪怕 2 月取到了同一条跨月重复日程，
+  // 12 月仍算没取到，墨块没滑完也要马上重取。
+  await expect
+    .poll(
+      () => requests.includes('2026-11-01..2027-01-31'),
+      { timeout: 5000 },
+    )
+    .toBe(true)
+  failFirstSegment = false
+  await page.clock.resume()
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})

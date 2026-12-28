@@ -192,6 +192,7 @@ async function dropAtCell(
     )
   }
   await page.mouse.up()
+  if (options.expand) await waitDaySettled(page)
 }
 
 function bodyInput(item: CapturedRequest): Record<string, unknown> {
@@ -778,12 +779,22 @@ test('5. 撤销：日期、勾、单次改动还原；又挪一条提示换新�
   expect(bodyInput(patches(requests)[1]!).date).toBe('2026-12-15')
   await expect(bar(page, '2026-12-15', '单次标题')).toBeVisible()
   await expect(bar(page, '2026-12-19', '单次标题')).toHaveCount(0)
-  const afterUndo = await listAllEvents(page)
-  const overrideAfter = afterUndo.overrides.find(
-    (item) => item.eventId === recurringId,
-  )!
-  expect(overrideAfter.patch).toEqual(overrideBefore.patch)
-  expect(overrideAfter.completedAt).toBe(overrideBefore.completedAt)
+  // 撤销请求发出去后服务器还没写完：等到服务器上的单次改动真的还原了再比。
+  await expect
+    .poll(async () => {
+      const afterUndo = await listAllEvents(page)
+      const overrideAfter = afterUndo.overrides.find(
+        (item) => item.eventId === recurringId,
+      )
+      return {
+        patch: overrideAfter?.patch,
+        completedAt: overrideAfter?.completedAt,
+      }
+    })
+    .toEqual({
+      patch: overrideBefore.patch,
+      completedAt: overrideBefore.completedAt,
+    })
   await closeDay(page, '2026-12-19')
   await openDay(page, '2026-12-15')
   await expect(listRow(page, '单次标题')).toHaveAttribute('data-done', '')
