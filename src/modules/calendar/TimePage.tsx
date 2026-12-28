@@ -262,8 +262,7 @@ function DayTops({
   )
 }
 
-export const TimePage = memo(function TimePage({
-  at,
+const TimePageBody = memo(function TimePageBody({
   date,
   entries,
   today,
@@ -279,7 +278,7 @@ export const TimePage = memo(function TimePage({
   onToggle,
   onAdd,
   onSlot,
-}: TimePageProps) {
+}: Omit<TimePageProps, 'at'>) {
   const has = date === today
   const tops = useMemo(
     () => entries.filter((entry) => entry.top),
@@ -312,12 +311,7 @@ export const TimePage = memo(function TimePage({
   }
 
   return (
-    <div
-      className="hd-page"
-      data-at={at}
-      inert={at !== 'now'}
-      aria-hidden={at !== 'now' || undefined}
-    >
+    <>
       <div className="hd-fold">
         <DayTops
           key={date}
@@ -401,7 +395,7 @@ export const TimePage = memo(function TimePage({
                     onToggle={onToggle}
                   />
                 ))}
-                {slot && at === 'now' && slot.date === date ? (
+                {slot && slot.date === date ? (
                   <button
                     key={slot.from}
                     type="button"
@@ -448,6 +442,20 @@ export const TimePage = memo(function TimePage({
           </div>
         </div>
       </div>
+    </>
+  )
+})
+
+export const TimePage = memo(function TimePage(props: TimePageProps) {
+  const { at, ...body } = props
+  return (
+    <div
+      className="hd-page"
+      data-at={at}
+      inert={at !== 'now'}
+      aria-hidden={at !== 'now' || undefined}
+    >
+      <TimePageBody {...body} />
     </div>
   )
 })

@@ -216,7 +216,10 @@ export function MonthCalendar({
   const heavyReadyRef = useRef(true)
   const heavyTimerRef = useRef<number | null>(null)
   const heavyTokenRef = useRef(0)
+  const deferRangesRef = useRef(false)
   const loadedMonthsRef = useRef<Set<number>>(new Set())
+  const seenMonthsRef = useRef<Set<number> | null>(null)
+  const progressiveMonthsRef = useRef<Set<number>>(new Set())
   const agendaDaysRef = useRef(agendaDays)
   const lateExpandedRef = useRef(lateExpanded)
   const sessionDateRef = useRef<string | null>(
@@ -565,6 +568,7 @@ export function MonthCalendar({
         }
         const date = wantRef.current
         wantRef.current = undefined
+        deferRangesRef.current = true
         flushSync(() => land(target, date))
       },
       () => kindRef.current,
@@ -621,8 +625,10 @@ export function MonthCalendar({
     if (!el) return
     const day = attachDayOpen(el, handleDayChange)
     dayRef.current = day
-    setOpen(false)
-    openRef.current = false
+    if (openRef.current) {
+      setOpen(false)
+      openRef.current = false
+    }
     return () => {
       day.destroy()
       if (dayRef.current === day) dayRef.current = null
@@ -788,7 +794,7 @@ export function MonthCalendar({
     })
   }, [dragAttached, backTo, finishHeavyNow])
 
-  useCalendarLayout(view, ym, pagesRef, setHeight, setRem)
+  useCalendarLayout(view, pagesRef, setHeight, setRem)
 
   useEffect(() => {
     if (view === 'month') {
@@ -804,6 +810,12 @@ export function MonthCalendar({
         return
       }
       if (heldRangesRef.current) return
+      if (deferRangesRef.current) {
+        // 翻完这一下先让页面落地、画出来；新带来那个月的取数放到下一段空闲里
+        deferRangesRef.current = false
+        const timer = window.setTimeout(() => applyRanges(ranges), 0)
+        return () => window.clearTimeout(timer)
+      }
       applyRanges(ranges)
     } else if (view === 'list') {
       const ranges = agendaRanges(today, agendaDays)
@@ -1027,6 +1039,20 @@ export function MonthCalendar({
     onViewChangeRef.current?.(nextView)
   }
   changeViewRef.current = changeView
+  const handleViewChange = useCallback((next: string): void => {
+    changeViewRef.current(next)
+  }, [])
+  const viewOptions = useMemo(
+    () => (
+      <RadioOptions
+        label="看哪种"
+        value={view}
+        onValueChange={handleViewChange}
+        options={CALENDAR_VIEW_OPTIONS}
+      />
+    ),
+    [view, handleViewChange],
+  )
 
   // 周视图点日期、「+2」、竖线：去那一天的日视图，记下原来的周和钟点
   const handleWeekSeeDay = useCallback((date: string): void => {
@@ -1104,6 +1130,26 @@ export function MonthCalendar({
         [nextMonth, 'next'],
       ]
     : [[ym, 'now']]
+  // 刚翻完新挂出来的前后月页分几次画；一开始就在的三页和已经见过的页照常一次画好
+  if (view === 'month') {
+    const keys = monthPages.map(([serial]) => serial)
+    if (seenMonthsRef.current === null) {
+      seenMonthsRef.current = new Set(keys)
+    } else {
+      for (const key of [...seenMonthsRef.current]) {
+        if (!keys.includes(key)) seenMonthsRef.current.delete(key)
+      }
+      for (const key of keys) {
+        if (!seenMonthsRef.current.has(key)) {
+          seenMonthsRef.current.add(key)
+          // 点日期跳月、墨块里跳月时要马上能翻到目标月，那一页不能先空着
+          if (key !== side.prev && key !== side.next) {
+            progressiveMonthsRef.current.add(key)
+          }
+        }
+      }
+    }
+  }
   const fallbackLists = useMemo(() => {
     if (monthItems) return null
     const map = new Map<number, CalendarItem[]>()
@@ -1226,12 +1272,7 @@ export function MonthCalendar({
       />
       <div className="hd-zoom__stage">
         <div className="hd-zoom__month" inert={inYear}>
-          <RadioOptions
-            label="看哪种"
-            value={view}
-            onValueChange={changeView}
-            options={CALENDAR_VIEW_OPTIONS}
-          />
+          {viewOptions}
           {status === 'error' || loadFailed ? (
             <AlertBar tone="warning" dismissLabel="重试" onDismiss={onRetry}>
               安排没加载出来
@@ -1328,6 +1369,11 @@ export function MonthCalendar({
                         : null
                     }
                     placed={placed}
+                    progressive={
+                      progressiveMonthsRef.current.has(monthSerial) &&
+                      monthSerial !== side.prev &&
+                      monthSerial !== side.next
+                    }
                   >
                     {at === 'now' ? (
                       <DayView

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   currentTimeZone,
   localClock,
@@ -20,11 +20,19 @@ export function useDeadlineClock(
 
   useEffect(() => {
     let timer: number | undefined
+    const timeZone = currentTimeZone()
     const update = (): void => {
       if (timer !== undefined) window.clearTimeout(timer)
       const instant = Date.now()
-      setNow(instant)
-      const next = nextDeadlineUpdate(items, instant, currentTimeZone())
+      // 同一分钟里换页不算新的钟点，不用把整个日历重画一遍
+      setNow((previous) => {
+        const before = localClock(previous, timeZone)
+        const after = localClock(instant, timeZone)
+        return before.hour === after.hour && before.minute === after.minute
+          ? previous
+          : instant
+      })
+      const next = nextDeadlineUpdate(items, instant, timeZone)
       if (next !== null) {
         const delay = Math.min(
           Math.max(0, next - instant) + 50,
@@ -51,5 +59,10 @@ export function useDeadlineClock(
     }
   }, [items])
 
-  return localClock(now, currentTimeZone())
+  const clock = localClock(now, currentTimeZone())
+  const { date, hour, minute, time } = clock
+  return useMemo(
+    () => ({ date, hour, minute, time }),
+    [date, hour, minute, time],
+  )
 }

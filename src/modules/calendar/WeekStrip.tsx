@@ -2,6 +2,7 @@
  * 日视图上面那一周的日期条：周数、农历、放假荧光笔，没有色条。
  * 今天是墨色手绘圈，正在看的别的日子是灰色虚线圈；一周从周一开始。
  */
+import { memo } from 'react'
 import type { CSSProperties } from 'react'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { getHoliday, isMakeupWorkday } from '../../../shared/logic/holidays'
@@ -41,7 +42,7 @@ function dateNumber(date: string): number {
   return Number(date.replaceAll('-', ''))
 }
 
-export function WeekStrip({
+export const WeekStrip = memo(function WeekStrip({
   days,
   selected,
   today,
@@ -168,4 +169,4 @@ export function WeekStrip({
       </div>
     </>
   )
-}
+})
