@@ -36,8 +36,38 @@ async function gotoCalendar(page: Page): Promise<void> {
   await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
 }
 
-async function gotoList(page: Page): Promise<void> {
-  await gotoCalendar(page)
+async function gotoList(
+  page: Page,
+  options: { waitForMonth?: boolean } = {},
+): Promise<void> {
+  if (options.waitForMonth) {
+    // 先等月历首屏那一批取完再切列表：否则切视图会把月历那一批中途换掉，
+    // 页面状态停在加载中，后一段慢时连前一段也不出来（其他用例故意卡住请求看骨架屏，不能都等）。
+    const monthLoaded = page.waitForResponse((response) => {
+      if (response.request().method() !== 'GET') return false
+      const url = new URL(response.url())
+      return (
+        url.pathname === '/api/events' &&
+        url.searchParams.get('from') === '2026-11-01' &&
+        url.searchParams.get('to') === '2027-01-31'
+      )
+    })
+    const categoriesLoaded = page.waitForResponse((response) => {
+      if (response.request().method() !== 'GET') return false
+      const url = new URL(response.url())
+      return url.pathname === '/api/categories'
+    })
+    await gotoCalendar(page)
+    await Promise.all([monthLoaded, categoriesLoaded])
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          window.requestAnimationFrame(() => resolve())
+        }),
+    )
+  } else {
+    await gotoCalendar(page)
+  }
   await switchView(page, '列表')
   await expect(page.locator('.hd-cal.hd-agenda')).toBeVisible()
 }
@@ -1295,7 +1325,7 @@ test('14.7 后一段慢时删除再撤销：不提前写没有安排，也不要
     }
     await route.fallback()
   })
-  await gotoList(page)
+  await gotoList(page, { waitForMonth: true })
   await expect.poll(() => secondCalls).toBe(1)
   await expect(day(page, '2026-12-24')).toContainText('删我再撤销', {
     timeout: 10000,
