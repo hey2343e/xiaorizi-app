@@ -350,11 +350,11 @@ describe('直接跑 runReminderJob 的固定场景（期望写死）', () => {
     ])
     expect(await sentLogs(user.userId)).toEqual([
       {
-        dedupe_key: 'event:ev-pref-due:2026-12-15',
+        dedupe_key: 'event:ev-pref-due:2026-12-15@2026-12-15T10:00-15',
         items: JSON.stringify({
           keys: [
-            'event:ev-pref-due:2026-12-15',
-            'event:ev-pref-time:2026-12-15',
+            'event:ev-pref-due:2026-12-15@2026-12-15T10:00-15',
+            'event:ev-pref-time:2026-12-15@2026-12-15T10:00-15',
           ],
           tried: [{ via: 'serverchan', result: 'sent' }],
         }),
@@ -647,7 +647,7 @@ describe('直接跑 runReminderJob 的固定场景（期望写死）', () => {
         items: JSON.stringify({
           keys: [
             'summary:2027-11-07',
-            'event:ev-pref-la-fall:2027-11-07',
+            'event:ev-pref-la-fall:2027-11-07@2027-11-07T01:30-0',
           ],
           tried: [{ via: 'serverchan', result: 'sent' }],
         }),
@@ -734,9 +734,9 @@ describe('直接跑 runReminderJob 的固定场景（期望写死）', () => {
       '【小日子】⏰ 今天：全天最后',
     ])
     expect((await sentLogs(user.userId)).map((row) => row.dedupe_key)).toEqual([
-      'event:ev-pref-zero:2026-12-15',
-      'event:ev-pref-1440:2026-12-16',
-      'event:ev-pref-allday:2026-12-15',
+      'event:ev-pref-zero:2026-12-15@2026-12-15T10:00-0',
+      'event:ev-pref-1440:2026-12-16@2026-12-16T11:00-1440',
+      'event:ev-pref-allday:2026-12-15@2026-12-15Tday--1439',
     ])
   })
 

@@ -173,6 +173,7 @@ interface SeedEventOptions {
   userId: string
   kind?: 'event' | 'deadline'
   title?: string
+  note?: string
   date: string
   allDay?: boolean
   startTime?: string | null
@@ -191,11 +192,12 @@ async function seedEvent(options: SeedEventOptions): Promise<string> {
        id, user_id, title, note, kind, category_id, date, all_day,
        start_time, end_time, tz, rule_type, rule_params, remind_minutes,
        completed_at, save_id, visibility, created_at, updated_at, deleted_at
-     ) VALUES (?, ?, ?, '', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'private', ?, ?, ?)`,
+     ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'private', ?, ?, ?)`,
     [
       id,
       options.userId,
       options.title ?? '日程',
+      options.note ?? '',
       options.kind ?? 'event',
       options.date,
       options.allDay ? 1 : 0,
@@ -637,7 +639,7 @@ describe('从定时入口发提醒（docs/07 N1–N7、N10、N11、N14、N15、N
     const items = JSON.parse(logs[0].items)
     expect(items.keys).toEqual([
       'summary:2026-12-15',
-      expect.stringMatching(/^event:.*:2026-12-15$/),
+      expect.stringMatching(/^event:.*:2026-12-15@2026-12-15T07:45-15$/),
     ])
     // 再看一次最近 48 小时的 items.keys：同一条日程不能再发一遍。
     const counter: DbOperationCounter = {
@@ -713,7 +715,7 @@ describe('从定时入口发提醒（docs/07 N1–N7、N10、N11、N14、N15、N
     expect(
       logs.filter(
         (row) =>
-          row.dedupe_key === 'event:ev-midnight:2026-12-15' &&
+          row.dedupe_key === 'event:ev-midnight:2026-12-15@2026-12-15T23:55-0' &&
           row.status === 'sent',
       ),
     ).toHaveLength(1)
@@ -774,6 +776,181 @@ describe('从定时入口发提醒（docs/07 N1–N7、N10、N11、N14、N15、N
         row.status === 'sent',
     )
     expect(sentSummary).toHaveLength(1)
+  })
+})
+
+describe('改了时间按真的时刻比（固定场景，走真的定时程序）', () => {
+  async function makeClawUser(userId: string, tz = DEFAULT_TIME_ZONE) {
+    await seedClawbot(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        tz,
+      }),
+    )
+    return new FakePush()
+  }
+
+  it('上海 14:00 提醒过，飞到洛杉矶改到当地同一天 10:00，10:00 收到', async () => {
+    const userId = 'u-compare-tz-change'
+    const fake = await makeClawUser(userId, 'Asia/Shanghai')
+    await seedEvent({
+      id: 'ev-compare-tz',
+      userId,
+      title: '拿快递',
+      date: '2026-12-15',
+      startTime: '14:00',
+      endTime: '15:00',
+      remindMinutes: 0,
+    })
+    await runScheduled(Date.parse('2026-12-15T06:00:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 现在：拿快递'])
+
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        tz: 'America/Los_Angeles',
+      }),
+    )
+    await execSql(
+      `UPDATE events SET start_time = '10:00', end_time = '11:00'
+        WHERE id = 'ev-compare-tz' AND user_id = ?`,
+      [userId],
+    )
+    await runScheduled(Date.parse('2026-12-15T17:59:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    await runScheduled(Date.parse('2026-12-15T18:00:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 现在：拿快递',
+      '【小日子】⏰ 现在：拿快递',
+    ])
+    expect(
+      (await logsFor(userId)).map((row) => row.dedupe_key),
+    ).toEqual([
+      'event:ev-compare-tz:2026-12-15@2026-12-15T14:00-0',
+      'event:ev-compare-tz:2026-12-15@2026-12-15T10:00-0',
+    ])
+  })
+
+  it('只换时区没改时间的不重发', async () => {
+    const userId = 'u-compare-tz-same'
+    const fake = await makeClawUser(userId, 'Asia/Shanghai')
+    await seedEvent({
+      id: 'ev-compare-tz-same',
+      userId,
+      title: '只换时区',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        tz: 'America/Los_Angeles',
+      }),
+    )
+    await runScheduled(Date.parse('2026-12-15T17:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    expect((await logsFor(userId)).map((row) => row.dedupe_key)).toEqual([
+      'event:ev-compare-tz-same:2026-12-15@2026-12-15T10:00-15',
+    ])
+  })
+
+  it('提前 10 分钟发过后改成提前 15 分钟不发', async () => {
+    const userId = 'u-compare-lead'
+    const fake = await makeClawUser(userId)
+    await seedEvent({
+      id: 'ev-compare-lead',
+      userId,
+      title: '改提前量',
+      date: '2026-12-15',
+      startTime: '14:56',
+      endTime: '15:56',
+      remindMinutes: 10,
+    })
+    await runScheduled(Date.parse('2026-12-15T06:46:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 10 分钟后：改提前量'])
+    await execSql(
+      `UPDATE events SET remind_minutes = 15
+        WHERE id = 'ev-compare-lead' AND user_id = ?`,
+      [userId],
+    )
+    await runScheduled(Date.parse('2026-12-15T06:47:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    expect((await logsFor(userId)).map((row) => row.dedupe_key)).toEqual([
+      'event:ev-compare-lead:2026-12-15@2026-12-15T14:56-10',
+    ])
+  })
+
+  it('改到更晚发；改回原来不发', async () => {
+    const laterUser = 'u-compare-later'
+    const laterFake = await makeClawUser(laterUser)
+    await seedEvent({
+      id: 'ev-compare-later',
+      userId: laterUser,
+      title: '改到更晚',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 0,
+    })
+    await runScheduled(Date.parse('2026-12-15T02:00:00Z'), laterFake)
+    await execSql(
+      `UPDATE events SET start_time = '11:00', end_time = '12:00'
+        WHERE id = 'ev-compare-later' AND user_id = ?`,
+      [laterUser],
+    )
+    await runScheduled(Date.parse('2026-12-15T03:00:00Z'), laterFake)
+    expect(laterFake.texts()).toEqual([
+      '【小日子】⏰ 现在：改到更晚',
+      '【小日子】⏰ 现在：改到更晚',
+    ])
+    expect(
+      (await logsFor(laterUser)).map((row) => row.dedupe_key),
+    ).toEqual([
+      'event:ev-compare-later:2026-12-15@2026-12-15T10:00-0',
+      'event:ev-compare-later:2026-12-15@2026-12-15T11:00-0',
+    ])
+
+    const backUser = 'u-compare-back'
+    const backFake = await makeClawUser(backUser)
+    await seedEvent({
+      id: 'ev-compare-back',
+      userId: backUser,
+      title: '改回原来',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 0,
+    })
+    await runScheduled(Date.parse('2026-12-15T02:00:00Z'), backFake)
+    await execSql(
+      `UPDATE events SET start_time = '11:00', end_time = '12:00'
+        WHERE id = 'ev-compare-back' AND user_id = ?`,
+      [backUser],
+    )
+    await runScheduled(Date.parse('2026-12-15T03:00:00Z'), backFake)
+    expect(backFake.sends).toHaveLength(2)
+    await execSql(
+      `UPDATE events SET start_time = '10:00', end_time = '11:00'
+        WHERE id = 'ev-compare-back' AND user_id = ?`,
+      [backUser],
+    )
+    await runScheduled(Date.parse('2026-12-15T04:01:00Z'), backFake)
+    expect(backFake.sends).toHaveLength(2)
+    expect((await logsFor(backUser)).map((row) => row.dedupe_key)).toEqual([
+      'event:ev-compare-back:2026-12-15@2026-12-15T10:00-0',
+      'event:ev-compare-back:2026-12-15@2026-12-15T11:00-0',
+    ])
   })
 })
 
@@ -1264,7 +1441,7 @@ describe('重复日程的单次改动与 5 分钟提醒', () => {
     ])
     const logs = await logsFor(userId)
     expect(logs.map((row) => row.dedupe_key)).toEqual([
-      'event:ev-repeat-time:2026-12-15',
+      'event:ev-repeat-time:2026-12-15@2026-12-15T15:00-15',
     ])
   })
 
@@ -1300,7 +1477,7 @@ describe('重复日程的单次改动与 5 分钟提醒', () => {
     expect(movedDay.texts()).toEqual(['【小日子】⏰ 15 分钟后：挪走'])
     const movedLogs = await logsFor(movedUser)
     expect(movedLogs.map((row) => row.dedupe_key)).toEqual([
-      'event:ev-moved:2026-12-15',
+      'event:ev-moved:2026-12-15@2026-12-23T10:00-15',
     ])
 
     const cancelUser = 'u-override-cancel'
@@ -2073,7 +2250,7 @@ describe('返工 1：人多不漏发、先后与上限', () => {
     expect(logs).toEqual([
       {
         status: 'skipped',
-        dedupe_key: `event:${eventId}:2026-12-15`,
+        dedupe_key: `event:${eventId}:2026-12-15@2026-12-15T09:00-15`,
       },
     ])
     const second = await runReminderJob({
@@ -2126,10 +2303,10 @@ describe('返工 2：检查出来的 4 处', () => {
     const failed = await logsFor(userId)
     expect(failed).toHaveLength(1)
     expect(failed[0].status).toBe('failed')
-    expect(failed[0].dedupe_key).toBe('event:ev-partial-a:2026-12-15')
+    expect(failed[0].dedupe_key).toBe('event:ev-partial-a:2026-12-15@2026-12-15T09:15-15')
     expect(JSON.parse(failed[0].items).keys).toEqual([
-      'event:ev-partial-a:2026-12-15',
-      'event:ev-partial-b:2026-12-15',
+      'event:ev-partial-a:2026-12-15@2026-12-15T09:15-15',
+      'event:ev-partial-b:2026-12-15@2026-12-15T09:23-15',
     ])
 
     fake.serverchanStatus = 200
@@ -2153,11 +2330,11 @@ describe('返工 2：检查出来的 4 处', () => {
     ).toEqual([
       {
         status: 'skipped',
-        dedupe_key: 'event:ev-partial-a:2026-12-15',
+        dedupe_key: 'event:ev-partial-a:2026-12-15@2026-12-15T09:15-15',
       },
       {
         status: 'sent',
-        dedupe_key: 'event:ev-partial-b:2026-12-15',
+        dedupe_key: 'event:ev-partial-b:2026-12-15@2026-12-15T09:23-15',
       },
     ])
   })
@@ -2249,10 +2426,10 @@ describe('返工 2：检查出来的 4 处', () => {
     )
     expect(rows).toHaveLength(1)
     expect(rows[0]?.status).toBe('skipped')
-    expect(rows[0]?.dedupe_key).toBe('event:ev-both-a:2026-12-15')
+    expect(rows[0]?.dedupe_key).toBe('event:ev-both-a:2026-12-15@2026-12-15T09:15-15')
     expect(JSON.parse(rows[0]?.items ?? '{}').keys).toEqual([
-      'event:ev-both-a:2026-12-15',
-      'event:ev-both-b:2026-12-15',
+      'event:ev-both-a:2026-12-15@2026-12-15T09:15-15',
+      'event:ev-both-b:2026-12-15@2026-12-15T09:23-15',
     ])
   })
 
@@ -2648,7 +2825,7 @@ describe('返工 2：检查出来的 4 处', () => {
     expect(await logsFor('u-late-item-ok')).toMatchObject([
       {
         status: 'skipped',
-        dedupe_key: 'event:ev-late-item-ok:2026-12-15',
+        dedupe_key: 'event:ev-late-item-ok:2026-12-15@2026-12-15T09:00-15',
       },
     ])
     const itemTooLate = await makeUser('u-late-item-no', itemOnly)
@@ -2744,7 +2921,7 @@ describe('返工 2：检查出来的 4 处', () => {
     expect(await logsFor('u-late-recurring-ok')).toMatchObject([
       {
         status: 'skipped',
-        dedupe_key: 'event:ev-late-recurring-ok:2026-12-15',
+        dedupe_key: 'event:ev-late-recurring-ok:2026-12-15@2026-12-15T09:15-15',
       },
     ])
     const recurringTooLate = await makeUser(
@@ -2853,7 +3030,7 @@ describe('返工 2：检查出来的 4 处', () => {
     })
     await seedSentLog({
       userId: 'u-no-skip-sent',
-      key: 'event:ev-no-skip-sent:2026-12-15',
+      key: 'event:ev-no-skip-sent:2026-12-15@2026-12-15T09:15-15',
       kind: 'event',
     })
     await makeUser('u-no-skip-done')
@@ -2881,7 +3058,7 @@ describe('返工 2：检查出来的 4 处', () => {
     })
     await seedSentLog({
       userId: 'u-no-skip-r-sent',
-      key: 'event:ev-no-skip-r-sent:2026-12-15',
+      key: 'event:ev-no-skip-r-sent:2026-12-15@2026-12-15T09:15-15',
       kind: 'event',
     })
     await makeUser('u-no-skip-r-done')
@@ -3077,5 +3254,1323 @@ describe('返工 2：检查出来的 4 处', () => {
     expect(fallbackFake.sends).toHaveLength(1)
     expect(fallbackFake.texts()[0]).toContain('今天没有安排')
     expect((await logsFor(fallbackUser))[0]?.status).toBe('sent')
+  })
+})
+
+describe('改了时间要按新时间再提醒（固定场景，走真的定时程序）', () => {
+  async function makeClawReminderUser(
+    userId: string,
+    notify: Notify = makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+    }),
+  ): Promise<FakePush> {
+    await seedClawbot(userId)
+    await setNotify(userId, notify)
+    return new FakePush()
+  }
+
+  async function makeServerReminderUser(
+    userId: string,
+    notify: Notify = makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+    }),
+  ): Promise<FakePush> {
+    await insertUser(userId, userId.replace(/-/g, '_'))
+    await seedServerchan(userId)
+    await setNotify(userId, notify)
+    const fake = new FakePush()
+    fake.registerServerchan(userId)
+    return fake
+  }
+
+  it('1 真机：14:15 提前 0 分钟发过，14:20 改到 14:56，14:56 再发一条，push_log 两条都是 sent', async () => {
+    const userId = 'u-reremind-real'
+    const fake = await makeServerReminderUser(userId)
+    await seedEvent({
+      id: 'ev-real',
+      userId,
+      title: '拿快递',
+      date: '2026-12-28',
+      startTime: '14:15',
+      endTime: '15:15',
+      remindMinutes: 0,
+    })
+    await runScheduled(Date.parse('2026-12-28T06:15:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 现在：拿快递'])
+    await runScheduled(Date.parse('2026-12-28T06:20:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    await execSql(
+      `UPDATE events SET start_time = '14:56', end_time = '15:56'
+        WHERE id = 'ev-real' AND user_id = ?`,
+      [userId],
+    )
+    await runScheduled(Date.parse('2026-12-28T06:55:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    await runScheduled(Date.parse('2026-12-28T06:56:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 现在：拿快递',
+      '【小日子】⏰ 现在：拿快递',
+    ])
+    const logs = await logsFor(userId)
+    expect(
+      logs.map((row) => ({ status: row.status, dedupe_key: row.dedupe_key })),
+    ).toEqual([
+      {
+        status: 'sent',
+        dedupe_key: 'event:ev-real:2026-12-28@2026-12-28T14:15-0',
+      },
+      {
+        status: 'sent',
+        dedupe_key: 'event:ev-real:2026-12-28@2026-12-28T14:56-0',
+      },
+    ])
+  })
+
+  it('2 只改标题、备注、分类、结束时间不重发；改回原时间不重发；提前量变小才再发', async () => {
+    const metaUser = 'u-reremind-meta'
+    const metaFake = await makeClawReminderUser(metaUser)
+    await execSql(
+      `INSERT INTO categories (id, user_id, name, color)
+       VALUES ('cat-reremind', ?, '学习', '#336699')`,
+      [metaUser],
+    )
+    await seedEvent({
+      id: 'ev-meta',
+      userId: metaUser,
+      title: '旧标题',
+      date: '2026-12-28',
+      startTime: '14:15',
+      endTime: '15:15',
+      remindMinutes: 0,
+    })
+    await runScheduled(Date.parse('2026-12-28T06:15:00Z'), metaFake)
+    expect(metaFake.sends).toHaveLength(1)
+    await execSql(
+      `UPDATE events
+          SET title = '新标题', note = '新备注', category_id = 'cat-reremind',
+              end_time = '16:00'
+        WHERE id = 'ev-meta' AND user_id = ?`,
+      [metaUser],
+    )
+    await runScheduled(Date.parse('2026-12-28T06:16:00Z'), metaFake)
+    expect(metaFake.sends).toHaveLength(1)
+    expect(await logsFor(metaUser)).toHaveLength(1)
+
+    const backUser = 'u-reremind-back'
+    const backFake = await makeClawReminderUser(backUser)
+    await seedEvent({
+      id: 'ev-back',
+      userId: backUser,
+      title: '改回原时间',
+      date: '2026-12-28',
+      startTime: '14:15',
+      endTime: '15:15',
+      remindMinutes: 0,
+    })
+    await runScheduled(Date.parse('2026-12-28T06:15:00Z'), backFake)
+    expect(backFake.sends).toHaveLength(1)
+    await execSql(
+      `UPDATE events SET start_time = '14:56', end_time = '15:56'
+        WHERE id = 'ev-back' AND user_id = ?`,
+      [backUser],
+    )
+    await execSql(
+      `UPDATE events SET start_time = '14:15', end_time = '15:15'
+        WHERE id = 'ev-back' AND user_id = ?`,
+      [backUser],
+    )
+    await runScheduled(Date.parse('2026-12-28T06:16:00Z'), backFake)
+    await runScheduled(Date.parse('2026-12-28T06:56:00Z'), backFake)
+    expect(backFake.sends).toHaveLength(1)
+    expect(await logsFor(backUser)).toHaveLength(1)
+
+    const leadUser = 'u-reremind-lead'
+    const leadFake = await makeClawReminderUser(leadUser)
+    await seedEvent({
+      id: 'ev-lead',
+      userId: leadUser,
+      title: '改提前量',
+      date: '2026-12-28',
+      startTime: '14:56',
+      endTime: '15:56',
+      remindMinutes: 10,
+    })
+    await runScheduled(Date.parse('2026-12-28T06:46:00Z'), leadFake)
+    expect(leadFake.texts()).toEqual(['【小日子】⏰ 10 分钟后：改提前量'])
+    await execSql(
+      `UPDATE events SET remind_minutes = 15
+        WHERE id = 'ev-lead' AND user_id = ?`,
+      [leadUser],
+    )
+    await runScheduled(Date.parse('2026-12-28T06:47:00Z'), leadFake)
+    expect(leadFake.sends).toHaveLength(1)
+    await execSql(
+      `UPDATE events SET remind_minutes = 5
+        WHERE id = 'ev-lead' AND user_id = ?`,
+      [leadUser],
+    )
+    await runScheduled(Date.parse('2026-12-28T06:51:00Z'), leadFake)
+    expect(leadFake.texts()).toEqual([
+      '【小日子】⏰ 10 分钟后：改提前量',
+      '【小日子】⏰ 5 分钟后：改提前量',
+    ])
+    const leadLogs = await logsFor(leadUser)
+    expect(leadLogs.map((row) => row.dedupe_key)).toEqual([
+      'event:ev-lead:2026-12-28@2026-12-28T14:56-10',
+      'event:ev-lead:2026-12-28@2026-12-28T14:56-5',
+    ])
+  })
+
+  it('3 明天的全天日程前一天提醒过，改成今天晚上八点后在八点提醒', async () => {
+    const userId = 'u-reremind-allday-to-night'
+    const fake = await makeClawReminderUser(userId)
+    await seedEvent({
+      id: 'ev-allday-night',
+      userId,
+      title: '全天改晚上',
+      date: '2026-12-29',
+      allDay: true,
+      startTime: null,
+      endTime: null,
+      remindMinutes: 1440,
+    })
+    await runScheduled(Date.parse('2026-12-27T16:00:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 明天：全天改晚上'])
+    await execSql(
+      `UPDATE events
+          SET date = '2026-12-28', all_day = 0, start_time = '20:00',
+              end_time = '21:00', remind_minutes = 0
+        WHERE id = 'ev-allday-night' AND user_id = ?`,
+      [userId],
+    )
+    await runScheduled(Date.parse('2026-12-28T12:00:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 明天：全天改晚上',
+      '【小日子】⏰ 现在：全天改晚上',
+    ])
+    const logs = await logsFor(userId)
+    expect(logs.map((row) => row.dedupe_key)).toEqual([
+      'event:ev-allday-night:2026-12-29@2026-12-29Tday-1440',
+      'event:ev-allday-night:2026-12-28@2026-12-28T20:00-0',
+    ])
+  })
+
+  it('4 重复日程：单独改今天这一次的时间，明天那次不受影响', async () => {
+    const userId = 'u-reremind-rec-time'
+    const fake = await makeClawReminderUser(userId)
+    await seedEvent({
+      id: 'ev-rec-time',
+      userId,
+      title: '每天日程',
+      date: '2026-12-10',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    await seedOverride({
+      eventId: 'ev-rec-time',
+      userId,
+      occurrenceDate: '2026-12-15',
+      patch: { startTime: '15:00', endTime: '16:00' },
+    })
+    await runScheduled(Date.parse('2026-12-15T06:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(2)
+    await execSql(
+      `UPDATE event_overrides SET patch = ?
+        WHERE event_id = 'ev-rec-time' AND occurrence_date = '2026-12-15'`,
+      [JSON.stringify({ startTime: '17:00', endTime: '18:00' })],
+    )
+    await runScheduled(Date.parse('2026-12-15T08:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(3)
+    await runScheduled(Date.parse('2026-12-16T01:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(4)
+    expect(
+      (await logsFor(userId)).map((row) => row.dedupe_key),
+    ).toEqual([
+      'event:ev-rec-time:2026-12-15@2026-12-15T10:00-15',
+      'event:ev-rec-time:2026-12-15@2026-12-15T15:00-15',
+      'event:ev-rec-time:2026-12-15@2026-12-15T17:00-15',
+      'event:ev-rec-time:2026-12-16@2026-12-16T10:00-15',
+    ])
+  })
+
+  it('4 重复日程：单独挪到后天，按挪后的日期提醒，别的那些次不受影响', async () => {
+    const userId = 'u-reremind-rec-move'
+    const fake = await makeClawReminderUser(userId)
+    await seedEvent({
+      id: 'ev-rec-move',
+      userId,
+      title: '每周日程',
+      date: '2026-12-01',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=WEEKLY;BYDAY=TU' }),
+    })
+    await seedOverride({
+      eventId: 'ev-rec-move',
+      userId,
+      occurrenceDate: '2026-12-15',
+      patch: { date: '2026-12-17' },
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.sends).toEqual([])
+    await runScheduled(Date.parse('2026-12-17T01:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    await runScheduled(Date.parse('2026-12-22T01:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(2)
+    expect(
+      (await logsFor(userId)).map((row) => row.dedupe_key),
+    ).toEqual([
+      'event:ev-rec-move:2026-12-15@2026-12-17T10:00-15',
+      'event:ev-rec-move:2026-12-22@2026-12-22T10:00-15',
+    ])
+  })
+
+  it('4 重复日程：全部都改到今天更晚，今天已提醒的再提醒一次，后面的按新时间', async () => {
+    const userId = 'u-reremind-rec-all'
+    const fake = await makeClawReminderUser(userId)
+    await seedEvent({
+      id: 'ev-rec-all',
+      userId,
+      title: '全部改时间',
+      date: '2026-12-10',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    await execSql(
+      `UPDATE events SET start_time = '14:00', end_time = '15:00'
+        WHERE id = 'ev-rec-all' AND user_id = ?`,
+      [userId],
+    )
+    await runScheduled(Date.parse('2026-12-15T05:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(2)
+    await runScheduled(Date.parse('2026-12-16T01:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(2)
+    await runScheduled(Date.parse('2026-12-16T05:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(3)
+    expect(
+      (await logsFor(userId)).map((row) => row.dedupe_key),
+    ).toEqual([
+      'event:ev-rec-all:2026-12-15@2026-12-15T10:00-15',
+      'event:ev-rec-all:2026-12-15@2026-12-15T14:00-15',
+      'event:ev-rec-all:2026-12-16@2026-12-16T14:00-15',
+    ])
+  })
+
+  it('5 截止：改钟点、改提前天数、改设置里的钟点都不重发', async () => {
+    const userId = 'u-reremind-deadline-settings'
+    const notify = makeNotify({
+      summary: { enabled: false },
+      itemReminder: { enabled: false },
+      deadline: { enabled: true, time: '20:00', daysBefore: 1 },
+    })
+    const fake = await makeClawReminderUser(userId, notify)
+    await seedEvent({
+      id: 'dl-settings',
+      userId,
+      kind: 'deadline',
+      title: '交作业',
+      date: '2026-12-16',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+    })
+    await runScheduled(Date.parse('2026-12-15T12:00:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】📌 明天截止：交作业'])
+    await execSql(
+      `UPDATE events SET start_time = '12:00'
+        WHERE id = 'dl-settings' AND user_id = ?`,
+      [userId],
+    )
+    await runScheduled(Date.parse('2026-12-15T12:01:00Z'), fake)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        itemReminder: { enabled: false },
+        deadline: { enabled: true, time: '20:00', daysBefore: 2 },
+      }),
+    )
+    await runScheduled(Date.parse('2026-12-15T12:02:00Z'), fake)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        itemReminder: { enabled: false },
+        deadline: { enabled: true, time: '18:00', daysBefore: 1 },
+      }),
+    )
+    await runScheduled(Date.parse('2026-12-15T12:03:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    const logs = await logsFor(userId)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]?.status).toBe('sent')
+    expect(logs[0]?.dedupe_key).toBe('deadline:dl-settings:2026-12-16')
+  })
+
+  it('5 重复截止：单独挪到更晚的日期再提醒，挪到更早的不提醒', async () => {
+    const laterUser = 'u-reremind-deadline-later'
+    const deadlineNotify = makeNotify({
+      summary: { enabled: false },
+      itemReminder: { enabled: false },
+      deadline: { enabled: true, time: '20:00', daysBefore: 1 },
+    })
+    const laterFake = await makeClawReminderUser(laterUser, deadlineNotify)
+    await seedEvent({
+      id: 'dl-move-later',
+      userId: laterUser,
+      kind: 'deadline',
+      title: '每周截止',
+      date: '2026-12-01',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=WEEKLY;BYDAY=TU' }),
+    })
+    await seedOverride({
+      eventId: 'dl-move-later',
+      userId: laterUser,
+      occurrenceDate: '2026-12-15',
+      patch: { date: '2026-12-18' },
+    })
+    await runScheduled(Date.parse('2026-12-14T12:00:00Z'), laterFake)
+    expect(laterFake.sends).toEqual([])
+    await runScheduled(Date.parse('2026-12-17T12:00:00Z'), laterFake)
+    expect(laterFake.sends).toHaveLength(1)
+    expect((await logsFor(laterUser)).map((row) => row.dedupe_key)).toEqual([
+      'deadline:dl-move-later:2026-12-15@2026-12-18',
+    ])
+
+    const earlierUser = 'u-reremind-deadline-earlier'
+    const earlierFake = await makeClawReminderUser(earlierUser, deadlineNotify)
+    await seedEvent({
+      id: 'dl-move-earlier',
+      userId: earlierUser,
+      kind: 'deadline',
+      title: '挪早的截止',
+      date: '2026-12-01',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=WEEKLY;BYDAY=TU' }),
+    })
+    await seedOverride({
+      eventId: 'dl-move-earlier',
+      userId: earlierUser,
+      occurrenceDate: '2026-12-22',
+      patch: { date: '2026-12-24' },
+    })
+    await execSql(
+      `INSERT INTO push_log (
+         id, user_id, kind, dedupe_key, status, items, error, created_at
+       ) VALUES (?, ?, 'deadline', ?, 'sent', ?, NULL, ?)`,
+      [
+        newUuidV7(),
+        earlierUser,
+        'deadline:dl-move-earlier:2026-12-22@2026-12-24',
+        JSON.stringify({
+          keys: ['deadline:dl-move-earlier:2026-12-22@2026-12-24'],
+          tried: [{ via: 'clawbot', result: 'sent' }],
+        }),
+        '2026-12-23T12:00:00.000Z',
+      ],
+    )
+    await execSql(
+      `UPDATE event_overrides SET patch = ?
+        WHERE event_id = 'dl-move-earlier' AND occurrence_date = '2026-12-22'`,
+      [JSON.stringify({ date: '2026-12-20' })],
+    )
+    await runScheduled(Date.parse('2026-12-23T12:05:00Z'), earlierFake)
+    expect(earlierFake.sends).toEqual([])
+    expect(await logsFor(earlierUser)).toHaveLength(1)
+  })
+
+  it('6 旧 key：sent、skipped、failed 可重试，dedupe_key 与 items.keys 都认；没改不重发，改晚才发', async () => {
+    const cases = [
+      {
+        userId: 'u-reremind-old-sent',
+        eventId: 'ev-old-sent',
+        title: '旧已发',
+        status: 'sent',
+        createdAt: '2026-12-15T01:45:00.000Z',
+        oldInDedupe: true,
+        oldInItems: false,
+      },
+      {
+        userId: 'u-reremind-old-skipped',
+        eventId: 'ev-old-skipped',
+        title: '旧跳过',
+        status: 'skipped',
+        createdAt: '2026-12-15T02:00:00.000Z',
+        oldInDedupe: false,
+        oldInItems: true,
+      },
+      {
+        userId: 'u-reremind-old-failed',
+        eventId: 'ev-old-failed',
+        title: '旧失败可重试',
+        status: 'failed',
+        createdAt: '2026-12-15T01:45:00.000Z',
+        oldInDedupe: false,
+        oldInItems: true,
+      },
+    ] as const
+    const fake = new FakePush()
+    for (const item of cases) {
+      await insertUser(item.userId, item.userId.replace(/-/g, '_'))
+      await seedServerchan(item.userId)
+      fake.registerServerchan(item.userId)
+      await setNotify(
+        item.userId,
+        makeNotify({
+          summary: { enabled: false },
+          deadline: { enabled: false },
+        }),
+      )
+      await seedEvent({
+        id: item.eventId,
+        userId: item.userId,
+        title: item.title,
+        date: '2026-12-15',
+        startTime: '10:00',
+        endTime: '11:00',
+        remindMinutes: 15,
+      })
+      const oldKey = `event:${item.eventId}:2026-12-15`
+      await execSql(
+        `INSERT INTO push_log (
+           id, user_id, kind, dedupe_key, status, items, error, created_at
+         ) VALUES (?, ?, 'event', ?, ?, ?, NULL, ?)`,
+        [
+          newUuidV7(),
+          item.userId,
+          item.oldInDedupe ? oldKey : 'summary:2026-12-14',
+          item.status,
+          JSON.stringify({
+            keys: item.oldInItems ? [oldKey] : [],
+            tried: [{ via: 'serverchan', result: item.status }],
+          }),
+          item.createdAt,
+        ],
+      )
+    }
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.sends).toEqual([])
+    for (const item of cases) {
+      expect(await logsFor(item.userId)).toHaveLength(1)
+    }
+    for (const item of cases) {
+      await execSql(
+        `UPDATE events SET start_time = '11:00', end_time = '12:00'
+          WHERE id = ? AND user_id = ?`,
+        [item.eventId, item.userId],
+      )
+    }
+    await runScheduled(Date.parse('2026-12-15T02:45:00Z'), fake)
+    expect(fake.sends).toHaveLength(3)
+    expect(fake.texts().sort()).toEqual([
+      '【小日子】⏰ 15 分钟后：旧已发',
+      '【小日子】⏰ 15 分钟后：旧跳过',
+      '【小日子】⏰ 15 分钟后：旧失败可重试',
+    ].sort())
+    for (const item of cases) {
+      const logs = await logsFor(item.userId)
+      expect(logs).toHaveLength(2)
+      expect(logs[1]).toMatchObject({
+        status: 'sent',
+        dedupe_key: `event:${item.eventId}:2026-12-15@2026-12-15T11:00-15`,
+      })
+    }
+  })
+
+  it('7 换时区（上海到洛杉矶）与过夏令时那天，没改的不重发', async () => {
+    const tzUser = 'u-reremind-tz'
+    const tzNotify = makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+      tz: 'Asia/Shanghai',
+    })
+    const tzFake = await makeClawReminderUser(tzUser, tzNotify)
+    await seedEvent({
+      id: 'ev-tz',
+      userId: tzUser,
+      title: '换时区日程',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), tzFake)
+    expect(tzFake.sends).toHaveLength(1)
+    await setNotify(
+      tzUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        tz: 'America/Los_Angeles',
+      }),
+    )
+    await runScheduled(Date.parse('2026-12-15T17:45:00Z'), tzFake)
+    expect(tzFake.sends).toHaveLength(1)
+    expect((await logsFor(tzUser)).map((row) => row.dedupe_key)).toEqual([
+      'event:ev-tz:2026-12-15@2026-12-15T10:00-15',
+    ])
+
+    const dstUser = 'u-reremind-dst'
+    const dstNotify = makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+      tz: 'America/Los_Angeles',
+    })
+    const dstFake = await makeClawReminderUser(dstUser, dstNotify)
+    await seedEvent({
+      id: 'ev-dst',
+      userId: dstUser,
+      title: '夏令时日程',
+      date: '2027-03-14',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+    })
+    await runScheduled(Date.parse('2027-03-14T16:45:00Z'), dstFake)
+    expect(dstFake.sends).toHaveLength(1)
+    await runScheduled(Date.parse('2027-03-14T17:00:00Z'), dstFake)
+    expect(dstFake.sends).toHaveLength(1)
+    expect((await logsFor(dstUser)).map((row) => row.dedupe_key)).toEqual([
+      'event:ev-dst:2027-03-14@2027-03-14T10:00-15',
+    ])
+
+    const fallUser = 'u-reremind-dst-fall'
+    const fallNotify = makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+      tz: 'America/Los_Angeles',
+    })
+    const fallFake = await makeClawReminderUser(fallUser, fallNotify)
+    await seedEvent({
+      id: 'ev-dst-fall',
+      userId: fallUser,
+      title: '拨回钟点',
+      date: '2027-11-07',
+      startTime: '01:30',
+      endTime: '02:30',
+      remindMinutes: 0,
+    })
+    await runScheduled(Date.parse('2027-11-07T08:30:00Z'), fallFake)
+    expect(fallFake.sends).toHaveLength(1)
+    await runScheduled(Date.parse('2027-11-07T09:30:00Z'), fallFake)
+    expect(fallFake.sends).toHaveLength(1)
+    expect((await logsFor(fallUser)).map((row) => row.dedupe_key)).toEqual([
+      'event:ev-dst-fall:2027-11-07@2027-11-07T01:30-0',
+    ])
+  })
+
+  it('8 失败以后改时间只发新的那一条，旧的失败不再补发', async () => {
+    const userId = 'u-reremind-fail-change'
+    const fake = await makeServerReminderUser(userId)
+    await seedEvent({
+      id: 'ev-fail-change',
+      userId,
+      title: '失败后改时间',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 0,
+    })
+    fake.serverchanStatus = 500
+    fake.serverchanBody = { code: 500, message: 'factory error' }
+    await runScheduled(Date.parse('2026-12-15T02:00:00Z'), fake)
+    expect(fake.sends).toEqual([])
+    const failed = await logsFor(userId)
+    expect(failed).toHaveLength(1)
+    expect(failed[0]?.status).toBe('failed')
+    expect(failed[0]?.dedupe_key).toBe(
+      'event:ev-fail-change:2026-12-15@2026-12-15T10:00-0',
+    )
+    await execSql(
+      `UPDATE events SET start_time = '10:30', end_time = '11:30'
+        WHERE id = 'ev-fail-change' AND user_id = ?`,
+      [userId],
+    )
+    fake.serverchanStatus = 200
+    fake.serverchanBody = { code: 0, message: 'ok' }
+    await runScheduled(Date.parse('2026-12-15T02:30:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 现在：失败后改时间'])
+    await runScheduled(Date.parse('2026-12-15T02:31:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    const logs = await logsFor(userId)
+    expect(
+      logs.map((row) => ({ status: row.status, dedupe_key: row.dedupe_key })),
+    ).toEqual([
+      {
+        status: 'failed',
+        dedupe_key: 'event:ev-fail-change:2026-12-15@2026-12-15T10:00-0',
+      },
+      {
+        status: 'sent',
+        dedupe_key: 'event:ev-fail-change:2026-12-15@2026-12-15T10:30-0',
+      },
+    ])
+  })
+
+  it('8 晚到跳过以后改时间只发新的那一条，下一分钟不重复', async () => {
+    const userId = 'u-reremind-skip-change'
+    const fake = await makeClawReminderUser(userId)
+    await seedEvent({
+      id: 'ev-skip-change',
+      userId,
+      title: '跳过后改时间',
+      date: '2026-12-15',
+      startTime: '09:00',
+      endTime: '10:00',
+      remindMinutes: 0,
+    })
+    await runScheduled(Date.parse('2026-12-15T01:20:00Z'), fake)
+    expect(fake.sends).toEqual([])
+    const skippedLogs = await logsFor(userId)
+    expect(skippedLogs).toMatchObject([
+      {
+        status: 'skipped',
+        dedupe_key: 'event:ev-skip-change:2026-12-15@2026-12-15T09:00-0',
+      },
+    ])
+    await execSql(
+      `UPDATE events SET start_time = '10:00', end_time = '11:00'
+        WHERE id = 'ev-skip-change' AND user_id = ?`,
+      [userId],
+    )
+    await runScheduled(Date.parse('2026-12-15T02:00:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 现在：跳过后改时间'])
+    await runScheduled(Date.parse('2026-12-15T02:01:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    const logs = await logsFor(userId)
+    expect(
+      logs.map((row) => ({ status: row.status, dedupe_key: row.dedupe_key })),
+    ).toEqual([
+      {
+        status: 'skipped',
+        dedupe_key: 'event:ev-skip-change:2026-12-15@2026-12-15T09:00-0',
+      },
+      {
+        status: 'sent',
+        dedupe_key: 'event:ev-skip-change:2026-12-15@2026-12-15T10:00-0',
+      },
+    ])
+  })
+
+  it('8 同一分钟并发跑两次、下一分钟再跑，同一条只发一次', async () => {
+    const userId = 'u-reremind-race'
+    const fake = await makeClawReminderUser(userId)
+    await seedEvent({
+      id: 'ev-race',
+      userId,
+      title: '并发日程',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 0,
+    })
+    const now = Date.parse('2026-12-15T02:00:00Z')
+    await execSql(
+      `UPDATE push_channels SET created_at = ?, last_spoke_at = ?
+        WHERE user_id = ? AND provider = 'clawbot'`,
+      [
+        new Date(now - 60 * 60_000).toISOString(),
+        new Date(now - 30_000).toISOString(),
+        userId,
+      ],
+    )
+    vi.stubGlobal('fetch', fake.fetch)
+    const ctl = controller(now)
+    await Promise.all([
+      cron.scheduled(ctl, testEnv(), {} as ExecutionContext),
+      cron.scheduled(ctl, testEnv(), {} as ExecutionContext),
+    ])
+    expect(fake.sends).toHaveLength(1)
+    await runScheduled(now + 60_000, fake)
+    expect(fake.sends).toHaveLength(1)
+    const logs = await logsFor(userId)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]?.status).toBe('sent')
+    expect(logs[0]?.dedupe_key).toBe(
+      'event:ev-race:2026-12-15@2026-12-15T10:00-0',
+    )
+  })
+
+  it('9 每日汇总、节日祝福的 key 和次数一点没变', async () => {
+    const userId = 'u-reremind-summary-holiday'
+    const fake = await makeClawReminderUser(
+      userId,
+      makeNotify({
+        summary: { enabled: true, time: '07:30' },
+        itemReminder: { enabled: false },
+        deadline: { enabled: false },
+        holiday: { enabled: true },
+      }),
+    )
+    await runScheduled(Date.parse('2026-11-30T23:30:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】今天没有安排\n📅 明年的放假安排该更新了',
+    ])
+    const firstLogs = await logsFor(userId)
+    expect(firstLogs).toHaveLength(1)
+    expect(firstLogs[0]?.dedupe_key).toBe('summary:2026-12-01')
+    expect(JSON.parse(firstLogs[0]?.items ?? '{}').keys).toEqual([
+      'summary:2026-12-01',
+      'holiday-data:2026',
+    ])
+    await runScheduled(Date.parse('2026-11-30T23:31:00Z'), fake)
+    expect(fake.sends).toHaveLength(1)
+    await runScheduled(Date.parse('2026-12-01T23:30:00Z'), fake)
+    expect(fake.sends).toHaveLength(2)
+    const logs = await logsFor(userId)
+    expect(logs.map((row) => row.dedupe_key)).toEqual([
+      'summary:2026-12-01',
+      'summary:2026-12-02',
+    ])
+  })
+})
+
+describe('提醒里带上备注（固定场景，走真的定时程序）', () => {
+  async function makeClawUser(
+    userId: string,
+    notify: Notify = makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+    }),
+  ): Promise<FakePush> {
+    await seedClawbot(userId)
+    await setNotify(userId, notify)
+    return new FakePush()
+  }
+
+  it('日程、截止、全天、自己写的文字都带备注；没备注时和以前一个字不差', async () => {
+    const userId = 'u-note-basic'
+    const fake = await makeClawUser(
+      userId,
+      makeNotify({ summary: { enabled: false } }),
+    )
+    await seedEvent({
+      id: 'ev-note-event',
+      userId,
+      title: '交材料',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '带身份证和两张照片',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 15 分钟后：交材料\n带身份证和两张照片',
+    ])
+
+    await seedEvent({
+      id: 'dl-note',
+      userId,
+      kind: 'deadline',
+      title: '高数作业',
+      date: '2026-12-16',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      note: '写在第 3 页',
+    })
+    await runScheduled(Date.parse('2026-12-15T12:00:00Z'), fake)
+    expect(fake.texts()[1]).toBe(
+      '【小日子】📌 明天截止：高数作业\n写在第 3 页',
+    )
+
+    await seedEvent({
+      id: 'ev-note-allday',
+      userId,
+      title: '比赛',
+      date: '2026-12-17',
+      allDay: true,
+      startTime: null,
+      endTime: null,
+      remindMinutes: 240,
+      note: '记得带伞',
+    })
+    await runScheduled(Date.parse('2026-12-16T12:00:00Z'), fake)
+    expect(fake.texts()[2]).toBe('【小日子】⏰ 明天：比赛\n记得带伞')
+
+    const customUser = 'u-note-custom'
+    const customFake = await makeClawUser(
+      customUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        itemReminder: { text: '提醒：{多久}后要做{名字} {地点}' },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-note-custom',
+      userId: customUser,
+      title: '数学',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '备注里{名字}和{多久}都不换',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), customFake)
+    expect(customFake.texts()).toEqual([
+      '【小日子】提醒：15 分钟后要做数学\n备注里{名字}和{多久}都不换',
+    ])
+
+    const noneUser = 'u-note-none'
+    const noneFake = await makeClawUser(noneUser)
+    await seedEvent({
+      id: 'ev-note-none',
+      userId: noneUser,
+      title: '交材料',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), noneFake)
+    expect(noneFake.texts()).toEqual(['【小日子】⏰ 15 分钟后：交材料'])
+  })
+
+  it('备注整理：空白、换行、正好 60 字、61 字、第 60 个是表情', async () => {
+    const userId = 'u-note-fit'
+    const fake = await makeClawUser(userId)
+    const cases = [
+      {
+        id: 'ev-fit-blank',
+        minute: '00',
+        title: '空白备注',
+        note: '   \n\t  ',
+      },
+      {
+        id: 'ev-fit-collapse',
+        minute: '01',
+        title: '整理备注',
+        note: ' 第一行\n第二行 \t 三   四 ',
+      },
+      {
+        id: 'ev-fit-60',
+        minute: '02',
+        title: '正好60',
+        note: '甲'.repeat(60),
+      },
+      {
+        id: 'ev-fit-61',
+        minute: '03',
+        title: '超过60',
+        note: '乙'.repeat(61),
+      },
+      {
+        id: 'ev-fit-emoji60',
+        minute: '04',
+        title: '表情第60',
+        note: `${'丙'.repeat(59)}👨‍👩‍👧‍👦丁`,
+      },
+      {
+        id: 'ev-fit-emoji-exact',
+        minute: '05',
+        title: '表情正好60',
+        note: `${'戊'.repeat(59)}👨‍👩‍👧‍👦`,
+      },
+    ]
+    for (const item of cases) {
+      await seedEvent({
+        id: item.id,
+        userId,
+        title: item.title,
+        date: '2026-12-15',
+        startTime: `10:${item.minute}`,
+        endTime: `11:${item.minute}`,
+        remindMinutes: 15,
+        note: item.note,
+      })
+    }
+    for (const item of cases) {
+      await runScheduled(
+        Date.parse(`2026-12-15T01:45:00Z`) + Number(item.minute) * 60_000,
+        fake,
+      )
+    }
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 15 分钟后：空白备注',
+      '【小日子】⏰ 15 分钟后：整理备注\n第一行 第二行 三 四',
+      `【小日子】⏰ 15 分钟后：正好60\n${'甲'.repeat(60)}`,
+      `【小日子】⏰ 15 分钟后：超过60\n${'乙'.repeat(60)}…`,
+      `【小日子】⏰ 15 分钟后：表情第60\n${'丙'.repeat(59)}👨‍👩‍👧‍👦…`,
+      `【小日子】⏰ 15 分钟后：表情正好60\n${'戊'.repeat(59)}👨‍👩‍👧‍👦`,
+    ])
+  })
+
+  it('备注有拦词整行不带；拦词在第 61 字以后也不带；标题有拦词备注也不带', async () => {
+    const userId = 'u-note-banned'
+    const fake = await makeClawUser(
+      userId,
+      makeNotify({ summary: { enabled: false } }),
+    )
+    await seedEvent({
+      id: 'ev-banned-note',
+      userId,
+      title: '正常日程',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '记得带月经用品',
+    })
+    await seedEvent({
+      id: 'ev-banned-note-late',
+      userId,
+      title: '截短后拦词',
+      date: '2026-12-15',
+      startTime: '10:01',
+      endTime: '11:01',
+      remindMinutes: 15,
+      note: `${'甲'.repeat(60)}月经`,
+    })
+    await seedEvent({
+      id: 'ev-banned-title',
+      userId,
+      title: '月经提醒',
+      date: '2026-12-15',
+      startTime: '10:02',
+      endTime: '11:02',
+      remindMinutes: 15,
+      note: '标题被拦备注也不该出现',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    await runScheduled(Date.parse('2026-12-15T01:46:00Z'), fake)
+    await runScheduled(Date.parse('2026-12-15T01:47:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 15 分钟后：正常日程',
+      '【小日子】⏰ 15 分钟后：截短后拦词',
+      '【小日子】⏰ 15 分钟后：打开小日子看',
+    ])
+
+    await seedEvent({
+      id: 'dl-banned-title',
+      userId,
+      kind: 'deadline',
+      title: '姨妈作业',
+      date: '2026-12-16',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      note: '截止标题被拦备注也不该出现',
+    })
+    await runScheduled(Date.parse('2026-12-15T12:00:00Z'), fake)
+    expect(fake.texts()[3]).toBe(
+      '【小日子】📌 明天截止：打开小日子看',
+    )
+  })
+
+  it('标题「已经」和备注「期待好消息」拼起来碰到拦词：日程照发原句、记 sent、下一分钟不再发', async () => {
+    const userId = 'u-note-cross-event'
+    const fake = await makeClawUser(
+      userId,
+      makeNotify({ summary: { enabled: false }, deadline: { enabled: false } }),
+    )
+    await seedEvent({
+      id: 'ev-note-cross',
+      userId,
+      title: '已经',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '期待好消息',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 15 分钟后：已经'])
+    const logs = await logsFor(userId)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]?.kind).toBe('event')
+    expect(logs[0]?.dedupe_key).toBe(
+      'event:ev-note-cross:2026-12-15@2026-12-15T10:00-15',
+    )
+    expect(logs[0]?.status).toBe('sent')
+
+    await runScheduled(Date.parse('2026-12-15T01:46:00Z'), fake)
+    expect(fake.texts()).toEqual(['【小日子】⏰ 15 分钟后：已经'])
+    expect(await logsFor(userId)).toHaveLength(1)
+  })
+
+  it('标题「已经」和备注「期待好消息」拼起来碰到拦词：截止和自定义文字照发原句、记 sent、下一分钟不再发', async () => {
+    const deadlineUser = 'u-note-cross-deadline'
+    const deadlineFake = await makeClawUser(
+      deadlineUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: true, daysBefore: 1, time: '20:00' },
+      }),
+    )
+    await seedEvent({
+      id: 'dl-note-cross',
+      userId: deadlineUser,
+      kind: 'deadline',
+      title: '已经',
+      date: '2026-12-16',
+      startTime: '23:59',
+      endTime: null,
+      remindMinutes: null,
+      note: '期待好消息',
+    })
+    await runScheduled(Date.parse('2026-12-15T12:00:00Z'), deadlineFake)
+    expect(deadlineFake.texts()).toEqual(['【小日子】📌 明天截止：已经'])
+    const deadlineLogs = await logsFor(deadlineUser)
+    expect(deadlineLogs).toHaveLength(1)
+    expect(deadlineLogs[0]?.kind).toBe('deadline')
+    expect(deadlineLogs[0]?.dedupe_key).toBe(
+      'deadline:dl-note-cross:2026-12-16',
+    )
+    expect(deadlineLogs[0]?.status).toBe('sent')
+
+    await runScheduled(Date.parse('2026-12-15T12:01:00Z'), deadlineFake)
+    expect(deadlineFake.texts()).toEqual(['【小日子】📌 明天截止：已经'])
+    expect(await logsFor(deadlineUser)).toHaveLength(1)
+
+    const customUser = 'u-note-cross-custom'
+    const customFake = await makeClawUser(
+      customUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+        itemReminder: { text: '提醒：{多久}后要做{名字}' },
+      }),
+    )
+    await seedEvent({
+      id: 'ev-note-cross-custom',
+      userId: customUser,
+      title: '已经',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '期待好消息',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), customFake)
+    expect(customFake.texts()).toEqual(['【小日子】提醒：15 分钟后要做已经'])
+    const customLogs = await logsFor(customUser)
+    expect(customLogs).toHaveLength(1)
+    expect(customLogs[0]?.dedupe_key).toBe(
+      'event:ev-note-cross-custom:2026-12-15@2026-12-15T10:00-15',
+    )
+    expect(customLogs[0]?.status).toBe('sent')
+
+    await runScheduled(Date.parse('2026-12-15T01:46:00Z'), customFake)
+    expect(customFake.texts()).toEqual(['【小日子】提醒：15 分钟后要做已经'])
+    expect(await logsFor(customUser)).toHaveLength(1)
+  })
+
+  it('标题和备注拼起来没问题时，备注照带，一个字不差', async () => {
+    const userId = 'u-note-cross-ok'
+    const fake = await makeClawUser(
+      userId,
+      makeNotify({ summary: { enabled: false }, deadline: { enabled: false } }),
+    )
+    await seedEvent({
+      id: 'ev-note-cross-ok',
+      userId,
+      title: '已经',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '好消息明天到',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 15 分钟后：已经\n好消息明天到',
+    ])
+  })
+
+  it('重复日程单独改过这一次备注的，用这一次的；别的次还是原来的', async () => {
+    const userId = 'u-note-override'
+    const fake = await makeClawUser(userId)
+    await seedEvent({
+      id: 'ev-note-rec',
+      userId,
+      title: '每天日程',
+      date: '2026-12-10',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '原来的备注',
+      ruleType: 'rrule',
+      ruleParams: JSON.stringify({ rrule: 'FREQ=DAILY' }),
+    })
+    await seedOverride({
+      eventId: 'ev-note-rec',
+      userId,
+      occurrenceDate: '2026-12-15',
+      patch: { note: '这一次改过的备注' },
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    await runScheduled(Date.parse('2026-12-16T01:45:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 15 分钟后：每天日程\n这一次改过的备注',
+      '【小日子】⏰ 15 分钟后：每天日程\n原来的备注',
+    ])
+  })
+
+  it('合成一条时每条备注跟在自己那句下面；Server酱 标题还是第一句；超长照旧截断', async () => {
+    const userId = 'u-note-merge'
+    const fake = await makeClawUser(userId)
+    await seedEvent({
+      id: 'ev-merge-a',
+      userId,
+      title: '甲日程',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '甲备注',
+    })
+    await seedEvent({
+      id: 'ev-merge-b',
+      userId,
+      title: '乙日程',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '乙备注',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】⏰ 15 分钟后：甲日程\n甲备注\n⏰ 15 分钟后：乙日程\n乙备注',
+    ])
+
+    const serverUser = 'u-note-server'
+    await insertUser(serverUser, 'u_note_server')
+    await seedServerchan(serverUser)
+    await setNotify(
+      serverUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    const serverFake = new FakePush()
+    serverFake.registerServerchan(serverUser)
+    await seedEvent({
+      id: 'ev-note-server',
+      userId: serverUser,
+      title: '交材料',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '带身份证和两张照片',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), serverFake)
+    expect(serverFake.sends).toEqual([
+      {
+        kind: 'serverchan',
+        userId: serverUser,
+        title: '【小日子】⏰ 15 分钟后：交材料',
+        desp: '【小日子】带身份证和两张照片',
+      },
+    ])
+
+    const longUser = 'u-note-long'
+    await insertUser(longUser, 'u_note_long')
+    await seedServerchan(longUser)
+    await setNotify(
+      longUser,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    const longFake = new FakePush()
+    longFake.registerServerchan(longUser)
+    for (let index = 0; index < 24; index += 1) {
+      const suffix = String(index).padStart(2, '0')
+      await seedEvent({
+        id: `ev-long-${suffix}`,
+        userId: longUser,
+        title: `甲${suffix}`,
+        date: '2026-12-15',
+        startTime: '10:00',
+        endTime: '11:00',
+        remindMinutes: 15,
+        note: '备'.repeat(60),
+      })
+    }
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), longFake)
+    expect(longFake.sends).toHaveLength(1)
+    const longSend = longFake.sends[0]
+    expect(longSend?.kind).toBe('serverchan')
+    if (longSend?.kind === 'serverchan') {
+      expect(longSend.title).toBe('【小日子】⏰ 15 分钟后：甲00')
+      expect(longSend.desp.length).toBeLessThanOrEqual(1500)
+      expect(longSend.desp.startsWith(`【小日子】${'备'.repeat(60)}`)).toBe(
+        true,
+      )
+      expect(longSend.desp).toContain('还有')
+      expect(longSend.desp.trimEnd().endsWith('打开小日子看')).toBe(true)
+    }
+  })
+
+  it('发送失败时备注不进日志、不进 push_log、不进报错', async () => {
+    const userId = 'u-note-fail-log'
+    await insertUser(userId, 'u_note_fail_log')
+    await seedServerchan(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        deadline: { enabled: false },
+      }),
+    )
+    const fake = new FakePush()
+    fake.registerServerchan(userId)
+    fake.serverchanStatus = 500
+    fake.serverchanBody = { code: 500, message: 'factory error' }
+    await seedEvent({
+      id: 'ev-note-fail-log',
+      userId,
+      title: '交材料',
+      date: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      remindMinutes: 15,
+      note: '秘密备注内容',
+    })
+    await runScheduled(Date.parse('2026-12-15T01:45:00Z'), fake)
+    expect(fake.sends).toEqual([])
+    const rows = await queryAll<{
+      status: string
+      dedupe_key: string
+      items: string
+      error: string | null
+    }>(
+      `SELECT status, dedupe_key, items, error FROM push_log
+        WHERE user_id = ?`,
+      [userId],
+    )
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.status).toBe('failed')
+    expect(rows[0]?.dedupe_key).not.toContain('秘密备注内容')
+    expect(rows[0]?.items).not.toContain('秘密备注内容')
+    expect(rows[0]?.error ?? '').not.toContain('秘密备注内容')
+    expect(output.join('\n')).not.toContain('秘密备注内容')
   })
 })

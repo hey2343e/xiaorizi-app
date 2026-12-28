@@ -52,6 +52,17 @@ export interface ReminderResult {
   message: string | null
 }
 
+/** 发过、跳过或正在发的一条记录。 */
+export interface ReminderSentKeyEntry {
+  key: string
+  /** 推送记录的创建时刻（毫秒）；用来比较改时间后的新提醒时刻是否更晚。 */
+  createdAt?: number
+  /** 失败还能重试的记录：不按「已经发过」挡住重试，只参与旧 key 的历史判断。 */
+  retryable?: boolean
+}
+
+export type ReminderSentKey = string | ReminderSentKeyEntry
+
 export interface ReminderInput {
   /** 现在（毫秒时间戳） */
   now: number
@@ -63,8 +74,8 @@ export interface ReminderInput {
   courseCount?: number
   /** 没打卡的习惯名字；不传当没有 */
   habitsPending?: readonly string[]
-  /** 已经发过或跳过的 dedupe_key */
-  sentKeys?: Iterable<string>
+  /** 已经发过或跳过的 dedupe_key；旧 key 可带 createdAt */
+  sentKeys?: Iterable<ReminderSentKey>
   /** 备份功能做好之前默认 false，false 时备份提醒不发 */
   backupReady?: boolean
 }
@@ -81,6 +92,8 @@ const GRACE_MS = 10 * MINUTE_MS
 /** 只看最近 24 小时，再早的不管。 */
 const LOOKBACK_MS = 24 * HOUR_MS
 const OVERDUE_DAYS = 30
+const NOTE_MAX_LENGTH = 60
+const noteSegmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 
 const DEFAULT_SUMMARY_MINUTES = 7 * 60 + 30
 const DEFAULT_DEADLINE_MINUTES = 20 * 60
@@ -374,21 +387,253 @@ function collectPendingHabits(raw: unknown): string[] {
   return names
 }
 
-function toSentSet(raw: Iterable<string> | undefined): ReadonlySet<string> | null {
+interface BaseSentHistory {
+  /** 这个日程这一次的每个 key 对应的最近一条记录创建时刻（毫秒） */
+  keyCreatedAt: Map<string, number>
+  /** 没有 createdAt 又算不出时刻的旧 key，无法判断，按已经发过处理 */
+  unknown: boolean
+}
+
+interface SentState {
+  /** 完全相同的 key 直接算发过（汇总、习惯、节日等照旧） */
+  exact: Set<string>
+  /** 按「日程 id + 原日期」整理好的发过历史，每条日程只查一次 */
+  eventHistory: Map<string, BaseSentHistory>
+  /** 按「截止 id + 原日期」整理好的发过历史 */
+  deadlineHistory: Map<string, BaseSentHistory>
+}
+
+/** 日程 key：带这一次实际的日期、开始时间（全天写 day）和提前量。 */
+export function eventReminderKey(
+  eventId: string,
+  originalDate: string,
+  date: string,
+  allDay: boolean,
+  startTime: string | null,
+  remindMinutes: number,
+): string | null {
+  const startToken = allDay ? 'day' : startTime
+  if (startToken === null || startToken.length === 0) return null
+  return `event:${eventId}:${originalDate}@${date}T${startToken}-${remindMinutes}`
+}
+
+/** 截止 key：日期等于原日期时照旧，挪过日期时带上实际日期。 */
+export function deadlineReminderKey(
+  eventId: string,
+  originalDate: string,
+  date: string,
+): string {
+  return date === originalDate
+    ? `deadline:${eventId}:${originalDate}`
+    : `deadline:${eventId}:${originalDate}@${date}`
+}
+
+interface ParsedEventKey {
+  base: string
+  old: boolean
+  wallMinutes: number | null
+}
+
+function parseEventKeyParts(key: string): ParsedEventKey | null {
+  if (!key.startsWith('event:')) return null
+  const body = key.slice(6)
+  const colon = body.indexOf(':')
+  if (colon <= 0) return null
+  const eventId = body.slice(0, colon)
+  const rest = body.slice(colon + 1)
+  const at = rest.indexOf('@')
+  if (at === -1) {
+    if (rest.length === 0) return null
+    return { base: `${eventId}:${rest}`, old: true, wallMinutes: null }
+  }
+  if (at === 0) return null
+  const originalDate = rest.slice(0, at)
+  const scheduled = rest.slice(at + 1)
+  const tIndex = scheduled.indexOf('T')
+  if (tIndex <= 0) return null
+  const date = scheduled.slice(0, tIndex)
+  const tail = scheduled.slice(tIndex + 1)
+  let startMinutes: number | null
+  let remindRaw: string
+  if (tail.startsWith('day-')) {
+    startMinutes = 0
+    remindRaw = tail.slice(4)
+  } else {
+    if (
+      tail.length < 7 ||
+      tail.charCodeAt(2) !== 58 ||
+      tail.charCodeAt(5) !== 45
+    ) {
+      return null
+    }
+    startMinutes = parseMinutes(tail.slice(0, 5))
+    if (startMinutes === null) return null
+    remindRaw = tail.slice(6)
+  }
+  if (!/^-?\d+$/.test(remindRaw)) return null
+  const remind = Number(remindRaw)
+  if (!Number.isInteger(remind)) return null
+  const day = parseDayNumber(date)
+  if (day === null) return null
+  return {
+    base: `${eventId}:${originalDate}`,
+    old: false,
+    wallMinutes: day * 1440 + startMinutes - remind,
+  }
+}
+
+interface ParsedDeadlineKey {
+  base: string
+  hasAt: boolean
+  date: string
+}
+
+function parseDeadlineKeyParts(key: string): ParsedDeadlineKey | null {
+  if (!key.startsWith('deadline:')) return null
+  const body = key.slice(9)
+  const colon = body.indexOf(':')
+  if (colon <= 0) return null
+  const eventId = body.slice(0, colon)
+  const rest = body.slice(colon + 1)
+  const at = rest.indexOf('@')
+  if (at === -1) {
+    if (rest.length === 0) return null
+    return { base: `${eventId}:${rest}`, hasAt: false, date: rest }
+  }
+  if (at === 0) return null
+  const originalDate = rest.slice(0, at)
+  const date = rest.slice(at + 1)
+  if (date.length === 0) return null
+  return { base: `${eventId}:${originalDate}`, hasAt: true, date }
+}
+
+function baseHistoryFor(
+  map: Map<string, BaseSentHistory>,
+  base: string,
+): BaseSentHistory {
+  let history = map.get(base)
+  if (history === undefined) {
+    history = { keyCreatedAt: new Map(), unknown: false }
+    map.set(base, history)
+  }
+  return history
+}
+
+function recordCreatedAt(
+  history: BaseSentHistory,
+  key: string,
+  createdAt: number,
+): void {
+  const previous = history.keyCreatedAt.get(key)
+  if (previous === undefined || createdAt > previous) {
+    history.keyCreatedAt.set(key, createdAt)
+  }
+}
+
+/** 和候选 key 不一样的记录里最近一条的创建时刻；同 key 重试不拿自己挡自己。 */
+function latestOtherCreatedAt(
+  history: BaseSentHistory,
+  candidateKey: string,
+): number | null {
+  let latest: number | null = null
+  for (const [key, createdAt] of history.keyCreatedAt) {
+    if (key === candidateKey) continue
+    if (latest === null || createdAt > latest) latest = createdAt
+  }
+  return latest
+}
+
+interface HistoryFallbacks {
+  /** 纯字符串的新 key 没带 createdAt 时，用 key 里的钟点算提醒时刻 */
+  eventWallInstant(wallMinutes: number): number
+  /** 纯字符串的截止 key 没带 createdAt 时，用 key 里的日期算提醒时刻 */
+  deadlineDateInstant(date: string): number | null
+}
+
+function toSentState(
+  raw: Iterable<ReminderSentKey> | undefined,
+  fallbacks: HistoryFallbacks,
+): SentState | null {
   if (raw === undefined || raw === null) return null
-  if (raw instanceof Set) return raw as ReadonlySet<string>
   if (
-    typeof raw === 'object' &&
-    typeof (raw as { [Symbol.iterator]?: unknown })[Symbol.iterator] ===
+    typeof raw !== 'object' ||
+    typeof (raw as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
       'function'
   ) {
-    const set = new Set<string>()
-    for (const key of raw as Iterable<unknown>) {
-      if (typeof key === 'string') set.add(key)
-    }
-    return set
+    return null
   }
-  return null
+  const exact = new Set<string>()
+  const eventHistory = new Map<string, BaseSentHistory>()
+  const deadlineHistory = new Map<string, BaseSentHistory>()
+  for (const item of raw as Iterable<unknown>) {
+    let key: string | null = null
+    let createdAt: number | null = null
+    let retryable = false
+    if (typeof item === 'string') {
+      key = item
+    } else if (typeof item === 'object' && item !== null) {
+      const record = item as Record<string, unknown>
+      if (typeof record.key === 'string') key = record.key
+      if (
+        typeof record.createdAt === 'number' &&
+        Number.isFinite(record.createdAt)
+      ) {
+        createdAt = record.createdAt
+      }
+      if (record.retryable === true) retryable = true
+    }
+    if (key === null || key.length === 0) continue
+    if (!retryable) exact.add(key)
+
+    if (key.startsWith('event:')) {
+      const parsed = parseEventKeyParts(key)
+      if (parsed === null) continue
+      if (parsed.old) {
+        if (createdAt !== null) {
+          recordCreatedAt(
+            baseHistoryFor(eventHistory, parsed.base),
+            key,
+            createdAt,
+          )
+        } else if (!retryable) {
+          baseHistoryFor(eventHistory, parsed.base).unknown = true
+        }
+      } else {
+        const effective =
+          createdAt !== null
+            ? createdAt
+            : parsed.wallMinutes !== null
+              ? fallbacks.eventWallInstant(parsed.wallMinutes)
+              : null
+        if (effective !== null) {
+          recordCreatedAt(
+            baseHistoryFor(eventHistory, parsed.base),
+            key,
+            effective,
+          )
+        } else if (!retryable) {
+          baseHistoryFor(eventHistory, parsed.base).unknown = true
+        }
+      }
+    } else if (key.startsWith('deadline:')) {
+      const parsed = parseDeadlineKeyParts(key)
+      if (parsed === null) continue
+      const effective =
+        createdAt !== null
+          ? createdAt
+          : fallbacks.deadlineDateInstant(parsed.date)
+      if (effective !== null) {
+        recordCreatedAt(
+          baseHistoryFor(deadlineHistory, parsed.base),
+          key,
+          effective,
+        )
+      } else if (!retryable) {
+        baseHistoryFor(deadlineHistory, parsed.base).unknown = true
+      }
+    }
+  }
+  return { exact, eventHistory, deadlineHistory }
 }
 
 function formatDuration(minutes: number): string {
@@ -401,18 +646,55 @@ function cleanSpaces(text: string): string {
   return text.replace(/[ \t]{2,}/g, ' ').trim()
 }
 
+/** 备注整理：换行和连着的空白换成一个空格，去掉头尾空白；全空白的当作没填。 */
+function normalizeNote(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const collapsed = raw.replace(/\s+/g, ' ').trim()
+  return collapsed.length > 0 ? collapsed : null
+}
+
+/** 备注最多留 60 个字（按可见字符数，表情算一个，不切成半个）。 */
+function fitNote(note: string): string {
+  let count = 0
+  let kept = ''
+  for (const part of noteSegmenter.segment(note)) {
+    if (count >= NOTE_MAX_LENGTH) return `${kept}…`
+    kept += part.segment
+    count += 1
+  }
+  return kept
+}
+
+/** 在原句下面另起一行接备注；没填、全空白或命中拦词时原句原样返回。 */
+function appendNoteLine(sentence: string, rawNote: unknown): string {
+  const note = normalizeNote(rawNote)
+  if (note === null) return sentence
+  const fitted = fitNote(note)
+  // 拦词既看完整备注（截短前查），也看和原句拼起来以后
+  // （发送前会去掉换行再查），任一命中都只去掉备注、原句照发。
+  if (
+    findBannedWord(note) !== null ||
+    findBannedWord(`${sentence}\n${note}`) !== null ||
+    findBannedWord(`${sentence}\n${fitted}`) !== null
+  ) {
+    return sentence
+  }
+  return `${sentence}\n${fitted}`
+}
+
 function renderDeadlineText(
   title: string,
   daysBefore: number,
   customText: string | undefined,
+  rawNote: unknown,
 ): string {
   const when = daysBefore === 1 ? '明天' : `${daysBefore} 天后`
   const template = customText ?? NOTIFY_TEXT_META.deadline.defaultText
-  let text = renderNotifyText(template, { 几天后: when, 名字: title })
+  const text = renderNotifyText(template, { 几天后: when, 名字: title })
   if (findBannedWord(text) !== null) {
-    text = `📌 ${when}有一个截止`
+    return `📌 ${when}有一个截止`
   }
-  return text
+  return appendNoteLine(text, rawNote)
 }
 
 function renderItemReminderText(
@@ -420,20 +702,21 @@ function renderItemReminderText(
   labelBase: string,
   labelAfter: string,
   customText: string | undefined,
+  rawNote: unknown,
 ): string {
   const template = customText ?? NOTIFY_TEXT_META.itemReminder.defaultText
   // 「{多久}后」先整个换掉，0 分钟、全天分别换成「现在」「明天」「今天」。
   const prepared = template.split('{多久}后').join(labelAfter)
-  let text = renderNotifyText(prepared, {
+  const rendered = renderNotifyText(prepared, {
     多久: labelBase,
     名字: title,
     地点: '',
   })
-  text = cleanSpaces(text)
+  const text = cleanSpaces(rendered)
   if (findBannedWord(text) !== null) {
-    text = `⏰ ${labelAfter}有一个日程`
+    return `⏰ ${labelAfter}有一个日程`
   }
-  return text
+  return appendNoteLine(text, rawNote)
 }
 
 function renderHabitText(
@@ -560,8 +843,25 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   const rawItems: readonly unknown[] = Array.isArray(input.items)
     ? input.items
     : []
-  const sent = toSentSet(input.sentKeys)
   const timeZone = resolveTimeZone(notifyRecord.tz)
+  const deadlineSection = notifyRecord.deadline
+  const fallbackDaysBefore = readDaysBefore(deadlineSection, 1)
+  const fallbackDeadlineMinutes = readTimeMinutes(
+    deadlineSection,
+    DEFAULT_DEADLINE_MINUTES,
+  )
+  const sent = toSentState(input.sentKeys, {
+    eventWallInstant: (wallMinutes) => epochAtWallMinutes(wallMinutes, timeZone),
+    deadlineDateInstant: (date) => {
+      const day = parseDayNumber(date)
+      if (day === null) return null
+      return epochAt(
+        day - fallbackDaysBefore,
+        fallbackDeadlineMinutes,
+        timeZone,
+      )
+    },
+  })
   const todayDay = localDayNumber(now, timeZone)
   if (todayDay === null) return emptyResult()
   const yesterdayDay = todayDay - 1
@@ -578,7 +878,6 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   let emitted: Set<string> | null = null
 
   const summarySection = notifyRecord.summary
-  const deadlineSection = notifyRecord.deadline
   const itemReminderSection = notifyRecord.itemReminder
   const habitSection = notifyRecord.habit
   const holidaySection = notifyRecord.holiday
@@ -590,7 +889,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
     for (let offset = -1; offset <= 0; offset += 1) {
       const dateText = offset === -1 ? yesterdayDate : todayDate
       const key = `summary:${dateText}`
-      if (sent !== null && sent.has(key)) continue
+      if (sent !== null && sent.exact.has(key)) continue
       if (emitted !== null && emitted.has(key)) continue
       const dayNumber = todayDay + offset
       const dueAt = epochAt(dayNumber, minutes, timeZone)
@@ -631,6 +930,8 @@ export function computeReminders(input: ReminderInput): ReminderResult {
           item.eventId.length === 0 ||
           typeof item.originalDate !== 'string' ||
           item.originalDate.length === 0 ||
+          typeof item.date !== 'string' ||
+          item.date.length === 0 ||
           typeof item.title !== 'string'
         ) {
           continue
@@ -639,15 +940,13 @@ export function computeReminders(input: ReminderInput): ReminderResult {
         if (typeof remind !== 'number' || !Number.isInteger(remind)) {
           continue
         }
-        const key = `event:${item.eventId}:${item.originalDate}`
-        if (sent !== null && sent.has(key)) continue
-        if (emitted !== null && emitted.has(key)) continue
         const itemDay = parseDayNumber(item.date)
         if (itemDay === null) continue
 
         let dueAt: number
         let labelBase: string
         let labelAfter: string
+        let startMinutes = 0
         if (item.allDay === true) {
           if (remind < ALL_DAY_REMINDER_MIN || remind > ALL_DAY_REMINDER_MAX) {
             continue
@@ -662,8 +961,9 @@ export function computeReminders(input: ReminderInput): ReminderResult {
           }
         } else {
           if (remind < 0) continue
-          const startMinutes = parseMinutes(item.startTime)
-          if (startMinutes === null) continue
+          const parsedStart = parseMinutes(item.startTime)
+          if (parsedStart === null) continue
+          startMinutes = parsedStart
           if (remind === 1440) {
             // 「1 天前」是前一天同一个钟点，按墙上时间减。
             dueAt = epochAtWithOffset(
@@ -686,6 +986,28 @@ export function computeReminders(input: ReminderInput): ReminderResult {
           }
         }
 
+        const key = eventReminderKey(
+          item.eventId,
+          item.originalDate,
+          item.date,
+          item.allDay === true,
+          item.allDay === true ? null : (item.startTime ?? null),
+          remind,
+        )
+        if (key === null) continue
+        if (sent !== null) {
+          if (sent.exact.has(key)) continue
+          const history = sent.eventHistory.get(
+            `${item.eventId}:${item.originalDate}`,
+          )
+          if (history !== undefined) {
+            if (history.unknown) continue
+            const latest = latestOtherCreatedAt(history, key)
+            if (latest !== null && dueAt <= latest) continue
+          }
+        }
+        if (emitted !== null && emitted.has(key)) continue
+
         const lag = now - dueAt
         if (lag < 0 || lag >= LOOKBACK_MS) continue
         if (lag <= GRACE_MS) {
@@ -694,6 +1016,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
             labelBase,
             labelAfter,
             readText(itemReminderSection),
+            item.note,
           )
           eventDue.push({ key, kind: 'event', dueAt, text })
           if (emitted === null) emitted = new Set<string>()
@@ -727,16 +1050,32 @@ export function computeReminders(input: ReminderInput): ReminderResult {
           item.eventId.length === 0 ||
           typeof item.originalDate !== 'string' ||
           item.originalDate.length === 0 ||
+          typeof item.date !== 'string' ||
+          item.date.length === 0 ||
           typeof item.title !== 'string'
         ) {
           continue
         }
-        const key = `deadline:${item.eventId}:${item.originalDate}`
-        if (sent !== null && sent.has(key)) continue
-        if (emitted !== null && emitted.has(key)) continue
         const itemDay = parseDayNumber(item.date)
         if (itemDay === null) continue
+        const key = deadlineReminderKey(
+          item.eventId,
+          item.originalDate,
+          item.date,
+        )
         const dueAt = epochAt(itemDay - daysBefore, minutes, timeZone)
+        if (sent !== null) {
+          if (sent.exact.has(key)) continue
+          const history = sent.deadlineHistory.get(
+            `${item.eventId}:${item.originalDate}`,
+          )
+          if (history !== undefined) {
+            if (history.unknown) continue
+            const latest = latestOtherCreatedAt(history, key)
+            if (latest !== null && dueAt <= latest) continue
+          }
+        }
+        if (emitted !== null && emitted.has(key)) continue
         const lag = now - dueAt
         if (lag < 0 || lag >= LOOKBACK_MS) continue
         if (lag <= GRACE_MS) {
@@ -744,6 +1083,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
             item.title,
             daysBefore,
             readText(deadlineSection),
+            item.note,
           )
           deadlineDue.push({ key, kind: 'deadline', dueAt, text })
           if (emitted === null) emitted = new Set<string>()
@@ -769,7 +1109,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
     for (let offset = -1; offset <= 0; offset += 1) {
       const dateText = offset === -1 ? yesterdayDate : todayDate
       const key = `habit:${dateText}`
-      if (sent !== null && sent.has(key)) continue
+      if (sent !== null && sent.exact.has(key)) continue
       if (emitted !== null && emitted.has(key)) continue
       const dayNumber = todayDay + offset
       const dueAt = epochAt(dayNumber, minutes, timeZone)
@@ -805,7 +1145,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
       const dateText = offset === -1 ? yesterdayDate : todayDate
       if (dateText.slice(5) !== '12-01') continue
       const key = `holiday-data:${dateText.slice(0, 4)}`
-      if (sent !== null && sent.has(key)) continue
+      if (sent !== null && sent.exact.has(key)) continue
       if (emitted !== null && emitted.has(key)) continue
       const dayNumber = todayDay + offset
       const dueAt = epochAt(dayNumber, sharedSummaryMinutes, timeZone)
@@ -838,7 +1178,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
       const dateText = offset === -1 ? yesterdayDate : todayDate
       if (dateText.slice(8) !== '01') continue
       const key = `backup:${dateText.slice(0, 7)}`
-      if (sent !== null && sent.has(key)) continue
+      if (sent !== null && sent.exact.has(key)) continue
       if (emitted !== null && emitted.has(key)) continue
       const dayNumber = todayDay + offset
       const dueAt = epochAt(dayNumber, sharedSummaryMinutes, timeZone)

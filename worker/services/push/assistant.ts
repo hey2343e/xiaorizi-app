@@ -47,6 +47,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * 发一条微信助理消息：POST 完整网址，Bearer 密钥，JSON { text, keep: false }。
  * 不跟随跳转，最多等 15 秒，响应最多读 64 KB。
  * 只看返回：2xx 且 ok=true 算发出去；queued=true（不管状态码）或 ret=-2 算停了；
+ * 重新绑定后用户还没跟它说过话时，返回里 last_user_message_at 为 null，虽然
+ * 仍回 2xx 且 ok=true，其实没有会话、消息没送到，也要算停了，好改用 Server酱；
  * 超时、断线算分不清；其他都算出错。结果里不带网址、密钥或响应原文。
  */
 export async function sendAssistant(
@@ -108,6 +110,12 @@ export async function sendAssistant(
     return { status: 'paused' }
   }
   if (raw.status >= 200 && raw.status < 300 && value.ok === true) {
+    if (
+      Object.prototype.hasOwnProperty.call(value, 'last_user_message_at') &&
+      value.last_user_message_at === null
+    ) {
+      return { status: 'paused' }
+    }
     return { status: 'sent' }
   }
   if (raw.status >= 300 && raw.status < 400) {

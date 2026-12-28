@@ -140,7 +140,7 @@ describe('提醒算力测量', () => {
           ],
         })
         if (earlier) {
-          earlierKeys.push(`event:ev-${i}-${j}:2026-12-15`)
+          earlierKeys.push(`event:ev-${i}-${j}:2026-12-15@2026-12-15T05:45-15`)
         }
       }
     }
@@ -227,7 +227,7 @@ describe('提醒算力测量', () => {
       `UPDATE events SET start_time = '06:15', end_time = '06:45'
         WHERE id = 'ev-0-0'`,
     )
-    const oneKeys = ['event:ev-0-0:2026-12-15']
+    const oneKeys = ['event:ev-0-0:2026-12-15@2026-12-15T06:15-15']
     const one = await measure('one', 1, async () => {
       await execSql(
         `DELETE FROM push_log WHERE dedupe_key IN (${oneKeys.map(() => '?').join(', ')})`,
@@ -244,7 +244,7 @@ describe('提醒算力测量', () => {
           WHERE id = ?`,
         [`ev-${i}-0`],
       )
-      tenKeys.push(`event:ev-${i}-0:2026-12-15`)
+      tenKeys.push(`event:ev-${i}-0:2026-12-15@2026-12-15T06:15-15`)
     }
     const ten = await measure('ten', 10, async () => {
       await execSql(

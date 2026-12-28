@@ -124,6 +124,65 @@ describe('微信助理代发适配器', () => {
     })
   })
 
+  it('last_user_message_at 为 null 算停了；没有这一项或不是 null 都算发出去', async () => {
+    const cases: Array<{
+      name: string
+      status: number
+      body: Record<string, unknown>
+      expected: 'sent' | 'paused'
+    }> = [
+      {
+        name: '2xx ok 且 last_user_message_at 为 null',
+        status: 200,
+        body: { ok: true, sent: 1, left: 9, last_user_message_at: null },
+        expected: 'paused',
+      },
+      {
+        name: '202 ok 且 last_user_message_at 为 null',
+        status: 202,
+        body: { ok: true, last_user_message_at: null },
+        expected: 'paused',
+      },
+      {
+        name: '没有 last_user_message_at',
+        status: 200,
+        body: { ok: true },
+        expected: 'sent',
+      },
+      {
+        name: 'last_user_message_at 是数字',
+        status: 200,
+        body: { ok: true, last_user_message_at: 1765780800000 },
+        expected: 'sent',
+      },
+      {
+        name: 'last_user_message_at 是别的值',
+        status: 200,
+        body: { ok: true, last_user_message_at: '2026-12-15T00:00:00.000Z' },
+        expected: 'sent',
+      },
+    ]
+    for (const item of cases) {
+      const fake = recordingFetch(() => json(item.status, item.body))
+      const result = await sendAssistant(
+        { url: ASSISTANT_URL, key: ASSISTANT_KEY, text: 'x' },
+        { fetch: fake.fetch },
+      )
+      expect(result, item.name).toEqual({ status: item.expected })
+    }
+  })
+
+  it('last_user_message_at 为 null 但状态码 500 仍照旧算出错', async () => {
+    const fake = recordingFetch(() =>
+      json(500, { ok: true, last_user_message_at: null }),
+    )
+    const result = await sendAssistant(
+      { url: ASSISTANT_URL, key: ASSISTANT_KEY, text: 'x' },
+      { fetch: fake.fetch },
+    )
+    expect(result).toEqual({ status: 'failed', reason: 'http', code: 500 })
+  })
+
   it('queued=true 不管状态码、或 ret=-2 都算停了', async () => {
     for (const [status, body] of [
       [202, { queued: true }],
