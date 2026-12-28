@@ -30,6 +30,11 @@ import type { StaticServer } from './fixtures/static-server.ts'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const EXTERNAL_ORIGIN = 'https://example.invalid'
+
+// 打包后的页面会注册 service worker；这里用 page.route 假接口，
+// WebKit 里由 service worker 接管的请求会绕过 page.route，所以这里关掉它。
+// service worker 自己的 CSP 检查在 pwa.spec.ts 里做。
+test.use({ serviceWorkers: 'block' })
 const RECOVERY_CODES = [
   'AAAA-BBBB',
   'CCCC-DDDD',
