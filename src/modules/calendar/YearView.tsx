@@ -61,6 +61,10 @@ export const YearView = memo(function YearView({
   const rootRef = useRef<HTMLDivElement>(null)
   const minisRef = useRef<MiniMonths | null>(null)
   const wasActiveRef = useRef(false)
+  const wasShownRef = useRef(false)
+  const preparedRef = useRef<{ today: string; ink: HolidayInk } | null>(
+    null,
+  )
   const todayRef = useRef(today)
   const inkRef = useRef<HolidayInk>(holidayInk)
   const yearRef = useRef(year)
@@ -100,7 +104,21 @@ export const YearView = memo(function YearView({
   // 年历建好了但还没露出来：趁空闲先画正在看的年份和今年，以及它们前后各一年。
   // 换成今天、放假颜色、进年历、离开页面时都先停掉上一次；翻月不重新准备，进年历时再画
   useEffect(() => {
-    if (!built || active) return
+    if (!built) return
+    if (active) {
+      // 从年历回来时，小月历已经画好了；记下来，别再启动空闲定时重画
+      wasShownRef.current = true
+      preparedRef.current = { today, ink: holidayInk }
+      return
+    }
+    if (
+      wasShownRef.current &&
+      preparedRef.current?.today === today &&
+      preparedRef.current.ink === holidayInk
+    ) {
+      return
+    }
+    preparedRef.current = { today, ink: holidayInk }
     const root = rootRef.current
     if (!root) return
     const viewingYear = yearRef.current
