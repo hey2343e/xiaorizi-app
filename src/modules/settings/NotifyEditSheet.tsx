@@ -28,10 +28,10 @@ import {
   useCaretTarget,
   usePendingCaret,
 } from './NotifyWriteShared'
+import { wishSampleSentences } from '../../../shared/logic/wishTexts.ts'
 import {
   EDIT_DEFS,
   WISH_KIND_OPTIONS,
-  WISH_SAMPLES,
   defaultNotifyTime,
   draftFromNotify,
   textKeyOf,
@@ -97,7 +97,7 @@ function sampleFor(
   text: string | undefined,
 ): string {
   const key = textKeyOf(def)
-  if (!key) return WISH_SAMPLES[0]
+  if (!key) return ''
   return notifyTextSample(key, {
     deadlineDays: draft.daysBefore,
     periodDays: draft.daysBefore,
@@ -258,9 +258,13 @@ export function NotifyEditSheet({
     )
   }
 
+  const wishPool =
+    def.key === 'wish' ? wishSampleSentences(draft.kinds) : []
   const previewText =
     def.key === 'wish'
-      ? WISH_SAMPLES[sampleIndex % WISH_SAMPLES.length]
+      ? wishPool.length > 0
+        ? (wishPool[sampleIndex % wishPool.length] ?? '')
+        : ''
       : sampleFor(def, draft, draft.text)
 
   return (
@@ -341,6 +345,7 @@ export function NotifyEditSheet({
                         ...previous,
                         kinds: valid,
                       }))
+                      setSampleIndex(0)
                     }
                   }}
                 />
@@ -370,7 +375,11 @@ export function NotifyEditSheet({
                   <Button
                     variant="text"
                     onClick={() =>
-                      setSampleIndex((index) => (index + 1) % WISH_SAMPLES.length)
+                      setSampleIndex((index) =>
+                        wishPool.length > 0
+                          ? (index + 1) % wishPool.length
+                          : 0,
+                      )
                     }
                   >
                     换一句
