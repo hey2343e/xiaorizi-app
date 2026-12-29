@@ -1,4 +1,4 @@
-/* 1b：打卡。学习页、习惯管理、今天页的「待打卡」，加上今天页日程做完的怎么放、「外观」里的两个设置。规范见 docs/02 第 9.10 节。
+/* 1b：打卡。学习页、习惯管理、今天页的「待打卡」，加上今天页日程做完的怎么放、设置分成三级。规范见 docs/02 第 9.10 节。
    打包前要先在 Icon.tsx 登记新图标：flame、grip、pencil、ticket、tomato。
    连续天数用 shared/logic/streak.ts 算，日期从手机的今天往前排，内容都是示例。 */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -28,6 +28,7 @@ import { Switch } from '../../xiaorizi/src/components/ui/Switch'
 import { UndoToast } from '../../xiaorizi/src/components/ui/UndoToast'
 import { attachRowSort } from '../../xiaorizi/src/design/assets/rowSort'
 import { SETTLE_WAIT, settleRows } from '../../xiaorizi/src/design/assets/rowSettle'
+import { StickyNote } from '../../xiaorizi/src/modules/me/StickyNote'
 import type { StrikeKind } from '../../xiaorizi/src/design/assets/strike'
 import './habit.css'
 
@@ -199,37 +200,59 @@ function Today({ o, plan, tick, list, acts, failed, loading, retry }: { o: Opt; 
   </main>
 }
 
-/* ===== 设置 → 外观：新加「打完的卡」「今天页做完的日程」，别的都是现在就有的 ===== */
+/* ===== 设置分三级：我的（便利贴上的大类）→ 外观（分组）→ 具体的选项 ===== */
 const TUCK_SAY: Record<string, string> = { sink: '划掉，排到没打的下面', fold: '全收成一行，点开能看' }
 const PLAN_SAY: Record<string, string> = { stay: '不排序，一直按时间排', sink: '划掉，排到没做的下面', fold: '全收成一行，点开能看' }
-function Looks({ o, off, pick, back }: { o: Opt; off: boolean; pick: (k: keyof Opt) => (v: string) => void; back: () => void }) {
-  const [old, setOld] = useState({ turn: 'turn', day: 'button', list: 'card', flat: false })
+type Old = { turn: string; day: string; list: string; flat: boolean }
+const LOOKS: Record<string, { title: string; icon: IconName; sub: string }> = {
+  color: { title: '颜色', icon: 'palette', sub: '底色、马克笔' },
+  done: { title: '做完以后', icon: 'checkbox-on', sub: '横线、收起来、排到下面' },
+  cal: { title: '日历样子', icon: 'calendar', sub: '翻页、换天、列表' },
+}
+function Me({ flat, go }: { flat: boolean; go: (p: string) => void }) {
+  const F: [string, IconName][] = [['分类', 'tag'], ['今日记录', 'heart']]
+  return <main className="main" data-nav="">
+    <PageHeader title="我的" />
+    <div className="flex min-w-0 items-center gap-4"><Icon name="avatar-default" className="size-15 flex-none" /><p className="hd-text-title">小满</p></div>
+    <section className="flex flex-col gap-2"><h3 className="hd-text-headline">功能</h3><div className="hd-tiles">{F.map(([t, icon]) => <div key={t} className="hd-card hd-tile"><Icon name={icon} /><span className="hd-text-strong">{t}</span></div>)}</div></section>
+    <StickyNote flat={flat}>
+      <ListRow setting icon="palette" title="外观" arrow onClick={() => go('looks')} />
+      {([['提醒', 'bell'], ['日历和课表', 'calendar'], ['账号和数据', 'lock']] as [string, IconName][]).map(([t, icon]) => <ListRow key={t} setting icon={icon} title={t} arrow />)}
+    </StickyNote>
+  </main>
+}
+function Looks({ part, o, old, setOld, off, pick, go }: { part?: string; o: Opt; old: Old; setOld: (x: Old) => void; off: boolean; pick: (k: keyof Opt) => (v: string) => void; go: (p: string) => void }) {
   const Pick = (name: string, value: string, items: [string, string][], on: (v: string) => void, say?: string, look?: boolean) => {
     const radio = <RadioOptions label={name} value={value} disabled={off} onValueChange={on} options={items.map(([value, label]) => ({ value, label }))} />
     return <div className="hd-row hd-row--pick"><span className="hd-text-strong">{name}</span>{look ? <div className="hd-row__pick">{radio}<span className="hd-row__more"><span className="hd-text-sub">预览</span><Icon name="chevron-right" /></span></div> : radio}{say ? <p className="hd-text-sub">{say}</p> : null}</div>
   }
   return <main className="main">
-    <PageHeader title="外观" actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回" onClick={back} />]} />
-    <List>
-      {Pick('底色', o.paper, [['light', '浅色纸'], ['dark', '夜间手账']], pick('paper'))}
+    <PageHeader title={part ? LOOKS[part]!.title : '外观'} actions={[<IconButton key="b" icon="back" variant="sketch" aria-label={part ? '返回外观' : '返回我的'} onClick={() => go(part ? 'looks' : 'me')} />]} />
+    {part === 'color' ? <List>
+      {Pick('底色', o.paper, [['light', '浅色纸'], ['dark', '夜间手账'], ['system', '跟随系统']], pick('paper'))}
       {Pick('马克笔', o.marker, [['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']], pick('marker'))}
-      {Pick('打卡横线', o.strike, [['pen', '细笔'], ['marker', '马克笔']], pick('strike'), undefined, true)}
+    </List> : part === 'done' ? <List>
+      {Pick('横线', o.strike, [['pen', '细笔'], ['marker', '马克笔']], pick('strike'), undefined, true)}
       {Pick('打完的卡', o.tuck, [['fold', '收成一行'], ['sink', '排到下面']], pick('tuck'), TUCK_SAY[o.tuck])}
       {Pick('今天页做完的日程', o.plan, [['fold', '收成一行'], ['sink', '排到下面'], ['stay', '留在原处']], pick('plan'), PLAN_SAY[o.plan])}
+    </List> : part === 'cal' ? <List>
       {Pick('翻页效果', old.turn, [['turn', '翻页'], ['slide', '平移']], (turn) => setOld({ ...old, turn }), undefined, true)}
       {Pick('日视图换天', old.day, [['button', '按钮'], ['turn', '翻页'], ['slide', '平移']], (day) => setOld({ ...old, day }), old.day === 'button' ? '点右下角的箭头，左右滑只动画布' : '左右滑，画布到头了再滑一次就换天')}
       {Pick('列表样子', old.list, [['card', '卡片'], ['side', '日期在左']], (list) => setOld({ ...old, list }), undefined, true)}
-      <ListRow setting icon="star" title="节日装扮" arrow={!off} />
-      <ListRow setting icon="nav-bar" title="导航栏" arrow={!off} />
+    </List> : <List>
+      {Object.entries(LOOKS).map(([k, x]) => <ListRow key={k} setting icon={x.icon} title={x.title} subtitle={x.sub} arrow onClick={() => go(`looks:${k}`)} />)}
+      <ListRow setting icon="star" title="节日装扮" arrow />
+      <ListRow setting icon="nav-bar" title="导航栏" arrow />
       <ListRow setting icon="note" title="粘住便利贴的角" control={<Switch aria-label="粘住便利贴的角" disabled={off} checked={old.flat} onCheckedChange={(flat) => setOld({ ...old, flat })} />} />
-    </List>
+      <ListRow setting icon="to-desktop" title="添加到桌面" arrow />
+    </List>}
   </main>
 }
 
-/* ===== 四个页面 + 弹窗 ===== */
+/* ===== 各个页面 + 弹窗 ===== */
 function Pages({ o, setO }: { o: Opt; setO: SetO }) {
   const [list, setList] = useState(() => seedOf(o.state)), [failed, setFailed] = useState(o.state === 'error'), [edit, setEdit] = useState<{ h: Habit | null } | null>(() => q.has('add') ? { h: null } : q.has('edit') ? { h: SEED[+q.get('edit')! - 1]! } : null), [undo, setUndo] = useState<{ old: Habit[]; key: number } | null>(null), [bad, setBad] = useState(0), [cards, setCards] = useState<Cards>(() => ({ ...CARDS, ...(q.has('left') ? { left: +q.get('left')! } : {}) })), [sheet, setSheet] = useState(q.has('cards')), [gift, setGift] = useState<{ text: string; key: number } | null>(null), id = useRef(100)
-  const [plan, setPlan] = useState<number[]>([1, 2]), off = o.state === 'off', go = setO('page')
+  const [plan, setPlan] = useState<number[]>([1, 2]), [old, setOld] = useState<Old>({ turn: 'turn', day: 'button', list: 'card', flat: false }), off = o.state === 'off', go = setO('page')
   const pick = (k: keyof Opt) => (v: string) => { const was = o[k]; setO(k)(v); if (o.state === 'fail') setTimeout(() => { setO(k)(was); setUndo(null); setBad(Date.now()) }, 900) }
   const flip = (h: Habit, day: string) => setList((l) => l.map((x) => x.id !== h.id ? x : { ...x, dates: x.dates.includes(day) ? x.dates.filter((d) => d !== day) : [...x.dates, day] }))
   const on = o.card === '1', get = (n: number) => setCards((c) => ({ ...c, left: Math.max(0, c.left + n) }))
@@ -238,10 +261,12 @@ function Pages({ o, setO }: { o: Opt; setO: SetO }) {
     const n = computeStreak({ dates: [...h.dates, TODAY], restDays: [], today: TODAY }).current, every = +cards.every; if (!every || n % every) return
     get(add ? 1 : -1); setBad(0); setUndo(null); setGift(add ? { text: `打满 ${n} 天，送你 1 张补打卡`, key: Date.now() } : null) }
   const acts: Acts = { off, strike: o.strike as StrikeKind, toggle: (h, day) => { if (!h.dates.includes(day)) navigator.vibrate?.(10); if (day !== TODAY) fixed.add(`${h.id}:${day}`); if (on && o.state !== 'fail') count(h, day); flip(h, day); if (o.state === 'fail') setTimeout(() => { flip(h, day); setUndo(null); setBad(Date.now()) }, 900) } }
-  const shared = { failed, retry: () => setFailed(false) }, manage = () => go('manage'), low = o.page === 'manage' || o.page === 'looks' ? 'hd-toast--low' : undefined
+  const shared = { failed, retry: () => setFailed(false) }, manage = () => go('manage'), low = o.page === 'manage' || o.page.startsWith('looks') ? 'hd-toast--low' : undefined
   return <>
     {o.page === 'today' ? <Today key="t" o={o} plan={plan} tick={(i) => setPlan((l) => l.includes(i) ? l.filter((x) => x !== i) : [...l, i])} list={list} acts={acts} loading={o.state === 'load'} {...shared} />
-      : o.page === 'looks' ? <Looks o={o} off={off} pick={pick} back={() => go('today')} />
+      : o.page === 'looks' ? <Looks o={o} old={old} setOld={setOld} off={off} pick={pick} go={go} />
+      : o.page.startsWith('looks:') ? <Looks key={o.page} part={o.page.slice(6)} o={o} old={old} setOld={setOld} off={off} pick={pick} go={go} />
+      : o.page === 'me' ? <Me flat={old.flat} go={go} />
       : o.page === 'manage' ? <Manage cards={on ? `${cards.left} 张` : '没开'} openCards={() => setSheet(true)} list={list} off={off} {...shared} sort={(ids) => setList((l) => [...ids.map((i) => l.find((h) => h.id === i)!), ...l.filter((h) => h.paused)])} edit={(h) => setEdit({ h })} resume={(h) => setList((l) => [...l.filter((x) => x.id !== h.id && !x.paused), { ...h, paused: false }, ...l.filter((x) => x.id !== h.id && x.paused)])} add={() => setEdit({ h: null })} back={() => go('study')} />
       : o.page.startsWith('soon:') ? <main className="main"><PageHeader title={o.page.slice(5)} actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回学习" onClick={() => go('study')} />]} /><Flower name={o.page.slice(5)} /></main>
       : <Study key={o.top} makeup={on ? <Makeup list={list.filter((h) => !h.paused)} cards={cards} o={o} acts={acts} claim={() => { setCards((c) => ({ ...c, left: c.left + 1, claimed: true })); setBad(0); setUndo(null); setGift({ text: '领到 1 张补打卡', key: Date.now() }) }} /> : null} o={o} list={list} acts={acts} loading={o.state === 'load'} {...shared} manage={manage} add={() => setEdit({ h: null })} soon={(n) => go('soon:' + n)} />}
@@ -260,7 +285,7 @@ function App() {
   const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold') || innerWidth < 800), phone = useRef<HTMLDivElement>(null), scroll = useRef<HTMLDivElement>(null)
   const set: SetO = (k) => (v) => setO((x) => ({ ...x, [k]: v }))
   useLayoutEffect(() => { scroll.current?.scrollTo(0, 0) }, [o.page])
-  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper; d.marker = o.marker }, [o.paper, o.marker])
+  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : o.paper; d.marker = o.marker }, [o.paper, o.marker])
   useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
   const G = ({ k, label, items, also }: { k: keyof Opt; label: string; also?: () => void; items: [string, ReactNode][] }) =>
     <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => { set(k)(v); also?.() }}>{t}</button>)}</div></div>
@@ -268,7 +293,7 @@ function App() {
   return <>
     <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
       <div className="top"><strong>小日子 · 打卡</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
-      <G k="page" label="看哪页" items={[['study', '学习'], ['manage', '习惯管理'], ['today', '今天'], ['looks', '设置里的外观']]} />
+      <G k="page" label="看哪页" items={[['study', '学习'], ['manage', '习惯管理'], ['today', '今天'], ['me', '我的（设置）']]} />
       <G k="top" label="1 没做好的" items={[['tiles', rec('放下面')], ['tabs', '排在上面']]} />
       <G k="days" label="2 连续天数" items={[['flame', rec('小火苗')], ['words', '写字']]} />
       <G k="late" label="3 昨天的" items={[['fold', rec('收成一行')], ['list', '直接列出来']]} />
@@ -278,13 +303,13 @@ function App() {
       <G k="state" label="情况" items={[['ok', '平常'], ['empty', '一个都没有'], ['done', '全打完了'], ['full', '满 10 个'], ['off', '断网'], ['error', '没加载出来'], ['fail', '没存上']]} />
       <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
       <G k="marker" label="马克笔" items={[['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']]} />
-      <p>习惯、天数和卡的张数都是示例，刷新就恢复。</p>
+      <p>习惯、天数和卡的张数都是示例，刷新就恢复。设置里没画的几行点了没反应。</p>
     </aside>
     <div className="phone" ref={phone}>
       <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
       {o.state === 'off' ? <OfflineBar online={false} /> : null}
       <div className="scroll" ref={scroll}><div className="hd-paper"><Pages key={o.state} o={o} setO={set} /></div></div>
-      {o.page === 'study' || o.page === 'today' ? <BottomNav active={o.page === 'today' ? '/' : '/study'} onNavigate={({ to }, e) => { e.preventDefault(); if (to === '/') set('page')('today'); if (to === '/study') set('page')('study'); if (to === '/me') set('page')('looks') }} items={[{ to: '/', label: '今天', icon: 'nav-today' }, { to: '/calendar', label: '日历', icon: 'calendar' }, { to: '/study', label: '学习', icon: 'study' }, { to: '/social', label: '社交', icon: 'friends' }, { to: '/me', label: '我的', icon: 'me' }]} /> : null}
+      {o.page === 'study' || o.page === 'today' || o.page === 'me' ? <BottomNav active={o.page === 'today' ? '/' : `/${o.page}`} onNavigate={({ to }, e) => { e.preventDefault(); if (to === '/') set('page')('today'); if (to === '/study') set('page')('study'); if (to === '/me') set('page')('me') }} items={[{ to: '/', label: '今天', icon: 'nav-today' }, { to: '/calendar', label: '日历', icon: 'calendar' }, { to: '/study', label: '学习', icon: 'study' }, { to: '/social', label: '社交', icon: 'friends' }, { to: '/me', label: '我的', icon: 'me' }]} /> : null}
       <div className="home" aria-hidden="true" />
     </div>
   </>

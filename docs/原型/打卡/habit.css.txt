@@ -1,5 +1,6 @@
 @import "tailwindcss" source(none);
 @source "../../xiaorizi/src/components";
+@source "../../xiaorizi/src/modules/me";
 @source "./habit.tsx";
 @import "../../xiaorizi/src/design/tokens.css";
 @import "../../xiaorizi/src/design/assets/handdrawn.css";
