@@ -1,7 +1,7 @@
 /**
  * 列表里的行换位置时慢慢挪过去（docs/02 §9.10），由设计窗口维护，请不要修改数值。
  *
- * 学习页、今天页打完卡，等横线划完，这一行沉到没打的下面；收起来时朝着「打完的」那一行淡掉。
+ * 打完卡、今天页做完日程，等横线划完，这一行沉到没做的下面；收起来时朝着「打完的」「做完的」那一行淡掉。
  * 什么时候换由调用的人定，这里只管换的时候怎么动。接法见 README.md「习惯管理」。
  */
 
@@ -36,7 +36,7 @@ export function settleRows(list: HTMLElement, change: () => void): void {
     if (old === undefined) r.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MOVE_MS, easing: 'ease-out' });
     else if (old !== r.offsetTop) r.animate([{ transform: `translateY(${old - r.offsetTop}px)` }, { transform: 'none' }], { duration: MOVE_MS, easing: EASE });
   }
-  // 收进「打完的」里的：留一个影子，朝那一行淡掉
+  // 收成一行的：留一个影子，朝那一行淡掉
   for (const [r, top] of before) {
     if (r.isConnected || r.hasAttribute('data-fold')) continue;
     const copy = copies.get(r)!;
