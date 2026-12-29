@@ -38,10 +38,39 @@ export type AccountPool =
 // 每个槽位按「角色 × 重复轮数」连续存放；普通账号池每个槽位 3 个账号，
 // 节日装扮有些用例一次要 2～3 个账号，每个槽位留 9 个；
 // 按住的日子拖动、周视图里点名的几条要用 --repeat-each=10，每个槽位留 10 个账号。
+// done-place 用的 todayUsers 槽位 16～23 也要支持 --repeat-each=10：
+// 预置 todayUsers 每个槽位只有 3 个，第 4～10 轮从 backKeyBrowserUsers 没用到的
+// 前 56 个预置账号借（那个池只用到下标 120 起，前面 0～119 一直空着）。
 // 每个槽位预留几轮 repeat-each；不写的按 3 轮算。
 const POOL_REPEATS: Partial<Record<AccountPool, number>> = {
   dayDragUsers: 10,
   weekViewUsers: 10,
+}
+
+const DONE_PLACE_SLOTS = { first: 16, last: 23 } as const
+const DONE_PLACE_EXTRA_REPEATS = 10
+
+/** done-place 第 4～10 轮改用的预置账号下标；不借的话返回 null。 */
+function spareIndexForRepeat(
+  pool: AccountPool,
+  slot: number,
+  repeatEachIndex: number,
+  roleIndex: number,
+): number | null {
+  if (
+    pool !== 'todayUsers' ||
+    roleIndex !== 0 ||
+    slot < DONE_PLACE_SLOTS.first ||
+    slot > DONE_PLACE_SLOTS.last ||
+    repeatEachIndex < 3 ||
+    repeatEachIndex >= DONE_PLACE_EXTRA_REPEATS
+  ) {
+    return null
+  }
+  return (
+    (slot - DONE_PLACE_SLOTS.first) * (DONE_PLACE_EXTRA_REPEATS - 3) +
+    (repeatEachIndex - 3)
+  )
 }
 
 const POOL_STRIDE: Record<AccountPool, number> = {
@@ -583,6 +612,27 @@ export function accountAt(
   const users = infoForTest(testInfo)[pool]
   if (!Array.isArray(users)) {
     throw new Error(`test-info.json 里缺少预置账号池 ${pool}`)
+  }
+  const spareIndex = spareIndexForRepeat(
+    pool,
+    slot,
+    testInfo.repeatEachIndex,
+    roleIndex,
+  )
+  if (spareIndex !== null) {
+    const spare = infoForTest(testInfo).backKeyBrowserUsers
+    if (!Array.isArray(spare)) {
+      throw new Error('test-info.json 里缺少预置账号池 backKeyBrowserUsers')
+    }
+    const user = (spare as E2eUser[])[spareIndex]
+    if (!user) {
+      throw new Error(
+        `预置账号不够：todayUsers 槽位 ${slot} 第 ${
+          testInfo.repeatEachIndex + 1
+        } 轮借不到 spare 账号（下标 ${spareIndex}）`,
+      )
+    }
+    return user
   }
   const index = accountIndex(pool, slot, testInfo.repeatEachIndex, roleIndex)
   const user = (users as E2eUser[])[index]

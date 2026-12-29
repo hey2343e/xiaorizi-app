@@ -127,6 +127,14 @@ interface DeleteOp {
   toastKey: number
 }
 
+interface PendingRestore {
+  seq: number
+  habit: HabitDto
+  group: 'active' | 'paused'
+  index: number
+  op: DeleteOp
+}
+
 interface UndoRecord {
   key: number
   habit: HabitDto
@@ -271,6 +279,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
   const pendingOps = new Map<string, PendingHabitOp[]>()
   const pendingCreates = new Map<string, PendingCreate>()
   const deleteOps = new Map<string, DeleteOp>()
+  const pendingRestores = new Map<string, PendingRestore>()
 
   const checkinPending = new Map<string, CheckinOverride>()
   const checkinOps = new Map<string, CheckinOp>()
@@ -685,6 +694,22 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
           seq: add.seq,
         })
       }
+    }
+    // 撤销的恢复请求还没回来：服务器列表里可能暂时还没有它，也要一直显示着。
+    for (const [id, restore] of pendingRestores) {
+      if (tombstones.has(id) || fetchedIds.has(id) || mergedById.has(id)) {
+        continue
+      }
+      if (deleteOps.get(id) !== restore.op) continue
+      const source = oldById.get(id) ?? restore.habit
+      const habit = cloneHabit(source)
+      mergedById.set(id, habit)
+      inserts.push({
+        id,
+        group: restore.group,
+        index: restore.index,
+        seq: restore.seq,
+      })
     }
 
     appendActive.sort((a, b) => a.seq - b.seq)
@@ -1462,6 +1487,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     removeConfirmedHabit(id)
     removeFromOverride(id)
     localAdds.delete(id)
+    pendingRestores.delete(id)
     pendingCreates.delete(id)
     showUndo(record)
     op.toastKey = record.key
@@ -1469,11 +1495,18 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     const epoch = sessionEpoch
     enqueueMutation(async (runEpoch) => {
       if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) return
+      const isCurrent = (): boolean => deleteOps.get(id) === op
+      const stillDeleted = (): boolean =>
+        isCurrent() && tombstones.has(id) && !op.undoRequested
       try {
         await api.remove(id)
         if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) return
         op.outcome = 'success'
         op.unknown = false
+        if (!stillDeleted()) {
+          // 已经撤销、或者又点了更新的删除：页面交给后面那一下处理。
+          return
+        }
         localName.delete(id)
         localStatus.delete(id)
         localAdds.delete(id)
@@ -1490,6 +1523,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
           // 服务器上已经没有了，照删好了算。
           op.outcome = 'success'
           op.unknown = false
+          if (!stillDeleted()) return
           localName.delete(id)
           localStatus.delete(id)
           localAdds.delete(id)
@@ -1498,25 +1532,27 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
         }
         op.outcome = 'failed'
         op.unknown = true
+        if (!stillDeleted()) {
+          // 已经撤销了：保持显示，恢复请求随后处理；更新的删除也不算这一笔。
+          return
+        }
         tombstones.delete(id)
-        if (!op.undoRequested) {
-          insertConfirmedHabit(cloneHabit(op.habit), op.group, op.index)
-          const restoreseq = ++mutationSeq
-          localAdds.set(id, {
-            seq: restoreseq,
-            habit: cloneHabit(op.habit),
-            placement: { type: 'insert', group: op.group, index: op.index },
-          })
-          localName.set(id, { value: op.habit.name, seq: restoreseq })
-          localStatus.set(id, {
-            value: op.habit.status,
-            seq: restoreseq,
-            moved: false,
-          })
-          insertIntoOverride(id, op.group, op.index)
-          if (toast === null || toast.key === op.toastKey) {
-            showNotice('没存上，已经改回来了')
-          }
+        insertConfirmedHabit(cloneHabit(op.habit), op.group, op.index)
+        const restoreseq = ++mutationSeq
+        localAdds.set(id, {
+          seq: restoreseq,
+          habit: cloneHabit(op.habit),
+          placement: { type: 'insert', group: op.group, index: op.index },
+        })
+        localName.set(id, { value: op.habit.name, seq: restoreseq })
+        localStatus.set(id, {
+          value: op.habit.status,
+          seq: restoreseq,
+          moved: false,
+        })
+        insertIntoOverride(id, op.group, op.index)
+        if (toast === null || toast.key === op.toastKey) {
+          showNotice('没存上，已经改回来了')
         }
         emit()
         reconcileAfterFailure()
@@ -1547,18 +1583,31 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
       habit: cloneHabit(op.habit),
       placement: { type: 'insert', group: op.group, index: op.index },
     })
+    pendingRestores.set(op.id, {
+      seq,
+      habit: cloneHabit(op.habit),
+      group: op.group,
+      index: op.index,
+      op,
+    })
     insertIntoOverride(op.id, op.group, op.index)
     emit()
     const epoch = sessionEpoch
     enqueueMutation(async (runEpoch) => {
       if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) return
-      if (op.outcome === 'failed' && !op.unknown) {
-        return
-      }
+      const isCurrent = (): boolean =>
+        deleteOps.get(op.id) === op &&
+        !tombstones.has(op.id) &&
+        pendingRestores.get(op.id)?.op === op
       try {
         const { habit } = await api.restore(op.id)
         if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) return
+        if (!isCurrent()) {
+          // 恢复还没回来又点了删：最后一次是删，不能把它放回来。
+          return
+        }
         const merged = applyDateOps(cloneHabit(habit))
+        pendingRestores.delete(op.id)
         insertConfirmedHabit(merged, groupKey(merged.status), op.index)
         const successSeq = ++mutationSeq
         localAdds.set(op.id, {
@@ -1578,9 +1627,12 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
         })
         deleteOps.delete(op.id)
         emit()
+        // 撤销回来以后按服务器实际的顺序再对一次，删除期间别处加过习惯也不会排错。
+        reconcileAfterFailure()
       } catch (error) {
         if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) return
         if (isAbort(error)) return
+        if (!isCurrent()) return
         if (
           error instanceof ApiError &&
           error.status === 404 &&
@@ -1588,9 +1640,11 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
           op.unknown
         ) {
           // 删的时候回应丢了，不确定服务器上还有没有；重新取一次按服务器为准。
+          pendingRestores.delete(op.id)
           reconcileAfterFailure()
           return
         }
+        pendingRestores.delete(op.id)
         const definite =
           error instanceof ApiError && error.status < 500
         removeConfirmedHabit(op.id)
@@ -1726,6 +1780,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     pendingOps.clear()
     pendingCreates.clear()
     deleteOps.clear()
+    pendingRestores.clear()
     checkinPending.clear()
     checkinOps.clear()
     activeOrderOverride = null

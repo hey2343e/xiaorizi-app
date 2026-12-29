@@ -301,6 +301,9 @@ class FakeServer {
   }
 
   restore(id: string): HabitDto {
+    // 和真服务器一样：还在（没删）就直接把当前的还回来，不报 404。
+    const active = this.habits.find((habit) => habit.id === id)
+    if (active) return cloneHabit(active)
     const entry = this.deleted.get(id)
     if (!entry) {
       throw new ApiError(404, 'NOT_FOUND', '找不到这个习惯')
@@ -709,7 +712,7 @@ async function runGroup(groupIndex: number): Promise<void> {
     const before = store.getSnapshot()
     const active = before.habits.filter((habit) => habit.status === 'active')
     const paused = before.habits.filter((habit) => habit.status === 'paused')
-    let action = randomInt(actionRng, 0, 10)
+    let action = randomInt(actionRng, 0, 12)
 
     const doToggle = (): void => {
       const target = randomPick(actionRng, active)
@@ -892,6 +895,62 @@ async function runGroup(groupIndex: number): Promise<void> {
       lastUndoId = null
     }
 
+    const expectShown = (id: string, shown: boolean, phase: string): void => {
+      expect(
+        store.getSnapshot().habits.some((habit) => habit.id === id),
+        `${context} 第 ${step} 步${phase}`,
+      ).toBe(shown)
+    }
+
+    // 恢复的请求还没回来，又点了删：最后一次是删，就一直不出现。
+    const doDeleteUndoDelete = (): void => {
+      const target = randomPick(actionRng, before.habits)
+      if (!target) {
+        action = 8
+        return
+      }
+      const id = target.id
+      store.deleteHabit(id)
+      expectShown(id, false, '删了以后还在页面上')
+      store.toastAction()
+      expectShown(id, true, '撤销以后没马上放回')
+      store.deleteHabit(id)
+      expectShown(id, false, '撤销还没回来又删以后还在页面上')
+      lastUndoId = id
+    }
+
+    // 删、撤、删、撤连着点几轮，中间不等待回答，看最后一次点的算不算数。
+    const doRapidCycles = (): void => {
+      const target = randomPick(actionRng, before.habits)
+      if (!target) {
+        action = 8
+        return
+      }
+      const id = target.id
+      let shown = true
+      const clicks = randomInt(actionRng, 4, 8)
+      for (let click = 0; click < clicks; click += 1) {
+        if (shown) {
+          store.deleteHabit(id)
+          shown = false
+          lastUndoId = id
+        } else {
+          if (store.getSnapshot().toast?.kind !== 'undo') break
+          store.toastAction()
+          shown = true
+          lastUndoId = null
+        }
+        expectShown(
+          id,
+          shown,
+          shown ? `第 ${click + 1} 下撤销后没马上放回` : `第 ${click + 1} 下删除后还在页面上`,
+        )
+        if (randomInt(actionRng, 0, 3) === 0) {
+          void store.refresh()
+        }
+      }
+    }
+
     if (action === 0) doToggle()
     else if (action === 1) doCreate()
     else if (action === 2) doRename()
@@ -902,7 +961,9 @@ async function runGroup(groupIndex: number): Promise<void> {
     else if (action === 7) doUndo()
     else if (action === 8) doRefresh()
     else if (action === 9) doMidnight()
-    else doLogoutRelogin()
+    else if (action === 10) doLogoutRelogin()
+    else if (action === 11) doDeleteUndoDelete()
+    else doRapidCycles()
 
     // 有时候让几个回答先回来、有时候先不让回来，好让请求交错。
     await flushSome(randomInt(actionRng, 0, 3))

@@ -1129,6 +1129,130 @@ describe('四处改坏必须让单元测试变红', () => {
       'c',
     ])
   })
+
+  it('撤销还没回来又删一次：最后一次是删就一直不出现，中途也不闪回', async () => {
+    const fake = createFakeApi([habit('a', '甲'), habit('b', '乙')])
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+    const originalRestore = fake.api.restore
+    const restoreResponse = deferred<void>()
+    fake.api.restore = async (id) => {
+      const result = await originalRestore(id)
+      await restoreResponse.promise
+      return result
+    }
+
+    store.deleteHabit('a')
+    await flush()
+    store.toastAction()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toContain('a')
+    store.deleteHabit('a')
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['b'])
+
+    let flashed = false
+    const unsubscribe = store.subscribe(() => {
+      if (store.getSnapshot().habits.some((item) => item.id === 'a')) {
+        flashed = true
+      }
+    })
+    restoreResponse.resolve()
+    await flush()
+    await flush()
+    unsubscribe()
+    expect(flashed).toBe(false)
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['b'])
+    expect(fake.habits.map((item) => item.id)).toEqual(['b'])
+  })
+
+  it('删除还没回来就撤销：恢复没回来前刷新也不消失，一直显示到最后', async () => {
+    const fake = createFakeApi([habit('a', '甲'), habit('b', '乙')])
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+    const originalRemove = fake.api.remove
+    const originalRestore = fake.api.restore
+    const removeDone = deferred<void>()
+    const restoreApply = deferred<void>()
+    const restoreResponse = deferred<void>()
+    fake.api.remove = async (id) => {
+      await removeDone.promise
+      return originalRemove(id)
+    }
+    fake.api.restore = async (id) => {
+      await restoreApply.promise
+      const result = await originalRestore(id)
+      await restoreResponse.promise
+      return result
+    }
+
+    store.deleteHabit('a')
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['b'])
+    store.toastAction()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['a', 'b'])
+    removeDone.resolve()
+    await flush()
+    await flush()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['a', 'b'])
+
+    // 服务器上已经删掉了，恢复请求还没到服务器：刷新也不能让它消失。
+    await store.refresh()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['a', 'b'])
+    restoreApply.resolve()
+    await flush()
+    await store.refresh()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['a', 'b'])
+    restoreResponse.resolve()
+    await flush()
+    await flush()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['a', 'b'])
+    expect(store.getSnapshot().toast).toBeNull()
+  })
+
+  it('删、撤连着点几轮，满 10 个时撤销失败就按服务器来', async () => {
+    const initial = Array.from({ length: 10 }, (_, index) =>
+      habit(`h${index}`, `习惯 ${index}`),
+    )
+    const fake = createFakeApi(initial)
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+
+    for (let round = 0; round < 3; round += 1) {
+      store.deleteHabit('h0')
+      expect(store.getSnapshot().habits.some((item) => item.id === 'h0')).toBe(
+        false,
+      )
+      store.toastAction()
+      expect(store.getSnapshot().habits.some((item) => item.id === 'h0')).toBe(
+        true,
+      )
+    }
+    await flush()
+    await flush()
+    expect(store.getSnapshot().habits.some((item) => item.id === 'h0')).toBe(
+      true,
+    )
+    expect(fake.habits.some((item) => item.id === 'h0')).toBe(true)
+
+    store.deleteHabit('h0')
+    await flush()
+    fake.habits = [
+      ...fake.habits,
+      habit('h10', '新来的'),
+    ]
+    store.toastAction()
+    expect(store.getSnapshot().habits.some((item) => item.id === 'h0')).toBe(
+      true,
+    )
+    await flush()
+    await flush()
+    expect(store.getSnapshot().habits.some((item) => item.id === 'h0')).toBe(
+      false,
+    )
+    expect(store.getSnapshot().toast?.message).toBe(habitLimitMessage())
+    expect(fake.habits.some((item) => item.id === 'h0')).toBe(false)
+  })
 })
 
 describe('排序失败排队：接着存最后的顺序，409 按服务器来', () => {
