@@ -1462,9 +1462,9 @@
   .hd-streak { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: var(--text-sub); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.35; color: var(--ink-2); white-space: nowrap; }
   .hd-tag:has(> .hd-streak) { display: flex; flex: none; }
   .hd-streak > svg { width: 20px; height: 20px; }
-  .hd-streak .hd-flame { fill: transparent; transition: fill 240ms ease-out; }
+  .hd-streak :is(.hd-flame, .hd-ticket) { fill: transparent; transition: fill 240ms ease-out; }
   .hd-streak[data-lit] { color: var(--ink); }
-  .hd-streak[data-lit] .hd-flame { fill: var(--marker); }
+  .hd-streak[data-lit] :is(.hd-flame, .hd-ticket) { fill: var(--marker); }
   .hd-streak[data-lit] > svg { transform-origin: 50% 90%; animation: hd-flare 420ms cubic-bezier(.3, 0, .3, 1) 160ms backwards; } /* 等对勾画出来再点着 */
   .hd-streak[data-still] > svg { animation: none; } /* 打开页面时就已经打过的，不跳 */
   /* 小节标题右边放一个「管理 ›」 */
@@ -1677,7 +1677,7 @@
     .hd-press, .hd-btn, .hd-icon-btn, .hd-chip, .hd-switch, .hd-switch__thumb,
     .hd-check > svg path:last-child, .hd-row .hd-row__title, .hd-row .hd-strike > svg, .hd-row[data-done] .hd-row__title, .hd-row[data-done] .hd-strike > svg, .hd-block .hd-strike > svg, .hd-block[data-done] .hd-strike > svg, .hd-swipe__content, .hd-sheet, .hd-topbar-mini, .hd-topbar-mini[data-visible] { transition: none; }
     :is(.hd-press, .hd-btn, .hd-icon-btn, .hd-chip):active:not(:disabled, [aria-disabled="true"], [data-loading]) { transform: none; }
-    .hd-streak .hd-flame, [data-sorting] > .hd-row { transition: none; }
+    .hd-streak :is(.hd-flame, .hd-ticket), [data-sorting] > .hd-row { transition: none; }
     .hd-streak[data-lit] > svg { animation: none; }
     .hd-cover[data-busy] .hd-brand .hd-flower, .hd-form[data-wrong],
     .hd-note[data-again], .hd-stick[data-off] .hd-behind,
