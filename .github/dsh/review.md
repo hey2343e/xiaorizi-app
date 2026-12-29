@@ -1,25 +1,26 @@
-# 检查任务：提醒开头能自己改，日程和课程分开
+# 检查任务：今天页做完的日程放哪，「外观」分成三级
 
 你是检查的人，没有参与写这段代码。**只看、只试、只报告，不修产品代码。** 临时改坏的、临时脚本，做完都会被丢掉，不用提交。全程用中文。
 
 - **每查完一条，马上把结论追加到仓库根目录的 `检查报告.md`**，再查下一条。工具要直接调用，不要把调用写成文字。
 - 自己一个人查，不开子代理。总时间 45 分钟，36 分钟时开始写报告。没查完的写「没查」，不要编；没有实际跑过的，写明「只看了代码」。命令输出先截短再看，不要把整份日志、整个大文件读进来。
-- 不要部署，不要推送，不要连线上环境，不要连微信的真接口。报告会公开：不写真实姓名、网址、密钥。
-- 会漏提醒、多发、发错字、丢掉用户写过的文字、存错、用不了的，算「必须修」；别的写进「可以以后修」。
+- 不要部署，不要推送，不要连线上环境。报告会公开：不写真实姓名、网址、密钥。
+- 会丢东西、存错、点了没反应、看到别人的、用不了、和定稿的样子明显不一样的，算「必须修」；别的写进「可以以后修」。
 
-看 `git diff 97fce0b d0d0b0d`（不看 `.github/`）。规矩在 `docs/02-设计规范.md` 第 8.3、8.5、9.4 节，`docs/07` 第 5 节。
+看 `git diff f8627d9cbda665b729084fef66d811c2ab16807d 676b770ec425d1baf78831f0dc9d55924feac93c`（不看 `.github/`）。要求全文在工作区的 `.github/dsh/task.md`，规矩在 `docs/02` 第 8.2 节「做完的放哪」、第 8.3 节，接法在 `src/design/assets/README.md`「习惯管理」。重点是 `src/components/ui/SettleList.tsx`、`settleList.ts`、`TodaySchedule.tsx`、`SettingsCategoryPage.tsx`、`worker/services/prefs.ts`。用真的浏览器试，安卓、苹果两种都试。
 
-1. **没改过文字的人收到的一个字不差**：用 `97fce0b` 和现在的代码，对同一批随机用户（至少 500 组：汇总、截止、日程、每天提醒、节日祝福、几条合成一条、超过 1500 字、改用 Server酱、几条没回那句、拦词）跑真的 `runReminderJob`，比 ClawBot 正文、Server酱 标题和正文。没填备注、没填地点的都要有。有差的，逐个说明是规则要求变的，还是错。
-2. **以前写过的不丢**：库里直接放旧数据（没有 `full`、没有 `course`；有没有 `noNote`；含 `{地点}`、`{备注}`、多行、只有 `{地点}`、旧默认、40 字刚好满、脏值），打开设置、存一条别的设置、改日程、改课程、关开关，各做一遍，看日程和课程各剩什么；重点是**第一次存日程时课程那份有没有先留下来**。旧版页面（没有这两个字段）存来的，再用新版打开，也不丢、不变两个开头。
-3. **删掉开头**：六条各自删掉、改成别的、只删一半、整框清空；存了再打开、换一台手机打开、再存别的设置，都照用户写的。发出去的和「微信里会看到」逐字一样。几条合成一条时，「【小日子】」只留最前面出现的那一个，自己写的别的开头不动。渲染出来是空的（只有 `{备注}` 又没备注），发默认文字，不发空消息；Server酱 标题不空。
-4. **不能自己写的那几条**（祝福、备份、更新放假安排、系统警告、密码重置、测试、快满一天、自动回的话、省条数）还是带一个「【小日子】」，不多不少。
-5. **同时存**：两个标签页、两台手机差不多同时一个改日程、一个改课程、一个改汇总，都留下；断网重发不重不丢；数据库结构没动。
-6. **设置页**：日程、课程两行的字、图标、副文字、插入按钮、示例照 8.3；320 宽、125% 字号、夜间、键盘弹出、读屏名；输入框里开头当普通字，光标、粘贴、换行、删 `{备注}` 照旧对；40 字、5 行、拦词照旧，前后端一样。
-7. **每天提醒那两处修好没有**：截止 12:00、每天提醒 11:55，12:04 才跑 → 不发；20:05 新加、每天 20:00 → 弹窗写的条数、第一条和真的发的一样。逐分钟跑真的任务，随机 300 组。
-8. 每分钟那次的算力没有明显变多（20 人各 5 条，和 `97fce0b` 比）。
-9. 挑三处改坏试测试管不管得住；改了期望的旧测试逐条看，是不是规则真的变了，有没有变松。
+1. **不提前跳、不乱跳**：勾一个以后服务器很慢（3 秒）、很快、回错、重新拿列表的顺序乱掉，行都是最后一次点完 1.3 秒才挪；连着点 5 个一起挪；1.3 秒里取消；没存上弹回留在上面。挪完以后屏幕上没有半透明、错位、留着 `transform` 的行。
+2. **手指按着、左滑开着、弹窗开着**时不挪，松开以后会挪，不会永远不挪；被系统打断的触摸（`pointercancel`、`touchcancel`）、切到后台再回来、弹窗里删掉那一条，之后还能正常挪。
+3. **一样的日程**：重复的、跨夜的、同名同时间的、每天提醒的截止、「以前没做完的」，勾、取消、左滑删除、撤销、点开改，在三种放法下都对；收起来展开以后也对。写一个笨办法算顺序，随机 300 组和真的比。
+4. **页头的数**、「今天没有安排」一类的字，勾完、收起来以后和以前一样。
+5. **焦点和读屏**：键盘勾完，焦点不丢；收起来的那一行 `aria-expanded` 对；收着的行键盘和读屏碰不到。
+6. **留在原处**和 `f8627d9cbda665b729084fef66d811c2ab16807d` 的行为一模一样；减少动态效果没有动画。
+7. **设置**：老用户没有这两样、坏值、旧手机页面不带新字段去改别的，都不丢；两台手机同时改不同的都留下；断网、没存上弹回；改了回今天页马上生效。
+8. **外观三级**：原来「外观」里的每个选项都还在，没有少、没有变默认；系统返回和右上角返回一级一级退，不会退出 App；直接打开第三级的网址、刷新都行；320 宽、125% 字号、夜间不出格。
+9. 离开页面、换天时计时器清掉；一直来回勾 100 次不越来越慢、没有报错。
+10. 挑三处改坏试测试管不管得住；改了期望的旧测试逐条看，有没有变松。
 
-跑：`npm run check`、`npm run test:worker`、`npm run e2e -- tests/e2e/prefs.spec.ts tests/e2e/deadline-daily.spec.ts tests/e2e/push.spec.ts --trace off`。前两个不要同时跑。红的先单独再跑 3 次，写明几次红。`tests/e2e/year-view.spec.ts:2947` 已知在修，不用查。
+跑：`npm run check`；`npm run e2e -- tests/e2e/done-place.spec.ts tests/e2e/appearance-levels.spec.ts tests/e2e/today.spec.ts --trace off`；`npm run test:worker` 只跑设置那份。红的只重跑红的。
 
 ## 报告（不超过 500 字）
 
@@ -37,36 +38,16 @@ DSH 报告
 
 【换了备用】
 
-已提交 `998b27f`。
-文件：docs/01、07；shared 的 notifyText、pushText、reminders、dailyReminder、schemas/notify 及测试；worker 的 prefs、push/service、jobs/reminders 及测试；src 的 deadlineDaily、NotifyEditSheet、NotifyWriteShared 及测试；e2e/prefs.spec。
-命令：check 通过（1137）；test:worker 首轮 1 红（push.test 5 秒超时，重跑该条通过）；e2e 前 3 轮均因旧期望未随新规则/新增 full 更新而 2 红，逐条更新后最终整条命令 172 通过。
-例子测试：开头/合并/Server酱在 reminders.test、pushText.test、worker/jobs/reminders.test；日程课程迁移/存取顺序/并发/full 在 schemas.test、worker/prefs.test；新旧对照在 notifyOpeningRegression.test；每日两处在 dailyReminder.test、reminders.test（随机 1000 组）、deadlineDaily.test、reminders.daily.test（真 runReminderJob 逐分钟）。
-改旧期望：开头改为内容自带、默认含开头、日程默认/示例更新、Server酱正文去前缀（单行正文=标题）、旧文字补开头；未变弱。
-改坏试验：①不补开头 6 红②不先抄 course 1 红③不去重 3 红，均已还原。
-自定：full 表示完整文字（删开头也写 true），非提醒系统消息沿用旧兼容；统一截止跨午夜极窄窗口仍会补发，按要求未改。
+已完成并提交 3 次（021d1ea、45b74a9、676b770）。
+
+- 改动文件：`shared/schemas/effects.ts` 及其测试；新增 `src/components/ui/SettleList.tsx`、`settleList.ts` 及其测试；修改 `TodayPage.tsx`、`TodaySchedule.tsx`、`SettingsCategoryPage.tsx`、`nav.ts`/`App.tsx`/`Icon.tsx`、`docs/03`、`docs/04`、`worker/services/prefs.ts`（用于合并 `doneHabits`/`doneToday` 两项设置）及 `worker/prefs.test.ts`；此外还修改了多个 e2e 文件，并新增 `done-place.spec.ts`、`appearance-levels.spec.ts`。
+- 共用组件：`SettleList` 接收 `items/itemKey/done/mode/word/lines/renderRow/immediateKey` 这些参数；今天页日程传入 `agendaEntryKey` 和 `lines`，打卡场景以后可不传 `lines`。
+- 第四节测试：`done-place.spec.ts` 第 1～8 条分别覆盖折叠与排序、改坏后的延迟判断、防提前跳、松手/左滑/弹窗、焦点、重复 key、留在原处与减少动态效果、清计时器与换天；`appearance-levels.spec.ts` 覆盖三级的进入、修改、刷新、返回、窄屏下的夜间显示和无障碍。
+- 命令结果：`npm run check` 的 1149 项测试通过；`npm run test:worker` 的 709 项测试通过；e2e 主命令 112 项通过、其余改到的文件 240 项通过、新测试双端 22 项通过。
+- 改坏试验：分别把“提前跳”“不等松手”“key 碰撞”三处代码改坏，对应测试均按预期失败，之后已全部还原。
+- 自行决定：新页面路径选用 `/settings/colors`、`/settings/done-place`、`/settings/calendar-look`；另外，为让服务端保存这两项设置，必须修改 `worker/services/prefs.ts` 的合并逻辑。
 
 
-【用量】请求 184 次；输入 403,995，命中缓存 74,537,600，输出 184,297，合计 75,125,892 token
-
-DSH 报告
-
-
-
-
-
-【换了备用】
-
-改了：`src/modules/settings/{notifyConfig.ts,NotifySettingsPage.tsx,NotifyEditSheet.tsx}`、`src/modules/calendar/deadlineDaily.test.ts`、`tests/e2e/{accounts.ts,prefs.spec.ts,deadline-daily.spec.ts,step0-06-supplement.spec.ts,festival.spec.ts}`。
-
-结果：`npm run check` 通过（1138 单测）；e2e 安卓+苹果 328 通过。
-
-测试：开头/清空/旧文字/各改各的/插入按钮在 `prefs.spec.ts:2945`；分开存和断网在 `prefs.spec.ts:3253`；每天提醒预览在 `deadline-daily.spec.ts:866`；翻页在 `step0-06-supplement.spec.ts:531`；减少动态效果在 `festival.spec.ts:2075`。
-
-改坏试验：预览多加开头、课程存到日程，各失败一次，均已还原。
-
-自己定：课程副文字先写死「课表做好以后才会发」并留 1e-04 注释；festival 的 0.001 未复现，按取样舍入原因改为直接比对路径几何。
-
-
-【用量】请求 88 次；输入 234,496，命中缓存 17,902,208，输出 76,129，合计 18,212,833 token
+【用量】请求 112 次；输入 295,618，命中缓存 30,162,944，输出 148,320，合计 30,606,882 token
 
 
