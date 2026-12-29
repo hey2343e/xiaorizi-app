@@ -57,12 +57,18 @@ export function habitLimitMessage(): string {
   return `习惯最多 ${HABIT_MAX_COUNT} 个`
 }
 
-/** 习惯接口返回的一个习惯；dates 是全部打卡日期，从早到晚。 */
+export interface HabitRecentCheckin {
+  date: string
+  createdAt: string
+}
+
+/** 习惯接口返回的一个习惯；dates 是全部打卡日期，recent 是最近 32 天打过的，都从早到晚。 */
 export interface HabitDto {
   id: string
   name: string
   status: HabitStatus
   dates: string[]
+  recent: HabitRecentCheckin[]
 }
 
 export const habitCreateSchema = z

@@ -17,8 +17,7 @@ import {
   runRawQueries,
   testMigrations,
 } from './platform/test-utils.ts'
-// @ts-expect-error 旧纯函数文件里的导入没有写扩展名，tsconfig.worker 用 nodenext 会报路径扩展名
-import { computeStreak } from '../shared/logic/streak'
+import { computeStreak } from '../shared/logic/streak.ts'
 import type { HabitDto } from '../shared/schemas/index.ts'
 
 const PEPPER = 'p'.repeat(43)
@@ -122,6 +121,7 @@ async function errorMessage(res: Response): Promise<string> {
 
 async function dropAllTables(): Promise<void> {
   const order = [
+    'makeup_cards',
     'habit_checkins',
     'habits',
     'event_overrides',
@@ -376,10 +376,16 @@ describe('习惯接口的正常流程、登录和越权', () => {
     })
     expect(created.status).toBe(201)
     expect(await json(created)).toEqual({
-      habit: { id, name: '背单词', status: 'active', dates: [] },
+      habit: {
+        id,
+        name: '背单词',
+        status: 'active',
+        dates: [],
+        recent: [],
+      },
     })
     expect(await listHabits(token)).toEqual([
-      { id, name: '背单词', status: 'active', dates: [] },
+      { id, name: '背单词', status: 'active', dates: [], recent: [] },
     ])
 
     const renamed = await request('PATCH', `/api/habits/${id}`, token, {
@@ -413,6 +419,7 @@ describe('习惯接口的正常流程、登录和越权', () => {
       name: '背单词 50 个',
       status: 'active',
       dates: [],
+      recent: [],
     })
   })
 
@@ -826,6 +833,10 @@ describe('删除后再撤销', () => {
       name: 'A',
       status: 'active',
       dates: ['2026-12-14', TODAY],
+      recent: [
+        { date: '2026-12-14', createdAt: '2026-12-15T11:30:00.000Z' },
+        { date: TODAY, createdAt: '2026-12-15T11:30:00.000Z' },
+      ],
     })
     const list = await listHabits(token)
     expect(list.map((item) => item.name)).toEqual(['C', 'A', 'B'])
@@ -862,6 +873,10 @@ describe('删除后再撤销', () => {
       name: 'A',
       status: 'active',
       dates: ['2026-12-14', TODAY],
+      recent: [
+        { date: '2026-12-14', createdAt: '2026-12-15T11:30:00.000Z' },
+        { date: TODAY, createdAt: '2026-12-15T11:30:00.000Z' },
+      ],
     })
   })
 
@@ -920,7 +935,12 @@ describe('打卡规则', () => {
     if (!habit) throw new Error('建习惯失败')
     const yesterday = await checkin(token, habit.id, '2026-12-14', true)
     expect(yesterday.status).toBe(200)
-    expect(await json(yesterday)).toEqual({ date: '2026-12-14', done: true })
+    expect(await json(yesterday)).toEqual({
+      date: '2026-12-14',
+      done: true,
+      cards: { left: 0, lastClaimDate: null },
+      awarded: false,
+    })
 
     const tooEarly = await checkin(token, habit.id, '2026-12-13', true)
     expect(tooEarly.status).toBe(400)
@@ -951,7 +971,12 @@ describe('打卡规则', () => {
     )
     for (const res of responses) {
       expect(res.status).toBe(200)
-      expect(await json(res)).toEqual({ date: TODAY, done: true })
+      expect(await json(res)).toEqual({
+        date: TODAY,
+        done: true,
+        cards: { left: 0, lastClaimDate: null },
+        awarded: false,
+      })
     }
     const countRows = async () =>
       Number(
@@ -970,7 +995,11 @@ describe('打卡规则', () => {
 
     const cancel = await checkin(token, habit.id, TODAY, false)
     expect(cancel.status).toBe(200)
-    expect(await json(cancel)).toEqual({ date: TODAY, done: false })
+    expect(await json(cancel)).toEqual({
+      date: TODAY,
+      done: false,
+      cards: { left: 0, lastClaimDate: null },
+    })
     expect(await countRows()).toBe(0)
     const cancelAgain = await checkin(token, habit.id, TODAY, false)
     expect(cancelAgain.status).toBe(200)
@@ -1194,7 +1223,7 @@ describe('性能量一次', () => {
       `habits perf: elapsedMs=${elapsedMs.toFixed(1)} bytes=${bytes} prepare=${counter.prepare} exec=${counter.exec} batch=${counter.batch} bind=${counter.bind}`,
     )
     expect(counter.prepare).toBeLessThanOrEqual(4)
-    expect(counter.exec).toBeLessThanOrEqual(2)
+    expect(counter.exec).toBeLessThanOrEqual(3)
     expect(counter.batch).toBe(0)
     expect(bytes).toBeGreaterThan(0)
   })

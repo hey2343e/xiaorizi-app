@@ -98,6 +98,34 @@ describe('习惯与打卡记录的备份和清理', () => {
     )
   }
 
+  async function seedMakeup(input: {
+    id: string
+    userId: string
+    source: string
+    earnedDate: string
+    earnedHabitId?: string | null
+    usedHabitId?: string | null
+    usedDate?: string | null
+    createdAt?: string
+  }): Promise<void> {
+    await execSql(
+      `INSERT INTO makeup_cards (
+         id, user_id, source, earned_date,
+         earned_habit_id, used_habit_id, used_date, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.id,
+        input.userId,
+        input.source,
+        input.earnedDate,
+        input.earnedHabitId ?? null,
+        input.usedHabitId ?? null,
+        input.usedDate ?? null,
+        input.createdAt ?? '2026-12-15T00:00:00.000Z',
+      ],
+    )
+  }
+
   it('两张表能备（软删除也备）、能还原，再备一次一字不差；只留挂在这份备份习惯上的打卡记录', async () => {
     await insertUser('u-habit', 'u_habit')
     await insertUser('u-other', 'u_other')
@@ -305,6 +333,185 @@ describe('习惯与打卡记录的备份和清理', () => {
     expect(
       sqlLog.some((sql) => /DELETE\s+FROM\s+habits\b/i.test(sql)),
     ).toBe(true)
+  })
+
+  it('补打卡卡全列备份、指着没备到的习惯那格写空，还原再备一字不差', async () => {
+    await insertUser('u-mk', 'u_mk')
+    await insertUser('u-mk2', 'u_mk2')
+    await setPrefs('u-mk', { notify: JSON.stringify(quietNotify()) })
+    await setPrefs('u-mk2', { notify: JSON.stringify(quietNotify()) })
+    await seedHabit({
+      id: 'h-mk1',
+      userId: 'u-mk',
+      name: '背单词',
+      sort: 0,
+    })
+    await seedHabit({
+      id: 'h-mk2',
+      userId: 'u-mk',
+      name: '跑步',
+      sort: 1,
+    })
+    await seedHabit({
+      id: 'h-other',
+      userId: 'u-mk2',
+      name: '别人的',
+      sort: 0,
+    })
+    await seedMakeup({
+      id: 'mk-task',
+      userId: 'u-mk',
+      source: 'task',
+      earnedDate: '2026-12-15',
+      usedHabitId: 'h-mk1',
+      usedDate: '2026-12-14',
+    })
+    await seedMakeup({
+      id: 'mk-streak',
+      userId: 'u-mk',
+      source: 'streak',
+      earnedDate: '2026-12-15',
+      earnedHabitId: 'h-mk2',
+    })
+    await seedMakeup({
+      id: 'mk-cross',
+      userId: 'u-mk',
+      source: 'streak',
+      earnedDate: '2026-12-14',
+      earnedHabitId: 'h-other',
+      usedHabitId: 'h-other',
+      usedDate: '2026-12-13',
+    })
+
+    await runScheduled(beijing('2026-12-15', '03:05'))
+    const first = await readBackupJson('2026-12-15')
+    const mine = first.users.find((user) => user.userId === 'u-mk')
+    const other = first.users.find((user) => user.userId === 'u-mk2')
+    expect(mine?.tables.makeup_cards).toEqual([
+      {
+        id: 'mk-cross',
+        user_id: 'u-mk',
+        source: 'streak',
+        earned_date: '2026-12-14',
+        earned_habit_id: null,
+        used_habit_id: null,
+        used_date: '2026-12-13',
+        created_at: '2026-12-15T00:00:00.000Z',
+      },
+      {
+        id: 'mk-streak',
+        user_id: 'u-mk',
+        source: 'streak',
+        earned_date: '2026-12-15',
+        earned_habit_id: 'h-mk2',
+        used_habit_id: null,
+        used_date: null,
+        created_at: '2026-12-15T00:00:00.000Z',
+      },
+      {
+        id: 'mk-task',
+        user_id: 'u-mk',
+        source: 'task',
+        earned_date: '2026-12-15',
+        earned_habit_id: null,
+        used_habit_id: 'h-mk1',
+        used_date: '2026-12-14',
+        created_at: '2026-12-15T00:00:00.000Z',
+      },
+    ])
+    expect(other?.tables.makeup_cards).toEqual([])
+
+    await clearData()
+    await restoreBackup(first)
+    await runScheduled(beijing('2026-12-16', '03:05'))
+    const second = await readBackupJson('2026-12-16')
+    expect(JSON.stringify(second.users)).toBe(JSON.stringify(first.users))
+  })
+
+  it('30 天清理软删除习惯不动卡：这个习惯送的未用卡还算数，用在它身上的还是用过的', async () => {
+    await insertUser('u-mkclean', 'u_mkclean')
+    await setPrefs('u-mkclean', { notify: JSON.stringify(quietNotify()) })
+    const at = beijing('2026-12-15', '03:05')
+    await seedHabit({
+      id: 'h-deleted-mk',
+      userId: 'u-mkclean',
+      name: '要清的习惯',
+      sort: 0,
+      deletedAt: new Date(at - 31 * DAY_MS).toISOString(),
+    })
+    await seedHabit({
+      id: 'h-live-mk',
+      userId: 'u-mkclean',
+      name: '还留着的习惯',
+      sort: 1,
+    })
+    await seedMakeup({
+      id: 'mc-earned',
+      userId: 'u-mkclean',
+      source: 'streak',
+      earnedDate: '2026-12-10',
+      earnedHabitId: 'h-deleted-mk',
+    })
+    await seedMakeup({
+      id: 'mc-used-on-deleted',
+      userId: 'u-mkclean',
+      source: 'task',
+      earnedDate: '2026-12-09',
+      usedHabitId: 'h-deleted-mk',
+      usedDate: '2026-12-08',
+    })
+    await seedMakeup({
+      id: 'mc-earned-deleted-used-live',
+      userId: 'u-mkclean',
+      source: 'streak',
+      earnedDate: '2026-12-07',
+      earnedHabitId: 'h-deleted-mk',
+      usedHabitId: 'h-live-mk',
+      usedDate: '2026-12-06',
+    })
+
+    await runScheduled(beijing('2026-12-15', '03:05'))
+    await runScheduled(beijing('2026-12-15', '03:10'))
+    expect(
+      await queryAll(`SELECT id FROM habits WHERE id = 'h-deleted-mk'`),
+    ).toHaveLength(0)
+    expect(
+      await queryAll(`SELECT id FROM habits WHERE id = 'h-live-mk'`),
+    ).toHaveLength(1)
+    const cards = await queryAll<{
+      id: string
+      earned_habit_id: string | null
+      used_habit_id: string | null
+      used_date: string | null
+    }>(
+      `SELECT id, earned_habit_id, used_habit_id, used_date
+         FROM makeup_cards WHERE user_id = 'u-mkclean' ORDER BY id`,
+    )
+    expect(cards).toEqual([
+      {
+        id: 'mc-earned',
+        earned_habit_id: null,
+        used_habit_id: null,
+        used_date: null,
+      },
+      {
+        id: 'mc-earned-deleted-used-live',
+        earned_habit_id: null,
+        used_habit_id: 'h-live-mk',
+        used_date: '2026-12-06',
+      },
+      {
+        id: 'mc-used-on-deleted',
+        earned_habit_id: null,
+        used_habit_id: null,
+        used_date: '2026-12-08',
+      },
+    ])
+    const unused = await queryAll<{ count: number }>(
+      `SELECT count(*) AS count FROM makeup_cards
+        WHERE user_id = 'u-mkclean' AND used_date IS NULL`,
+    )
+    expect(Number(unused[0]?.count)).toBe(1)
   })
 })
 
@@ -1087,6 +1294,9 @@ describe('能还原、内容与保留份数', () => {
           habits: JSON.stringify(first.users[0]?.tables.habits ?? []),
           habit_checkins: JSON.stringify(
             first.users[0]?.tables.habit_checkins ?? [],
+          ),
+          makeup_cards: JSON.stringify(
+            first.users[0]?.tables.makeup_cards ?? [],
           ),
         },
         first.exportedAt,

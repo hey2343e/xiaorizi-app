@@ -29,6 +29,13 @@
       "when": 1798507772834,
       "tag": "0003_habits",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798511736993,
+      "tag": "0004_makeup_cards",
+      "breakpoints": true
     }
   ]
 }

@@ -7,7 +7,7 @@
  * - dates 可以乱序、重复；非法日期和晚于今天的日期直接忽略。
  */
 
-import { addDays, isValidDateString } from './dateTime'
+import { addDays, isValidDateString } from './dateTime.ts'
 
 export interface ComputeStreakInput {
   dates: readonly string[]
@@ -87,18 +87,54 @@ export function computeStreak(input: ComputeStreakInput): StreakResult {
   return { current, longest }
 }
 
+export interface CanCheckInOptions {
+  /** 开了补打卡后能补多少天；不传或为空就是没开。 */
+  makeupReach?: number | null
+  reach?: number | null
+  /** 第一次打卡那天；一次都没打过不传或传空。 */
+  firstCheckinDate?: string | null
+  firstDate?: string | null
+}
+
 /**
- * 是否可以在 date 这一天打卡：今天和昨天可以，更早不可补，未来不能打。
+ * 是否可以在 date 这一天打卡。
+ * - 不传补打范围：今天和昨天可以，更早不可补（和以前一字不差）；
+ * - 传了补打范围：今天不用卡，往前 reach 天以内可用卡补，第一次打卡以前不能补（昨天除外）。
  */
-export function canCheckIn(date: string, today: string): CheckInResult {
+export function canCheckIn(
+  date: string,
+  today: string,
+  options?: CanCheckInOptions | number | null,
+  firstCheckinDate?: string | null,
+): CheckInResult {
   if (!isValidDateString(date) || !isValidDateString(today)) {
     return { ok: false, message: '日期不对' }
   }
   if (date > today) {
     return { ok: false, message: '还没到这一天' }
   }
-  if (date === today || date === addDays(today, -1)) {
-    return { ok: true }
+  const parsedOptions =
+    typeof options === 'number'
+      ? { makeupReach: options, firstCheckinDate }
+      : options
+  const reach =
+    parsedOptions?.makeupReach ?? parsedOptions?.reach ?? undefined
+  if (reach === undefined || reach === null) {
+    if (date === today || date === addDays(today, -1)) {
+      return { ok: true }
+    }
+    return { ok: false, message: '只能补打前一天' }
   }
-  return { ok: false, message: '只能补打前一天' }
+  if (date === today) return { ok: true }
+  const yesterday = addDays(today, -1)
+  if (date === yesterday) return { ok: true }
+  if (date < addDays(today, -reach)) {
+    return { ok: false, message: `只能补最近 ${reach} 天` }
+  }
+  const first =
+    parsedOptions?.firstCheckinDate ?? parsedOptions?.firstDate ?? null
+  if (first === undefined || first === null || date < first) {
+    return { ok: false, message: '第一次打卡以前的不能补' }
+  }
+  return { ok: true }
 }

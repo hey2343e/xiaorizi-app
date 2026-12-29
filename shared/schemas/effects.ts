@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DEFAULT_MAKEUP, makeupSchema, parseMakeup } from './makeup.ts'
 import { asRecord } from './parse.ts'
 
 export const FESTIVAL_PILES = ['off', 'slow', 'normal', 'fast'] as const
@@ -51,6 +52,7 @@ export const effectsSchema = z
     festivalForever: z.enum(FESTIVAL_FOREVER_VALUES),
     festivalSolo: z.boolean(),
     festivalNewYear: z.number().int().min(0),
+    makeup: makeupSchema,
   })
   .strict()
 
@@ -72,6 +74,7 @@ export const effectsPatchSchema = z
     festivalForever: z.enum(FESTIVAL_FOREVER_VALUES).optional(),
     festivalSolo: z.boolean().optional(),
     festivalNewYear: z.number().int().min(0).optional(),
+    makeup: makeupSchema.optional(),
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, {
@@ -98,6 +101,7 @@ export const DEFAULT_EFFECTS: Effects = {
   festivalForever: 'none',
   festivalSolo: false,
   festivalNewYear: 0,
+  makeup: { ...DEFAULT_MAKEUP },
 }
 
 function parseStrike(value: unknown): Effects['strike'] {
@@ -198,5 +202,6 @@ export function parseEffects(raw: unknown): Effects {
       DEFAULT_EFFECTS.festivalSolo,
     ),
     festivalNewYear: parseFestivalNewYear(record.festivalNewYear),
+    makeup: parseMakeup(record.makeup),
   }
 }

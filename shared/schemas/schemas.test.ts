@@ -111,6 +111,7 @@ describe('默认值', () => {
       festivalForever: 'none',
       festivalSolo: false,
       festivalNewYear: 0,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
     expect(parseEffects(undefined)).toEqual(DEFAULT_EFFECTS)
     expect(effectsSchema.parse(DEFAULT_EFFECTS)).toEqual(DEFAULT_EFFECTS)
@@ -237,6 +238,7 @@ describe('读取容错', () => {
       festivalForever: 'none',
       festivalSolo: false,
       festivalNewYear: 0,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
     expect(parseEffects({ strike: 'bad', monthTurn: 'slide' })).toEqual({
       strike: 'pen',
@@ -254,6 +256,7 @@ describe('读取容错', () => {
       festivalForever: 'none',
       festivalSolo: false,
       festivalNewYear: 0,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
     expect(
       parseEffects({
@@ -285,6 +288,7 @@ describe('读取容错', () => {
       festivalForever: 'spring',
       festivalSolo: true,
       festivalNewYear: 2027,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
   })
 
@@ -316,6 +320,7 @@ describe('读取容错', () => {
       festivalForever: 'none',
       festivalSolo: false,
       festivalNewYear: 0,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
     expect(parseEffects({ festivalNewYear: 2027.5 }).festivalNewYear).toBe(0)
     expect(parseEffects({ festivalNewYear: 9007199254740991 }).festivalNewYear).toBe(
@@ -423,6 +428,7 @@ describe('读取容错', () => {
       festivalForever: 'none',
       festivalSolo: false,
       festivalNewYear: 0,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
 
     for (const ink of ['green', 'blue', 'yellow', 'orange', 'purple'] as const) {

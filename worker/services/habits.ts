@@ -10,21 +10,29 @@ import {
   habitPatchSchema,
   duplicateHabitMessage,
   type HabitDto,
+  type HabitRecentCheckin,
   type HabitStatus,
+  type MakeupCards,
+  type MakeupSettings,
 } from '../../shared/schemas/index.ts'
-import { isValidDateString } from '../../shared/logic/dateTime.ts'
-// @ts-expect-error 旧纯函数文件里的导入没有写扩展名，tsconfig.worker 用 nodenext 会报路径扩展名
-import { canCheckIn } from '../../shared/logic/streak'
+import { addDays } from '../../shared/logic/dateTime.ts'
+import { canCheckIn, computeStreak } from '../../shared/logic/streak.ts'
 import { ApiError, ERROR_CODES } from '../errors.ts'
 import { nowIso, nowMs } from '../platform/clock.ts'
 import { batchRaw, queryRaw, type Database } from '../platform/db.ts'
 import { newUuidV7 } from '../platform/id.ts'
+import {
+  NO_CARDS_MESSAGE,
+  assertTodayOnEarth,
+  getCardsSummary,
+  getMakeupSettings,
+} from './makeup.ts'
 
 const ORDER_STALE_MESSAGE = '习惯有变化，刷新一下再排'
-const TODAY_ERROR_MESSAGE = '手机的日期不对，看看时间设置'
 const PAUSED_MESSAGE = '这个习惯暂停了'
 const NOT_FOUND_MESSAGE = '找不到这个习惯'
 const ID_TAKEN_MESSAGE = '这个编号已经被占用了'
+const RECENT_DAYS = 32
 
 function invalidInput(message: string): ApiError {
   return new ApiError(400, ERROR_CODES.INVALID_INPUT, message)
@@ -69,6 +77,7 @@ interface HabitListRow {
   name: string
   status: string
   dates: string
+  recent: string
 }
 
 function toStatus(value: string): HabitStatus {
@@ -83,6 +92,28 @@ function parseDates(raw: string): string[] {
   } catch {
     return []
   }
+}
+
+function parseRecent(raw: string): HabitRecentCheckin[] {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (item): item is HabitRecentCheckin =>
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as Record<string, unknown>).date === 'string' &&
+        typeof (item as Record<string, unknown>).createdAt === 'string',
+    )
+  } catch {
+    return []
+  }
+}
+
+/** 最近 32 天按世界时往前数：今天算第 1 天，共 32 个日期。 */
+function recentCutoffDate(): string {
+  const utcToday = new Date(nowMs()).toISOString().slice(0, 10)
+  return addDays(utcToday, -(RECENT_DAYS - 1))
 }
 
 async function loadHabitRow(
@@ -129,6 +160,28 @@ async function loadHabitDates(
   return parseDates(rows[0]?.dates ?? '[]')
 }
 
+async function loadHabitRecent(
+  db: Database,
+  habitId: string,
+  cutoff: string,
+): Promise<HabitRecentCheckin[]> {
+  const rows = await queryRaw<{ recent: string }>(
+    db,
+    `SELECT COALESCE((
+       SELECT json_group_array(json_object(
+         'date', r.date, 'createdAt', r.created_at
+       ))
+       FROM (
+         SELECT date, created_at FROM habit_checkins
+          WHERE habit_id = ? AND created_at >= ?
+          ORDER BY date ASC, created_at ASC
+       ) AS r
+     ), '[]') AS recent`,
+    [habitId, cutoff],
+  )
+  return parseRecent(rows[0]?.recent ?? '[]')
+}
+
 async function habitDtoById(
   db: Database,
   userId: string,
@@ -141,6 +194,7 @@ async function habitDtoById(
     name: row.name,
     status: toStatus(row.status),
     dates: await loadHabitDates(db, habitId),
+    recent: await loadHabitRecent(db, habitId, recentCutoffDate()),
   }
 }
 
@@ -153,6 +207,7 @@ async function existingHabitDto(
     name: row.name,
     status: toStatus(row.status),
     dates: await loadHabitDates(db, row.id),
+    recent: await loadHabitRecent(db, row.id, recentCutoffDate()),
   }
 }
 
@@ -160,7 +215,8 @@ async function existingHabitDto(
 export async function listHabits(
   db: Database,
   userId: string,
-): Promise<{ habits: HabitDto[] }> {
+): Promise<{ habits: HabitDto[]; cards: MakeupCards }> {
+  const cutoff = recentCutoffDate()
   const rows = await queryRaw<HabitListRow>(
     db,
     `SELECT h.id AS id, h.name AS name, h.status AS status,
@@ -171,12 +227,22 @@ export async function listHabits(
                  WHERE habit_id = h.id
                  ORDER BY date ASC
               ) AS c
-            ), '[]') AS dates
+            ), '[]') AS dates,
+            COALESCE((
+              SELECT json_group_array(json_object(
+                'date', r.date, 'createdAt', r.created_at
+              ))
+              FROM (
+                SELECT date, created_at FROM habit_checkins
+                 WHERE habit_id = h.id AND created_at >= ?
+                 ORDER BY date ASC, created_at ASC
+              ) AS r
+            ), '[]') AS recent
        FROM habits h
       WHERE h.user_id = ? AND h.deleted_at IS NULL
       ORDER BY CASE WHEN h.status = 'active' THEN 0 ELSE 1 END,
                h.sort ASC, h.created_at ASC, h.id ASC`,
-    [userId],
+    [cutoff, userId],
   )
   return {
     habits: rows.map((row) => ({
@@ -184,7 +250,9 @@ export async function listHabits(
       name: row.name,
       status: toStatus(row.status),
       dates: parseDates(row.dates),
+      recent: parseRecent(row.recent),
     })),
+    cards: await getCardsSummary(db, userId),
   }
 }
 
@@ -479,31 +547,19 @@ export async function restoreHabit(
   throw invalidInput(habitLimitMessage())
 }
 
-/**
- * 今天是哪天：手机传来的 today 必须正好是此刻地球上某个地方的今天
- * （世界时减 12 小时到加 14 小时之间的日期）。
- */
-function assertTodayOnEarth(today: string): void {
-  const now = nowMs()
-  const earliest = new Date(now - 12 * 60 * 60 * 1000)
-    .toISOString()
-    .slice(0, 10)
-  const latest = new Date(now + 14 * 60 * 60 * 1000)
-    .toISOString()
-    .slice(0, 10)
-  if (
-    !isValidDateString(today) ||
-    today < earliest ||
-    today > latest
-  ) {
-    throw invalidInput(TODAY_ERROR_MESSAGE)
-  }
-}
-
 /** 「哪几天能打」的唯一判断入口；以后放宽只改这一个函数。 */
-function checkCheckinDate(date: string, today: string): boolean {
-  const result = canCheckIn(date, today)
-  if (result.ok) return true
+function checkCheckinDate(
+  date: string,
+  today: string,
+  options?: {
+    makeupReach?: number | null
+    firstCheckinDate?: string | null
+  },
+): void {
+  const result = options
+    ? canCheckIn(date, today, options)
+    : canCheckIn(date, today)
+  if (result.ok) return
   throw invalidInput(result.message)
 }
 
@@ -523,6 +579,193 @@ async function habitStateForCheckin(
   return 'active'
 }
 
+interface HabitCheckinContext {
+  status: string
+  dates: string[]
+}
+
+async function loadHabitCheckinContext(
+  db: Database,
+  userId: string,
+  habitId: string,
+): Promise<HabitCheckinContext | null> {
+  const rows = await queryRaw<{
+    status: string
+    deleted_at: string | null
+    dates: string
+  }>(
+    db,
+    `SELECT h.status AS status, h.deleted_at AS deleted_at,
+            COALESCE((
+              SELECT json_group_array(d)
+              FROM (
+                SELECT date AS d FROM habit_checkins
+                 WHERE habit_id = h.id AND user_id = h.user_id
+                 ORDER BY date ASC
+              )
+            ), '[]') AS dates
+       FROM habits h
+      WHERE h.id = ? AND h.user_id = ?`,
+    [habitId, userId],
+  )
+  const row = rows[0]
+  if (!row || row.deleted_at !== null) return null
+  return { status: row.status, dates: parseDates(row.dates) }
+}
+
+function resultRows<T>(result: { results?: unknown[] } | undefined): T[] {
+  return (result?.results ?? []) as T[]
+}
+
+function serverError(): ApiError {
+  return new ApiError(500, ERROR_CODES.INTERNAL, '服务器开小差了，请稍后再试')
+}
+
+/** 取消打卡：用卡补的那天把卡还回来；今天送的那张还没用就收回。 */
+async function cancelHabitCheckin(
+  db: Database,
+  userId: string,
+  habitId: string,
+  date: string,
+  today: string,
+  makeup: MakeupSettings,
+): Promise<{ date: string; done: false; cards: MakeupCards }> {
+  if (!makeup.on) {
+    checkCheckinDate(date, today)
+    const statements: Array<{ sql: string; params: unknown[] }> = []
+    if (date < today) {
+      statements.push({
+        sql: `UPDATE makeup_cards
+            SET used_habit_id = NULL, used_date = NULL
+          WHERE user_id = ? AND used_habit_id = ? AND used_date = ?
+            AND EXISTS (
+              SELECT 1 FROM habits
+               WHERE id = ? AND user_id = ?
+                 AND deleted_at IS NULL AND status = 'active'
+            )
+          RETURNING id`,
+        params: [userId, habitId, date, habitId, userId],
+      })
+    }
+    if (date === today) {
+      statements.push({
+        sql: `DELETE FROM makeup_cards
+          WHERE user_id = ? AND source = 'streak'
+            AND earned_habit_id = ? AND earned_date = ?
+            AND used_date IS NULL
+            AND EXISTS (
+              SELECT 1 FROM habits
+               WHERE id = ? AND user_id = ?
+                 AND deleted_at IS NULL AND status = 'active'
+            )
+          RETURNING id`,
+        params: [userId, habitId, date, habitId, userId],
+      })
+    }
+    statements.push({
+      sql: `DELETE FROM habit_checkins
+        WHERE habit_id = ? AND user_id = ? AND date = ?
+          AND EXISTS (
+            SELECT 1 FROM habits
+             WHERE id = ? AND user_id = ?
+               AND deleted_at IS NULL AND status = 'active'
+          )
+        RETURNING id`,
+      params: [habitId, userId, date, habitId, userId],
+    })
+    const results = await batchRaw(db, statements)
+    const rows = resultRows<{ id: string }>(results[statements.length - 1])
+    if (rows.length === 0) {
+      await habitStateForCheckin(db, userId, habitId)
+    }
+    return {
+      date,
+      done: false,
+      cards: await getCardsSummary(db, userId),
+    }
+  }
+
+  const base = canCheckIn(date, today)
+  let earlier = false
+  if (!base.ok) {
+    if (base.message !== '只能补打前一天') {
+      throw invalidInput(base.message)
+    }
+    earlier = true
+  }
+  await habitStateForCheckin(db, userId, habitId)
+
+  if (earlier) {
+    const used = await queryRaw<{ id: string }>(
+      db,
+      `SELECT id FROM makeup_cards
+        WHERE user_id = ? AND used_habit_id = ? AND used_date = ?
+          AND used_date IS NOT NULL
+        LIMIT 1`,
+      [userId, habitId, date],
+    )
+    if (used.length === 0) {
+      throw invalidInput('这一天不是用卡补的')
+    }
+    const results = await batchRaw(db, [
+      {
+        sql: `UPDATE makeup_cards
+            SET used_habit_id = NULL, used_date = NULL
+          WHERE user_id = ? AND used_habit_id = ? AND used_date = ?
+            AND used_date IS NOT NULL
+          RETURNING id`,
+        params: [userId, habitId, date],
+      },
+      {
+        sql: `DELETE FROM habit_checkins
+          WHERE habit_id = ? AND user_id = ? AND date = ?
+          RETURNING id`,
+        params: [habitId, userId, date],
+      },
+    ])
+    void results
+    return {
+      date,
+      done: false,
+      cards: await getCardsSummary(db, userId),
+    }
+  }
+
+  const statements: Array<{ sql: string; params: unknown[] }> = []
+  if (date < today) {
+    statements.push({
+      sql: `UPDATE makeup_cards
+          SET used_habit_id = NULL, used_date = NULL
+        WHERE user_id = ? AND used_habit_id = ? AND used_date = ?
+          AND used_date IS NOT NULL
+        RETURNING id`,
+      params: [userId, habitId, date],
+    })
+  }
+  if (date === today) {
+    statements.push({
+      sql: `DELETE FROM makeup_cards
+        WHERE user_id = ? AND source = 'streak'
+          AND earned_habit_id = ? AND earned_date = ?
+          AND used_date IS NULL
+        RETURNING id`,
+      params: [userId, habitId, date],
+    })
+  }
+  statements.push({
+    sql: `DELETE FROM habit_checkins
+      WHERE habit_id = ? AND user_id = ? AND date = ?
+      RETURNING id`,
+    params: [habitId, userId, date],
+  })
+  await batchRaw(db, statements)
+  return {
+    date,
+    done: false,
+    cards: await getCardsSummary(db, userId),
+  }
+}
+
 /** 打卡或取消打卡：重复发结果一样；暂停的、删除的、别人的都不行。 */
 export async function setHabitCheckin(
   db: Database,
@@ -530,11 +773,21 @@ export async function setHabitCheckin(
   habitId: string,
   date: string,
   rawBody: unknown,
-): Promise<{ date: string; done: boolean }> {
+): Promise<{
+  date: string
+  done: boolean
+  cards: MakeupCards
+  awarded?: boolean
+}> {
   const input = parseWithSchema(habitCheckinSchema, rawBody)
   assertTodayOnEarth(input.today)
-  checkCheckinDate(date, input.today)
-  if (input.done) {
+  const makeup = await getMakeupSettings(db, userId)
+  if (!input.done) {
+    return cancelHabitCheckin(db, userId, habitId, date, input.today, makeup)
+  }
+
+  if (!makeup.on) {
+    checkCheckinDate(date, input.today)
     const results = await batchRaw(db, [
       {
         sql: `INSERT INTO habit_checkins (
@@ -559,33 +812,209 @@ export async function setHabitCheckin(
         ],
       },
     ])
-    const rows = (results[0]?.results ?? []) as Array<{ id: string }>
+    const rows = resultRows<{ id: string }>(results[0])
     if (rows.length === 0) {
       await habitStateForCheckin(db, userId, habitId)
-      throw new ApiError(
-        500,
-        ERROR_CODES.INTERNAL,
-        '服务器开小差了，请稍后再试',
-      )
+      throw serverError()
     }
-    return { date, done: true }
+    return {
+      date,
+      done: true,
+      cards: await getCardsSummary(db, userId),
+      awarded: false,
+    }
   }
-  const results = await batchRaw(db, [
+
+  const context = await loadHabitCheckinContext(db, userId, habitId)
+  const firstDate = context?.dates[0] ?? null
+  checkCheckinDate(date, input.today, {
+    makeupReach: makeup.reach,
+    firstCheckinDate: firstDate,
+  })
+  if (!context) throw notFoundError()
+  if (context.status !== 'active') throw invalidInput(PAUSED_MESSAGE)
+
+  const timestamp = nowIso()
+  if (date === input.today) {
+    const streakDates = context.dates.includes(date)
+      ? context.dates
+      : [...context.dates, date]
+    const streak = computeStreak({
+      dates: streakDates,
+      restDays: [],
+      today: date,
+    })
+    const shouldAward =
+      makeup.every !== 0 &&
+      streak.current > 0 &&
+      streak.current % makeup.every === 0
+    const statements: Array<{ sql: string; params: unknown[] }> = [
+      {
+        sql: `INSERT INTO habit_checkins (
+            id, habit_id, user_id, date, created_at
+          )
+          SELECT ?, ?, ?, ?, ?
+          WHERE EXISTS (
+            SELECT 1 FROM habits
+             WHERE id = ? AND user_id = ?
+               AND deleted_at IS NULL AND status = 'active'
+          )
+          ON CONFLICT(habit_id, date) DO UPDATE SET date = excluded.date
+          RETURNING id`,
+        params: [
+          newUuidV7(),
+          habitId,
+          userId,
+          date,
+          timestamp,
+          habitId,
+          userId,
+        ],
+      },
+    ]
+    if (shouldAward) {
+      statements.push({
+        sql: `INSERT OR IGNORE INTO makeup_cards (
+            id, user_id, source, earned_date,
+            earned_habit_id, used_habit_id, used_date, created_at
+          )
+          SELECT ?, ?, 'streak', ?, ?, NULL, NULL, ?
+          WHERE EXISTS (
+            SELECT 1 FROM habits
+             WHERE id = ? AND user_id = ?
+               AND deleted_at IS NULL AND status = 'active'
+          )
+            AND EXISTS (
+              SELECT 1 FROM habit_checkins
+               WHERE habit_id = ? AND user_id = ? AND date = ?
+            )
+          RETURNING id`,
+        params: [
+          newUuidV7(),
+          userId,
+          date,
+          habitId,
+          timestamp,
+          habitId,
+          userId,
+          habitId,
+          userId,
+          date,
+        ],
+      })
+    }
+    const results = await batchRaw(db, statements)
+    const rows = resultRows<{ id: string }>(results[0])
+    if (rows.length === 0) {
+      await habitStateForCheckin(db, userId, habitId)
+      throw serverError()
+    }
+    const awarded =
+      shouldAward && resultRows<{ id: string }>(results[1]).length > 0
+    return {
+      date,
+      done: true,
+      cards: await getCardsSummary(db, userId),
+      awarded,
+    }
+  }
+
+  const statements: Array<{ sql: string; params: unknown[] }> = [
     {
-      sql: `DELETE FROM habit_checkins
-        WHERE habit_id = ? AND user_id = ? AND date = ?
+      sql: `UPDATE makeup_cards
+          SET used_habit_id = ?, used_date = ?
+        WHERE id = (
+          SELECT id FROM makeup_cards
+           WHERE user_id = ? AND used_date IS NULL
+           ORDER BY earned_date ASC, created_at ASC, id ASC
+           LIMIT 1
+        )
           AND EXISTS (
             SELECT 1 FROM habits
              WHERE id = ? AND user_id = ?
                AND deleted_at IS NULL AND status = 'active'
           )
+          AND NOT EXISTS (
+            SELECT 1 FROM habit_checkins
+             WHERE habit_id = ? AND user_id = ? AND date = ?
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM makeup_cards
+             WHERE user_id = ? AND used_habit_id = ? AND used_date = ?
+               AND used_date IS NOT NULL
+          )
         RETURNING id`,
-      params: [habitId, userId, date, habitId, userId],
+      params: [
+        habitId,
+        date,
+        userId,
+        habitId,
+        userId,
+        habitId,
+        userId,
+        date,
+        userId,
+        habitId,
+        date,
+      ],
     },
-  ])
-  const rows = (results[0]?.results ?? []) as Array<{ id: string }>
-  if (rows.length === 0) {
-    await habitStateForCheckin(db, userId, habitId)
+    {
+      sql: `INSERT OR IGNORE INTO habit_checkins (
+          id, habit_id, user_id, date, created_at
+        )
+        SELECT ?, ?, ?, ?, ?
+        WHERE EXISTS (
+          SELECT 1 FROM habits
+           WHERE id = ? AND user_id = ?
+             AND deleted_at IS NULL AND status = 'active'
+        )
+          AND (
+            EXISTS (
+              SELECT 1 FROM makeup_cards
+               WHERE user_id = ? AND used_habit_id = ? AND used_date = ?
+                 AND used_date IS NOT NULL
+            )
+            OR EXISTS (
+              SELECT 1 FROM habit_checkins
+               WHERE habit_id = ? AND user_id = ? AND date = ?
+            )
+          )`,
+      params: [
+        newUuidV7(),
+        habitId,
+        userId,
+        date,
+        timestamp,
+        habitId,
+        userId,
+        userId,
+        habitId,
+        date,
+        habitId,
+        userId,
+        date,
+      ],
+    },
+  ]
+  const results = await batchRaw(db, statements)
+  const consumed = resultRows<{ id: string }>(results[0]).length > 0
+  if (!consumed) {
+    const existing = await queryRaw<{ one: number }>(
+      db,
+      `SELECT 1 AS one FROM habit_checkins
+        WHERE habit_id = ? AND user_id = ? AND date = ?
+        LIMIT 1`,
+      [habitId, userId, date],
+    )
+    if (existing.length === 0) {
+      await habitStateForCheckin(db, userId, habitId)
+      throw invalidInput(NO_CARDS_MESSAGE)
+    }
   }
-  return { date, done: false }
+  return {
+    date,
+    done: true,
+    cards: await getCardsSummary(db, userId),
+    awarded: false,
+  }
 }

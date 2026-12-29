@@ -253,6 +253,16 @@ export const BACKUP_COLUMNS: Record<string, Record<string, boolean>> = {
     date: true,
     created_at: true,
   },
+  makeup_cards: {
+    id: true,
+    user_id: true,
+    source: true,
+    earned_date: true,
+    earned_habit_id: true,
+    used_habit_id: true,
+    used_date: true,
+    created_at: true,
+  },
 }
 
 export const BACKUP_TABLE_ORDER = [
@@ -265,6 +275,7 @@ export const BACKUP_TABLE_ORDER = [
   'push_channels',
   'habits',
   'habit_checkins',
+  'makeup_cards',
 ] as const
 
 export type BackupTableName = (typeof BACKUP_TABLE_ORDER)[number]
@@ -311,6 +322,7 @@ const TABLE_FILTERS: Record<
     orderBy: 'id',
     parentColumn: 'habit_id',
   },
+  makeup_cards: { filterColumn: 'user_id', orderBy: 'id' },
 }
 
 const TABLE_SPECS: Record<BackupTableName, TableSpec> = Object.fromEntries(
@@ -736,6 +748,55 @@ interface CollectedUser {
   tableBytes: Record<BackupTableName, number>
 }
 
+/** 补打卡卡里指着没备到的习惯的那一格写空；其它列原样保留。 */
+function sanitizeMakeupCardHabits(
+  json: string,
+  habitIdsJson: string,
+): { json: string; bytes: number } {
+  const encoder = new TextEncoder()
+  const originalBytes = encoder.encode(json).length
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(json)
+  } catch {
+    throw new Error('backup makeup cards parse error')
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('backup makeup cards parse error')
+  }
+  const allowed = new Set<string>()
+  try {
+    const ids: unknown = JSON.parse(habitIdsJson)
+    if (Array.isArray(ids)) {
+      for (const id of ids) {
+        if (typeof id === 'string') allowed.add(id)
+      }
+    }
+  } catch {
+    // 没有习惯清单时所有习惯引用都写空。
+  }
+  let changed = false
+  const rows = parsed.map((item) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      return item
+    }
+    const record = item as Record<string, unknown>
+    let next = record
+    for (const column of ['earned_habit_id', 'used_habit_id'] as const) {
+      const value = record[column]
+      if (typeof value === 'string' && !allowed.has(value)) {
+        if (next === record) next = { ...record }
+        next[column] = null
+        changed = true
+      }
+    }
+    return next
+  })
+  if (!changed) return { json, bytes: originalBytes }
+  const compact = JSON.stringify(rows)
+  return { json: compact, bytes: encoder.encode(compact).length }
+}
+
 export async function collectBackup(
   db: Database,
   nowMs: number,
@@ -763,7 +824,8 @@ export async function collectBackup(
     const rowCounts = {} as Record<BackupTableName, number>
     const tableBytes = {} as Record<BackupTableName, number>
     const needsEventIds = estimates.event_overrides.count > 0
-    const needsHabitIds = estimates.habit_checkins.count > 0
+    const needsHabitIds =
+      estimates.habit_checkins.count > 0 || estimates.makeup_cards.count > 0
     let eventIdsJson = '[]'
     let habitIdsJson = '[]'
     for (const table of BACKUP_TABLE_ORDER) {
@@ -794,11 +856,15 @@ export async function collectBackup(
         // 先取习惯，记下这份备份里实际有哪些习惯；打卡记录只留挂在这些习惯上的。
         habitIdsJson = JSON.stringify(fetched.keys ?? [])
       }
-      tables[table] = fetched.json
+      const finalJson =
+        table === 'makeup_cards'
+          ? sanitizeMakeupCardHabits(fetched.json, habitIdsJson)
+          : { json: fetched.json, bytes: fetched.bytes }
+      tables[table] = finalJson.json
       rowCounts[table] = fetched.rows
-      tableBytes[table] = fetched.bytes
+      tableBytes[table] = finalJson.bytes
       totalRows[table] += fetched.rows
-      totalTableBytes[table] += fetched.bytes
+      totalTableBytes[table] += finalJson.bytes
     }
     users.push({ userId, tables, rowCounts, tableBytes })
   }

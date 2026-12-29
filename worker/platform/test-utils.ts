@@ -10,6 +10,7 @@ export async function applyMigrations(): Promise<void> {
 /** 在已迁移的数据库里清空业务数据，保证测试互不影响。 */
 export async function clearData(): Promise<void> {
   const tables = [
+    'makeup_cards',
     'habit_checkins',
     'habits',
     'event_overrides',
@@ -142,6 +143,12 @@ export async function seedUserGraph(
     ) VALUES (?, ?, ?, '2026-12-15')`,
     [newUuidV7(), habitId, userIdValue],
   )
+  await execSql(
+    `INSERT INTO makeup_cards (
+      id, user_id, source, earned_date, earned_habit_id, used_habit_id, used_date
+    ) VALUES (?, ?, 'task', '2026-12-15', NULL, NULL, NULL)`,
+    [newUuidV7(), userIdValue],
+  )
 }
 export interface DbOperationCounter {
   prepare: number
@@ -202,6 +209,36 @@ export function createCountingDb(counter: DbOperationCounter): Env['DB'] {
         }
       }
       return (value as (...a: unknown[]) => unknown).bind(target)
+    },
+  }) as Env['DB']
+}
+
+/** 测试用：第 failAt 次 batch 直接失败，用来确认多条写入确实在同一个事务里。 */
+export function createFailNthBatchDb(failAt: number): Env['DB'] {
+  const raw = env.DB
+  let batchCount = 0
+  return new Proxy(raw, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      if (prop === 'batch') {
+        return (statements: D1PreparedStatement[]) => {
+          batchCount += 1
+          if (batchCount === failAt) {
+            return Promise.reject(new Error('模拟数据库写入失败'))
+          }
+          return (
+            value as (s: D1PreparedStatement[]) => Promise<unknown>
+          ).call(target, statements)
+        }
+      }
+      if (prop === 'prepare') {
+        return (query: string) =>
+          (
+            value as (q: string) => D1PreparedStatement
+          ).call(target, query)
+      }
+      return (value as (...args: unknown[]) => unknown).bind(target)
     },
   }) as Env['DB']
 }

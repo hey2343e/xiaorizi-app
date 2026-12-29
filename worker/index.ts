@@ -39,6 +39,7 @@ import {
   updateCategoryHandler,
 } from './routes/categories.ts'
 import {
+  claimTaskCardHandler,
   createHabitHandler,
   deleteHabitHandler,
   listHabitsHandler,
@@ -103,6 +104,7 @@ app.patch('/api/categories/:id', updateCategoryHandler)
 app.delete('/api/categories/:id', deleteCategoryHandler)
 app.get('/api/habits', listHabitsHandler)
 app.post('/api/habits', createHabitHandler)
+app.post('/api/habits/cards/claim', claimTaskCardHandler)
 app.put('/api/habits/order', reorderHabitsHandler)
 app.patch('/api/habits/:id', updateHabitHandler)
 app.delete('/api/habits/:id', deleteHabitHandler)

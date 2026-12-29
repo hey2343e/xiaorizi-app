@@ -1056,6 +1056,7 @@ describe('节日装扮的 8 格设置', () => {
       festivalForever: 'none',
       festivalSolo: false,
       festivalNewYear: 0,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
   })
 
@@ -1402,6 +1403,9 @@ describe('effects 在数据库里用单条 SQL 合并', () => {
       const fallback = DEFAULT_EFFECTS[key]
       if (typeof fallback === 'boolean') return !fallback
       if (typeof fallback === 'number') return fallback + 1
+      if (key === 'makeup') {
+        return { on: true, task: '跑步', minutes: 45, every: 14, reach: 30 }
+      }
       const options =
         (shape[key] as unknown as { options?: readonly unknown[] }).options ??
         []

@@ -11,6 +11,7 @@ import {
   setHabitCheckin,
   updateHabit,
 } from '../services/habits.ts'
+import { claimTaskCard } from '../services/makeup.ts'
 
 async function readBody(c: Context): Promise<unknown> {
   const body: unknown = await c.req.json().catch(() => null)
@@ -81,4 +82,11 @@ export async function setHabitCheckinHandler(c: Context): Promise<Response> {
       body,
     ),
   )
+}
+
+export async function claimTaskCardHandler(c: Context): Promise<Response> {
+  const user = c.get('authUser')
+  const db = createDb(c.env)
+  const body = await readBody(c)
+  return c.json(await claimTaskCard(db, user.id, body))
 }
