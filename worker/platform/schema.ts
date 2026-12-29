@@ -366,3 +366,42 @@ export const eventOverrides = sqliteTable(
     index('event_overrides_user_id_idx').on(table.userId),
   ],
 )
+
+export const habits = sqliteTable(
+  'habits',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    sort: integer('sort').notNull().default(0),
+    status: text('status').notNull().default('active'),
+    createdAt: text('created_at').notNull().default(timestampDefault()),
+    updatedAt: text('updated_at').notNull().default(timestampDefault()),
+    deletedAt: text('deleted_at'),
+  },
+  (table) => [index('habits_user_id_idx').on(table.userId)],
+)
+
+export const habitCheckins = sqliteTable(
+  'habit_checkins',
+  {
+    id: text('id').primaryKey(),
+    habitId: text('habit_id')
+      .notNull()
+      .references(() => habits.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    date: text('date').notNull(),
+    createdAt: text('created_at').notNull().default(timestampDefault()),
+  },
+  (table) => [
+    uniqueIndex('habit_checkins_habit_id_date_unique').on(
+      table.habitId,
+      table.date,
+    ),
+    index('habit_checkins_user_id_idx').on(table.userId),
+  ],
+)

@@ -19,6 +19,8 @@ async function runQueries(queries: string[]): Promise<void> {
 
 async function dropAllTables(): Promise<void> {
   const order = [
+    'habit_checkins',
+    'habits',
     'event_overrides',
     'events',
     'categories',

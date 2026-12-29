@@ -10,6 +10,8 @@ export async function applyMigrations(): Promise<void> {
 /** 在已迁移的数据库里清空业务数据，保证测试互不影响。 */
 export async function clearData(): Promise<void> {
   const tables = [
+    'habit_checkins',
+    'habits',
     'event_overrides',
     'events',
     'categories',
@@ -39,6 +41,11 @@ export async function execSql(
   params: unknown[] = [],
 ): Promise<void> {
   await env.DB.prepare(sqlText).bind(...params).run()
+}
+
+/** 测试用：按顺序执行一组原始 SQL（比如逐份跑旧迁移）。 */
+export async function runRawQueries(queries: string[]): Promise<void> {
+  await env.DB.batch(queries.map((query) => env.DB.prepare(query)))
 }
 
 export async function queryAll<T = Record<string, unknown>>(
@@ -121,6 +128,19 @@ export async function seedUserGraph(
       id, event_id, user_id, occurrence_date, action, patch
     ) VALUES (?, ?, ?, '2026-12-15', 'modify', '{}')`,
     [newUuidV7(), eventId, userIdValue],
+  )
+  const habitId = newUuidV7()
+  await execSql(
+    `INSERT INTO habits (
+      id, user_id, name, sort, status
+    ) VALUES (?, ?, '种子习惯', 0, 'active')`,
+    [habitId, userIdValue],
+  )
+  await execSql(
+    `INSERT INTO habit_checkins (
+      id, habit_id, user_id, date
+    ) VALUES (?, ?, ?, '2026-12-15')`,
+    [newUuidV7(), habitId, userIdValue],
   )
 }
 export interface DbOperationCounter {

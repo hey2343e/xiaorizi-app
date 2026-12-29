@@ -22,6 +22,13 @@
       "when": 1798323837576,
       "tag": "0002_push_channels_v2",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798507772834,
+      "tag": "0003_habits",
+      "breakpoints": true
     }
   ]
 }
