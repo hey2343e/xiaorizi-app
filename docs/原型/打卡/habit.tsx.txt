@@ -31,9 +31,11 @@ import type { StrikeKind } from '../../xiaorizi/src/design/assets/strike'
 import './habit.css'
 
 const q = new URLSearchParams(location.search)
-const INIT = { page: 'study', top: 'tiles', days: 'flame', late: 'fold', gone: 'leave', card: '', state: 'ok', strike: 'pen', paper: 'light', marker: 'yellow' }
+const INIT = { page: 'study', top: 'tiles', days: 'flame', late: 'fold', gone: 'stay', card: '', state: 'ok', strike: 'pen', paper: 'light', marker: 'yellow' }
 type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
 for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+/** 今天补打的（习惯:日子）。当天一直留在原处划掉，换页回来也能取消。正式的看 habit_checkins.created_at 是不是今天 */
+const fixed = new Set<string>()
 const TODAY = todayShanghai(Date.now()), YDAY = addDays(TODAY, -1), MOST = 10
 
 /* ===== 示例 ===== */
@@ -70,8 +72,8 @@ type Cards = { left: number; every: string; task: string; mins: string; far: str
 const CARDS: Cards = { left: 1, every: '7', task: '跑步', mins: '30', far: '7', claimed: false }
 const Ticket = ({ n }: { n: number }) => <span className="hd-streak" data-lit={n > 0 || undefined} data-still=""><Icon name="ticket" /><span className="sr-only">补打卡 </span>{n} 张</span>
 function Makeup({ list, cards, o, acts, claim }: { list: Habit[]; cards: Cards; o: Opt; acts: Acts; claim: () => void }) {
-  const seen = useRef(new Set<string>()), [open, setOpen] = useState(q.has('open')), [all, setAll] = useState(false)
-  const days = Array.from({ length: +cards.far }, (_, i) => addDays(TODAY, -1 - i)).map((d) => ({ d, l: list.filter((h) => { const k = `${h.id}:${d}`, first = [...h.dates].sort()[0]; if (!h.dates.includes(d) && (d === YDAY || (first && d > first))) seen.current.add(k); return seen.current.has(k) }) })).filter((x) => x.l.length)
+  const [open, setOpen] = useState(q.has('open')), [all, setAll] = useState(false)
+  const days = Array.from({ length: +cards.far }, (_, i) => addDays(TODAY, -1 - i)).map((d) => ({ d, l: list.filter((h) => { const first = [...h.dates].sort()[0]; return fixed.has(`${h.id}:${d}`) || (!h.dates.includes(d) && (d === YDAY || (first && d > first))) }) })).filter((x) => x.l.length)
   const left = days.reduce((n, x) => n + x.l.filter((h) => !h.dates.includes(x.d)).length, 0), show = all ? days : days.slice(0, 2), every = +cards.every
   const near = every ? list.map((h) => ({ h, n: every - streakOf(h).current % every })).filter(({ h }) => streakOf(h).current > 0).sort((a, b) => a.n - b.n)[0] : undefined
   return <Card list><button type="button" className="hd-row" aria-expanded={open} onClick={() => setOpen(!open)}><span className="hd-row__main"><span className="hd-text-strong">补打以前的</span>{left ? <span className="hd-row__sub hd-num block">最近 {cards.far} 天有 {left} 次没打</span> : null}</span><span className="hd-row__end"><Ticket n={cards.left} /><Icon name={open ? 'chevron-up' : 'chevron-down'} /></span></button>
@@ -105,10 +107,8 @@ const SOON: [string, IconName][] = [['生活记录', 'pencil'], ['番茄钟', 't
 const Flower = ({ name }: { name: string }) => <div className="hd-empty flex-1 justify-center pb-[88px]"><span className="hd-flower hd-empty__art" aria-hidden="true" /><div><h2 className="hd-text-title">即将推出</h2><p className="hd-text-body">{name}还在做，做好就能用</p></div></div>
 
 function Yesterday({ list, o, acts }: { list: Habit[]; o: Opt; acts: Acts }) {
-  // 进这一页时昨天还没打的，打了留在原处划掉，离开这一页才收走。这一页里新加的也算进来
-  const seen = useRef(new Set<number>()), [open, setOpen] = useState(q.has('open'))
-  for (const h of list) if (!h.dates.includes(YDAY)) seen.current.add(h.id)
-  const show = list.filter((h) => seen.current.has(h.id)), left = show.filter((h) => !h.dates.includes(YDAY)).length, rows = show.map((h) => <HabitRow key={h.id} h={h} day={YDAY} days={o.days} acts={acts} />)
+  const [open, setOpen] = useState(q.has('open'))
+  const show = list.filter((h) => !h.dates.includes(YDAY) || fixed.has(`${h.id}:${YDAY}`)), left = show.filter((h) => !h.dates.includes(YDAY)).length, rows = show.map((h) => <HabitRow key={h.id} h={h} day={YDAY} days={o.days} acts={acts} />)
   if (!show.length) return null
   if (o.late === 'list') return <List title={<>昨天 <span className="hd-text-sub">可以补打</span></>}>{rows}</List>
   return <Card list><button type="button" className="hd-row" aria-expanded={open} onClick={() => setOpen(!open)}><span className="hd-row__main"><span className="hd-text-strong">补打昨天的</span></span><span className="hd-row__end"><span className="hd-text-sub hd-num">{left ? `${left} 个` : '都补上了'}</span><Icon name={open ? 'chevron-up' : 'chevron-down'} /></span></button>{open ? rows : null}</Card>
@@ -193,7 +193,7 @@ function Pages({ o, setO }: { o: Opt; setO: SetO }) {
   const count = (h: Habit, day: string) => { const add = !h.dates.includes(day); if (day !== TODAY) return get(add ? -1 : 1)
     const n = computeStreak({ dates: [...h.dates, TODAY], restDays: [], today: TODAY }).current, every = +cards.every; if (!every || n % every) return
     get(add ? 1 : -1); setBad(0); setUndo(null); setGift(add ? { text: `打满 ${n} 天，送你 1 张补打卡`, key: Date.now() } : null) }
-  const acts: Acts = { off, strike: o.strike as StrikeKind, toggle: (h, day) => { if (!h.dates.includes(day)) navigator.vibrate?.(10); if (on && o.state !== 'fail') count(h, day); flip(h, day); if (o.state === 'fail') setTimeout(() => { flip(h, day); setUndo(null); setBad(Date.now()) }, 900) } }
+  const acts: Acts = { off, strike: o.strike as StrikeKind, toggle: (h, day) => { if (!h.dates.includes(day)) navigator.vibrate?.(10); if (day !== TODAY) fixed.add(`${h.id}:${day}`); if (on && o.state !== 'fail') count(h, day); flip(h, day); if (o.state === 'fail') setTimeout(() => { flip(h, day); setUndo(null); setBad(Date.now()) }, 900) } }
   const shared = { failed, retry: () => setFailed(false) }, manage = () => go('manage'), low = o.page === 'manage' ? 'hd-toast--low' : undefined
   return <>
     {o.page === 'today' ? <Today key="t" o={o} list={list} acts={acts} loading={o.state === 'load'} {...shared} />
@@ -227,7 +227,7 @@ function App() {
       <G k="top" label="1 没做好的" items={[['tiles', rec('放下面')], ['tabs', '排在上面']]} />
       <G k="days" label="2 连续天数" items={[['flame', rec('小火苗')], ['words', '写字']]} />
       <G k="late" label="3 昨天的" items={[['fold', rec('收成一行')], ['list', '直接列出来']]} />
-      <G k="gone" label="4 今天页打完的" items={[['leave', rec('离开就收走')], ['stay', '一直留着']]} />
+      <G k="gone" label="4 今天页打完的" items={[['stay', <>一直留着<i>你选的</i></>], ['leave', '离开就收走']]} />
       <G k="card" label="5 补打卡" items={[['', rec('先不开')], ['1', '开了']]} />
       <G k="state" label="情况" items={[['ok', '平常'], ['empty', '一个都没有'], ['done', '全打完了'], ['full', '满 10 个'], ['off', '断网'], ['error', '没加载出来'], ['fail', '没存上']]} />
       <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
