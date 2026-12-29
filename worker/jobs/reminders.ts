@@ -74,6 +74,7 @@ const LATE_SKIP_MINUTES = 60
 const LATE_SKIP_MS = LATE_SKIP_MINUTES * MINUTE_MS
 const DEFAULT_SUMMARY_MINUTES = 7 * 60 + 30
 const DEFAULT_DEADLINE_MINUTES = 20 * 60
+const DEFAULT_HABIT_MINUTES = 21 * 60
 const BANNED_TITLE_REPLACEMENT = '打开小日子看'
 
 export interface ReminderJobDeps {
@@ -138,6 +139,11 @@ interface ReminderLogRow {
   items: string
   error: string | null
   created_at: string
+}
+
+interface HabitPendingRow {
+  user_id: string
+  name: string
 }
 
 interface LocalClock {
@@ -260,6 +266,26 @@ export function summaryCandidateKeys(
     clock.nowMin >= minutes
       ? `summary:${today}`
       : `summary:${yesterday}`,
+  ]
+}
+
+/** 打卡提醒这一分钟可能要发哪些 key；只按钟点预筛，不碰习惯表。 */
+export function habitCandidateKeys(
+  notify: Notify,
+  clock: LocalClock,
+  dstAround: boolean,
+): string[] {
+  if (!notify.habit.enabled) return []
+  const today = clock.date
+  const yesterday = shiftLocalDate(today, -1)
+  if (dstAround) {
+    return [`habit:${today}`, `habit:${yesterday}`]
+  }
+  const minutes =
+    parseMinutes(notify.habit.time) ?? DEFAULT_HABIT_MINUTES
+  if (clockDiff(clock.nowMin, minutes) > LATE_SKIP_MINUTES) return []
+  return [
+    clock.nowMin >= minutes ? `habit:${today}` : `habit:${yesterday}`,
   ]
 }
 
@@ -805,6 +831,71 @@ async function loadRecentLogs(
   return map
 }
 
+interface HabitTarget {
+  userId: string
+  today: string
+}
+
+/**
+ * 一次查出这批人当地今天还没打卡的进行中习惯，按每个人自己的排序排好。
+ * 还没加习惯两张表（发布顺序反了）时当作没有习惯，不能拖累别的提醒。
+ */
+async function loadPendingHabits(
+  db: Database,
+  targets: readonly HabitTarget[],
+): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>()
+  if (targets.length === 0) return map
+  const unique = new Map<string, string>()
+  for (const target of targets) {
+    if (!unique.has(target.userId)) {
+      unique.set(target.userId, target.today)
+    }
+  }
+  const targetJson = JSON.stringify(
+    [...unique].map(([uid, today]) => ({ uid, today })),
+  )
+  let rows: HabitPendingRow[]
+  try {
+    rows = await queryRaw<HabitPendingRow>(
+      db,
+      `WITH target AS (
+         SELECT json_extract(value, '$.uid') AS uid,
+                json_extract(value, '$.today') AS today
+           FROM json_each(?)
+       )
+       SELECT h.user_id AS user_id, h.name AS name
+         FROM habits h
+         JOIN target t ON t.uid = h.user_id
+        WHERE h.deleted_at IS NULL
+          AND h.status = 'active'
+          AND NOT EXISTS (
+            SELECT 1 FROM habit_checkins c
+             WHERE c.habit_id = h.id
+               AND c.user_id = h.user_id
+               AND c.date = t.today
+          )
+        ORDER BY h.user_id ASC, h.sort ASC, h.created_at ASC, h.id ASC`,
+      [targetJson],
+    )
+  } catch {
+    return map
+  }
+  for (const row of rows) {
+    const list = map.get(row.user_id) ?? []
+    list.push(row.name)
+    map.set(row.user_id, list)
+  }
+  return map
+}
+
+/** 习惯名里有拦词时照日程标题的做法换掉，别的名字和这一条提醒照常发。 */
+function safeHabitNames(names: readonly string[]): string[] {
+  return names.map((name) =>
+    findBannedWord(name) !== null ? BANNED_TITLE_REPLACEMENT : name,
+  )
+}
+
 async function loadFullCalendarRows(
   db: Database,
   userIds: readonly string[],
@@ -1096,6 +1187,7 @@ function narrowNotify(
     itemReminder?: boolean
     holiday?: boolean
     wish?: boolean
+    habit?: boolean
   },
 ): Notify {
   return {
@@ -1120,7 +1212,10 @@ function narrowNotify(
       ...notify.wish,
       enabled: keep.wish === true && notify.wish.enabled,
     },
-    habit: { ...notify.habit, enabled: false },
+    habit: {
+      ...notify.habit,
+      enabled: keep.habit === true && notify.habit.enabled,
+    },
     backup: { ...notify.backup, enabled: false },
   }
 }
@@ -1390,6 +1485,7 @@ export async function runReminderJob(
     summaryKeys: string[]
     holidayKeys: string[]
     wishKeys: string[]
+    habitKeys: string[]
     festivalSolo: boolean
     deadlinePossible: boolean
     itemReminderEnabled: boolean
@@ -1409,6 +1505,7 @@ export async function runReminderJob(
     const clock = zone.clock
     const dstAround = zone.dstAround
     const summaryKeys = summaryCandidateKeys(notify, clock, dstAround)
+    const habitKeys = habitCandidateKeys(notify, clock, dstAround)
     const holidayKeys = holidayCandidateKeys(notify, clock)
     const festivalSolo =
       notify.wish && notify.wish.enabled ? parseStoredSolo(row.effects) : false
@@ -1428,6 +1525,7 @@ export async function runReminderJob(
       clock,
       dstAround,
       summaryKeys,
+      habitKeys,
       holidayKeys,
       wishKeys,
       festivalSolo,
@@ -1476,6 +1574,27 @@ export async function runReminderJob(
       buildLogState(logsByUser, user.userId, now),
     )
   }
+  // 只有汇总或打卡快到点、而且今天的 key 还没记过的人，才为习惯多查一次；
+  // 所有要查的人合在一条 SQL 里，不按人头查。没到时间的人一次都不查。
+  const habitTargets: HabitTarget[] = []
+  for (const user of preUsers) {
+    const state = logStates.get(user.userId) ?? emptyLogState()
+    const needsHabitData = [...user.summaryKeys, ...user.habitKeys].some(
+      (key) => !state.settled.has(key),
+    )
+    if (needsHabitData) {
+      habitTargets.push({ userId: user.userId, today: user.clock.date })
+    }
+  }
+  const habitsByUser = new Map<string, string[]>()
+  if (habitTargets.length > 0) {
+    cpuPause()
+    const rawHabits = await loadPendingHabits(db, habitTargets)
+    cpuResume()
+    for (const [userId, names] of rawHabits) {
+      habitsByUser.set(userId, safeHabitNames(names))
+    }
+  }
   const pendingSkipped: PendingSkipped[] = []
   const flushSkipped = async (): Promise<void> => {
     if (pendingSkipped.length === 0) return
@@ -1496,6 +1615,7 @@ export async function runReminderJob(
     const logState = logStates.get(user.userId) ?? emptyLogState()
     const settled = logState.settled
     const sentEntries = sentKeyEntriesFor(logState)
+    const habitsPending = habitsByUser.get(user.userId) ?? []
     const dueKeys: string[] = []
     const skippedKeys: string[] = []
     let needsSummary = false
@@ -1532,12 +1652,14 @@ export async function runReminderJob(
       ...user.summaryKeys,
       ...user.holidayKeys,
       ...user.wishKeys,
+      ...user.habitKeys,
     ]
     if (roughFixedKeys.some((key) => !settled.has(key))) {
       const fixedNotify = narrowNotify(user.notify, {
         summary: true,
         holiday: true,
         wish: true,
+        habit: true,
       })
       const result = computeReminders({
         now,
@@ -1546,6 +1668,7 @@ export async function runReminderJob(
         sentKeys: sentEntries,
         userId: user.userId,
         festivalSolo: user.festivalSolo,
+        habitsPending,
       })
       addResult(result, true, fixedNotify, [])
     }
@@ -1785,6 +1908,7 @@ export async function runReminderJob(
         sentKeys: user.sentEntries,
         userId: user.userId,
         festivalSolo: user.festivalSolo,
+        habitsPending: habitsByUser.get(user.userId) ?? [],
       })
       const lateSkipped = keepLateSkippedKeys(
         result.skipped,
