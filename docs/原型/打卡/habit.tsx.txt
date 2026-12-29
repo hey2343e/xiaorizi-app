@@ -1,0 +1,320 @@
+/* 1b：打卡。学习页、习惯管理、今天页的「待打卡」，加上今天页日程做完的怎么放、设置分成三级。规范见 docs/02 第 9.10 节。
+   打包前要先在 Icon.tsx 登记新图标：flame、grip、pencil、ticket、tomato。
+   连续天数用 shared/logic/streak.ts 算，日期从手机的今天往前排，内容都是示例。 */
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
+import { MemoryRouter } from 'react-router'
+import { addDays, formatDateLabel, formatTodayLabel, todayShanghai } from '../../xiaorizi/shared/logic/dateTime'
+import { computeStreak } from '../../xiaorizi/shared/logic/streak'
+import { AlertBar } from '../../xiaorizi/src/components/ui/AlertBar'
+import { BottomNav } from '../../xiaorizi/src/components/ui/BottomNav'
+import { BottomSheet } from '../../xiaorizi/src/components/ui/BottomSheet'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { Card } from '../../xiaorizi/src/components/ui/Card'
+import { Checkbox } from '../../xiaorizi/src/components/ui/Checkbox'
+import { EmptyState } from '../../xiaorizi/src/components/ui/EmptyState'
+import { Icon } from '../../xiaorizi/src/components/ui/Icon'
+import type { IconName } from '../../xiaorizi/src/components/ui/Icon'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { Input } from '../../xiaorizi/src/components/ui/Input'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { OfflineBar } from '../../xiaorizi/src/components/ui/OfflineBar'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { RadioOptions } from '../../xiaorizi/src/components/ui/RadioOptions'
+import { Skeleton } from '../../xiaorizi/src/components/ui/Skeleton'
+import { SwipeRow } from '../../xiaorizi/src/components/ui/SwipeRow'
+import { Switch } from '../../xiaorizi/src/components/ui/Switch'
+import { UndoToast } from '../../xiaorizi/src/components/ui/UndoToast'
+import { attachRowSort } from '../../xiaorizi/src/design/assets/rowSort'
+import { SETTLE_WAIT, settleRows } from '../../xiaorizi/src/design/assets/rowSettle'
+import { StickyNote } from '../../xiaorizi/src/modules/me/StickyNote'
+import type { StrikeKind } from '../../xiaorizi/src/design/assets/strike'
+import './habit.css'
+
+const q = new URLSearchParams(location.search)
+const INIT = { page: 'study', top: 'tiles', days: 'flame', late: 'fold', card: '', tuck: 'fold', plan: 'fold', state: 'ok', strike: 'pen', paper: 'light', marker: 'yellow' }
+type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+/** 今天补打的（习惯:日子）。当天一直留在原处划掉，换页回来也能取消。正式的看 habit_checkins.created_at 是不是今天 */
+const fixed = new Set<string>()
+const TODAY = todayShanghai(Date.now()), YDAY = addDays(TODAY, -1), MOST = 10
+
+/* ===== 示例 ===== */
+type Habit = { id: number; name: string; paused?: boolean; dates: string[] }
+/** 从 ago 天前开始，往前连着 n 天 */
+const run = (ago: number, n: number) => Array.from({ length: n }, (_, i) => addDays(TODAY, -ago - i))
+const SEED: Habit[] = [
+  { id: 1, name: '背单词 50 个', dates: [...run(0, 13), ...run(20, 30)] },
+  { id: 2, name: '刷题', dates: [...run(2, 8), ...run(14, 9)] },
+  { id: 3, name: '阅读 30 分钟', dates: [...run(1, 3), ...run(8, 9)] },
+  { id: 4, name: '喝八杯水', dates: run(1, 6) },
+  { id: 5, name: '十二点前睡觉', dates: [] },
+  { id: 6, name: '练字', paused: true, dates: run(12, 21) },
+]
+const seedOf = (state: string): Habit[] => state === 'empty' ? []
+  : state === 'done' ? SEED.map((h) => h.paused ? h : { ...h, dates: [...new Set([TODAY, YDAY, ...h.dates])] })
+  : state === 'full' ? [...SEED.slice(0, 5), { id: 7, name: '每天睡前把第二天要带的东西都放进书包', dates: run(1, 101) }, { id: 8, name: '跑步', dates: run(0, 3) }, { id: 9, name: '写日记', dates: run(0, 15) }, { id: 10, name: '护肤', dates: run(0, 41) }, SEED[5]!]
+  : SEED
+const streakOf = (h: Habit) => computeStreak({ dates: h.dates, restDays: [], today: TODAY })
+
+/* ===== 一个习惯一行：整行都能点 ===== */
+type Acts = { off: boolean; strike: StrikeKind; toggle: (h: Habit, day: string) => void }
+function HabitRow({ h, day = TODAY, days, longest = false, dot = false, acts }: { h: Habit; day?: string; days: string; longest?: boolean; dot?: boolean; acts: Acts }) {
+  const done = h.dates.includes(day), s = streakOf(h), now = day === TODAY, still = useRef(done), flame = now && days === 'flame' && s.current > 0
+  if (!done) still.current = false
+  const words = !now ? '' : [days === 'words' && s.current ? `连续 ${s.current} 天` : '', longest && s.longest ? `最长 ${s.longest} 天` : ''].filter(Boolean).join(' · ') || (s.current || (s.longest && !longest) ? '' : s.longest ? '' : '还没开始')
+  return <ListRow dot={dot} type="checkin" title={h.name} subtitle={words ? <span className="hd-num">{words}</span> : undefined} done={done} strikeKind={acts.strike}
+    tag={flame ? <span className="hd-streak" data-lit={done || undefined} data-still={still.current || undefined}><Icon name="flame" /><span className="sr-only">连续 </span>{s.current} 天</span> : undefined}
+    onClick={acts.off ? undefined : () => acts.toggle(h, day)} control={<Checkbox aria-label={`${now ? '' : '昨天：'}${h.name}`} checked={done} disabled={acts.off} onCheckedChange={() => acts.toggle(h, day)} />} />
+}
+
+/* ===== 补打卡：可以不开。开了以后，补一个习惯的一天用掉 1 张 ===== */
+type Cards = { left: number; every: string; task: string; mins: string; far: string; claimed: boolean }
+const CARDS: Cards = { left: 1, every: '7', task: '跑步', mins: '30', far: '7', claimed: false }
+const Ticket = ({ n }: { n: number }) => <span className="hd-streak" data-lit={n > 0 || undefined} data-still=""><Icon name="ticket" /><span className="sr-only">补打卡 </span>{n} 张</span>
+function Makeup({ list, cards, o, acts, claim }: { list: Habit[]; cards: Cards; o: Opt; acts: Acts; claim: () => void }) {
+  const [open, setOpen] = useState(q.has('open')), [all, setAll] = useState(false)
+  const days = Array.from({ length: +cards.far }, (_, i) => addDays(TODAY, -1 - i)).map((d) => ({ d, l: list.filter((h) => { const first = [...h.dates].sort()[0]; return fixed.has(`${h.id}:${d}`) || (!h.dates.includes(d) && (d === YDAY || (first && d > first))) }) })).filter((x) => x.l.length)
+  const left = days.reduce((n, x) => n + x.l.filter((h) => !h.dates.includes(x.d)).length, 0), show = all ? days : days.slice(0, 2), every = +cards.every
+  const near = every ? list.map((h) => ({ h, n: every - streakOf(h).current % every })).filter(({ h }) => streakOf(h).current > 0).sort((a, b) => a.n - b.n)[0] : undefined
+  return <Card list><button type="button" className="hd-row" aria-expanded={open} onClick={() => setOpen(!open)}><span className="hd-row__main"><span className="hd-text-strong">补打以前的</span>{left ? <span className="hd-row__sub hd-num block">最近 {cards.far} 天有 {left} 次没打</span> : null}</span><span className="hd-row__end"><Ticket n={cards.left} /><Icon name={open ? 'chevron-up' : 'chevron-down'} /></span></button>
+    {open ? <>
+      {show.map(({ d, l }) => <div key={d} role="group" aria-label={formatDateLabel(d, TODAY)}><p className="hd-text-sub hd-num pt-3">{d === YDAY ? '昨天' : formatDateLabel(d, TODAY)}</p>{l.map((h) => <HabitRow key={h.id} h={h} day={d} days={o.days} acts={{ ...acts, off: acts.off || (!cards.left && !h.dates.includes(d)) }} />)}</div>)}
+      {days.length > 2 ? <Button variant="text" className="-ml-3" aria-expanded={all} onClick={() => setAll(!all)}>{all ? '收起' : `再往前 ${days.length - 2} 天`}</Button> : null}
+      {every || cards.task ? <div className="pt-3"><p className="hd-text-sub">{cards.left ? '再领一张' : '没有补打卡了，这样能领'}</p>
+        {cards.task ? <ListRow setting title={<span className="hd-num">{cards.task} {cards.mins} 分钟</span>} subtitle="一天领一次" control={<Button variant="text" className="-mr-3" disabled={acts.off || cards.claimed} onClick={claim}>{cards.claimed ? '领过了' : '做完了'}</Button>} /> : null}
+        {every ? <ListRow setting title={<span className="hd-num">每连着打卡 {every} 天</span>} subtitle={near ? <span className="hd-num">「{near.h.name}」再打 {near.n} 天就送</span> : '满了自动送'} /> : null}</div> : null}
+    </> : null}</Card>
+}
+function CardSheet({ on, cards, fail, close, save }: { on: boolean; cards: Cards; fail: boolean; close: () => void; save: (on: boolean, c: Cards) => void }) {
+  const [use, setUse] = useState(on || q.has('use')), [c, setC] = useState(cards), [err, setErr] = useState(false), put = (x: Partial<Cards>) => setC((v) => ({ ...v, ...x })), none = c.every === '0' && !c.task.trim()
+  const ok = async () => { if (use && none) return; await new Promise((r) => setTimeout(r, 500)); if (fail) return setErr(true); save(use, { ...c, task: c.task.trim() }) }
+  const Part = ({ title, children }: { title: string; children: ReactNode }) => <div className="flex min-w-0 flex-col gap-2"><p className="hd-text-strong">{title}</p>{children}</div>
+  return <BottomSheet open onOpenChange={(x) => !x && close()} title="补打卡" footer={<><Button variant="secondary" block onClick={close}>取消</Button><Button variant="primary" block onClick={ok}>保存</Button></>}>
+    <div className="flex min-w-0 flex-col gap-5">
+      {err ? <AlertBar>没存上，写的都还在，再点一次「保存」</AlertBar> : null}
+      <Card list><ListRow setting title="补打要用卡" subtitle={use ? '补一天用 1 张，更早的也能补' : '现在只能补昨天，随便补'} control={<Switch aria-label="补打要用卡" checked={use} onCheckedChange={setUse} />} /></Card>
+      {use ? <>
+        {Part({ title: '做完一件事，领 1 张', children: <><Input label="什么事" placeholder="比如 跑步，空着就不用" maxLength={10} enterKeyHint="done" value={c.task} onChange={(e) => put({ task: e.target.value })} />{c.task.trim() ? <RadioOptions label="做多久" value={c.mins} onValueChange={(mins) => put({ mins })} options={['10', '20', '30', '45', '60'].map((v) => ({ value: v, label: `${v} 分钟` }))} /> : null}</> })}
+        {Part({ title: '同一个习惯每连着打几天，送 1 张', children: <RadioOptions label="每连着打几天" value={c.every} onValueChange={(every) => put({ every })} options={[['7', '7 天'], ['14', '14 天'], ['21', '21 天'], ['30', '30 天'], ['0', '不送']].map(([value, label]) => ({ value: value!, label }))} /> })}
+        {Part({ title: '能补多久以前的', children: <RadioOptions label="能补多久以前的" value={c.far} onValueChange={(far) => put({ far })} options={[{ value: '7', label: '最近 7 天' }, { value: '30', label: '最近 30 天' }]} /> })}
+        {none ? <div className="hd-field__error" role="alert"><Icon name="alert" />两样都没有，就领不到补打卡了</div> : null}
+      </> : null}
+    </div></BottomSheet>
+}
+
+/* ===== 学习页 ===== */
+const SOON: [string, IconName][] = [['生活记录', 'pencil'], ['番茄钟', 'tomato'], ['复习', 'refresh'], ['备忘', 'note']]
+const Flower = ({ name }: { name: string }) => <div className="hd-empty flex-1 justify-center pb-[88px]"><span className="hd-flower hd-empty__art" aria-hidden="true" /><div><h2 className="hd-text-title">即将推出</h2><p className="hd-text-body">{name}还在做，做好就能用</p></div></div>
+
+function Yesterday({ list, o, acts }: { list: Habit[]; o: Opt; acts: Acts }) {
+  const [open, setOpen] = useState(q.has('open'))
+  const show = list.filter((h) => !h.dates.includes(YDAY) || fixed.has(`${h.id}:${YDAY}`)), left = show.filter((h) => !h.dates.includes(YDAY)).length, rows = show.map((h) => <HabitRow key={h.id} h={h} day={YDAY} days={o.days} acts={acts} />)
+  if (!show.length) return null
+  if (o.late === 'list') return <List title={<>昨天 <span className="hd-text-sub">可以补打</span></>}>{rows}</List>
+  return <Card list><button type="button" className="hd-row" aria-expanded={open} onClick={() => setOpen(!open)}><span className="hd-row__main"><span className="hd-text-strong">补打昨天的</span></span><span className="hd-row__end"><span className="hd-text-sub hd-num">{left ? `${left} 个` : '都补上了'}</span><Icon name={open ? 'chevron-up' : 'chevron-down'} /></span></button>{open ? rows : null}</Card>
+}
+function Study({ makeup, o, list, acts, failed, loading, retry, manage, add, soon }: { makeup: ReactNode; o: Opt; list: Habit[]; acts: Acts; failed: boolean; loading: boolean; retry: () => void; manage: () => void; add: () => void; soon: (n: string) => void }) {
+  const on = list.filter((h) => !h.paused), n = on.filter((h) => h.dates.includes(TODAY)).length, tabs = o.top === 'tabs', [tab, setTab] = useState('打卡')
+  const habits = failed ? <AlertBar tone="warning" dismissLabel="重试" onDismiss={retry}>习惯没加载出来</AlertBar> : loading ? <Skeleton delay={0} rows={4} /> : <>
+    {on.length ? <section className="flex min-w-0 flex-col gap-2" aria-label="打卡">
+      <div className="hd-listhead"><h2 className="hd-text-headline">{tabs ? '今天' : '打卡'} <span className="hd-text-sub hd-num">{n === on.length ? '今天的都打完了' : `${n}/${on.length}`}</span></h2><button type="button" className="hd-row__more" aria-label="管理习惯" onClick={manage}><span className="hd-text-sub">管理</span><Icon name="chevron-right" /></button></div>
+      <DayHabits list={on} o={o} longest acts={acts} /></section>
+      : list.length ? <EmptyState description="习惯都暂停了" actionLabel="去看看" onAction={manage} /> : <EmptyState description="想每天坚持点什么？" {...(acts.off ? {} : { actionLabel: '添加第一个习惯', onAction: add })} />}
+    {on.length && makeup ? makeup : <Yesterday list={on} o={o} acts={acts} />}</>
+  return <main className="main" data-nav="">
+    <PageHeader title="学习" subtitle={<span className="hd-num">{formatTodayLabel(Date.now())}</span>} />
+    {tabs ? <RadioOptions label="看哪个" value={tab} onValueChange={setTab} options={['打卡', ...SOON.map(([t]) => t)].map((t) => ({ value: t, label: t }))} /> : null}
+    {tab === '打卡' ? habits : <Flower name={tab} />}
+    {tabs ? null : <section className="flex min-w-0 flex-col gap-2" aria-label="即将推出"><h2 className="hd-text-headline">即将推出</h2>
+      <div className="hd-tiles">{SOON.map(([t, icon]) => <a key={t} href="#" className="hd-card hd-tile hd-press" onClick={(e) => { e.preventDefault(); soon(t) }}><Icon name={icon} /><span className="hd-text-strong">{t}</span></a>)}</div></section>}
+  </main>
+}
+
+/* ===== 新习惯、改习惯 ===== */
+function HabitSheet({ habit, list, fail, close, save, del }: { habit: Habit | null; list: Habit[]; fail: boolean; close: () => void; save: (name: string, paused: boolean) => void; del: () => void }) {
+  const [name, setName] = useState(habit?.name ?? ''), [paused, setPaused] = useState(!!habit?.paused), [tried, setTried] = useState(q.has('tried')), [err, setErr] = useState(false), [leave, setLeave] = useState(false), alert = useRef<HTMLDivElement>(null)
+  const n = name.trim(), dup = list.some((h) => h.id !== habit?.id && h.name === n), dirty = n !== (habit?.name ?? '') || paused !== !!habit?.paused
+  const out = () => (dirty ? setLeave(true) : close())
+  const ok = async () => { if (!n || dup) { setTried(true); return } await new Promise((r) => setTimeout(r, 500)); if (fail) { setErr(true); requestAnimationFrame(() => alert.current?.scrollIntoView({ block: 'nearest' })); return } save(n, paused) }
+  return <>
+    <BottomSheet open onOpenChange={(x) => !x && out()} title={habit ? '改习惯' : '新习惯'} footer={<><Button variant="secondary" block onClick={out}>取消</Button><Button variant="primary" block onClick={ok}>保存</Button></>}>
+      <div className="flex min-w-0 flex-col gap-4">
+        {err ? <AlertBar ref={alert}>没存上，写的都还在，再点一次「保存」</AlertBar> : null}
+        <Input label="名字" placeholder="比如 背单词 50 个" maxLength={20} enterKeyHint="done" value={name} onChange={(e) => setName(e.target.value)} error={tried && !n ? '写个名字吧' : dup ? `已经有「${n}」了，换一个` : undefined} />
+        {habit ? <><Card list><ListRow setting title="暂停" subtitle={paused ? '停的日子算没打，连续天数会断' : '先不打了，以前的记录都留着'} control={<Switch aria-label="暂停" checked={paused} onCheckedChange={setPaused} />} /></Card>
+          <Button variant="danger" block onClick={del}>删除</Button></> : null}
+      </div>
+    </BottomSheet>
+    {leave ? <BottomSheet open onOpenChange={(x) => !x && setLeave(false)} title={habit ? '改的不要了？' : '写的不要了？'} footer={<><Button variant="danger" block onClick={close}>不要了</Button><Button variant="primary" block onClick={() => setLeave(false)}>接着写</Button></>}><p className="hd-text-body">还没保存，关掉就没有了。</p></BottomSheet> : null}
+  </>
+}
+
+/* ===== 习惯管理 ===== */
+function Manage({ cards, openCards, list, off, failed, retry, sort, edit, resume, add, back }: { cards: ReactNode; openCards: () => void; list: Habit[]; off: boolean; failed: boolean; retry: () => void; sort: (ids: number[]) => void; edit: (h: Habit) => void; resume: (h: Habit) => void; add: () => void; back: () => void }) {
+  const on = list.filter((h) => !h.paused), rest = list.filter((h) => h.paused), full = list.length >= MOST, card = useRef<HTMLDivElement>(null), ids = useRef<number[]>([]), [said, setSaid] = useState('')
+  ids.current = on.map((h) => h.id)
+  const names = useRef(new Map<number, string>()); names.current = new Map(list.map((h) => [h.id, h.name]))
+  const sortRef = useRef(sort); sortRef.current = sort
+  useLayoutEffect(() => { if (!card.current) return; return attachRowSort(card.current, { onSort: (from, to) => { const l = [...ids.current], [x] = l.splice(from, 1); l.splice(to, 0, x!); flushSync(() => { sortRef.current(l); setSaid(`${names.current.get(x!)}，挪到第 ${to + 1} 个`) }) } }) }, [on.length > 0, failed])
+  const sub = (h: Habit) => { const s = streakOf(h); return <span className="hd-num">{h.paused || !s.current ? (s.longest ? `最长 ${s.longest} 天` : '还没开始') : `连续 ${s.current} 天 · 最长 ${s.longest} 天`}</span> }
+  return <main className="main">
+    <PageHeader title="习惯" subtitle={failed ? undefined : <span className="hd-num">{full ? `${MOST} 个，满了` : `${list.length} 个，最多 ${MOST} 个`}</span>} actions={[<IconButton key="a" icon="plus" variant="ink" aria-label="新习惯" disabled={off || failed || full} onClick={add} />, <IconButton key="b" icon="back" variant="sketch" aria-label="返回学习" onClick={back} />]} />
+    {failed ? <AlertBar tone="warning" dismissLabel="重试" onDismiss={retry}>习惯没加载出来</AlertBar> : <>
+      {full ? <p className="hd-text-sub">暂停的也算在 {MOST} 个里，删掉一个才能再加。</p> : null}
+      {on.length ? <div className="flex flex-col gap-2"><div className="hd-card hd-card--list" ref={card}>{on.map((h) => <ListRow key={h.id} setting title={h.name} subtitle={sub(h)} aria-label={`${h.name}，点开修改`} onClick={off ? undefined : () => edit(h)} control={on.length > 1 ? <button type="button" className="hd-handle" disabled={off} aria-label={`挪动 ${h.name}，按上下键`}><Icon name="grip" /></button> : undefined} />)}</div>
+        <p className="hd-text-sub">{on.length > 1 ? '点名字能改，按住三条线能挪位置' : '点名字能改'}</p></div> : null}
+      {rest.length ? <List title="暂停的">{rest.map((h) => <ListRow key={h.id} setting title={h.name} subtitle={sub(h)} aria-label={`${h.name}，点开修改`} onClick={off ? undefined : () => edit(h)} control={<Button variant="text" className="-mr-3" disabled={off} aria-label={`继续 ${h.name}`} onClick={() => resume(h)}>继续</Button>} />)}</List> : null}
+      {list.length ? <Card list><ListRow setting icon="ticket" title="补打卡" end={<span className="hd-text-sub hd-num">{cards}</span>} arrow={!off} onClick={off ? undefined : openCards} /></Card> : null}
+      {list.length ? null : <EmptyState description="想每天坚持点什么？" {...(off ? {} : { actionLabel: '添加第一个习惯', onAction: add })} />}</>}
+    <span className="sr-only" aria-live="polite">{said}</span>
+  </main>
+}
+
+/* ===== 做完的放哪：打卡（学习页、今天页）和今天页的日程共用 ===== */
+type Mode = 'stay' | 'sink' | 'fold'
+/** stay 留在原处；sink 沉到没做的下面；fold 收成一行，点开也在下面。上下两堆都按原来的顺序 */
+function Settle<T extends { id: number }>({ list, done, mode, word, row, lines }: { list: T[]; done: (x: T) => boolean; mode: Mode; word: string; row: (x: T) => ReactNode; lines?: boolean }) {
+  const now = list.filter(done).map((x) => x.id).join(), [sunk, setSunk] = useState(now), [open, setOpen] = useState(q.has('open')), card = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (now === sunk) return; if (mode === 'stay') return setSunk(now); const t = setTimeout(() => settleRows(card.current!, () => flushSync(() => setSunk(now))), SETTLE_WAIT); return () => clearTimeout(t) }, [now, sunk, mode])
+  const down = new Set(mode === 'stay' ? [] : sunk.split(',').map(Number)), top = list.filter((x) => !down.has(x.id)), low = list.filter((x) => down.has(x.id)), fold = mode === 'fold' && low.length > 0
+  /* 能左滑的行（SwipeRow）自己不画分隔线，行和行之间放 hr，key 跟着下面那一行，挪的时候一起走 */
+  const rows: [string, ReactNode][] = [...top.map((x): [string, ReactNode] => [`${x.id}`, row(x)]),
+    ...(fold ? [['fold', <button key="fold" type="button" className="hd-row" data-fold="" aria-expanded={open} onClick={() => setOpen(!open)}><span className="hd-row__main"><span className="hd-text-sub">{word}</span></span><span className="hd-row__end"><span className="hd-text-sub hd-num">{low.length} 个</span><Icon name={open ? 'chevron-up' : 'chevron-down'} /></span></button>] as [string, ReactNode]] : []),
+    ...(!fold || open ? low.map((x): [string, ReactNode] => [`${x.id}`, row(x)]) : [])]
+  return <div className="hd-card hd-card--list hd-settle" ref={card}>{/* 放在同一个数组里，挪上挪下才是同一行 */}{rows.flatMap(([k, el], i) => lines && i ? [<hr key={`hr${k}`} className="hd-divider" />, el] : [el])}</div>
+}
+function DayHabits({ list, o, longest, dot, acts }: { list: Habit[]; o: Opt; longest?: boolean; dot?: boolean; acts: Acts }) {
+  return <Settle list={list} done={(h) => h.dates.includes(TODAY)} mode={o.tuck as Mode} word="打完的" row={(h) => <HabitRow key={h.id} h={h} days={o.days} longest={longest} dot={dot} acts={acts} />} />
+}
+
+/* ===== 今天页：每行的样子看「列表和今天页」，这里只多了做完的放哪 ===== */
+type Plan = { id: number; a: string; b?: string; name: string; due?: boolean }
+const PLANS: Plan[] = [{ id: 1, a: '08:30', b: '09:00', name: '早会' }, { id: 2, a: '11:00', b: '11:20', name: '取快递' }, { id: 3, a: '15:00', b: '16:00', name: '看牙' }, { id: 4, a: '18:00', b: '20:00', name: '和朋友吃饭' }, { id: 5, a: '23:59', name: '交材料', due: true }]
+function Today({ o, plan, tick, list, acts, failed, loading, retry }: { o: Opt; plan: number[]; tick: (id: number) => void; list: Habit[]; acts: Acts; failed: boolean; loading: boolean; retry: () => void }) {
+  const on = list.filter((h) => !h.paused), n = on.filter((h) => h.dates.includes(TODAY)).length
+  return <main className="main" data-nav="">
+    <PageHeader title="今天" subtitle={<span className="hd-num">{formatTodayLabel(Date.now())}</span>} actions={[<IconButton key="r" icon="refresh" variant="sketch" aria-label="刷新" />, <IconButton key="a" icon="plus" variant="ink" aria-label="添加日程" disabled={acts.off} />]} />
+    <section className="flex min-w-0 flex-col gap-2" aria-label="日程"><h3 className="hd-text-headline">日程</h3>
+      <Settle list={PLANS} done={(x) => plan.includes(x.id)} mode={o.plan as Mode} word="做完的" lines row={(x) => <SwipeRow key={x.id} title={x.name} onEdit={() => {}} onDelete={() => {}}><ListRow time={x.b ? <>{x.a}<br />{x.b}</> : x.a} dot type={x.due ? 'deadline' : 'event'} title={x.name} tag={x.due ? '今天截止' : '日程'} strikeKind={acts.strike} done={plan.includes(x.id)} control={<Checkbox aria-label={`完成：${x.name}`} disabled={acts.off} checked={plan.includes(x.id)} onCheckedChange={() => tick(x.id)} />} /></SwipeRow>} /></section>
+    {failed ? <AlertBar tone="warning" dismissLabel="重试" onDismiss={retry}>习惯没加载出来</AlertBar> : loading ? <Skeleton delay={0} rows={3} /> : on.length ? <section className="flex min-w-0 flex-col gap-2" aria-label="打卡"><h3 className="hd-text-headline">打卡 <span className="hd-text-sub hd-num">{n === on.length ? '今天的都打完了' : `${n}/${on.length}`}</span></h3><DayHabits list={on} o={o} dot acts={acts} /></section> : null}
+  </main>
+}
+
+/* ===== 设置分三级：我的（便利贴上的大类）→ 外观（分组）→ 具体的选项 ===== */
+const TUCK_SAY: Record<string, string> = { sink: '划掉，排到没打的下面', fold: '全收成一行，点开能看' }
+const PLAN_SAY: Record<string, string> = { stay: '不排序，一直按时间排', sink: '划掉，排到没做的下面', fold: '全收成一行，点开能看' }
+type Old = { turn: string; day: string; list: string; flat: boolean }
+const LOOKS: Record<string, { title: string; icon: IconName; sub: string }> = {
+  color: { title: '颜色', icon: 'palette', sub: '底色、马克笔' },
+  done: { title: '做完以后', icon: 'checkbox-on', sub: '横线、收起来、排到下面' },
+  cal: { title: '日历样子', icon: 'calendar', sub: '翻页、换天、列表' },
+}
+function Me({ flat, go }: { flat: boolean; go: (p: string) => void }) {
+  const F: [string, IconName][] = [['分类', 'tag'], ['今日记录', 'heart']]
+  return <main className="main" data-nav="">
+    <PageHeader title="我的" />
+    <div className="flex min-w-0 items-center gap-4"><Icon name="avatar-default" className="size-15 flex-none" /><p className="hd-text-title">小满</p></div>
+    <section className="flex flex-col gap-2"><h3 className="hd-text-headline">功能</h3><div className="hd-tiles">{F.map(([t, icon]) => <div key={t} className="hd-card hd-tile"><Icon name={icon} /><span className="hd-text-strong">{t}</span></div>)}</div></section>
+    <StickyNote flat={flat}>
+      <ListRow setting icon="palette" title="外观" arrow onClick={() => go('looks')} />
+      {([['提醒', 'bell'], ['日历和课表', 'calendar'], ['账号和数据', 'lock']] as [string, IconName][]).map(([t, icon]) => <ListRow key={t} setting icon={icon} title={t} arrow />)}
+    </StickyNote>
+  </main>
+}
+function Looks({ part, o, old, setOld, off, pick, go }: { part?: string; o: Opt; old: Old; setOld: (x: Old) => void; off: boolean; pick: (k: keyof Opt) => (v: string) => void; go: (p: string) => void }) {
+  const Pick = (name: string, value: string, items: [string, string][], on: (v: string) => void, say?: string, look?: boolean) => {
+    const radio = <RadioOptions label={name} value={value} disabled={off} onValueChange={on} options={items.map(([value, label]) => ({ value, label }))} />
+    return <div className="hd-row hd-row--pick"><span className="hd-text-strong">{name}</span>{look ? <div className="hd-row__pick">{radio}<span className="hd-row__more"><span className="hd-text-sub">预览</span><Icon name="chevron-right" /></span></div> : radio}{say ? <p className="hd-text-sub">{say}</p> : null}</div>
+  }
+  return <main className="main">
+    <PageHeader title={part ? LOOKS[part]!.title : '外观'} actions={[<IconButton key="b" icon="back" variant="sketch" aria-label={part ? '返回外观' : '返回我的'} onClick={() => go(part ? 'looks' : 'me')} />]} />
+    {part === 'color' ? <List>
+      {Pick('底色', o.paper, [['light', '浅色纸'], ['dark', '夜间手账'], ['system', '跟随系统']], pick('paper'))}
+      {Pick('马克笔', o.marker, [['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']], pick('marker'))}
+    </List> : part === 'done' ? <List>
+      {Pick('横线', o.strike, [['pen', '细笔'], ['marker', '马克笔']], pick('strike'), undefined, true)}
+      {Pick('打完的卡', o.tuck, [['fold', '收成一行'], ['sink', '排到下面']], pick('tuck'), TUCK_SAY[o.tuck])}
+      {Pick('今天页做完的日程', o.plan, [['fold', '收成一行'], ['sink', '排到下面'], ['stay', '留在原处']], pick('plan'), PLAN_SAY[o.plan])}
+    </List> : part === 'cal' ? <List>
+      {Pick('翻页效果', old.turn, [['turn', '翻页'], ['slide', '平移']], (turn) => setOld({ ...old, turn }), undefined, true)}
+      {Pick('日视图换天', old.day, [['button', '按钮'], ['turn', '翻页'], ['slide', '平移']], (day) => setOld({ ...old, day }), old.day === 'button' ? '点右下角的箭头，左右滑只动画布' : '左右滑，画布到头了再滑一次就换天')}
+      {Pick('列表样子', old.list, [['card', '卡片'], ['side', '日期在左']], (list) => setOld({ ...old, list }), undefined, true)}
+    </List> : <List>
+      {Object.entries(LOOKS).map(([k, x]) => <ListRow key={k} setting icon={x.icon} title={x.title} subtitle={x.sub} arrow onClick={() => go(`looks:${k}`)} />)}
+      <ListRow setting icon="star" title="节日装扮" arrow />
+      <ListRow setting icon="nav-bar" title="导航栏" arrow />
+      <ListRow setting icon="note" title="粘住便利贴的角" control={<Switch aria-label="粘住便利贴的角" disabled={off} checked={old.flat} onCheckedChange={(flat) => setOld({ ...old, flat })} />} />
+      <ListRow setting icon="to-desktop" title="添加到桌面" arrow />
+    </List>}
+  </main>
+}
+
+/* ===== 各个页面 + 弹窗 ===== */
+function Pages({ o, setO }: { o: Opt; setO: SetO }) {
+  const [list, setList] = useState(() => seedOf(o.state)), [failed, setFailed] = useState(o.state === 'error'), [edit, setEdit] = useState<{ h: Habit | null } | null>(() => q.has('add') ? { h: null } : q.has('edit') ? { h: SEED[+q.get('edit')! - 1]! } : null), [undo, setUndo] = useState<{ old: Habit[]; key: number } | null>(null), [bad, setBad] = useState(0), [cards, setCards] = useState<Cards>(() => ({ ...CARDS, ...(q.has('left') ? { left: +q.get('left')! } : {}) })), [sheet, setSheet] = useState(q.has('cards')), [gift, setGift] = useState<{ text: string; key: number } | null>(null), id = useRef(100)
+  const [plan, setPlan] = useState<number[]>([1, 2]), [old, setOld] = useState<Old>({ turn: 'turn', day: 'button', list: 'card', flat: false }), off = o.state === 'off', go = setO('page')
+  const pick = (k: keyof Opt) => (v: string) => { const was = o[k]; setO(k)(v); if (o.state === 'fail') setTimeout(() => { setO(k)(was); setUndo(null); setBad(Date.now()) }, 900) }
+  const flip = (h: Habit, day: string) => setList((l) => l.map((x) => x.id !== h.id ? x : { ...x, dates: x.dates.includes(day) ? x.dates.filter((d) => d !== day) : [...x.dates, day] }))
+  const on = o.card === '1', get = (n: number) => setCards((c) => ({ ...c, left: Math.max(0, c.left + n) }))
+  /** 补以前的：打一个用 1 张，取消就还回来。今天打满了天数就送，取消就收回（已经用掉的不追） */
+  const count = (h: Habit, day: string) => { const add = !h.dates.includes(day); if (day !== TODAY) return get(add ? -1 : 1)
+    const n = computeStreak({ dates: [...h.dates, TODAY], restDays: [], today: TODAY }).current, every = +cards.every; if (!every || n % every) return
+    get(add ? 1 : -1); setBad(0); setUndo(null); setGift(add ? { text: `打满 ${n} 天，送你 1 张补打卡`, key: Date.now() } : null) }
+  const acts: Acts = { off, strike: o.strike as StrikeKind, toggle: (h, day) => { if (!h.dates.includes(day)) navigator.vibrate?.(10); if (day !== TODAY) fixed.add(`${h.id}:${day}`); if (on && o.state !== 'fail') count(h, day); flip(h, day); if (o.state === 'fail') setTimeout(() => { flip(h, day); setUndo(null); setBad(Date.now()) }, 900) } }
+  const shared = { failed, retry: () => setFailed(false) }, manage = () => go('manage'), low = o.page === 'manage' || o.page.startsWith('looks') ? 'hd-toast--low' : undefined
+  return <>
+    {o.page === 'today' ? <Today key="t" o={o} plan={plan} tick={(i) => setPlan((l) => l.includes(i) ? l.filter((x) => x !== i) : [...l, i])} list={list} acts={acts} loading={o.state === 'load'} {...shared} />
+      : o.page === 'looks' ? <Looks o={o} old={old} setOld={setOld} off={off} pick={pick} go={go} />
+      : o.page.startsWith('looks:') ? <Looks key={o.page} part={o.page.slice(6)} o={o} old={old} setOld={setOld} off={off} pick={pick} go={go} />
+      : o.page === 'me' ? <Me flat={old.flat} go={go} />
+      : o.page === 'manage' ? <Manage cards={on ? `${cards.left} 张` : '没开'} openCards={() => setSheet(true)} list={list} off={off} {...shared} sort={(ids) => setList((l) => [...ids.map((i) => l.find((h) => h.id === i)!), ...l.filter((h) => h.paused)])} edit={(h) => setEdit({ h })} resume={(h) => setList((l) => [...l.filter((x) => x.id !== h.id && !x.paused), { ...h, paused: false }, ...l.filter((x) => x.id !== h.id && x.paused)])} add={() => setEdit({ h: null })} back={() => go('study')} />
+      : o.page.startsWith('soon:') ? <main className="main"><PageHeader title={o.page.slice(5)} actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回学习" onClick={() => go('study')} />]} /><Flower name={o.page.slice(5)} /></main>
+      : <Study key={o.top} makeup={on ? <Makeup list={list.filter((h) => !h.paused)} cards={cards} o={o} acts={acts} claim={() => { setCards((c) => ({ ...c, left: c.left + 1, claimed: true })); setBad(0); setUndo(null); setGift({ text: '领到 1 张补打卡', key: Date.now() }) }} /> : null} o={o} list={list} acts={acts} loading={o.state === 'load'} {...shared} manage={manage} add={() => setEdit({ h: null })} soon={(n) => go('soon:' + n)} />}
+    {edit ? <HabitSheet key={edit.h?.id ?? 'new'} habit={edit.h} list={list} fail={o.state === 'fail'} close={() => setEdit(null)}
+      save={(name, paused) => { const h = edit.h; setList((l) => { const next = h ? l.map((x) => x.id === h.id ? { ...x, name } : x) : l; if (!h) return [...l.filter((x) => !x.paused), { id: ++id.current, name, dates: [] }, ...l.filter((x) => x.paused)]
+        if (!!h.paused === paused) return next; const me = { ...next.find((x) => x.id === h.id)!, paused }, rest = next.filter((x) => x.id !== h.id); return [...rest.filter((x) => !x.paused), me, ...rest.filter((x) => x.paused)] }); setEdit(null) }}
+      del={() => { setBad(0); setUndo({ old: list, key: Date.now() }); setList((l) => l.filter((x) => x.id !== edit.h!.id)); setEdit(null) }} /> : null}
+    {sheet ? <CardSheet on={on} cards={cards} fail={o.state === 'fail'} close={() => setSheet(false)} save={(use, c) => { setCards(c); setO('card')(use ? '1' : ''); setSheet(false) }} /> : null}
+    {gift ? <UndoToast className={low} open toastKey={gift.key} message={gift.text} actionLabel="知道了" onUndo={() => setGift(null)} onDismiss={() => setGift(null)} /> : bad ? <UndoToast className={low} open toastKey={bad} message="没存上，已经改回来了" actionLabel="知道了" onUndo={() => setBad(0)} onDismiss={() => setBad(0)} />
+      : <UndoToast className={low} open={!!undo} toastKey={undo?.key} onUndo={() => { if (undo) setList(undo.old); setUndo(null) }} onDismiss={() => setUndo(null)} />}
+  </>
+}
+
+/* ===== 预览外壳 ===== */
+function App() {
+  const [o, setO] = useState(INIT), [fold, setFold] = useState(q.has('fold') || innerWidth < 800), phone = useRef<HTMLDivElement>(null), scroll = useRef<HTMLDivElement>(null)
+  const set: SetO = (k) => (v) => setO((x) => ({ ...x, [k]: v }))
+  useLayoutEffect(() => { scroll.current?.scrollTo(0, 0) }, [o.page])
+  useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : o.paper; d.marker = o.marker }, [o.paper, o.marker])
+  useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
+  const G = ({ k, label, items, also }: { k: keyof Opt; label: string; also?: () => void; items: [string, ReactNode][] }) =>
+    <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => { set(k)(v); also?.() }}>{t}</button>)}</div></div>
+  const rec = (t: string) => <>{t}<i>建议</i></>
+  return <>
+    <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
+      <div className="top"><strong>小日子 · 打卡</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
+      <G k="page" label="看哪页" items={[['study', '学习'], ['manage', '习惯管理'], ['today', '今天'], ['me', '我的（设置）']]} />
+      <G k="top" label="1 没做好的" items={[['tiles', rec('放下面')], ['tabs', '排在上面']]} />
+      <G k="days" label="2 连续天数" items={[['flame', rec('小火苗')], ['words', '写字']]} />
+      <G k="late" label="3 昨天的" items={[['fold', rec('收成一行')], ['list', '直接列出来']]} />
+      <G k="tuck" label="4 打完的卡" items={[['fold', rec('收成一行')], ['sink', '排到下面']]} />
+      <G k="plan" label="5 日程做完" also={() => set('page')('today')} items={[['fold', rec('收成一行')], ['sink', '排到下面'], ['stay', '留在原处']]} />
+      <G k="card" label="6 补打卡" items={[['', rec('先不开')], ['1', '开了']]} />
+      <G k="state" label="情况" items={[['ok', '平常'], ['empty', '一个都没有'], ['done', '全打完了'], ['full', '满 10 个'], ['off', '断网'], ['error', '没加载出来'], ['fail', '没存上']]} />
+      <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
+      <G k="marker" label="马克笔" items={[['yellow', '黄'], ['pink', '粉'], ['blue', '蓝'], ['green', '绿']]} />
+      <p>习惯、天数和卡的张数都是示例，刷新就恢复。设置里没画的几行点了没反应。</p>
+    </aside>
+    <div className="phone" ref={phone}>
+      <div className="stat" aria-hidden="true"><span>9:41</span><span>5G</span></div>
+      {o.state === 'off' ? <OfflineBar online={false} /> : null}
+      <div className="scroll" ref={scroll}><div className="hd-paper"><Pages key={o.state} o={o} setO={set} /></div></div>
+      {o.page === 'study' || o.page === 'today' || o.page === 'me' ? <BottomNav active={o.page === 'today' ? '/' : `/${o.page}`} onNavigate={({ to }, e) => { e.preventDefault(); if (to === '/') set('page')('today'); if (to === '/study') set('page')('study'); if (to === '/me') set('page')('me') }} items={[{ to: '/', label: '今天', icon: 'nav-today' }, { to: '/calendar', label: '日历', icon: 'calendar' }, { to: '/study', label: '学习', icon: 'study' }, { to: '/social', label: '社交', icon: 'friends' }, { to: '/me', label: '我的', icon: 'me' }]} /> : null}
+      <div className="home" aria-hidden="true" />
+    </div>
+  </>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><App /></MemoryRouter>)

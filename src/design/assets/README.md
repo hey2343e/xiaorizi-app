@@ -201,6 +201,7 @@ pager.destroy()  // 组件卸载、换成编辑滚轮时调用，会自己清干
 
 样子见 02 第 8.2 节，整页可以照 `docs/原型/今天和我的/home.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.home` 是预览外壳，不要搬。
 
+- 设置现在分三级，「外观」以 02 第 8.3 节和下面「习惯管理」为准，原型里的是旧的。
 - 新图标七个：`refresh`（刷新）、`tag`（分类）、`lock`（账号）、`nav-bar`（导航栏）、`note`（粘住便利贴的角）、`key`（管理）、`send`（微信推送），都在 `icons/`，请加进 `Icon.tsx` 的名单。加之前图标清单的测试会失败，是正常的。
 
 | 类名 | 写法 |
@@ -243,7 +244,7 @@ useLayoutEffect(() => {
 
 ## 打卡横线、翻页效果、消息提醒
 
-样子和文字见 02 第 8.3 节，整页可以照 `docs/原型/外观和提醒/settings.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.home` 是预览外壳，不要搬。没有新图标。
+样子和文字见 02 第 8.3 节，整页可以照 `docs/原型/外观和提醒/settings.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.home` 是预览外壳，不要搬。没有新图标。「外观」页 2026-12-28 改成分组，看下面「习惯管理」。
 
 - **打卡横线小样**：现有的 `ListRow`（`dot`、`type="checkin"`、`strikeKind`）+ `Checkbox`，勾选只在这一页有效，不存。
 - **列表样子**（2026-12-24 加，在「翻页效果」下面）：写法和翻页效果一样，弹窗里的示例见下面「列表视图」。
@@ -539,6 +540,64 @@ time.destroy()
 - 今天的手绘圈用 `todayCircle.ts` 画（原型里还是旧的图标），写法见「今天的圈」，放在 `b` 里，不用加 `hd-cell__circle`。
 
 顺带修了两处，已经在用的列表也会变：能左滑的列表卡片上下多留 6px，不再盖住手绘框弯下来的一角；`.hd-swipe` 改成 `overflow: clip`，点勾选框时整行不会再往左挪 11px。
+
+## 习惯管理
+
+学习页的打卡、习惯管理、补打卡、今天页的打卡，和「做完的放哪」。样子和文字见 02 第 9.10、8.2、8.3 节，可以照 `docs/原型/打卡/habit.tsx.txt` 搬（`HabitRow`、`Settle`、`Study`、`Yesterday`、`Makeup`、`CardSheet`、`Manage`、`HabitSheet`、`Looks`）。原型里 `.ctl`、`.phone`、`.stat`、`.home` 是预览外壳，`Me` 只是示意，都不要搬；选项里的「排在上面」「写字」「直接列出来」没有选用。
+
+新图标五个：`flame`（火苗）、`grip`（三条线）、`pencil`（生活记录）、`tomato`（番茄钟）、`ticket`（补打卡），都在 `icons/`，请加进 `Icon.tsx` 的名单。加之前图标清单的测试会失败，是正常的。
+
+**一行习惯**：`ListRow type="checkin"`，学习页不加 `dot`，今天页加。小火苗放在 `tag`：
+
+```
+span.hd-streak[data-lit][data-still] > svg flame + span.sr-only「连续 」+「13 天」
+```
+
+- `data-lit`：今天打了。`data-still`：这一行出现时就已经打了，不跳；取消过一次以后去掉。
+- 补打卡的张数是同一个结构，图标换成 `ticket`，有卡时写 `data-lit`，一直写 `data-still`。
+- 整行可点和勾选框是同一件事，读屏只念勾选框那一个：点行用 `ListRow` 的 `onClick`，别再给行加名字。昨天和更早的，勾选框的 `aria-label` 前面写日子，例如「昨天：刷题」。
+- 小节标题右边有「管理 ›」：`.hd-listhead` > `h2` + `button.hd-row__more`。
+
+**做完的放哪**：`rowSettle.ts`，打卡和今天页的日程共用。
+
+```tsx
+import { SETTLE_WAIT, settleRows } from './assets/rowSettle'
+
+const t = setTimeout(() => settleRows(card.current!, () => flushSync(() => setSunk(now))), SETTLE_WAIT)
+```
+
+- `card` 是 `div.hd-card.hd-card--list.hd-settle`，直接的子元素是一行一行的；收起来的那一行是 `button.hd-row[data-fold][aria-expanded]`，影子朝它淡掉。
+- `sunk` 是「已经沉下去的」，和真的做没做完分开记：做完先划掉，等 `SETTLE_WAIT` 再改 `sunk`。期间又点了就清掉计时器重新等。
+- 所有行、分隔线和收起来的那一行**放在同一个数组里、都写 `key`**。分成两个 `.map` 放的话，React 会重建那一行，动画就变成闪一下。
+- 日程的行外面有 `SwipeRow`，分隔线是手动放的 `hr.hd-divider`：`key` 跟着下面那一行（`hr` + 那一行的 key），挪的时候一起走。日程的 key 用那一次的（编号 + 日期），重复的才不会撞。
+- 选「留在原处」时不等、不挪。减少动态效果时 `settleRows` 直接换。
+- 换天、刷新、别的设备改过数据，重新拿到列表时直接按新的放，不用动画。
+
+**排序**：`rowSort.ts`。
+
+```tsx
+import { attachRowSort } from './assets/rowSort'
+
+useLayoutEffect(() => attachRowSort(card.current!, { onSort: (from, to) => flushSync(() => move(from, to)) }), [])
+```
+
+- `card` 是 `.hd-card.hd-card--list`，每行里有一个 `button.hd-handle`（里面是 `grip` 图标），`aria-label`「挪动 背单词，按上下键」。日周视图已经用了 `.hd-grip`，不是一回事。
+- 鼠标、手指、键盘上下键都行，Esc 取消；拖到边上自己滚。`onSort` 返回时新的顺序必须已经在页面上。挪完用 `aria-live` 念「背单词，挪到第 3 个」。
+- 返回值是清理函数，卸载时必须调用。
+
+**要存的**（都不加表、不改列）：`effects` 里多两样，「打完的卡」`fold`（默认）/ `sink`，「今天页做完的日程」`fold`（默认）/ `sink` / `stay`。以前存过的没有这两样，读出来用默认。
+
+**补打的当天要留着能取消**：昨天那一行留不留，看那条打卡记录的 `created_at` 是不是今天（按手机的时间），不要只记在页面里，不然换页回来就没了。
+
+**外观分三级**：「颜色」「做完以后」「日历样子」是三个新的子页面，上一级都是「外观」，在 `nav.ts` 里登记。原来「外观」里的选项整个搬过去，「预览」弹窗跟着走。
+
+**补打卡**多一张表（用户 2026-12-28 同意加），一张卡一行：
+
+- 谁的、怎么得的（做完一件事 / 连着打满）、哪天得的、连着打满的是哪个习惯，用在哪个习惯的哪一天。还没用的就是剩下的张数，刚开时 0 张。
+- 做完一件事：一人一天最多 1 张。连着打满：同一个习惯同一天最多 1 张，按 `computeStreak` 的当前天数能被设的天数整除时给。取消今天的打卡时，这一张还没用就收回，用掉了就不动。
+- 用卡和补打要一起成功或一起不成功；取消补打，卡变回没用。张数由服务器数，不信手机传来的。
+- 开关和设置（做什么、多久、几天送、能补几天）放进 `effects`，关掉再开都还在。
+- 开了以后「只能补前一天」要放宽到设的天数；没开还是只能补前一天，不用卡。能不能补由服务器再查一遍。
 
 ## 每天提醒，直到截止
 
