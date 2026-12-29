@@ -9,6 +9,7 @@ export type PageId =
   | 'social'
   | 'me'
   | 'categories'
+  | 'habits'
   | 'appearance'
   | 'install'
   | 'festival'
@@ -90,6 +91,13 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '分类',
     parent: 'me',
     icon: 'tag',
+  },
+  habits: {
+    id: 'habits',
+    path: '/study/habits',
+    title: '习惯',
+    parent: 'study',
+    icon: 'flame',
   },
   appearance: {
     id: 'appearance',

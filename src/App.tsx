@@ -26,6 +26,7 @@ import { useRecoveryCodes } from './modules/account/recovery-codes-context'
 import { RecoveryCodesView } from './modules/account/RecoveryCodesView'
 import { SetupPage } from './modules/account/SetupPage'
 import { CategoriesPage } from './modules/categories/CategoriesPage'
+import { HabitsPage } from './modules/habits/HabitsPage'
 import { MePage } from './modules/me/MePage'
 import { NotifySettingsPage } from './modules/settings/NotifySettingsPage'
 import { SettingsCategoryPage } from './modules/settings/SettingsCategoryPage'
@@ -260,6 +261,7 @@ function AppRoutes() {
               path={PAGES.categories.path}
               element={<CategoriesPage />}
             />
+            <Route path={PAGES.habits.path} element={<HabitsPage />} />
             <Route
               path={`${PAGES.push.path}/*`}
               element={<PushPage fallback={<PushLoading />} />}

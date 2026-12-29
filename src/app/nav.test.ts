@@ -88,4 +88,12 @@ describe('导航清单与「功能」计算', () => {
     expect(PAGES.install.icon).toBe('to-desktop')
     expect(pageHasBottomNav(PAGES.install, DEFAULT_NAV)).toBe(false)
   })
+
+  it('习惯管理页挂在学习下面，地址、标题、上级和图标都对', () => {
+    expect(PAGES.habits.path).toBe('/study/habits')
+    expect(PAGES.habits.title).toBe('习惯')
+    expect(PAGES.habits.parent).toBe('study')
+    expect(PAGES.habits.icon).toBe('flame')
+    expect(pageHasBottomNav(PAGES.habits, DEFAULT_NAV)).toBe(false)
+  })
 })
