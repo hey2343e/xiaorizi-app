@@ -165,18 +165,18 @@ function Manage({ cards, openCards, tuck, setTuck, list, off, failed, retry, sor
       {on.length ? <div className="flex flex-col gap-2"><div className="hd-card hd-card--list" ref={card}>{on.map((h) => <ListRow key={h.id} setting title={h.name} subtitle={sub(h)} aria-label={`${h.name}，点开修改`} onClick={off ? undefined : () => edit(h)} control={on.length > 1 ? <button type="button" className="hd-handle" disabled={off} aria-label={`挪动 ${h.name}，按上下键`}><Icon name="grip" /></button> : undefined} />)}</div>
         <p className="hd-text-sub">{on.length > 1 ? '点名字能改，按住三条线能挪位置' : '点名字能改'}</p></div> : null}
       {rest.length ? <List title="暂停的">{rest.map((h) => <ListRow key={h.id} setting title={h.name} subtitle={sub(h)} aria-label={`${h.name}，点开修改`} onClick={off ? undefined : () => edit(h)} control={<Button variant="text" className="-mr-3" disabled={off} aria-label={`继续 ${h.name}`} onClick={() => resume(h)}>继续</Button>} />)}</List> : null}
-      {list.length ? <Card list><ListRow setting icon="checkbox-on" title="打完的收起来" subtitle={tuck ? '超过 5 个习惯时，收成一行' : '一直都列出来'} control={<Switch aria-label="打完的收起来" checked={tuck} disabled={off} onCheckedChange={setTuck} />} /><ListRow setting icon="ticket" title="补打卡" end={<span className="hd-text-sub hd-num">{cards}</span>} arrow={!off} onClick={off ? undefined : openCards} /></Card> : null}
+      {list.length ? <Card list><ListRow setting icon="checkbox-on" title="打完的收起来" subtitle={tuck ? '全收成一行，点开能看' : '一直都列出来'} control={<Switch aria-label="打完的收起来" checked={tuck} disabled={off} onCheckedChange={setTuck} />} /><ListRow setting icon="ticket" title="补打卡" end={<span className="hd-text-sub hd-num">{cards}</span>} arrow={!off} onClick={off ? undefined : openCards} /></Card> : null}
       {list.length ? null : <EmptyState description="想每天坚持点什么？" {...(off ? {} : { actionLabel: '添加第一个习惯', onAction: add })} />}</>}
     <span className="sr-only" aria-live="polite">{said}</span>
   </main>
 }
 
 /* ===== 今天要打的：学习页和今天页共用 ===== */
-/** 没打的在上面，打完的沉到下面；超过 5 个习惯时，打完的收成一行（tuck，习惯管理里能关）。两边都按习惯管理里的顺序 */
+/** 没打的在上面，打完的沉到下面；打完的全收成一行，或者都列着（tuck，习惯管理里选）。两边都按习惯管理里的顺序 */
 function DayHabits({ list, days, tuck, longest, dot, acts }: { list: Habit[]; days: string; tuck: boolean; longest?: boolean; dot?: boolean; acts: Acts }) {
   const isDone = (h: Habit) => h.dates.includes(TODAY), now = list.filter(isDone).map((h) => h.id).join(), [sunk, setSunk] = useState(now), [open, setOpen] = useState(q.has('open')), card = useRef<HTMLDivElement>(null)
   useEffect(() => { if (now === sunk) return; const t = setTimeout(() => settleRows(card.current!, () => flushSync(() => setSunk(now))), SETTLE_WAIT); return () => clearTimeout(t) }, [now, sunk])
-  const down = new Set(sunk.split(',').map(Number)), top = list.filter((h) => !down.has(h.id)), low = list.filter((h) => down.has(h.id)), fold = tuck && list.length > 5 && low.length > 0
+  const down = new Set(sunk.split(',').map(Number)), top = list.filter((h) => !down.has(h.id)), low = list.filter((h) => down.has(h.id)), fold = tuck && low.length > 0
   const row = (h: Habit) => <HabitRow key={h.id} h={h} days={days} longest={longest} dot={dot} acts={acts} />
   return <div className="hd-card hd-card--list hd-settle" ref={card}>{/* 放在同一个数组里，挪上挪下才是同一行 */}{[...top.map(row),
     fold ? <button key="fold" type="button" className="hd-row" data-fold="" aria-expanded={open} onClick={() => setOpen(!open)}><span className="hd-row__main"><span className="hd-text-sub">打完的</span></span><span className="hd-row__end"><span className="hd-text-sub hd-num">{low.length} 个</span><Icon name={open ? 'chevron-up' : 'chevron-down'} /></span></button> : null,
@@ -228,8 +228,8 @@ function App() {
   useLayoutEffect(() => { scroll.current?.scrollTo(0, 0) }, [o.page])
   useLayoutEffect(() => { const d = document.documentElement.dataset; d.paper = o.paper; d.marker = o.marker }, [o.paper, o.marker])
   useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
-  const G = ({ k, label, items, also }: { k: keyof Opt; label: string; also?: () => void; items: [string, ReactNode][] }) =>
-    <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => { set(k)(v); also?.() }}>{t}</button>)}</div></div>
+  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, ReactNode][] }) =>
+    <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => set(k)(v)}>{t}</button>)}</div></div>
   const rec = (t: string) => <>{t}<i>建议</i></>
   return <>
     <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
@@ -238,7 +238,7 @@ function App() {
       <G k="top" label="1 没做好的" items={[['tiles', rec('放下面')], ['tabs', '排在上面']]} />
       <G k="days" label="2 连续天数" items={[['flame', rec('小火苗')], ['words', '写字']]} />
       <G k="late" label="3 昨天的" items={[['fold', rec('收成一行')], ['list', '直接列出来']]} />
-      <G k="tuck" label="4 打完的" also={() => set('state')('full')} items={[['on', rec('超过 5 个就收起来')], ['off', '都列出来']]} />
+      <G k="tuck" label="4 打完的" items={[['on', rec('全收成一行')], ['off', '都列出来']]} />
       <G k="card" label="5 补打卡" items={[['', rec('先不开')], ['1', '开了']]} />
       <G k="state" label="情况" items={[['ok', '平常'], ['empty', '一个都没有'], ['done', '全打完了'], ['full', '满 10 个'], ['off', '断网'], ['error', '没加载出来'], ['fail', '没存上']]} />
       <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
