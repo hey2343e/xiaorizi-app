@@ -238,9 +238,7 @@ export function HabitSheet({
             return
           }
           if (isUnknownOutcome(caught)) unknownRef.current = true
-          setSaveErrorText(
-            caught instanceof ApiError ? caught.message : null,
-          )
+          setSaveErrorText(null)
           setSaveError((count) => count + 1)
         }
         return
@@ -271,7 +269,7 @@ export function HabitSheet({
           return
         }
         if (isUnknownOutcome(caught)) unknownRef.current = true
-        setSaveErrorText(caught instanceof ApiError ? caught.message : null)
+        setSaveErrorText(null)
         setSaveError((count) => count + 1)
       }
     } finally {
