@@ -24,7 +24,7 @@ export function useHabits() {
   const { state: authState } = useAuth()
   const username =
     authState.status === 'authenticated' ? authState.user.username : null
-  const { today } = useLocalToday()
+  const { today, timeZone } = useLocalToday()
   const snapshot = useSyncExternalStore(
     habitsStore.subscribe,
     habitsStore.getSnapshot,
@@ -36,6 +36,22 @@ export function useHabits() {
     if (username !== null) habitsStore.ensureLoaded()
   }, [username, today])
 
+  // 切回前台、恢复联网时悄悄对一次服务器；同一个人两页共用这份数据。
+  useEffect(() => {
+    const onVisible = (): void => {
+      if (document.visibilityState === 'visible') void habitsStore.refresh()
+    }
+    const onOnline = (): void => {
+      void habitsStore.refresh()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('online', onOnline)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('online', onOnline)
+    }
+  }, [])
+
   // 还没切到当前登录的人时，不能把上一个人的习惯显示出来。
   const safeSnapshot =
     snapshot.owner === username ? snapshot : EMPTY_SNAPSHOT
@@ -43,6 +59,7 @@ export function useHabits() {
   return {
     ...safeSnapshot,
     today,
+    timeZone,
     store: habitsStore,
   }
 }

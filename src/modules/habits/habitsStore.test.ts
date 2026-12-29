@@ -701,4 +701,56 @@ describe('暂停和继续、换人退出', () => {
     expect(store.getSnapshot().cards).toBeNull()
     expect(store.getSnapshot().toast).toBeNull()
   })
+
+  it('先显示时 recent 也跟着变：打今天或补昨天都马上多一条，取消和没存上都弹回', async () => {
+    const yesterday = '2026-12-27'
+    const existing = {
+      ...habit('a', '背单词'),
+      dates: [yesterday],
+      recent: [
+        {
+          date: yesterday,
+          createdAt: '2026-12-27T10:00:00+08:00',
+        },
+      ],
+    }
+    const fake = createFakeApi([existing])
+    const store = createHabitsStore({
+      api: fake.api,
+      initialToday: TODAY,
+    })
+    store.setAuth('alice')
+    await store.load()
+
+    store.toggleCheckin('a', TODAY)
+    const optimistic = store.getSnapshot().habits[0]?.recent ?? []
+    expect(optimistic.map((entry) => entry.date)).toEqual([yesterday, TODAY])
+    const createdToday = optimistic.find((entry) => entry.date === TODAY)
+    expect(createdToday?.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+
+    // 取消昨天：日期和 recent 一起没了；再打昨天：马上补回来。
+    store.toggleCheckin('a', yesterday)
+    expect(store.getSnapshot().habits[0]?.dates).toEqual([TODAY])
+    expect(
+      store.getSnapshot().habits[0]?.recent.map((entry) => entry.date),
+    ).toEqual([TODAY])
+    store.toggleCheckin('a', yesterday)
+    expect(store.getSnapshot().habits[0]?.dates).toEqual([yesterday, TODAY])
+    expect(
+      store.getSnapshot().habits[0]?.recent.map((entry) => entry.date),
+    ).toEqual([yesterday, TODAY])
+    await flush()
+
+    // 没存上：打卡和 recent 一起弹回服务器上的样子。
+    fake.api.checkin = async () => {
+      throw new NetworkError()
+    }
+    store.toggleCheckin('a', TODAY)
+    await flush()
+    expect(store.getSnapshot().habits[0]?.dates).toEqual([yesterday, TODAY])
+    expect(
+      store.getSnapshot().habits[0]?.recent.map((entry) => entry.date),
+    ).toEqual([yesterday, TODAY])
+    expect(store.getSnapshot().toast?.message).toBe('没存上，已经改回来了')
+  })
 })

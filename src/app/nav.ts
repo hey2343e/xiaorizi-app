@@ -10,6 +10,10 @@ export type PageId =
   | 'me'
   | 'categories'
   | 'habits'
+  | 'studyLife'
+  | 'studyPomodoro'
+  | 'studyReview'
+  | 'studyMemo'
   | 'appearance'
   | 'colors'
   | 'donePlace'
@@ -71,7 +75,6 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '学习',
     module: 'study',
     icon: 'study',
-    soon: true,
   },
   social: {
     id: 'social',
@@ -101,6 +104,38 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '习惯',
     parent: 'study',
     icon: 'flame',
+  },
+  studyLife: {
+    id: 'studyLife',
+    path: '/study/life',
+    title: '生活记录',
+    parent: 'study',
+    icon: 'pencil',
+    soon: true,
+  },
+  studyPomodoro: {
+    id: 'studyPomodoro',
+    path: '/study/pomodoro',
+    title: '番茄钟',
+    parent: 'study',
+    icon: 'tomato',
+    soon: true,
+  },
+  studyReview: {
+    id: 'studyReview',
+    path: '/study/review',
+    title: '复习',
+    parent: 'study',
+    icon: 'refresh',
+    soon: true,
+  },
+  studyMemo: {
+    id: 'studyMemo',
+    path: '/study/memo',
+    title: '备忘',
+    parent: 'study',
+    icon: 'note',
+    soon: true,
   },
   appearance: {
     id: 'appearance',

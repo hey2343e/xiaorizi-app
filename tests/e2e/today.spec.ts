@@ -705,8 +705,11 @@ test('6. 正在取只放一个骨架屏、+ 照常；没取到写提示条和重
   })
   await page.goto('/')
   await expectTodayPage(page)
-  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
-  await expect(page.locator('.hd-skeleton')).toHaveCount(4)
+  const scheduleLoading = page
+    .locator('[role="status"]')
+    .filter({ hasText: '正在加载安排' })
+  await expect(scheduleLoading).toBeVisible()
+  await expect(scheduleLoading.locator('.hd-skeleton')).toHaveCount(4)
   await expect(page.locator('.sr-only').filter({ hasText: '正在加载安排' })).toHaveCount(1)
   await expect(addButton(page)).toBeEnabled()
   await expect(page.getByText('今天很轻松', { exact: true })).toHaveCount(0)

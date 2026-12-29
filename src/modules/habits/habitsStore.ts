@@ -33,6 +33,8 @@ interface CheckinOverride {
   value: boolean
   seq: number
   pending: boolean
+  /** 先显示为已打卡时用的创建时刻；取消打卡后为空。 */
+  createdAt: string | null
 }
 
 interface CheckinOp {
@@ -125,24 +127,43 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
 
   function displayedHabits(): HabitDto[] {
     if (checkinOverrides.size === 0) return serverHabits.slice()
-    const byHabit = new Map<string, Map<string, boolean>>()
+    const byHabit = new Map<string, Map<string, CheckinOverride>>()
     for (const override of checkinOverrides.values()) {
       let map = byHabit.get(override.habitId)
       if (!map) {
         map = new Map()
         byHabit.set(override.habitId, map)
       }
-      map.set(override.date, override.value)
+      map.set(override.date, override)
     }
     return serverHabits.map((habit) => {
       const map = byHabit.get(habit.id)
       if (!map) return habit
       const dates = new Set(habit.dates)
-      for (const [date, value] of map) {
-        if (value) dates.add(date)
-        else dates.delete(date)
+      const recentByDate = new Map(
+        habit.recent.map((entry) => [entry.date, entry]),
+      )
+      for (const [date, override] of map) {
+        if (override.value) {
+          dates.add(date)
+          recentByDate.set(date, {
+            date,
+            createdAt: override.createdAt ?? new Date().toISOString(),
+          })
+        } else {
+          dates.delete(date)
+          recentByDate.delete(date)
+        }
       }
-      return { ...habit, dates: [...dates].sort() }
+      return {
+        ...habit,
+        dates: [...dates].sort(),
+        recent: [...recentByDate.values()].sort(
+          (left, right) =>
+            left.date.localeCompare(right.date) ||
+            left.createdAt.localeCompare(right.createdAt),
+        ),
+      }
     })
   }
 
@@ -379,7 +400,12 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     }
   }
 
-  function setHabitDate(habitId: string, date: string, done: boolean): void {
+  function setHabitDate(
+    habitId: string,
+    date: string,
+    done: boolean,
+    createdAt: string | null,
+  ): void {
     serverHabits = serverHabits.map((habit) => {
       if (habit.id !== habitId) return habit
       const has = habit.dates.includes(date)
@@ -387,7 +413,26 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
       const dates = done
         ? [...habit.dates, date].sort()
         : habit.dates.filter((item) => item !== date)
-      return { ...habit, dates }
+      const recentByDate = new Map(
+        habit.recent.map((entry) => [entry.date, entry]),
+      )
+      if (done) {
+        recentByDate.set(date, {
+          date,
+          createdAt: createdAt ?? new Date().toISOString(),
+        })
+      } else {
+        recentByDate.delete(date)
+      }
+      return {
+        ...habit,
+        dates,
+        recent: [...recentByDate.values()].sort(
+          (left, right) =>
+            left.date.localeCompare(right.date) ||
+            left.createdAt.localeCompare(right.createdAt),
+        ),
+      }
     })
   }
 
@@ -407,19 +452,29 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
           today,
         })
         if (epoch !== sessionEpoch) return
-        setHabitDate(habitId, date, result.done)
+        const current = checkinOverrides.get(key)
+        setHabitDate(
+          habitId,
+          date,
+          result.done,
+          result.done
+            ? (current?.createdAt ?? new Date().toISOString())
+            : null,
+        )
         cards = result.cards
         cardsSeq = ++mutationSeq
         if (op.version !== version) {
           // 连着点时，后点的那一下还没发；保留界面上的最后结果，接着发。
           const latest = op.desired
-          const current = checkinOverrides.get(key)
           checkinOverrides.set(key, {
             habitId,
             date,
             value: latest,
             seq: current?.seq ?? ++mutationSeq,
             pending: true,
+            createdAt: latest
+              ? (current?.createdAt ?? new Date().toISOString())
+              : null,
           })
           op.inFlight = false
           emit()
@@ -433,6 +488,9 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
           value: result.done,
           seq: ++mutationSeq,
           pending: false,
+          createdAt: result.done
+            ? (current?.createdAt ?? new Date().toISOString())
+            : null,
         })
         op.inFlight = false
         emit()
@@ -749,6 +807,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
         value: desired,
         seq: ++mutationSeq,
         pending: true,
+        createdAt: desired ? new Date().toISOString() : null,
       })
       emit()
       pumpCheckin(key, op)

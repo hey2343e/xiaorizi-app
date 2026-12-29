@@ -72,6 +72,12 @@ const AdminUsersPage = createLazyPage(() =>
   })),
 )
 
+const StudyPage = createLazyPage(() =>
+  import('./modules/study/StudyPage').then((module) => ({
+    default: module.StudyPage,
+  })),
+)
+
 function AccountPaper({ children }: { children: ReactNode }) {
   return <div className="hd-paper min-h-dvh">{children}</div>
 }
@@ -100,6 +106,10 @@ function PushLoading() {
 
 function AdminLoading() {
   return <Skeleton rows={3} label="正在加载" />
+}
+
+function StudyLoading() {
+  return <Skeleton rows={4} label="正在加载" />
 }
 
 /** 退出登录或换人时，清掉 ClawBot 的 pending；平时不加载这块代码。 */
@@ -239,6 +249,10 @@ function AppRoutes() {
         <Route element={<RequireAuth />}>
           <Route element={<TabLayout />}>
             <Route path={PAGES.today.path} element={<TodayPage />} />
+            <Route
+              path={PAGES.study.path}
+              element={<StudyPage fallback={<StudyLoading />} />}
+            />
             <Route
               path={PAGES.calendar.path}
               element={<CalendarPage fallback={<CalendarLoading />} />}

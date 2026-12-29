@@ -28,6 +28,9 @@ import { useCalendarEditing } from '../calendar/useCalendarEditing'
 import type { CalendarEditingSaved } from '../calendar/useCalendarEditing'
 import { TodaySchedule } from './TodaySchedule'
 import { TodayAlerts } from './TodayAlerts'
+import { HabitsToast } from '../habits/HabitsToast'
+import { TodayHabits } from '../habits/TodayHabits'
+import { useHabits } from '../habits/useHabits'
 
 /**
  * 今天页：日期、以前没做完的、日程。
@@ -39,6 +42,13 @@ export function TodayPage() {
   const online = useBrowserOnline()
   const navigate = useNavigate()
   const { effects } = usePrefs()
+  const {
+    status: habitsStatus,
+    habits,
+    toast: habitsToast,
+    today: habitsToday,
+    store: habitsStore,
+  } = useHabits()
   const snapshot = useSyncExternalStore(
     calendarStore.subscribe,
     calendarStore.getSnapshot,
@@ -197,7 +207,8 @@ export function TodayPage() {
     setRefreshToken((value) => value + 1)
     void calendarStore.refresh()
     void calendarStore.refreshDaily()
-  }, [])
+    void habitsStore.refresh()
+  }, [habitsStore])
 
   const rangeMatches = snapshot.rangeLoad.key === requiredKey
   const rangeStatus = rangeMatches ? snapshot.rangeLoad.status : 'loading'
@@ -207,7 +218,17 @@ export function TodayPage() {
   const loading = !failed && !rangeLoaded
   const knownPresence =
     presence && presence.today === today ? presence.hasContent : undefined
-  const nothing = rangeLoaded && knownPresence === false && !failed
+  const habitsReady =
+    habitsStatus === 'ready' && habitsToday === today
+  const hasActiveHabits =
+    habitsReady &&
+    habits.some((habit) => habit.status === 'active')
+  const nothing =
+    rangeLoaded &&
+    knownPresence === false &&
+    !failed &&
+    habitsReady &&
+    !hasActiveHabits
 
   const handleRetry = (): void => {
     setNoteAttempt((value) => value + 1)
@@ -278,12 +299,26 @@ export function TodayPage() {
           onPresence={handlePresence}
         />
       ) : null}
+      <TodayHabits
+        status={habitsStatus}
+        habits={habits}
+        today={habitsToday}
+        strike={effects.strike}
+        mode={effects.doneHabits}
+        online={online}
+        store={habitsStore}
+      />
       {nothing ? (
         <EmptyState
           className="flex-1 justify-center pb-[88px]"
           description="今天很轻松"
         />
       ) : null}
+      <HabitsToast
+        toast={habitsToast}
+        onAction={() => habitsStore.toastAction()}
+        onDismiss={(key) => habitsStore.dismissToast(key)}
+      />
       {overlays}
     </>
   )

@@ -13,10 +13,10 @@ import { IconButton } from '../../components/ui/IconButton'
 import { List, ListRow } from '../../components/ui/List'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { Skeleton } from '../../components/ui/Skeleton'
-import { UndoToast } from '../../components/ui/UndoToast'
 import { attachRowSort } from '../../design/assets/rowSort'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { HabitSheet } from './HabitSheet'
+import { HabitsToast } from './HabitsToast'
 import { habitStreak } from './habitForm'
 import { useHabits } from './useHabits'
 import { usePrefs } from '../prefs/prefs-context'
@@ -87,10 +87,6 @@ export function HabitsPage() {
   const makeupText = effects.makeup.on
     ? `${cards?.left ?? 0} 张`
     : '没开'
-
-  const handleDismiss = (key: string | number): void => {
-    if (typeof key === 'number') store.dismissToast(key)
-  }
 
   return (
     <>
@@ -246,18 +242,12 @@ export function HabitsPage() {
         />
       ) : null}
 
-      {toast ? (
-        <UndoToast
-          className="hd-toast--low"
-          open
-          toastKey={toast.key}
-          message={toast.message}
-          actionLabel={toast.actionLabel}
-          onUndo={() => store.toastAction()}
-          onDismiss={handleDismiss}
-          onConfirm={handleDismiss}
-        />
-      ) : null}
+      <HabitsToast
+        toast={toast}
+        low
+        onAction={() => store.toastAction()}
+        onDismiss={(key) => store.dismissToast(key)}
+      />
     </>
   )
 }

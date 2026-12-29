@@ -127,4 +127,45 @@ describe('导航清单与「功能」计算', () => {
     expect(PAGES.habits.icon).toBe('flame')
     expect(pageHasBottomNav(PAGES.habits, DEFAULT_NAV)).toBe(false)
   })
+
+  it('学习页不再是即将推出，四个小格子各有一页即将推出，上一级都是学习', () => {
+    expect(PAGES.study.soon).toBeUndefined()
+    expect(pageHasBottomNav(PAGES.study, DEFAULT_NAV)).toBe(true)
+    expect(PAGES.studyLife).toMatchObject({
+      path: '/study/life',
+      title: '生活记录',
+      parent: 'study',
+      icon: 'pencil',
+      soon: true,
+    })
+    expect(PAGES.studyPomodoro).toMatchObject({
+      path: '/study/pomodoro',
+      title: '番茄钟',
+      parent: 'study',
+      icon: 'tomato',
+      soon: true,
+    })
+    expect(PAGES.studyReview).toMatchObject({
+      path: '/study/review',
+      title: '复习',
+      parent: 'study',
+      icon: 'refresh',
+      soon: true,
+    })
+    expect(PAGES.studyMemo).toMatchObject({
+      path: '/study/memo',
+      title: '备忘',
+      parent: 'study',
+      icon: 'note',
+      soon: true,
+    })
+    for (const id of [
+      'studyLife',
+      'studyPomodoro',
+      'studyReview',
+      'studyMemo',
+    ] as const) {
+      expect(pageHasBottomNav(PAGES[id], DEFAULT_NAV)).toBe(false)
+    }
+  })
 })
