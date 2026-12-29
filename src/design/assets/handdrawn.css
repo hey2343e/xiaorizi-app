@@ -1467,6 +1467,7 @@
   .hd-streak[data-lit] :is(.hd-flame, .hd-ticket) { fill: var(--marker); }
   .hd-streak[data-lit] > svg { transform-origin: 50% 90%; animation: hd-flare 420ms cubic-bezier(.3, 0, .3, 1) 160ms backwards; } /* 等对勾画出来再点着 */
   .hd-streak[data-still] > svg { animation: none; } /* 打开页面时就已经打过的，不跳 */
+  .hd-settle { position: relative; isolation: isolate; } /* rowSettle.ts 收起来时，影子按它定位 */
   /* 小节标题右边放一个「管理 ›」 */
   .hd-listhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .hd-listhead > :first-child { min-width: 0; }
