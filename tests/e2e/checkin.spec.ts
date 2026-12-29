@@ -436,6 +436,22 @@ async function waitCheckinPut(
   return response.request().postDataJSON() as Record<string, unknown>
 }
 
+/** 等一次取习惯的回应真正回来，不把「请求刚开始」当成已经拿完。 */
+async function waitHabitsList(
+  page: Page,
+  action: () => Promise<void>,
+): Promise<void> {
+  const responsePromise = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return (
+      response.request().method() === 'GET' &&
+      url.pathname === '/api/habits'
+    )
+  })
+  await action()
+  expect((await responsePromise).status()).toBe(200)
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -847,8 +863,10 @@ test('5. 勾了重新拿列表不提前跳；手指按着时不挪', async ({
   const card = studyTodayCard(page)
   const before = fixture.calls.list
   await waitCheckinPut(page, () => checkboxIn(page, card, '甲').click())
-  await page.evaluate(() => {
-    document.dispatchEvent(new Event('visibilitychange'))
+  await waitHabitsList(page, async () => {
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
   })
   await expect.poll(() => fixture.calls.list).toBeGreaterThanOrEqual(before + 1)
   await expect(card.locator('button[data-fold]')).toHaveCount(0)
@@ -1002,20 +1020,24 @@ test('8. 今天页刷新、切回前台、恢复联网都重新拿一次；两�
   await expect(section.getByRole('heading', { name: /打卡\s+1\/2/ })).toBeVisible()
 
   const refresh = page.locator('.hd-topbar__tools button[aria-label="刷新"]')
-  await refresh.click()
+  await waitHabitsList(page, () => refresh.click())
   await expect.poll(() => fixture.calls.list).toBeGreaterThanOrEqual(initial + 1)
   const afterRefresh = fixture.calls.list
   fixture.addHabit('新来的')
-  await page.evaluate(() => {
-    document.dispatchEvent(new Event('visibilitychange'))
+  await waitHabitsList(page, async () => {
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
   })
   await expect.poll(() => fixture.calls.list).toBeGreaterThanOrEqual(
     afterRefresh + 1,
   )
   await expect(rowIn(page, todayHabitsCard(page), '新来的')).toBeVisible()
   const afterVisible = fixture.calls.list
-  await page.evaluate(() => {
-    window.dispatchEvent(new Event('online'))
+  await waitHabitsList(page, async () => {
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('online'))
+    })
   })
   await expect.poll(() => fixture.calls.list).toBeGreaterThanOrEqual(
     afterVisible + 1,
@@ -1487,3 +1509,61 @@ test('17. 手指按着时只来 touchcancel 没有 pointercancel 也能放开；
   await page.mouse.up()
 })
 
+test('18. 直接打开日历页不取习惯', async ({ page }) => {
+  const fixture = await setupHabits(page, {
+    habits: [{ name: '背单词' }],
+  })
+  const requested: string[] = []
+  page.on('request', (request) => requested.push(request.url()))
+  await page.goto('/calendar')
+  await expect(
+    page.getByRole('heading', { name: '12月', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+  expect(fixture.calls.list).toBe(0)
+  expect(
+    requested.some((url) => new URL(url).pathname.startsWith('/api/habits')),
+  ).toBe(false)
+})
+
+test('19. 同一个人退出再登录，第一次去今天页重新取习惯', async ({ page }) => {
+  const fixture = await setupHabits(page, {
+    habits: [{ name: '旧习惯' }],
+  })
+  await page.goto('/study/habits')
+  await expect(
+    page.getByRole('heading', { name: '习惯', level: 1 }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: '旧习惯，点开修改' }),
+  ).toBeVisible()
+
+  // 从不用习惯的设置页退出：上一个人的习惯要马上作废。
+  await page.goto('/settings/account')
+  await expect(
+    page.getByRole('heading', { name: '账号与安全', level: 1 }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  const beforeLogin = fixture.calls.list
+
+  fixture.setHabits([
+    {
+      id: '00000000-0000-4000-8000-0000000000aa',
+      name: '新来的',
+      status: 'active',
+      dates: [],
+      recent: [],
+    },
+  ])
+  await page.getByLabel('用户名').fill('alice')
+  await page.getByLabel('密码', { exact: true }).fill('password-123')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: '今天', level: 1 }),
+  ).toBeVisible()
+  await expect.poll(() => fixture.calls.list).toBeGreaterThan(beforeLogin)
+  await expect(
+    checkboxIn(page, todayHabitsCard(page), '新来的'),
+  ).toBeVisible()
+  await expect(page.locator('body')).not.toContainText('旧习惯')
+})

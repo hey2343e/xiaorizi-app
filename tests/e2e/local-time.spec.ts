@@ -345,6 +345,16 @@ test('时区悄悄存：只发一次请求、别的设置不变、断网不发',
     await route.fulfill({ status: 405, body: '' })
   })
   await mockCalendarApi(page)
+  // 今天页会取习惯；这条测试自己搭假接口，补上空的习惯接口，免得真服务器回 401。
+  await page.route('**/api/habits**', (route) =>
+    route.request().method() === 'GET'
+      ? route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: '{"habits":[],"cards":{"left":0,"lastClaimDate":null}}',
+        })
+      : route.fulfill({ status: 405, body: '' }),
+  )
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
       status: 200,

@@ -780,7 +780,11 @@ test('8. 离开页面、切后台、换天：没到点的计时器要清掉，�
   await page.goto('/')
   await expectTodayPage(page)
   let list = schedule(page)
-  expect(await titles(list)).toEqual(['跨零点', '离开', '记住'])
+  await expect.poll(async () => titles(list)).toEqual([
+    '跨零点',
+    '离开',
+    '记住',
+  ])
 
   // 离开页面：还没到 1.3 秒就走，回来已经做完的直接收起
   await waitCompletion(page, () => checkbox(list, '记住').click())

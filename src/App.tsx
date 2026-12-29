@@ -122,14 +122,16 @@ function HabitsLoading() {
   return <Skeleton rows={4} label="正在加载习惯" />
 }
 
-/** 在别的页面退出、换人也要把习惯的数据和撤销提示清掉；再登录一定重新拿。 */
+/**
+ * 在别的页面退出、换人也要把习惯的数据和撤销提示清掉；再登录一定重新拿。
+ * 平时不在这里取习惯：只有今天页、学习页、习惯管理页用到时才取。
+ */
 function HabitsSessionSync() {
   const { state } = useAuth()
   const username =
     state.status === 'authenticated' ? state.user.username : null
   useEffect(() => {
     habitsStore.setAuth(username)
-    if (username !== null) habitsStore.ensureLoaded()
   }, [username])
   return null
 }

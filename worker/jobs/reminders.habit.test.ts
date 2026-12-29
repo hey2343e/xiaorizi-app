@@ -417,6 +417,36 @@ function missingHabitTablesDb(): Env['DB'] {
   }) as Env['DB']
 }
 
+/** 第一次查打卡表时抛别的数据库错误，之后恢复正常。 */
+function failFirstHabitQueryDb(errorMessage: string): Env['DB'] {
+  const raw = Reflect.get(env, 'DB') as Env['DB']
+  let failed = false
+  return new Proxy(raw, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      if (prop === 'prepare') {
+        return (sql: string) => {
+          if (
+            !failed &&
+            /\b(?:habits|habit_checkins)\b/i.test(sql)
+          ) {
+            failed = true
+            throw new Error(errorMessage)
+          }
+          return (
+            value as (
+              query: string,
+            ) => ReturnType<Env['DB']['prepare']>
+          ).call(target, sql)
+        }
+      }
+      return (...args: unknown[]) =>
+        (value as (...a: unknown[]) => unknown).apply(target, args)
+    },
+  }) as Env['DB']
+}
+
 describe('打卡提醒从真的定时入口（N8、N9）', () => {
   it('N8 北京 21:00 有 2 个习惯没打，发打卡提醒', async () => {
     const userId = 'u-n8-habit'
@@ -1037,6 +1067,58 @@ describe('两个人、拦词、日志和缺表', () => {
       expect.stringMatching(/^event:/),
     ])
     expect(keys.some((key) => key.startsWith('habit:'))).toBe(false)
+    expect(output.join('\n')).not.toContain('cron habit error')
+  })
+
+  it('查打卡时别的数据库错误要记下来（不写名字），别的提醒照常发，下一分钟打卡还能再试', async () => {
+    const userId = 'u-habit-db-error'
+    const now = Date.parse('2026-12-15T13:00:00Z')
+    const secretError = '打卡库坏了-秘密错误乙'
+    const secretHabit = '秘密习惯丙'
+    await seedClawbot(userId, now)
+    await setNotify(userId)
+    await seedHabit({ userId, name: secretHabit, sort: 0 })
+    await seedEvent({
+      userId,
+      title: '英语',
+      date: '2026-12-15',
+      startTime: '21:15',
+      endTime: '21:30',
+      remindMinutes: 15,
+    })
+    const flakyDb = failFirstHabitQueryDb(secretError)
+    const fake = new FakePush()
+    await runScheduled(now, fake, { DB: flakyDb })
+
+    expect(fake.textsFor(userId)).toEqual([
+      '【小日子】⏰ 15 分钟后：英语',
+    ])
+    const firstLogs = await logsFor(userId)
+    expect(firstLogs).toHaveLength(1)
+    expect(firstLogs[0].status).toBe('sent')
+    expect(firstLogs[0].dedupe_key.startsWith('event:')).toBe(true)
+    expect(
+      output.some((line) => line === 'cron habit error count=1'),
+    ).toBe(true)
+    const firstOutput = output.join('\n')
+    expect(firstOutput).not.toContain(secretHabit)
+    expect(firstOutput).not.toContain(secretError)
+    expect(firstOutput).not.toContain(userId)
+
+    // 下一分钟数据库恢复：上一条日程不重复发，打卡提醒还能发出来。
+    await runScheduled(now + MINUTE_MS, fake, { DB: flakyDb })
+    expect(fake.textsFor(userId)).toEqual([
+      '【小日子】⏰ 15 分钟后：英语',
+      `【小日子】🌙 还有 1 个习惯未打卡：${secretHabit}`,
+    ])
+    const secondLogs = await logsFor(userId)
+    expect(secondLogs).toHaveLength(2)
+    expect(secondLogs[1].kind).toBe('habit')
+    expect(secondLogs[1].status).toBe('sent')
+    expect(secondLogs[1].dedupe_key).toBe('habit:2026-12-15')
+    expect(
+      output.filter((line) => line === 'cron habit error count=1'),
+    ).toHaveLength(1)
   })
 
   it('每分钟空跑查询次数和原来一样（3 条），没到时间的人不为习惯多查', async () => {

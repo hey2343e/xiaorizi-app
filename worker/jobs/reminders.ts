@@ -836,6 +836,17 @@ interface HabitTarget {
   today: string
 }
 
+/** 只有缺少打卡这两张表（发布顺序反了）才算「没有习惯」。 */
+function isMissingHabitTableError(error: unknown): boolean {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : ''
+  return /\bno such table:\s*(?:habits|habit_checkins)\b/i.test(message)
+}
+
 /**
  * 一次查出这批人当地今天还没打卡的进行中习惯，按每个人自己的排序排好。
  * 还没加习惯两张表（发布顺序反了）时当作没有习惯，不能拖累别的提醒。
@@ -878,7 +889,11 @@ async function loadPendingHabits(
         ORDER BY h.user_id ASC, h.sort ASC, h.created_at ASC, h.id ASC`,
       [targetJson],
     )
-  } catch {
+  } catch (error) {
+    if (!isMissingHabitTableError(error)) {
+      // 和记 skipped 失败一样：只写受影响的条数，不写用户、习惯名或错误原文。
+      console.log(`cron habit error count=${unique.size}`)
+    }
     return map
   }
   for (const row of rows) {
