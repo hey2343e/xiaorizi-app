@@ -521,7 +521,11 @@ class FakeServer {
   }
 }
 
-/** 假网络：每次请求都先定下服务器怎么回答，再随机过几拍才把回答送回来。 */
+/**
+ * 假网络：请求发出去以后，服务器「做完」和「回答送到」分开各随机过几拍。
+ * 这样不同习惯、不同日子的请求在服务器上的先后不一定和发出去的一样，
+ * 回答到的先后也和服务器做的先后不一定一样。
+ */
 class FakeNetwork {
   pending = 0
   private readonly rng: () => number
@@ -534,20 +538,44 @@ class FakeNetwork {
     return randomInt(this.rng, 0, 4)
   }
 
+  private serverTurns(): number {
+    return randomInt(this.rng, 0, 6)
+  }
+
+  private after(turns: number, action: () => void): void {
+    let chain = Promise.resolve()
+    for (let index = 0; index < turns; index += 1) {
+      chain = chain.then(() => undefined)
+    }
+    void chain.then(action)
+  }
+
   private schedule<T>(
-    turns: number,
     finish: (resolve: (value: T) => void, reject: (error: unknown) => void) => void,
+    runServer?: () => { value?: T; error?: unknown },
   ): Promise<T> {
     this.pending += 1
     return new Promise<T>((resolve, reject) => {
-      let chain = Promise.resolve()
-      for (let index = 0; index < turns; index += 1) {
-        chain = chain.then(() => undefined)
+      const send = (runAtServer?: () => { value?: T; error?: unknown }): void => {
+        this.after(this.delayTurns(), () => {
+          this.pending -= 1
+          if (runAtServer) {
+            const serverResult = runAtServer()
+            if (serverResult && 'error' in serverResult) {
+              reject(serverResult.error)
+              return
+            }
+            resolve(serverResult?.value as T)
+            return
+          }
+          finish(resolve, reject)
+        })
       }
-      chain.then(() => {
-        this.pending -= 1
-        finish(resolve, reject)
-      })
+      if (runServer) {
+        this.after(this.serverTurns(), () => send(runServer))
+      } else {
+        send()
+      }
     })
   }
 
@@ -557,60 +585,88 @@ class FakeNetwork {
   }> {
     // 列表在发出去那一刻就把服务器当时的样子记下来，回答可以很慢才到。
     const value = snapshot()
-    return this.schedule(this.delayTurns(), (resolve) => resolve(value))
+    return this.schedule( (resolve) => resolve(value))
   }
 
   mutate<T>(options: {
     allow409?: boolean
+    /** 会动补打卡张数的请求：服务器过几拍才真正做，做的先后可以和发的不一样。 */
+    delayServer?: boolean
     apply: () => T
   }): Promise<T> {
     const roll = this.rng()
     const allow409 = options.allow409 === true
+    let plannedError: unknown = null
     if (allow409 && roll < 0.05) {
-      const error = new ApiError(
+      plannedError = new ApiError(
         409,
         'INVALID_INPUT',
         '习惯有变化，刷新一下再排',
       )
-      return this.schedule(this.delayTurns(), (_resolve, reject) =>
-        reject(error),
-      )
+    } else if (roll < 0.09) {
+      plannedError = new NetworkError()
+    } else if (roll < 0.15) {
+      plannedError = new ApiError(500, 'INTERNAL', '服务器开小差了')
     }
-    if (roll < 0.09) {
-      const error = new NetworkError()
-      return this.schedule(this.delayTurns(), (_resolve, reject) =>
-        reject(error),
-      )
+    const lost = plannedError === null && roll < 0.22
+    const appliesOnServer = plannedError === null
+
+    if (options.delayServer === true) {
+      const serverTurns = this.serverTurns()
+      const answerTurns = this.delayTurns()
+      this.pending += 1
+      return new Promise<T>((resolve, reject) => {
+        this.after(serverTurns, () => {
+          let value: T | undefined
+          let failure: unknown = null
+          if (appliesOnServer) {
+            try {
+              value = options.apply()
+            } catch (caught) {
+              failure = caught
+            }
+          }
+          this.after(answerTurns, () => {
+            this.pending -= 1
+            if (failure !== null) {
+              reject(failure)
+              return
+            }
+            if (plannedError !== null) {
+              reject(plannedError)
+              return
+            }
+            if (lost) {
+              reject(new NetworkError())
+              return
+            }
+            resolve(value as T)
+          })
+        })
+      })
     }
-    if (roll < 0.15) {
-      const error = new ApiError(500, 'INTERNAL', '服务器开小差了')
-      return this.schedule(this.delayTurns(), (_resolve, reject) =>
-        reject(error),
-      )
-    }
-    const lost = roll < 0.22
+
     let value: T | undefined
     let failure: unknown = null
-    try {
-      value = options.apply()
-    } catch (error) {
-      failure = error
+    if (appliesOnServer) {
+      try {
+        value = options.apply()
+      } catch (error) {
+        failure = error
+      }
     }
     if (failure !== null) {
       const error = failure
-      return this.schedule(this.delayTurns(), (_resolve, reject) =>
-        reject(error),
-      )
+      return this.schedule((_resolve, reject) => reject(error))
+    }
+    if (plannedError !== null) {
+      const error = plannedError
+      return this.schedule((_resolve, reject) => reject(error))
     }
     if (lost) {
-      const error = new NetworkError()
-      return this.schedule(this.delayTurns(), (_resolve, reject) =>
-        reject(error),
-      )
+      return this.schedule((_resolve, reject) => reject(new NetworkError()))
     }
-    return this.schedule(this.delayTurns(), (resolve) =>
-      resolve(value as T),
-    )
+    return this.schedule((resolve) => resolve(value as T))
   }
 }
 
@@ -640,10 +696,12 @@ function createApi(server: FakeServer, net: FakeNetwork): HabitsApi {
       }),
     checkin: (id, date, body) =>
       net.mutate({
+        delayServer: server.makeup.on,
         apply: () => server.checkin(id, date, body),
       }),
     claim: (today) =>
       net.mutate({
+        delayServer: server.makeup.on,
         apply: () => ({ cards: server.claim(today) }),
       }),
   }
@@ -668,6 +726,32 @@ function comparable(habits: readonly HabitDto[]) {
     status: habit.status,
     dates: [...habit.dates].sort(),
     recent: habit.recent.map((entry) => entry.date).sort(),
+  }))
+}
+
+function toggleableDays(
+  habits: readonly HabitDto[],
+  cards: MakeupCards | null,
+  makeup: MakeupSettings,
+  today: string,
+) {
+  const dates = Array.from(
+    { length: Math.max(makeup.reach, 2) + 2 },
+    (_, offset) => addDays(today, -offset),
+  )
+  return habits.map((habit) => ({
+    id: habit.id,
+    days: dates.filter((date) =>
+      canToggleMakeupDay({
+        habit,
+        date,
+        today,
+        makeup,
+        cards,
+        online: true,
+        done: habit.dates.includes(date),
+      }),
+    ),
   }))
 }
 
@@ -837,7 +921,11 @@ async function runGroup(groupIndex: number): Promise<void> {
       if (before.toast?.kind === 'undo') {
         const expected = lastUndoId
         store.toastAction()
-        expect(store.getSnapshot().toast, `${context} 第 ${step} 步撤销后提示没清`).toBeNull()
+        const afterUndoToast = store.getSnapshot().toast
+        expect(
+          afterUndoToast === null || afterUndoToast.kind === 'notice',
+          `${context} 第 ${step} 步撤销后还留着撤销提示`,
+        ).toBe(true)
         if (expected !== null) {
           expect(
             store.getSnapshot().habits.some((habit) => habit.id === expected),
@@ -982,7 +1070,7 @@ async function runGroup(groupIndex: number): Promise<void> {
   )
 }
 
-const MAKEUP_GROUPS = 300
+const MAKEUP_GROUPS = 500
 const MAKEUP_BASE_SEED = 20261229
 
 async function runMakeupGroup(groupIndex: number): Promise<void> {
@@ -1121,6 +1209,8 @@ async function runMakeupGroup(groupIndex: number): Promise<void> {
         `${context} 第 ${step} 步刷新时页面马上变了`,
       ).toEqual(comparable(before.habits))
     } else {
+      // 退出前让旧会话已经发出去的请求做完，免得换人后的列表和旧请求抢。
+      await drain(net)
       store.setAuth(null)
       expect(store.getSnapshot()).toMatchObject({
         owner: null,
@@ -1152,6 +1242,12 @@ async function runMakeupGroup(groupIndex: number): Promise<void> {
   ).toEqual(comparable(server.habits))
   expect(snapshot.cards, `${context} 补打卡张数和服务器不一样`).toEqual(
     server.cards,
+  )
+  expect(
+    toggleableDays(snapshot.habits, snapshot.cards, makeup, today),
+    `${context} 安静以后能点的日子和服务器不一样`,
+  ).toEqual(
+    toggleableDays(server.habits, server.cards, makeup, today),
   )
 }
 

@@ -143,6 +143,11 @@ interface UndoRecord {
   op: DeleteOp
 }
 
+interface PendingNotice {
+  message: string
+  award?: { habitId: string; date: string }
+}
+
 interface MutationRuntime {
   epoch: number
   queue: Array<(epoch: number) => Promise<void> | void>
@@ -153,6 +158,7 @@ interface ListTask {
   mode: 'load' | 'refresh'
   mergeSeq?: number
   cardMergeSeq?: number
+  cardReconcile?: boolean
   forceServerOrder?: boolean
   resolve: () => void
   onSuccess?: () => void
@@ -261,11 +267,21 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
   let confirmedCards: MakeupCards | null = null
   let makeupSettings: MakeupSettings = { ...DEFAULT_MAKEUP }
   let claimOp: { today: string } | null = null
-  let giftToast: { habitId: string; date: string; toastKey: number } | null =
-    null
+  let giftToast: {
+    habitId: string
+    date: string
+    toastKey: number | null
+  } | null = null
+  let pendingNotice: PendingNotice | null = null
   let mutationSeq = 0
   let cardsSeq = 0
   let appliedCardStartSeq = 0
+  let cardOpsInFlight = 0
+  let cardNeedsReconcile = false
+  let cardReconcileFailed = false
+  let cardReconcileScheduled = false
+  let cardFrozenLeftDelta = 0
+  let activeListCardOverlap: { overlapped: boolean } | null = null
   let opIdSeq = 0
 
   const tombstones = new Set<string>()
@@ -335,7 +351,8 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
 
   function displayedCards(): MakeupCards | null {
     if (!confirmedCards) return null
-    const left = Math.max(0, confirmedCards.left + pendingCardsDelta())
+    const frozen = makeupSettings.on ? cardFrozenLeftDelta : 0
+    const left = Math.max(0, confirmedCards.left + frozen + pendingCardsDelta())
     return {
       left,
       lastClaimDate:
@@ -356,7 +373,16 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     for (const listener of listeners) listener()
   }
 
-  function showNotice(message: string): void {
+  function showNoticeInternal(
+    message: string,
+    award?: { habitId: string; date: string },
+  ): void {
+    if (undo !== null) {
+      pendingNotice = award ? { message, award } : { message }
+      giftToast = award ? { ...award, toastKey: null } : null
+      return
+    }
+    pendingNotice = null
     toastSeq += 1
     toast = {
       key: toastSeq,
@@ -364,7 +390,25 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
       message,
       actionLabel: '知道了',
     }
-    undo = null
+    giftToast = award ? { ...award, toastKey: toastSeq } : null
+  }
+
+  function showNotice(message: string): void {
+    showNoticeInternal(message)
+  }
+
+  function showPendingNotice(): void {
+    if (undo !== null || pendingNotice === null) return
+    const next = pendingNotice
+    pendingNotice = null
+    toastSeq += 1
+    toast = {
+      key: toastSeq,
+      kind: 'notice',
+      message: next.message,
+      actionLabel: '知道了',
+    }
+    giftToast = next.award ? { ...next.award, toastKey: toastSeq } : null
   }
 
   function showAwardNotice(
@@ -372,18 +416,35 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     date: string,
     days: number,
   ): void {
-    showNotice(`打满 ${days} 天，送你 1 张补打卡`)
-    giftToast = { habitId, date, toastKey: toastSeq }
+    showNoticeInternal(`打满 ${days} 天，送你 1 张补打卡`, { habitId, date })
   }
 
   function clearAwardNotice(habitId: string, date: string): void {
     if (!giftToast) return
     if (giftToast.habitId !== habitId || giftToast.date !== date) return
-    if (toast && toast.key === giftToast.toastKey) toast = null
+    const key = giftToast.toastKey
     giftToast = null
+    if (key !== null && toast && toast.key === key) {
+      toast = null
+      return
+    }
+    if (
+      pendingNotice?.award &&
+      pendingNotice.award.habitId === habitId &&
+      pendingNotice.award.date === date
+    ) {
+      pendingNotice = null
+    }
   }
 
   function showUndo(record: UndoRecord): void {
+    if (
+      giftToast &&
+      giftToast.toastKey !== null &&
+      toast?.key === giftToast.toastKey
+    ) {
+      giftToast = null
+    }
     toastSeq += 1
     record.key = toastSeq
     toast = {
@@ -628,6 +689,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     fetchStartSeq: number,
     forceServerOrder: boolean,
     cardFetchStartSeq: number = fetchStartSeq,
+    cardApply?: boolean,
   ): void {
     const oldById = new Map(confirmedHabits.map((habit) => [habit.id, habit]))
     const mergedById = new Map<string, HabitDto>()
@@ -810,12 +872,23 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     for (const [id, add] of localAdds) {
       if (add.seq <= fetchStartSeq) localAdds.delete(id)
     }
-    if (cardsSeq <= cardFetchStartSeq) {
+    if (cardApply === undefined) {
+      if (cardsSeq <= cardFetchStartSeq) {
+        confirmedCards = cloneCards(result.cards)
+      }
+    } else if (cardApply) {
       confirmedCards = cloneCards(result.cards)
     }
     confirmedActiveOrder = result.habits
       .filter((habit) => habit.status === 'active')
       .map((habit) => habit.id)
+    if (giftToast && makeupSettings.on && cardApply === true) {
+      const shown = displayedHabits()
+      const habit = shown.find((item) => item.id === giftToast?.habitId)
+      if (!habit || !habit.dates.includes(giftToast.date)) {
+        clearAwardNotice(giftToast.habitId, giftToast.date)
+      }
+    }
   }
 
   function enqueueMutation(
@@ -873,8 +946,45 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     return listRuntime.running || listRuntime.queue.length > 0
   }
 
+  function cardRequestStarted(): void {
+    if (makeupSettings.on) {
+      if (cardOpsInFlight > 0) cardNeedsReconcile = true
+      if (activeListCardOverlap !== null) {
+        activeListCardOverlap.overlapped = true
+        cardNeedsReconcile = true
+      }
+    }
+    cardOpsInFlight += 1
+  }
+
+  function cardRequestSettled(epoch: number): void {
+    if (epoch !== sessionEpoch) return
+    if (cardOpsInFlight > 0) cardOpsInFlight -= 1
+  }
+
+  function maybeScheduleCardReconcile(): void {
+    if (currentUser === null) return
+    if (!makeupSettings.on) return
+    if (!cardNeedsReconcile) return
+    if (cardReconcileFailed) return
+    if (cardOpsInFlight > 0) return
+    if (cardReconcileScheduled) return
+    cardReconcileScheduled = true
+    enqueueList({
+      mode: 'refresh',
+      cardReconcile: true,
+      resolve: () => undefined,
+    })
+  }
+
   async function executeList(task: ListTask, epoch: number): Promise<void> {
     const fetchStartSeq = task.mergeSeq ?? mutationSeq
+    const cardOverlap =
+      makeupSettings.on ? { overlapped: cardOpsInFlight > 0 } : null
+    if (cardOverlap !== null) {
+      if (cardOverlap.overlapped) cardNeedsReconcile = true
+      activeListCardOverlap = cardOverlap
+    }
     if (task.mode === 'load') {
       status = 'loading'
       emit()
@@ -882,18 +992,40 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     try {
       const result = await api.list()
       if (epoch !== sessionEpoch) return
+      const skipCards =
+        makeupSettings.on &&
+        cardOverlap !== null &&
+        cardOverlap.overlapped
       applyList(
         result,
         fetchStartSeq,
         task.forceServerOrder === true,
         task.cardMergeSeq ?? fetchStartSeq,
+        makeupSettings.on ? !skipCards : undefined,
       )
+      if (makeupSettings.on) {
+        if (skipCards) {
+          cardNeedsReconcile = true
+        } else {
+          cardFrozenLeftDelta = 0
+          cardNeedsReconcile = false
+          cardReconcileFailed = false
+        }
+      }
       status = 'ready'
       task.onSuccess?.()
       emit()
     } catch (error) {
       if (epoch !== sessionEpoch) return
-      if (isAbort(error)) return
+      if (isAbort(error)) {
+        if (makeupSettings.on && cardNeedsReconcile) {
+          cardReconcileFailed = true
+        }
+        return
+      }
+      if (makeupSettings.on && cardNeedsReconcile) {
+        cardReconcileFailed = true
+      }
       if (task.onError) {
         task.onError(error)
         return
@@ -903,6 +1035,14 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
         emit()
       }
       // 悄悄刷新失败不打扰页面，保留原来看到的内容。
+    } finally {
+      if (epoch === sessionEpoch) {
+        if (activeListCardOverlap === cardOverlap) {
+          activeListCardOverlap = null
+        }
+        if (task.cardReconcile) cardReconcileScheduled = false
+        maybeScheduleCardReconcile()
+      }
     }
   }
 
@@ -928,6 +1068,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
 
   function refresh(): Promise<void> {
     if (currentUser === null) return Promise.resolve()
+    if (cardReconcileFailed) cardReconcileFailed = false
     return new Promise((resolve) => {
       enqueueList({ mode: 'refresh', resolve })
     })
@@ -969,21 +1110,41 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     const requestCreatedAt = done
       ? (pendingOverride?.createdAt ?? new Date().toISOString())
       : null
+    let requestSettled = false
+    const settleRequest = (): void => {
+      if (requestSettled) return
+      requestSettled = true
+      cardRequestSettled(epoch)
+    }
+    cardRequestStarted()
     void (async () => {
       try {
         const result: HabitCheckinResult = await api.checkin(habitId, date, {
           done,
           today,
         })
+        settleRequest()
         if (epoch !== sessionEpoch) return
         const createdAt = result.done
           ? (requestCreatedAt ?? new Date().toISOString())
           : null
-        applyCheckinSuccess(habitId, date, result.done, createdAt)
-        if (startSeq >= appliedCardStartSeq) {
-          appliedCardStartSeq = startSeq
-          confirmedCards = cloneCards(result.cards)
-          cardsSeq = ++mutationSeq
+        const uncertainCards = makeupSettings.on && cardNeedsReconcile
+        if (uncertainCards) {
+          if (date < today) {
+            const habit = confirmedHabits.find((item) => item.id === habitId)
+            const oldDone = habit?.dates.includes(date) ?? false
+            if (oldDone !== result.done) {
+              cardFrozenLeftDelta += result.done ? -1 : 1
+            }
+          }
+          applyCheckinSuccess(habitId, date, result.done, createdAt)
+        } else {
+          applyCheckinSuccess(habitId, date, result.done, createdAt)
+          if (startSeq >= appliedCardStartSeq) {
+            appliedCardStartSeq = startSeq
+            confirmedCards = cloneCards(result.cards)
+            cardsSeq = ++mutationSeq
+          }
         }
         if (
           result.done &&
@@ -1015,6 +1176,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
         op.inFlight = false
         emit()
       } catch (error) {
+        settleRequest()
         if (epoch !== sessionEpoch) return
         if (isAbort(error)) {
           op.inFlight = false
@@ -1036,6 +1198,8 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
         showNotice(message)
         emit()
         reconcileAfterFailure(startSeq)
+      } finally {
+        if (epoch === sessionEpoch) maybeScheduleCardReconcile()
       }
     })()
   }
@@ -1551,7 +1715,17 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
           moved: false,
         })
         insertIntoOverride(id, op.group, op.index)
-        if (toast === null || toast.key === op.toastKey) {
+        const sameUndo = undo !== null && undo.key === op.toastKey
+        if (sameUndo) {
+          undo = null
+          if (toast?.key === op.toastKey) toast = null
+        }
+        if (
+          sameUndo ||
+          undo !== null ||
+          toast === null ||
+          toast.key === op.toastKey
+        ) {
           showNotice('没存上，已经改回来了')
         }
         emit()
@@ -1565,6 +1739,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     if (!record) {
       if (toast?.kind === 'undo') {
         toast = null
+        showPendingNotice()
         emit()
       }
       return
@@ -1572,6 +1747,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     const op = record.op
     undo = null
     if (toast?.key === record.key) toast = null
+    showPendingNotice()
     op.undoRequested = true
     tombstones.delete(op.id)
     if (!confirmedHabits.some((habit) => habit.id === op.id)) {
@@ -1719,13 +1895,32 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     const startSeq = ++mutationSeq
     claimOp = { today: claimToday }
     emit()
+    let requestSettled = false
+    const settleRequest = (): void => {
+      if (requestSettled) return
+      requestSettled = true
+      cardRequestSettled(epoch)
+    }
+    cardRequestStarted()
     return (async () => {
       try {
         const result = await api.claim(claimToday)
+        settleRequest()
         if (epoch !== sessionEpoch) return false
         const before = confirmedCards
         claimOp = null
-        if (startSeq >= appliedCardStartSeq) {
+        const uncertainCards = makeupSettings.on && cardNeedsReconcile
+        if (uncertainCards) {
+          if (before && before.lastClaimDate !== claimToday) {
+            cardFrozenLeftDelta += 1
+          }
+          if (before) {
+            confirmedCards = {
+              left: before.left,
+              lastClaimDate: result.cards.lastClaimDate,
+            }
+          }
+        } else if (startSeq >= appliedCardStartSeq) {
           appliedCardStartSeq = startSeq
           confirmedCards = cloneCards(result.cards)
           cardsSeq = ++mutationSeq
@@ -1740,6 +1935,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
         emit()
         return true
       } catch (error) {
+        settleRequest()
         if (epoch !== sessionEpoch) return false
         claimOp = null
         if (isAbort(error)) {
@@ -1754,6 +1950,8 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
         emit()
         reconcileAfterFailure(startSeq)
         return false
+      } finally {
+        if (epoch === sessionEpoch) maybeScheduleCardReconcile()
       }
     })()
   }
@@ -1769,9 +1967,16 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     makeupSettings = { ...DEFAULT_MAKEUP }
     claimOp = null
     giftToast = null
+    pendingNotice = null
     mutationSeq = 0
     cardsSeq = 0
     appliedCardStartSeq = 0
+    cardOpsInFlight = 0
+    cardNeedsReconcile = false
+    cardReconcileFailed = false
+    cardReconcileScheduled = false
+    cardFrozenLeftDelta = 0
+    activeListCardOverlap = null
     tombstones.clear()
     localName.clear()
     localStatus.clear()
@@ -1840,21 +2045,37 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
         return
       }
       makeupSettings = { ...next }
+      if (!next.on) {
+        cardNeedsReconcile = false
+        cardReconcileFailed = false
+        cardFrozenLeftDelta = 0
+      }
       emit()
     },
     toastAction() {
       if (toast?.kind === 'undo') undoDelete()
       else if (toast !== null) {
+        if (giftToast && giftToast.toastKey === toast.key) giftToast = null
         toast = null
         emit()
       }
     },
     dismissToast(key) {
       if (key !== undefined && toast?.key !== key) return
-      const hadToast = toast !== null
-      toast = null
-      undo = null
-      if (hadToast) emit()
+      const current = toast
+      const hadToast = current !== null
+      if (current?.kind === 'undo') {
+        toast = null
+        undo = null
+        showPendingNotice()
+      } else {
+        if (current && giftToast && giftToast.toastKey === current.key) {
+          giftToast = null
+        }
+        toast = null
+        undo = null
+      }
+      if (hadToast || toast !== null) emit()
     },
   }
 }

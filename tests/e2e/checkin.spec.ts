@@ -1087,6 +1087,49 @@ test('9. 管理页删除后的撤销提示换到两页不丢、不出两条；�
   await expect(checkboxIn(page, studyTodayCard(page), '背单词')).toBeVisible()
 })
 
+test('9b. 撤销还在时来的「没存上」先等着；点撤销以后习惯回来，再出没存上', async ({
+  page,
+}) => {
+  const fixture = await setupHabits(page, {
+    habits: [{ name: '背单词' }, { name: '刷题' }],
+  })
+  await page.goto('/study/habits')
+  await expect(page.getByRole('heading', { name: '习惯', level: 1 })).toBeVisible()
+  await page.getByRole('button', { name: '背单词，点开修改' }).click()
+  const sheet = page.locator('.hd-sheet').filter({
+    has: page.locator('.hd-sheet__head .hd-text-title', { hasText: '改习惯' }),
+  })
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(toast(page)).toContainText('已删除')
+  await expect(toast(page).getByRole('button', { name: '撤销', exact: true })).toBeVisible()
+  await expect.poll(() => fixture.calls.remove.length).toBe(1)
+
+  await page.getByRole('button', { name: '返回学习' }).click()
+  await expect(page).toHaveURL(/\/study$/)
+  await expect(
+    page.getByRole('heading', { name: '学习', level: 1 }),
+  ).toBeVisible()
+
+  // 撤销还在 5 秒里，另一次打卡没存上：不能把撤销顶掉。
+  fixture.failCheckinRemaining = 1
+  await waitCheckinPut(
+    page,
+    () => checkboxIn(page, studyTodayCard(page), '刷题').click(),
+    false,
+  )
+  await expect(toast(page)).toContainText('已删除')
+  await expect(toast(page)).not.toContainText('没存上')
+
+  // 点撤销：习惯回来；等着的「没存上」这时才出。
+  await toast(page)
+    .getByRole('button', { name: '撤销', exact: true })
+    .click()
+  await expect.poll(() => fixture.calls.restore.length).toBe(1)
+  await expect(toast(page)).toContainText('没存上，已经改回来了')
+  await expect(checkboxIn(page, studyTodayCard(page), '背单词')).toBeVisible()
+})
+
 test('10. 换人登录不闪出上一个人的习惯；日志里没有习惯名字', async ({
   page,
 }) => {

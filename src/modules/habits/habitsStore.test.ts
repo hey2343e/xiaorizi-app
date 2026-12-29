@@ -627,6 +627,96 @@ describe('删除和撤销：5 秒内又删另一个，撤销的是最后那个',
   })
 })
 
+describe('撤销提示不被别的提示顶掉', () => {
+  it('撤销在的时候来的提示先等着；点过撤销以后再出，只留最新一条', async () => {
+    const fake = createFakeApi([habit('a', '甲'), habit('b', '乙')])
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+
+    store.deleteHabit('a')
+    await flush()
+    const undoKey = store.getSnapshot().toast?.key
+    expect(store.getSnapshot().toast?.actionLabel).toBe('撤销')
+
+    fake.api.checkin = async () => {
+      throw new NetworkError()
+    }
+    store.toggleCheckin('b', TODAY)
+    await flush()
+    expect(store.getSnapshot().toast?.actionLabel).toBe('撤销')
+    expect(store.getSnapshot().toast?.message).toBe('已删除')
+
+    fake.api.checkin = async () => {
+      throw new ApiError(400, 'INVALID_INPUT', '没有补打卡了')
+    }
+    store.toggleCheckin('b', TODAY)
+    await flush()
+    expect(store.getSnapshot().toast?.key).toBe(undoKey)
+    expect(store.getSnapshot().toast?.actionLabel).toBe('撤销')
+
+    store.toastAction()
+    await flush()
+    expect(store.getSnapshot().toast?.message).toBe('没有补打卡了')
+    expect(store.getSnapshot().habits.some((item) => item.id === 'a')).toBe(
+      true,
+    )
+  })
+
+  it('撤销到时间自动消失以后，等着的提示才出；那时不能再撤销', async () => {
+    const fake = createFakeApi([habit('a', '甲'), habit('b', '乙')])
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+
+    store.deleteHabit('a')
+    await flush()
+    const undoKey = store.getSnapshot().toast?.key
+    fake.api.checkin = async () => {
+      throw new NetworkError()
+    }
+    store.toggleCheckin('b', TODAY)
+    await flush()
+    expect(store.getSnapshot().toast?.actionLabel).toBe('撤销')
+
+    store.dismissToast(undoKey)
+    expect(store.getSnapshot().toast?.message).toBe('没存上，已经改回来了')
+    expect(store.getSnapshot().toast?.actionLabel).toBe('知道了')
+    expect(store.getSnapshot().habits.some((item) => item.id === 'a')).toBe(
+      false,
+    )
+  })
+
+  it('撤销时又删了另一个：换成最后删的那个，等着的提示继续等', async () => {
+    const fake = createFakeApi([
+      habit('a', '甲'),
+      habit('b', '乙'),
+      habit('c', '丙'),
+    ])
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+
+    store.deleteHabit('a')
+    await flush()
+    fake.api.checkin = async () => {
+      throw new NetworkError()
+    }
+    store.toggleCheckin('c', TODAY)
+    await flush()
+    store.deleteHabit('b')
+    expect(store.getSnapshot().toast?.actionLabel).toBe('撤销')
+    store.toastAction()
+    await flush()
+    expect(fake.calls.restore).toEqual(['b'])
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual([
+      'b',
+      'c',
+    ])
+    expect(store.getSnapshot().toast?.message).toBe('没存上，已经改回来了')
+  })
+})
+
 describe('暂停和继续、换人退出', () => {
   it('继续以后排到进行中的最后；没存上弹回「暂停的」原来的位置并提示', async () => {
     const fake = createFakeApi([

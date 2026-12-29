@@ -286,6 +286,260 @@ describe('补打卡取数：张数先显示后保存', () => {
   })
 })
 
+describe('补打卡张数：重叠的请求安静以后自己对齐', () => {
+  it('两个动张数的请求重叠、服务器做的先后和发的不一样：安静后拿一次列表对齐，不闪回、不变负', async () => {
+    const { fake, store } = await readyStore(
+      [
+        habit('a', '取消补的', ['2026-12-20', YDAY]),
+        habit('b', '补的', ['2026-12-20']),
+      ],
+      { left: 2, lastClaimDate: null },
+    )
+    const pending: Array<
+      ReturnType<typeof deferred<HabitCheckinResult>>
+    > = []
+    fake.api.checkin = (id, date, body) => {
+      fake.calls.checkin.push({ id, date, body: { ...body } })
+      const next = deferred<HabitCheckinResult>()
+      pending.push(next)
+      return next.promise
+    }
+    const seenLeft: number[] = []
+    const unsubscribe = store.subscribe(() => {
+      const left = store.getSnapshot().cards?.left
+      if (left !== undefined) seenLeft.push(left)
+    })
+    const listBefore = fake.calls.list
+
+    store.toggleCheckin('a', YDAY)
+    store.toggleCheckin('b', '2026-12-25')
+    expect(store.getSnapshot().cards?.left).toBe(2)
+    expect(fake.calls.checkin).toHaveLength(2)
+
+    // 服务器先做 b（用掉 1 张），b 的回答先到。
+    fake.cards = { left: 1, lastClaimDate: null }
+    const bHabit = fake.habits.find((item) => item.id === 'b')!
+    bHabit.dates = ['2026-12-20', '2026-12-25']
+    bHabit.recent = [
+      ...bHabit.recent,
+      { date: '2026-12-25', createdAt: `${TODAY}T12:00:00+08:00` },
+    ]
+    pending[1]?.resolve({
+      date: '2026-12-25',
+      done: true,
+      cards: { left: 1, lastClaimDate: null },
+      awarded: false,
+    })
+    await flush()
+    expect(store.getSnapshot().cards?.left).toBe(2)
+
+    // 服务器再做 a（还回 1 张，最后剩 2 张），a 的回答晚到。
+    fake.cards = { left: 2, lastClaimDate: null }
+    const aHabit = fake.habits.find((item) => item.id === 'a')!
+    aHabit.dates = ['2026-12-20']
+    aHabit.recent = aHabit.recent.filter((entry) => entry.date !== YDAY)
+    pending[0]?.resolve({
+      date: YDAY,
+      done: false,
+      cards: { left: 2, lastClaimDate: null },
+    })
+    await flush()
+    await flush()
+    unsubscribe()
+
+    expect(fake.calls.list).toBe(listBefore + 1)
+    expect(store.getSnapshot().cards).toEqual({
+      left: 2,
+      lastClaimDate: null,
+    })
+    expect(seenLeft.every((left) => left >= 0)).toBe(true)
+  })
+
+  it('没重叠的单个请求回来就对齐，不多拿列表；没开补打卡也不多拿', async () => {
+    const { fake, store } = await readyStore(
+      [habit('a', '甲', ['2026-12-20'])],
+      { left: 1, lastClaimDate: null },
+    )
+    const listBefore = fake.calls.list
+    fake.api.checkin = async (id, date, body) => {
+      fake.calls.checkin.push({ id, date, body: { ...body } })
+      const target = fake.habits.find((item) => item.id === id)!
+      target.dates = [...target.dates, date].sort()
+      fake.cards = { left: 0, lastClaimDate: null }
+      return {
+        date,
+        done: true,
+        cards: { left: 0, lastClaimDate: null },
+        awarded: false,
+      }
+    }
+    store.toggleCheckin('a', YDAY)
+    await flush()
+    expect(store.getSnapshot().cards?.left).toBe(0)
+    expect(fake.calls.list).toBe(listBefore)
+
+    const off = await readyStore(
+      [habit('a', '甲'), habit('b', '乙')],
+      { left: 0, lastClaimDate: null },
+      { ...DEFAULT_MAKEUP, on: false },
+    )
+    off.fake.api.checkin = async (id, date, body) => {
+      off.fake.calls.checkin.push({ id, date, body: { ...body } })
+      return {
+        date,
+        done: body.done,
+        cards: { left: 0, lastClaimDate: null },
+        awarded: false,
+      }
+    }
+    const offListBefore = off.fake.calls.list
+    off.store.toggleCheckin('a', TODAY)
+    off.store.toggleCheckin('b', TODAY)
+    await flush()
+    await flush()
+    expect(off.fake.calls.list).toBe(offListBefore)
+  })
+
+  it('自动对张数的列表还没回来又点了一下：等那一下回来再拿一次列表', async () => {
+    const { fake, store } = await readyStore(
+      [
+        habit('a', '取消补的', ['2026-12-20', YDAY]),
+        habit('b', '补的', ['2026-12-20']),
+        habit('c', '再补的', ['2026-12-20']),
+      ],
+      { left: 3, lastClaimDate: null },
+    )
+    const pendingCheckins: Array<
+      ReturnType<typeof deferred<HabitCheckinResult>>
+    > = []
+    fake.api.checkin = (id, date, body) => {
+      fake.calls.checkin.push({ id, date, body: { ...body } })
+      const next = deferred<HabitCheckinResult>()
+      pendingCheckins.push(next)
+      return next.promise
+    }
+    const originalList = fake.api.list
+    const reconcileGate = deferred<void>()
+    let listCalls = 0
+    fake.api.list = async () => {
+      listCalls += 1
+      if (listCalls === 1) await reconcileGate.promise
+      return originalList()
+    }
+    const listBefore = fake.calls.list
+
+    store.toggleCheckin('a', YDAY)
+    store.toggleCheckin('b', '2026-12-25')
+    fake.cards = { left: 2, lastClaimDate: null }
+    fake.habits.find((item) => item.id === 'a')!.dates = ['2026-12-20']
+    fake.habits.find((item) => item.id === 'b')!.dates = [
+      '2026-12-20',
+      '2026-12-25',
+    ]
+    pendingCheckins[0]?.resolve({
+      date: YDAY,
+      done: false,
+      cards: { left: 2, lastClaimDate: null },
+    })
+    pendingCheckins[1]?.resolve({
+      date: '2026-12-25',
+      done: true,
+      cards: { left: 2, lastClaimDate: null },
+      awarded: false,
+    })
+    await flush()
+    expect(listCalls).toBe(1)
+
+    // 对张数的列表还在路上又补了一天。
+    store.toggleCheckin('c', '2026-12-25')
+    expect(fake.calls.checkin).toHaveLength(3)
+    fake.cards = { left: 1, lastClaimDate: null }
+    fake.habits.find((item) => item.id === 'c')!.dates = [
+      '2026-12-20',
+      '2026-12-25',
+    ]
+    pendingCheckins[2]?.resolve({
+      date: '2026-12-25',
+      done: true,
+      cards: { left: 1, lastClaimDate: null },
+      awarded: false,
+    })
+    await flush()
+    expect(listCalls).toBe(1)
+
+    reconcileGate.resolve()
+    await flush()
+    await flush()
+    expect(fake.calls.list).toBe(listBefore + 2)
+    expect(store.getSnapshot().cards).toEqual({
+      left: 1,
+      lastClaimDate: null,
+    })
+  })
+
+  it('对齐列表没拿成：先不反复拿，下次刷新再对齐', async () => {
+    const { fake, store } = await readyStore(
+      [
+        habit('a', '取消补的', ['2026-12-20', YDAY]),
+        habit('b', '补的', ['2026-12-20']),
+      ],
+      { left: 2, lastClaimDate: null },
+    )
+    const pending: Array<
+      ReturnType<typeof deferred<HabitCheckinResult>>
+    > = []
+    fake.api.checkin = (id, date, body) => {
+      fake.calls.checkin.push({ id, date, body: { ...body } })
+      const next = deferred<HabitCheckinResult>()
+      pending.push(next)
+      return next.promise
+    }
+    const originalList = fake.api.list
+    let failNext = true
+    let listCalls = 0
+    fake.api.list = async () => {
+      listCalls += 1
+      if (listCalls === 1 && failNext) {
+        failNext = false
+        throw new NetworkError()
+      }
+      return originalList()
+    }
+    const listBefore = fake.calls.list
+    store.toggleCheckin('a', YDAY)
+    store.toggleCheckin('b', '2026-12-25')
+    fake.cards = { left: 2, lastClaimDate: null }
+    fake.habits.find((item) => item.id === 'a')!.dates = ['2026-12-20']
+    fake.habits.find((item) => item.id === 'b')!.dates = [
+      '2026-12-20',
+      '2026-12-25',
+    ]
+    pending[0]?.resolve({
+      date: YDAY,
+      done: false,
+      cards: { left: 2, lastClaimDate: null },
+    })
+    pending[1]?.resolve({
+      date: '2026-12-25',
+      done: true,
+      cards: { left: 2, lastClaimDate: null },
+      awarded: false,
+    })
+    await flush()
+    await flush()
+    expect(listCalls).toBe(1)
+
+    // 下次切回前台、联网时调用 refresh 再对齐。
+    await store.refresh()
+    expect(listCalls).toBe(2)
+    expect(fake.calls.list).toBe(listBefore + 1)
+    expect(store.getSnapshot().cards).toEqual({
+      left: 2,
+      lastClaimDate: null,
+    })
+  })
+})
+
 describe('补打卡领卡：连点、断网、回答丢了再点、过零点', () => {
   it('连点只领 1 张；领过了不能再领；过了零点又能领', async () => {
     const { fake, store } = await readyStore(
@@ -463,6 +717,52 @@ describe('打满送卡：看后台的 awarded，取消今天收回并撤掉提�
     }
     store.toggleCheckin('a', YDAY)
     await flush()
+    expect(store.getSnapshot().cards?.left).toBe(0)
+    expect(store.getSnapshot().toast).toBeNull()
+  })
+
+  it('另一台手机取消了今天、把送的卡收回：这边刷新到以后，送卡提示一起收掉', async () => {
+    const dates = [
+      '2026-12-22',
+      '2026-12-23',
+      '2026-12-24',
+      '2026-12-25',
+      '2026-12-26',
+      YDAY,
+    ]
+    const { fake, store } = await readyStore(
+      [habit('a', '阅读', dates)],
+      { left: 0, lastClaimDate: null },
+    )
+    fake.api.checkin = async (id, date, body) => {
+      fake.calls.checkin.push({ id, date, body: { ...body } })
+      const target = fake.habits.find((item) => item.id === id)!
+      target.dates = [...target.dates, date].sort()
+      target.recent = [
+        ...target.recent,
+        { date, createdAt: `${TODAY}T12:00:00+08:00` },
+      ]
+      fake.cards = { left: 1, lastClaimDate: null }
+      return {
+        date,
+        done: true,
+        cards: { left: 1, lastClaimDate: null },
+        awarded: true,
+      }
+    }
+    store.toggleCheckin('a', TODAY)
+    await flush()
+    expect(store.getSnapshot().cards?.left).toBe(1)
+    expect(store.getSnapshot().toast?.message).toBe(
+      '打满 7 天，送你 1 张补打卡',
+    )
+
+    // 另一台手机取消了今天，送的卡收回。
+    const target = fake.habits.find((item) => item.id === 'a')!
+    target.dates = target.dates.filter((date) => date !== TODAY)
+    target.recent = target.recent.filter((entry) => entry.date !== TODAY)
+    fake.cards = { left: 0, lastClaimDate: null }
+    await store.refresh()
     expect(store.getSnapshot().cards?.left).toBe(0)
     expect(store.getSnapshot().toast).toBeNull()
   })
