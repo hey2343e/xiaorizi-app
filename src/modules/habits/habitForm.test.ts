@@ -33,6 +33,14 @@ describe('习惯名字：按码点数字数和截断', () => {
     expect(HABIT_NAME_TOO_LONG_MESSAGE).toBe('名字最多 20 个字')
   })
 
+  it('前面有空格时先去掉前导空格再数、再截：粘 21 个字留下 20 个', () => {
+    const raw = `   ${'字'.repeat(21)}`
+    const clamped = clampHabitNameInput(raw)
+    expect(clamped.overLimit).toBe(true)
+    expect(clamped.value).toBe('字'.repeat(20))
+    expect(countHabitNameChars(clamped.value)).toBe(20)
+  })
+
   it('中文同样按字数算：20 个能过，21 个提示超长', () => {
     const twenty = '字'.repeat(20)
     expect(habitNameError(twenty, [])).toBeUndefined()

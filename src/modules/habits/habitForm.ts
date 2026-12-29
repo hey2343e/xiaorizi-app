@@ -51,8 +51,10 @@ export function clampHabitNameInput(raw: string): HabitNameInputResult {
   if (countHabitNameChars(normalizeHabitName(raw)) <= HABIT_NAME_MAX_LENGTH) {
     return { value: raw, overLimit: false }
   }
+  // 先去掉前面的空格再截，免得粘进来的前导空格占掉字数名额。
+  const withoutLeading = raw.trimStart()
   return {
-    value: Array.from(raw).slice(0, HABIT_NAME_MAX_LENGTH).join(''),
+    value: Array.from(withoutLeading).slice(0, HABIT_NAME_MAX_LENGTH).join(''),
     overLimit: true,
   }
 }

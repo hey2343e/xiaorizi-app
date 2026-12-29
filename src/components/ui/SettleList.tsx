@@ -8,6 +8,7 @@ import { flushSync } from 'react-dom'
 import { SETTLE_WAIT, settleRows } from '../../design/assets/rowSettle'
 import { Icon } from './Icon'
 import {
+  createPressTracker,
   arrangeSettleRows,
   doneSignature,
   signatureKeys,
@@ -62,7 +63,7 @@ export function SettleList<T>({
   const hiddenRef = useRef(
     typeof document !== 'undefined' && document.visibilityState === 'hidden',
   )
-  const heldPointersRef = useRef<Set<number>>(new Set())
+  const pressRef = useRef(createPressTracker())
   const cardObserverRef = useRef<MutationObserver | null>(null)
   const bodyObserverRef = useRef<MutationObserver | null>(null)
 
@@ -72,11 +73,31 @@ export function SettleList<T>({
     if (!card) return
     const active = document.activeElement
     const activeWasInside = active instanceof HTMLElement && card.contains(active)
+    const activeKey =
+      active instanceof HTMLElement
+        ? (active.closest('[data-settle-key]')?.getAttribute('data-settle-key') ??
+          null)
+        : null
     settleRows(card, () => {
       flushSync(() => setSunk(target))
-      if (activeWasInside && active && !active.isConnected) {
-        const fold = card.querySelector<HTMLButtonElement>('button[data-fold]')
-        fold?.focus({ preventScroll: true })
+      if (!activeWasInside) return
+      const activeNow = document.activeElement
+      if (active && active.isConnected && activeNow === active) return
+      const fold = card.querySelector<HTMLButtonElement>('button[data-fold]')
+      if (fold) {
+        fold.focus({ preventScroll: true })
+        return
+      }
+      if (activeKey !== null) {
+        const rows = card.querySelectorAll<HTMLElement>('[data-settle-key]')
+        for (const row of rows) {
+          if (row.getAttribute('data-settle-key') !== activeKey) continue
+          const checkbox = row.querySelector<HTMLElement>(
+            '[role="checkbox"], input[type="checkbox"]',
+          )
+          checkbox?.focus({ preventScroll: true })
+          break
+        }
       }
     })
   }, [])
@@ -103,7 +124,7 @@ export function SettleList<T>({
     if (hiddenRef.current) return
     const card = cardRef.current
     if (!card) return
-    if (heldPointersRef.current.size > 0) return
+    if (pressRef.current.held()) return
     if (card.querySelector(SWIPE_OPEN)) return
     if (document.querySelector('[role="dialog"]')) return
     pendingRef.current = null
@@ -196,7 +217,26 @@ export function SettleList<T>({
   // 手指按着、切后台、离开页面：计时器清掉，条件好了再挪。
   useEffect(() => {
     const release = (event: PointerEvent): void => {
-      if (heldPointersRef.current.delete(event.pointerId) && timerFiredRef.current) {
+      if (pressRef.current.up('pointer', event.pointerId) && timerFiredRef.current) {
+        tryMove()
+      }
+    }
+    const onTouchStart = (event: TouchEvent): void => {
+      const card = cardRef.current
+      if (!card) return
+      if (!(event.target instanceof Node) || !card.contains(event.target)) {
+        return
+      }
+      for (const touch of Array.from(event.changedTouches)) {
+        pressRef.current.down('touch', touch.identifier)
+      }
+    }
+    const onTouchEnd = (event: TouchEvent): void => {
+      let changed = false
+      for (const touch of Array.from(event.changedTouches)) {
+        if (pressRef.current.up('touch', touch.identifier)) changed = true
+      }
+      if (changed && !pressRef.current.held() && timerFiredRef.current) {
         tryMove()
       }
     }
@@ -204,6 +244,7 @@ export function SettleList<T>({
       const hidden = document.visibilityState === 'hidden'
       hiddenRef.current = hidden
       if (hidden) {
+        pressRef.current.releaseAll()
         clearTimer()
         if (pendingRef.current !== null) pausedHiddenRef.current = true
         return
@@ -217,9 +258,11 @@ export function SettleList<T>({
     }
     window.addEventListener('pointerup', release, true)
     window.addEventListener('pointercancel', release, true)
+    window.addEventListener('touchstart', onTouchStart, true)
+    window.addEventListener('touchend', onTouchEnd, true)
+    window.addEventListener('touchcancel', onTouchEnd, true)
     const onBlur = (): void => {
-      if (heldPointersRef.current.size === 0) return
-      heldPointersRef.current.clear()
+      if (!pressRef.current.releaseAll()) return
       if (timerFiredRef.current) tryMove()
     }
     window.addEventListener('blur', onBlur)
@@ -227,6 +270,9 @@ export function SettleList<T>({
     return () => {
       window.removeEventListener('pointerup', release, true)
       window.removeEventListener('pointercancel', release, true)
+      window.removeEventListener('touchstart', onTouchStart, true)
+      window.removeEventListener('touchend', onTouchEnd, true)
+      window.removeEventListener('touchcancel', onTouchEnd, true)
       window.removeEventListener('blur', onBlur)
       document.removeEventListener('visibilitychange', onVisibility)
     }
@@ -248,8 +294,6 @@ export function SettleList<T>({
     if (items.length === 0) cancelPending()
   }, [items.length, cancelPending])
 
-  if (items.length === 0) return null
-
   const arrangement = arrangeSettleRows({
     items,
     itemKey,
@@ -258,6 +302,27 @@ export function SettleList<T>({
     sunkKeys: signatureKeys(sunk),
     open,
   })
+
+  // 给每一行记上 key，焦点从被收走/挪走的行回来时能找到它自己的勾选框。
+  useLayoutEffect(() => {
+    const card = cardRef.current
+    if (!card) return
+    const elements = Array.from(card.children).filter(
+      (child): child is HTMLElement =>
+        child instanceof HTMLElement &&
+        child.tagName !== 'HR' &&
+        !child.hasAttribute('data-leaving'),
+    )
+    let index = 0
+    for (const entry of arrangement.visible) {
+      const element = elements[index]
+      if (!element) break
+      element.setAttribute('data-settle-key', entry.key)
+      index += 1
+    }
+  })
+
+  if (items.length === 0) return null
 
   const toggleOpen = (): void => {
     const next = !open
@@ -317,7 +382,8 @@ export function SettleList<T>({
       ref={cardRef}
       className="hd-card hd-card--list hd-settle"
       onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => {
-        heldPointersRef.current.add(event.pointerId)
+        if (event.pointerType === 'touch') return
+        pressRef.current.down('pointer', event.pointerId)
       }}
     >
       {children}

@@ -1,5 +1,5 @@
 // 打卡习惯的取数与先显示后保存：学习页、今天页、习惯管理页共用这一份。
-// 所有读写只针对当前登录的人；换人、退出时会把上一个人的习惯和没回来的结果都清掉。
+// 所有读写只针对当前登录的人；换人、退出时会把上一个人的习惯、提示和没回来的结果都作废。
 import type {
   HabitDto,
   HabitStatus,
@@ -27,31 +27,6 @@ export interface HabitsSnapshot {
   toast: HabitsToastState | null
 }
 
-interface CheckinOverride {
-  habitId: string
-  date: string
-  value: boolean
-  seq: number
-  pending: boolean
-  /** 先显示为已打卡时用的创建时刻；取消打卡后为空。 */
-  createdAt: string | null
-}
-
-interface CheckinOp {
-  desired: boolean
-  version: number
-  inFlight: boolean
-}
-
-interface UndoRecord {
-  key: number
-  habit: HabitDto
-  group: 'active' | 'paused'
-  /** 在原来那一组里的第几个（从 0 数） */
-  index: number
-  deleteDone: Promise<boolean> | null
-}
-
 export interface HabitsStoreOptions {
   api: HabitsApi
   initialToday: string
@@ -73,18 +48,189 @@ export interface HabitsStore {
   ): Promise<HabitDto>
   resumeHabit(id: string): Promise<boolean>
   moveActive(from: number, to: number): void
+  moveActiveById(id: string, to: number): void
   deleteHabit(habitOrId: HabitDto | string): void
   toggleCheckin(habitId: string, date: string): void
   toastAction(): void
   dismissToast(key?: number): void
 }
 
+interface CheckinOverride {
+  habitId: string
+  date: string
+  value: boolean
+  seq: number
+  createdAt: string | null
+}
+
+interface CheckinOp {
+  desired: boolean
+  version: number
+  inFlight: boolean
+  lastStartSeq: number
+}
+
+interface CheckinDateOp {
+  habitId: string
+  date: string
+  value: boolean
+  seq: number
+  createdAt: string | null
+}
+
+interface PendingHabitOp {
+  opId: number
+  habitId: string
+  kind: 'update' | 'resume'
+  patch: { name?: string; status?: HabitStatus }
+  seq: number
+  startSeq: number
+  resolve: (habit: HabitDto) => void
+  reject: (error: unknown) => void
+}
+
+interface PendingCreate {
+  id: string
+  name: string
+  habit: HabitDto
+  seq: number
+  startSeq: number
+  resolve: (habit: HabitDto) => void
+  reject: (error: unknown) => void
+}
+
+interface LocalAdd {
+  seq: number
+  habit: HabitDto
+  placement:
+    | { type: 'end' }
+    | { type: 'insert'; group: 'active' | 'paused'; index: number }
+}
+
+interface DeleteOp {
+  id: string
+  habit: HabitDto
+  group: 'active' | 'paused'
+  index: number
+  seq: number
+  startSeq: number
+  outcome: 'pending' | 'success' | 'failed'
+  unknown: boolean
+  undoRequested: boolean
+  record: UndoRecord
+  toastKey: number
+}
+
+interface UndoRecord {
+  key: number
+  habit: HabitDto
+  group: 'active' | 'paused'
+  index: number
+  op: DeleteOp
+}
+
+interface MutationRuntime {
+  epoch: number
+  queue: Array<(epoch: number) => Promise<void> | void>
+  running: boolean
+}
+
+interface ListTask {
+  mode: 'load' | 'refresh'
+  mergeSeq?: number
+  forceServerOrder?: boolean
+  resolve: () => void
+  onSuccess?: () => void
+  onError?: (error: unknown) => void
+}
+
+interface ListRuntime {
+  epoch: number
+  queue: ListTask[]
+  running: boolean
+}
+
 function checkinKey(habitId: string, date: string): string {
   return `${habitId}\u0000${date}`
 }
 
+function parseCheckinKey(key: string): { habitId: string; date: string } {
+  const separator = key.indexOf('\u0000')
+  return {
+    habitId: key.slice(0, separator),
+    date: key.slice(separator + 1),
+  }
+}
+
 function isAbort(error: unknown): boolean {
   return error instanceof RequestAbortedError
+}
+
+function cloneHabit(habit: HabitDto): HabitDto {
+  return {
+    ...habit,
+    dates: [...habit.dates],
+    recent: habit.recent.map((entry) => ({ ...entry })),
+  }
+}
+
+function cloneCards(cards: MakeupCards): MakeupCards {
+  return { left: cards.left, lastClaimDate: cards.lastClaimDate }
+}
+
+function setHabitDateOn(
+  habit: HabitDto,
+  date: string,
+  done: boolean,
+  createdAt: string | null,
+): HabitDto {
+  const has = habit.dates.includes(date)
+  if (has === done && done) {
+    const existing = habit.recent.find((entry) => entry.date === date)
+    if (existing && (createdAt === null || existing.createdAt === createdAt)) {
+      return habit
+    }
+  } else if (has === done) {
+    return habit
+  }
+  const dates = done
+    ? has
+      ? [...habit.dates]
+      : [...habit.dates, date].sort()
+    : habit.dates.filter((item) => item !== date)
+  const recentByDate = new Map(
+    habit.recent.map((entry) => [entry.date, entry]),
+  )
+  if (done) {
+    const previous = recentByDate.get(date)
+    if (!previous || (createdAt !== null && previous.createdAt !== createdAt)) {
+      recentByDate.set(date, {
+        date,
+        createdAt: createdAt ?? previous?.createdAt ?? new Date().toISOString(),
+      })
+    }
+  } else {
+    recentByDate.delete(date)
+  }
+  return {
+    ...habit,
+    dates,
+    recent: [...recentByDate.values()].sort(
+      (left, right) =>
+        left.date.localeCompare(right.date) ||
+        left.createdAt.localeCompare(right.createdAt),
+    ),
+  }
+}
+
+function activeAndPaused(habits: readonly HabitDto[]): {
+  active: HabitDto[]
+  paused: HabitDto[]
+} {
+  return {
+    active: habits.filter((habit) => habit.status === 'active'),
+    paused: habits.filter((habit) => habit.status === 'paused'),
+  }
 }
 
 export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
@@ -96,26 +242,39 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
   let today = options.initialToday
 
   let status: HabitsStatus = 'loading'
-  let serverHabits: HabitDto[] = []
+  let confirmedHabits: HabitDto[] = []
   let cards: MakeupCards | null = null
-  let listLoading = false
-  let listRequestId = 0
   let mutationSeq = 0
   let cardsSeq = 0
+  let opIdSeq = 0
 
-  const checkinOverrides = new Map<string, CheckinOverride>()
+  const tombstones = new Set<string>()
+  const localName = new Map<string, { value: string; seq: number }>()
+  const localStatus = new Map<
+    string,
+    { value: HabitStatus; seq: number; moved: boolean }
+  >()
+  const localAdds = new Map<string, LocalAdd>()
+  const confirmedDateOps = new Map<string, CheckinDateOp>()
+  const pendingOps = new Map<string, PendingHabitOp[]>()
+  const pendingCreates = new Map<string, PendingCreate>()
+  const deleteOps = new Map<string, DeleteOp>()
+
+  const checkinPending = new Map<string, CheckinOverride>()
   const checkinOps = new Map<string, CheckinOp>()
-  const touchedSeq = new Map<string, number>()
-  const deletedSeq = new Map<string, number>()
+
+  let activeOrderOverride: { ids: string[]; seq: number } | null = null
+  let sortPendingOrder: string[] | null = null
+  let sortInFlightOrder: string[] | null = null
+  let sortPumpRunning = false
+  let confirmedActiveOrder: string[] = []
 
   let toast: HabitsToastState | null = null
   let undo: UndoRecord | null = null
   let toastSeq = 0
 
-  let confirmedActiveOrder: string[] = []
-  let sortConfirmedSeq = 0
-  let sortInFlightOrder: string[] | null = null
-  let sortPendingOrder: string[] | null = null
+  let mutationRuntime: MutationRuntime = createMutationRuntime(sessionEpoch)
+  let listRuntime: ListRuntime = createListRuntime(sessionEpoch)
 
   let snapshot: HabitsSnapshot = {
     owner: null,
@@ -125,46 +284,12 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     toast: null,
   }
 
-  function displayedHabits(): HabitDto[] {
-    if (checkinOverrides.size === 0) return serverHabits.slice()
-    const byHabit = new Map<string, Map<string, CheckinOverride>>()
-    for (const override of checkinOverrides.values()) {
-      let map = byHabit.get(override.habitId)
-      if (!map) {
-        map = new Map()
-        byHabit.set(override.habitId, map)
-      }
-      map.set(override.date, override)
-    }
-    return serverHabits.map((habit) => {
-      const map = byHabit.get(habit.id)
-      if (!map) return habit
-      const dates = new Set(habit.dates)
-      const recentByDate = new Map(
-        habit.recent.map((entry) => [entry.date, entry]),
-      )
-      for (const [date, override] of map) {
-        if (override.value) {
-          dates.add(date)
-          recentByDate.set(date, {
-            date,
-            createdAt: override.createdAt ?? new Date().toISOString(),
-          })
-        } else {
-          dates.delete(date)
-          recentByDate.delete(date)
-        }
-      }
-      return {
-        ...habit,
-        dates: [...dates].sort(),
-        recent: [...recentByDate.values()].sort(
-          (left, right) =>
-            left.date.localeCompare(right.date) ||
-            left.createdAt.localeCompare(right.createdAt),
-        ),
-      }
-    })
+  function createMutationRuntime(epoch: number): MutationRuntime {
+    return { epoch, queue: [], running: false }
+  }
+
+  function createListRuntime(epoch: number): ListRuntime {
+    return { epoch, queue: [], running: false }
   }
 
   function emit(): void {
@@ -201,61 +326,232 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     undo = record
   }
 
-  function activeAndPaused(habits: readonly HabitDto[]): {
-    active: HabitDto[]
-    paused: HabitDto[]
-  } {
-    return {
-      active: habits.filter((habit) => habit.status === 'active'),
-      paused: habits.filter((habit) => habit.status === 'paused'),
-    }
-  }
-
   function groupKey(statusValue: HabitStatus): 'active' | 'paused' {
     return statusValue === 'paused' ? 'paused' : 'active'
   }
 
-  function replaceOrInsert(
-    habit: HabitDto,
-    forceEndOfGroup = false,
-  ): void {
-    const existingIndex = serverHabits.findIndex((item) => item.id === habit.id)
-    if (existingIndex === -1) {
-      const { active, paused } = activeAndPaused(serverHabits)
-      if (groupKey(habit.status) === 'active') {
-        serverHabits = [...active, habit, ...paused]
-      } else {
-        serverHabits = [...active, ...paused, habit]
-      }
-      return
+  /** 把已知的本地打卡结果重新套到服务器回来的习惯上，免得旧列表把它盖掉。 */
+  function applyDateOps(habit: HabitDto): HabitDto {
+    let result = habit
+    for (const op of confirmedDateOps.values()) {
+      if (op.habitId !== habit.id) continue
+      result = setHabitDateOn(result, op.date, op.value, op.createdAt)
     }
-    const previous = serverHabits[existingIndex]
-    if (forceEndOfGroup || previous.status !== habit.status) {
-      const others = serverHabits.filter((item) => item.id !== habit.id)
-      const { active, paused } = activeAndPaused(others)
-      if (groupKey(habit.status) === 'active') {
-        serverHabits = [...active, habit, ...paused]
-      } else {
-        serverHabits = [...active, ...paused, habit]
-      }
-      return
-    }
-    serverHabits = serverHabits.map((item) =>
-      item.id === habit.id ? habit : item,
-    )
+    return result
   }
 
-  function insertIntoGroup(
+  function displayedHabits(): HabitDto[] {
+    interface Draft {
+      habit: HabitDto
+      order: number
+      append: boolean
+      appendSeq: number
+    }
+    const drafts = new Map<string, Draft>()
+    let order = 0
+    for (const habit of confirmedHabits) {
+      drafts.set(habit.id, {
+        habit: cloneHabit(habit),
+        order: order++,
+        append: false,
+        appendSeq: 0,
+      })
+    }
+    const creates = [...pendingCreates.values()].sort((a, b) => a.seq - b.seq)
+    for (const created of creates) {
+      if (tombstones.has(created.id)) continue
+      const existing = drafts.get(created.id)
+      if (existing) {
+        drafts.set(created.id, {
+          ...existing,
+          habit: {
+            ...existing.habit,
+            name: created.habit.name,
+            status: created.habit.status,
+          },
+        })
+      } else {
+        drafts.set(created.id, {
+          habit: cloneHabit(created.habit),
+          order: order++,
+          append: true,
+          appendSeq: created.seq,
+        })
+      }
+    }
+    for (const [id, ops] of pendingOps) {
+      const draft = drafts.get(id)
+      if (!draft) continue
+      let habit = draft.habit
+      let append = draft.append
+      let appendSeq = draft.appendSeq
+      for (const op of [...ops].sort((a, b) => a.seq - b.seq)) {
+        if (op.patch.name !== undefined) {
+          habit = { ...habit, name: op.patch.name }
+        }
+        if (op.patch.status !== undefined && op.patch.status !== habit.status) {
+          habit = { ...habit, status: op.patch.status }
+          append = true
+          appendSeq = op.seq
+        }
+      }
+      drafts.set(id, { ...draft, habit, append, appendSeq })
+    }
+
+    const activeNormal: Array<{ id: string; order: number }> = []
+    const pausedNormal: Array<{ id: string; order: number }> = []
+    const activeAppend: Array<{ id: string; seq: number; order: number }> = []
+    const pausedAppend: Array<{ id: string; seq: number; order: number }> = []
+    for (const [id, draft] of drafts) {
+      if (draft.append) {
+        const target =
+          draft.habit.status === 'active' ? activeAppend : pausedAppend
+        target.push({ id, seq: draft.appendSeq, order: draft.order })
+      } else if (draft.habit.status === 'active') {
+        activeNormal.push({ id, order: draft.order })
+      } else {
+        pausedNormal.push({ id, order: draft.order })
+      }
+    }
+    activeNormal.sort((a, b) => a.order - b.order)
+    pausedNormal.sort((a, b) => a.order - b.order)
+    activeAppend.sort((a, b) => a.seq - b.seq || a.order - b.order)
+    pausedAppend.sort((a, b) => a.seq - b.seq || a.order - b.order)
+
+    let activeIds = [
+      ...activeNormal.map((row) => row.id),
+      ...activeAppend.map((row) => row.id),
+    ]
+    const pausedIds = [
+      ...pausedNormal.map((row) => row.id),
+      ...pausedAppend.map((row) => row.id),
+    ]
+    if (activeOrderOverride) {
+      const activeSet = new Set(activeIds)
+      const ordered: string[] = []
+      for (const id of activeOrderOverride.ids) {
+        if (activeSet.has(id) && !ordered.includes(id)) ordered.push(id)
+      }
+      for (const id of activeIds) {
+        if (!ordered.includes(id)) ordered.push(id)
+      }
+      activeIds = ordered
+    }
+
+    const pendingByHabit = new Map<string, CheckinOverride[]>()
+    for (const override of checkinPending.values()) {
+      const list = pendingByHabit.get(override.habitId) ?? []
+      list.push(override)
+      pendingByHabit.set(override.habitId, list)
+    }
+
+    const result: HabitDto[] = []
+    for (const id of [...activeIds, ...pausedIds]) {
+      const draft = drafts.get(id)
+      if (!draft) continue
+      let habit = draft.habit
+      const overrides = pendingByHabit.get(id)
+      if (overrides && overrides.length > 0) {
+        const dates = new Set(habit.dates)
+        const recentByDate = new Map(
+          habit.recent.map((entry) => [entry.date, entry]),
+        )
+        for (const override of overrides) {
+          if (override.value) {
+            dates.add(override.date)
+            recentByDate.set(override.date, {
+              date: override.date,
+              createdAt: override.createdAt ?? new Date().toISOString(),
+            })
+          } else {
+            dates.delete(override.date)
+            recentByDate.delete(override.date)
+          }
+        }
+        habit = {
+          ...habit,
+          dates: [...dates].sort(),
+          recent: [...recentByDate.values()].sort(
+            (left, right) =>
+              left.date.localeCompare(right.date) ||
+              left.createdAt.localeCompare(right.createdAt),
+          ),
+        }
+      }
+      result.push(habit)
+    }
+    return result
+  }
+
+  function replaceConfirmedHabit(
+    habit: HabitDto,
+    options: { moveOnStatusChange: boolean; forceEnd?: boolean },
+  ): void {
+    const { active, paused } = activeAndPaused(confirmedHabits)
+    const existingIndex = confirmedHabits.findIndex(
+      (item) => item.id === habit.id,
+    )
+    const previous = existingIndex >= 0 ? confirmedHabits[existingIndex] : null
+    if (
+      previous === null ||
+      options.forceEnd ||
+      (options.moveOnStatusChange && previous.status !== habit.status)
+    ) {
+      const others = confirmedHabits.filter((item) => item.id !== habit.id)
+      const groups = activeAndPaused(others)
+      if (groupKey(habit.status) === 'active') {
+        confirmedHabits = [...groups.active, habit, ...groups.paused]
+      } else {
+        confirmedHabits = [...groups.active, ...groups.paused, habit]
+      }
+      return
+    }
+    confirmedHabits = confirmedHabits.map((item) =>
+      item.id === habit.id ? habit : item,
+    )
+    // 保留分组顺序：active 在前 paused 在后。
+    const groups = activeAndPaused(confirmedHabits)
+    confirmedHabits = [...groups.active, ...groups.paused]
+    void active
+    void paused
+  }
+
+  function insertConfirmedHabit(
     habit: HabitDto,
     group: 'active' | 'paused',
     index: number,
   ): void {
-    const others = serverHabits.filter((item) => item.id !== habit.id)
-    const { active, paused } = activeAndPaused(others)
-    const target = group === 'active' ? active : paused
+    const others = confirmedHabits.filter((item) => item.id !== habit.id)
+    const groups = activeAndPaused(others)
+    const target = group === 'active' ? groups.active : groups.paused
     const at = Math.max(0, Math.min(index, target.length))
     target.splice(at, 0, habit)
-    serverHabits = [...active, ...paused]
+    confirmedHabits = [...groups.active, ...groups.paused]
+  }
+
+  function removeConfirmedHabit(id: string): void {
+    confirmedHabits = confirmedHabits.filter((habit) => habit.id !== id)
+  }
+
+  function insertIntoOverride(
+    id: string,
+    group: 'active' | 'paused',
+    index: number,
+  ): void {
+    if (!activeOrderOverride || group !== 'active') return
+    if (activeOrderOverride.ids.includes(id)) return
+    const ids = [...activeOrderOverride.ids]
+    ids.splice(Math.max(0, Math.min(index, ids.length)), 0, id)
+    activeOrderOverride = { ids, seq: ++mutationSeq }
+  }
+
+  function removeFromOverride(id: string): void {
+    if (!activeOrderOverride) return
+    if (!activeOrderOverride.ids.includes(id)) return
+    activeOrderOverride = {
+      ids: activeOrderOverride.ids.filter((item) => item !== id),
+      seq: activeOrderOverride.seq,
+    }
   }
 
   function applyList(
@@ -263,188 +559,322 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     fetchStartSeq: number,
     forceServerOrder: boolean,
   ): void {
-    const localById = new Map(serverHabits.map((habit) => [habit.id, habit]))
-    const fetchedIds = new Set(result.habits.map((habit) => habit.id))
-
-    const fetchedActive: HabitDto[] = []
-    const fetchedPaused: HabitDto[] = []
-    const fetchedServerActiveIds: string[] = []
+    const oldById = new Map(confirmedHabits.map((habit) => [habit.id, habit]))
+    const mergedById = new Map<string, HabitDto>()
+    const activeIds: string[] = []
+    const pausedIds: string[] = []
+    const appendActive: Array<{ id: string; seq: number }> = []
+    const appendPaused: Array<{ id: string; seq: number }> = []
+    const inserts: Array<{
+      id: string
+      group: 'active' | 'paused'
+      index: number
+      seq: number
+    }> = []
+    const fetchedIds = new Set<string>()
 
     for (const fetched of result.habits) {
-      if ((deletedSeq.get(fetched.id) ?? 0) > fetchStartSeq) continue
-      if (fetched.status === 'active') fetchedServerActiveIds.push(fetched.id)
-      const local = localById.get(fetched.id)
-      const localWins =
-        local !== undefined &&
-        (touchedSeq.get(fetched.id) ?? 0) > fetchStartSeq
-      const merged = localWins ? local : fetched
-      if (merged.status === 'active') fetchedActive.push(merged)
-      else fetchedPaused.push(merged)
+      fetchedIds.add(fetched.id)
+      if (tombstones.has(fetched.id)) continue
+      const nameOp = localName.get(fetched.id)
+      const statusOp = localStatus.get(fetched.id)
+      const nameWins = nameOp !== undefined && nameOp.seq > fetchStartSeq
+      const statusWins =
+        statusOp !== undefined && statusOp.seq > fetchStartSeq
+      const name = nameWins ? nameOp.value : fetched.name
+      const nextStatus = statusWins ? statusOp.value : fetched.status
+      const habit: HabitDto = {
+        ...fetched,
+        name,
+        status: nextStatus,
+        dates: [...fetched.dates],
+        recent: fetched.recent.map((entry) => ({ ...entry })),
+      }
+      mergedById.set(fetched.id, habit)
+      if (statusWins && statusOp.moved) {
+        ;(nextStatus === 'active' ? appendActive : appendPaused).push({
+          id: fetched.id,
+          seq: statusOp.seq,
+        })
+      } else if (nextStatus === 'active') {
+        activeIds.push(fetched.id)
+      } else {
+        pausedIds.push(fetched.id)
+      }
     }
 
-    // 列表刷新前刚新建、还没出现在服务器列表里的，也要留在这里。
-    for (const local of serverHabits) {
-      if (fetchedIds.has(local.id)) continue
-      if ((touchedSeq.get(local.id) ?? 0) <= fetchStartSeq) continue
-      if (local.status === 'active') fetchedActive.push(local)
-      else fetchedPaused.push(local)
+    for (const [id, add] of localAdds) {
+      if (add.seq <= fetchStartSeq) continue
+      if (tombstones.has(id) || fetchedIds.has(id) || mergedById.has(id)) {
+        continue
+      }
+      const source = oldById.get(id) ?? add.habit
+      const habit = cloneHabit(source)
+      mergedById.set(id, habit)
+      if (add.placement.type === 'end') {
+        ;(habit.status === 'active' ? appendActive : appendPaused).push({
+          id,
+          seq: add.seq,
+        })
+      } else {
+        inserts.push({
+          id,
+          group: add.placement.group,
+          index: add.placement.index,
+          seq: add.seq,
+        })
+      }
     }
 
+    appendActive.sort((a, b) => a.seq - b.seq)
+    appendPaused.sort((a, b) => a.seq - b.seq)
+    activeIds.push(...appendActive.map((row) => row.id))
+    pausedIds.push(...appendPaused.map((row) => row.id))
+    inserts.sort((a, b) => a.seq - b.seq)
+    for (const insert of inserts) {
+      const target = insert.group === 'active' ? activeIds : pausedIds
+      const existing = target.indexOf(insert.id)
+      if (existing >= 0) target.splice(existing, 1)
+      const at = Math.max(0, Math.min(insert.index, target.length))
+      target.splice(at, 0, insert.id)
+    }
+
+    const sorting = sortPendingOrder !== null || sortInFlightOrder !== null
     const preserveLocalOrder =
       !forceServerOrder &&
-      (sortInFlightOrder !== null ||
-        sortPendingOrder !== null ||
-        sortConfirmedSeq > fetchStartSeq)
-
-    let active: HabitDto[]
-    let paused: HabitDto[]
+      (sorting ||
+        (activeOrderOverride !== null &&
+          activeOrderOverride.seq > fetchStartSeq))
     if (preserveLocalOrder) {
-      const localActive = serverHabits
-        .filter((habit) => habit.status === 'active')
-        .map((habit) => habit.id)
-      const localPaused = serverHabits
-        .filter((habit) => habit.status === 'paused')
-        .map((habit) => habit.id)
-      const activeMap = new Map(fetchedActive.map((habit) => [habit.id, habit]))
-      const pausedMap = new Map(fetchedPaused.map((habit) => [habit.id, habit]))
-      active = []
-      for (const id of localActive) {
-        const habit = activeMap.get(id)
-        if (habit) {
-          active.push(habit)
-          activeMap.delete(id)
+      const desired =
+        activeOrderOverride?.ids ??
+        confirmedHabits
+          .filter((habit) => habit.status === 'active')
+          .map((habit) => habit.id)
+      const activeSet = new Set(activeIds)
+      const ordered: string[] = []
+      for (const id of desired) {
+        if (activeSet.has(id) && !ordered.includes(id)) ordered.push(id)
+      }
+      for (const id of activeIds) {
+        if (!ordered.includes(id)) ordered.push(id)
+      }
+      activeIds.length = 0
+      activeIds.push(...ordered)
+    }
+    if (
+      activeOrderOverride !== null &&
+      activeOrderOverride.seq <= fetchStartSeq
+    ) {
+      activeOrderOverride = null
+    }
+
+    const nextHabits = [...activeIds, ...pausedIds]
+      .map((id) => mergedById.get(id))
+      .filter((habit): habit is HabitDto => habit !== undefined)
+
+    for (const [key, op] of [...confirmedDateOps]) {
+      if (op.seq > fetchStartSeq) {
+        const index = nextHabits.findIndex((habit) => habit.id === op.habitId)
+        if (index >= 0) {
+          nextHabits[index] = setHabitDateOn(
+            nextHabits[index]!,
+            op.date,
+            op.value,
+            op.createdAt,
+          )
         }
-      }
-      for (const habit of fetchedActive) {
-        if (activeMap.has(habit.id)) active.push(habit)
-      }
-      paused = []
-      for (const id of localPaused) {
-        const habit = pausedMap.get(id)
-        if (habit) {
-          paused.push(habit)
-          pausedMap.delete(id)
+      } else {
+        // 服务器回来的日期已经能对上这一笔时，把最近记录补齐
+        // （有的列表只保证 dates 完整）；对不上就以服务器为准。
+        const index = nextHabits.findIndex((habit) => habit.id === op.habitId)
+        if (index >= 0) {
+          const habit = nextHabits[index]!
+          if (op.value && habit.dates.includes(op.date)) {
+            if (!habit.recent.some((entry) => entry.date === op.date)) {
+              nextHabits[index] = setHabitDateOn(
+                habit,
+                op.date,
+                true,
+                op.createdAt,
+              )
+            }
+          } else if (!op.value && !habit.dates.includes(op.date)) {
+            if (habit.recent.some((entry) => entry.date === op.date)) {
+              nextHabits[index] = setHabitDateOn(
+                habit,
+                op.date,
+                false,
+                null,
+              )
+            }
+          }
         }
-      }
-      for (const habit of fetchedPaused) {
-        if (pausedMap.has(habit.id)) paused.push(habit)
-      }
-    } else {
-      active = fetchedActive
-      paused = fetchedPaused
-    }
-
-    serverHabits = [...active, ...paused]
-    confirmedActiveOrder = fetchedServerActiveIds
-
-    for (const [key, override] of checkinOverrides) {
-      if (!override.pending && override.seq <= fetchStartSeq) {
-        checkinOverrides.delete(key)
+        confirmedDateOps.delete(key)
       }
     }
-    if (cardsSeq <= fetchStartSeq) cards = result.cards
+    confirmedHabits = nextHabits
 
-    for (const [id, seq] of touchedSeq) {
-      if (seq <= fetchStartSeq) touchedSeq.delete(id)
+    for (const [id, value] of localName) {
+      if (value.seq <= fetchStartSeq) localName.delete(id)
     }
-    for (const [id, seq] of deletedSeq) {
-      if (seq <= fetchStartSeq) deletedSeq.delete(id)
+    for (const [id, value] of localStatus) {
+      if (value.seq <= fetchStartSeq) localStatus.delete(id)
     }
+    for (const [id, add] of localAdds) {
+      if (add.seq <= fetchStartSeq) localAdds.delete(id)
+    }
+    if (cardsSeq <= fetchStartSeq) {
+      cards = cloneCards(result.cards)
+    }
+    confirmedActiveOrder = result.habits
+      .filter((habit) => habit.status === 'active')
+      .map((habit) => habit.id)
   }
 
-  async function load(): Promise<void> {
-    if (listLoading) return
-    const epoch = sessionEpoch
-    const requestId = ++listRequestId
-    listLoading = true
-    status = 'loading'
-    emit()
-    const fetchStartSeq = mutationSeq
+  function enqueueMutation(
+    task: (epoch: number) => Promise<void> | void,
+  ): void {
+    const runtime = mutationRuntime
+    runtime.queue.push(task)
+    if (!runtime.running) void pumpMutations(runtime)
+  }
+
+  async function pumpMutations(runtime: MutationRuntime): Promise<void> {
+    runtime.running = true
+    while (runtime.queue.length > 0) {
+      if (runtime.epoch !== sessionEpoch) {
+        runtime.queue.length = 0
+        break
+      }
+      const task = runtime.queue.shift()
+      if (!task) continue
+      try {
+        await task(runtime.epoch)
+      } catch {
+        // 每个任务自己处理错误，不让队列停住。
+      }
+    }
+    runtime.running = false
+  }
+
+  function enqueueList(task: ListTask): void {
+    const runtime = listRuntime
+    runtime.queue.push(task)
+    if (!runtime.running) void pumpList(runtime)
+  }
+
+  async function pumpList(runtime: ListRuntime): Promise<void> {
+    runtime.running = true
+    while (runtime.queue.length > 0) {
+      if (runtime.epoch !== sessionEpoch) {
+        const pending = runtime.queue.splice(0)
+        for (const task of pending) task.resolve()
+        break
+      }
+      const task = runtime.queue.shift()
+      if (!task) continue
+      try {
+        await executeList(task, runtime.epoch)
+      } finally {
+        task.resolve()
+      }
+    }
+    runtime.running = false
+  }
+
+  function listBusy(): boolean {
+    return listRuntime.running || listRuntime.queue.length > 0
+  }
+
+  async function executeList(task: ListTask, epoch: number): Promise<void> {
+    const fetchStartSeq = task.mergeSeq ?? mutationSeq
+    if (task.mode === 'load') {
+      status = 'loading'
+      emit()
+    }
     try {
       const result = await api.list()
-      if (epoch !== sessionEpoch || requestId !== listRequestId) return
-      applyList(result, fetchStartSeq, false)
+      if (epoch !== sessionEpoch) return
+      applyList(result, fetchStartSeq, task.forceServerOrder === true)
       status = 'ready'
-      listLoading = false
+      task.onSuccess?.()
       emit()
     } catch (error) {
-      if (epoch !== sessionEpoch || requestId !== listRequestId) return
-      if (isAbort(error)) {
-        listLoading = false
+      if (epoch !== sessionEpoch) return
+      if (isAbort(error)) return
+      if (task.onError) {
+        task.onError(error)
         return
       }
-      status = 'error'
-      listLoading = false
-      emit()
-    }
-  }
-
-  async function refresh(): Promise<void> {
-    if (listLoading) return
-    const epoch = sessionEpoch
-    const requestId = ++listRequestId
-    listLoading = true
-    const fetchStartSeq = mutationSeq
-    try {
-      const result = await api.list()
-      if (epoch !== sessionEpoch || requestId !== listRequestId) return
-      applyList(result, fetchStartSeq, false)
-      status = 'ready'
-      listLoading = false
-      emit()
-    } catch (error) {
-      if (epoch !== sessionEpoch || requestId !== listRequestId) return
-      listLoading = false
-      if (isAbort(error)) return
+      if (task.mode === 'load' || status === 'loading') {
+        status = 'error'
+        emit()
+      }
       // 悄悄刷新失败不打扰页面，保留原来看到的内容。
     }
   }
 
-  function setHabitDate(
+  function reconcileAfterFailure(mergeSeq?: number): void {
+    if (currentUser === null) return
+    enqueueList({
+      mode: 'refresh',
+      mergeSeq,
+      resolve: () => undefined,
+    })
+  }
+
+  function load(): Promise<void> {
+    if (currentUser === null) return Promise.resolve()
+    if (listBusy()) return Promise.resolve()
+    return new Promise((resolve) => {
+      enqueueList({ mode: 'load', resolve })
+    })
+  }
+
+  function refresh(): Promise<void> {
+    if (currentUser === null) return Promise.resolve()
+    return new Promise((resolve) => {
+      enqueueList({ mode: 'refresh', resolve })
+    })
+  }
+
+  function applyCheckinSuccess(
     habitId: string,
     date: string,
     done: boolean,
     createdAt: string | null,
   ): void {
-    serverHabits = serverHabits.map((habit) => {
-      if (habit.id !== habitId) return habit
-      const has = habit.dates.includes(date)
-      if (has === done) return habit
-      const dates = done
-        ? [...habit.dates, date].sort()
-        : habit.dates.filter((item) => item !== date)
-      const recentByDate = new Map(
-        habit.recent.map((entry) => [entry.date, entry]),
+    const index = confirmedHabits.findIndex((habit) => habit.id === habitId)
+    if (index >= 0) {
+      confirmedHabits = confirmedHabits.map((habit) =>
+        habit.id === habitId
+          ? setHabitDateOn(habit, date, done, createdAt)
+          : habit,
       )
-      if (done) {
-        recentByDate.set(date, {
-          date,
-          createdAt: createdAt ?? new Date().toISOString(),
-        })
-      } else {
-        recentByDate.delete(date)
-      }
-      return {
-        ...habit,
-        dates,
-        recent: [...recentByDate.values()].sort(
-          (left, right) =>
-            left.date.localeCompare(right.date) ||
-            left.createdAt.localeCompare(right.createdAt),
-        ),
-      }
+    }
+    confirmedDateOps.set(checkinKey(habitId, date), {
+      habitId,
+      date,
+      value: done,
+      seq: ++mutationSeq,
+      createdAt,
     })
   }
 
   function pumpCheckin(key: string, op: CheckinOp): void {
     if (op.inFlight) return
     const epoch = sessionEpoch
-    const separator = key.indexOf('\u0000')
-    const habitId = key.slice(0, separator)
-    const date = key.slice(separator + 1)
-    const version = op.version
+    const { habitId, date } = parseCheckinKey(key)
+    const requestVersion = op.version
     const done = op.desired
+    const startSeq = ++mutationSeq
+    op.lastStartSeq = startSeq
     op.inFlight = true
+    const pendingOverride = checkinPending.get(key)
+    const requestCreatedAt = done
+      ? (pendingOverride?.createdAt ?? new Date().toISOString())
+      : null
     void (async () => {
       try {
         const result: HabitCheckinResult = await api.checkin(habitId, date, {
@@ -452,46 +882,21 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
           today,
         })
         if (epoch !== sessionEpoch) return
-        const current = checkinOverrides.get(key)
-        setHabitDate(
-          habitId,
-          date,
-          result.done,
-          result.done
-            ? (current?.createdAt ?? new Date().toISOString())
-            : null,
-        )
-        cards = result.cards
+        const createdAt = result.done
+          ? (requestCreatedAt ?? new Date().toISOString())
+          : null
+        applyCheckinSuccess(habitId, date, result.done, createdAt)
+        cards = cloneCards(result.cards)
         cardsSeq = ++mutationSeq
-        if (op.version !== version) {
-          // 连着点时，后点的那一下还没发；保留界面上的最后结果，接着发。
-          const latest = op.desired
-          checkinOverrides.set(key, {
-            habitId,
-            date,
-            value: latest,
-            seq: current?.seq ?? ++mutationSeq,
-            pending: true,
-            createdAt: latest
-              ? (current?.createdAt ?? new Date().toISOString())
-              : null,
-          })
+        if (op.version !== requestVersion) {
+          // 后面还有点的：保留界面最后点的那一下，接着发。
           op.inFlight = false
           emit()
           pumpCheckin(key, op)
           return
         }
         checkinOps.delete(key)
-        checkinOverrides.set(key, {
-          habitId,
-          date,
-          value: result.done,
-          seq: ++mutationSeq,
-          pending: false,
-          createdAt: result.done
-            ? (current?.createdAt ?? new Date().toISOString())
-            : null,
-        })
+        checkinPending.delete(key)
         op.inFlight = false
         emit()
       } catch (error) {
@@ -500,77 +905,529 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
           op.inFlight = false
           return
         }
-        // 没存上：只弹回这一个，别的习惯和别的日期都不动。
+        if (op.version !== requestVersion) {
+          // 中间一次没成，但后面还有点击：不弹回，接着发最后那一次。
+          op.inFlight = false
+          pumpCheckin(key, op)
+          return
+        }
         if (checkinOps.get(key) === op) checkinOps.delete(key)
+        checkinPending.delete(key)
         op.inFlight = false
-        checkinOverrides.delete(key)
         showNotice('没存上，已经改回来了')
         emit()
+        reconcileAfterFailure(startSeq)
       }
     })()
   }
 
-  function startSortPump(): void {
-    if (sortInFlightOrder !== null) return
-    if (sortPendingOrder === null) return
-    const order = sortPendingOrder
-    sortPendingOrder = null
-    sortInFlightOrder = order
-    const epoch = sessionEpoch
-    void (async () => {
+  function applyUpdateSuccess(
+    habitFromServer: HabitDto,
+    patch: { name?: string; status?: HabitStatus },
+    startSeq: number,
+  ): void {
+    const successSeq = ++mutationSeq
+    if (patch.name !== undefined) {
+      localName.set(habitFromServer.id, {
+        value: habitFromServer.name,
+        seq: successSeq,
+      })
+    }
+    if (patch.status !== undefined) {
+      localStatus.set(habitFromServer.id, {
+        value: habitFromServer.status,
+        seq: successSeq,
+        moved: true,
+      })
+    }
+    if (tombstones.has(habitFromServer.id)) {
+      const deleteOp = deleteOps.get(habitFromServer.id)
+      if (deleteOp) deleteOp.habit = cloneHabit(habitFromServer)
+      return
+    }
+    const previous = confirmedHabits.find(
+      (habit) => habit.id === habitFromServer.id,
+    )
+    const merged = applyDateOps(cloneHabit(habitFromServer))
+    void startSeq
+    if (previous === null) {
+      const { active, paused } = activeAndPaused(confirmedHabits)
+      if (merged.status === 'active') {
+        confirmedHabits = [...active, merged, ...paused]
+      } else {
+        confirmedHabits = [...active, ...paused, merged]
+      }
+      localAdds.set(merged.id, {
+        seq: successSeq,
+        habit: cloneHabit(merged),
+        placement: { type: 'end' },
+      })
+    } else {
+      replaceConfirmedHabit(merged, { moveOnStatusChange: true })
+      // 如果上面保留了旧的分组顺序，按状态可能已经移动过。
+      const localAdd = localAdds.get(merged.id)
+      if (localAdd) {
+        localAdd.habit = cloneHabit(merged)
+        localAdd.seq = Math.max(localAdd.seq, successSeq)
+      }
+    }
+  }
+
+  function removePendingOp(op: PendingHabitOp): void {
+    const list = pendingOps.get(op.habitId)
+    if (!list) return
+    const next = list.filter((item) => item.opId !== op.opId)
+    if (next.length === 0) pendingOps.delete(op.habitId)
+    else pendingOps.set(op.habitId, next)
+  }
+
+  function pumpSort(): void {
+    if (sortPumpRunning) return
+    sortPumpRunning = true
+    enqueueMutation(async (epoch) => {
       try {
-        await api.reorder(order)
-        if (epoch !== sessionEpoch) return
-        sortInFlightOrder = null
-        sortConfirmedSeq = ++mutationSeq
-        confirmedActiveOrder = order.slice()
-        if (sortPendingOrder !== null) {
-          startSortPump()
+        while (epoch === sessionEpoch && sortPendingOrder !== null) {
+          const order = sortPendingOrder
+          sortPendingOrder = null
+          sortInFlightOrder = order
+          try {
+            await api.reorder(order)
+            if (epoch !== sessionEpoch) return
+            sortInFlightOrder = null
+            confirmedActiveOrder = order.slice()
+            const successSeq = ++mutationSeq
+            if (sortPendingOrder === null) {
+              activeOrderOverride = {
+                ids: (activeOrderOverride?.ids ?? order).slice(),
+                seq: successSeq,
+              }
+            }
+            emit()
+          } catch (error) {
+            if (epoch !== sessionEpoch) return
+            sortInFlightOrder = null
+            if (isAbort(error)) return
+            if (error instanceof ApiError && error.status === 409) {
+              sortPendingOrder = null
+              void recoverAfterSortFailure(epoch, mutationSeq)
+              return
+            }
+            if (sortPendingOrder !== null) {
+              // 第一次没成，后面还有排队的：接着存最后的顺序。
+              continue
+            }
+            void recoverAfterSortFailure(epoch, mutationSeq)
+            return
+          }
+        }
+      } finally {
+        if (epoch === sessionEpoch) {
+          sortPumpRunning = false
+          if (sortPendingOrder !== null) pumpSort()
+        }
+      }
+    })
+  }
+
+  function recoverAfterSortFailure(
+    epoch: number,
+    fetchStartSeq: number,
+  ): Promise<void> {
+    // 取服务器顺序不和别的修改排队：取数慢的时候新建、改名还能成功。
+    // fetchStartSeq 用发出去那一刻的，之后再做成的事都不会被旧列表抹掉。
+    // 所有列表请求仍按先后排队，免得旧回应盖掉更新的列表。
+    return new Promise((resolve) => {
+      enqueueList({
+        mode: 'refresh',
+        mergeSeq: fetchStartSeq,
+        forceServerOrder: true,
+        resolve,
+        onSuccess: () => {
+          if (epoch !== sessionEpoch) return
+          showNotice('没存上，已经改回来了')
+        },
+        onError: (error) => {
+          if (epoch !== sessionEpoch) return
+          if (isAbort(error)) return
+          const { active, paused } = activeAndPaused(confirmedHabits)
+          const byId = new Map(active.map((habit) => [habit.id, habit]))
+          const ordered: HabitDto[] = []
+          for (const id of confirmedActiveOrder) {
+            const habit = byId.get(id)
+            if (habit) {
+              ordered.push(habit)
+              byId.delete(id)
+            }
+          }
+          for (const habit of active) {
+            if (byId.has(habit.id)) ordered.push(habit)
+          }
+          confirmedHabits = [...ordered, ...paused]
+          if (
+            activeOrderOverride !== null &&
+            activeOrderOverride.seq <= fetchStartSeq
+          ) {
+            activeOrderOverride = null
+          }
+          showNotice('没存上，已经改回来了')
+          emit()
+        },
+      })
+    })
+  }
+
+  function updateHabit(
+    id: string,
+    input: { name?: string; status?: HabitStatus },
+  ): Promise<HabitDto> {
+    const epoch = sessionEpoch
+    const patch: { name?: string; status?: HabitStatus } = {}
+    if (input.name !== undefined) patch.name = input.name
+    if (input.status !== undefined) patch.status = input.status
+    const seq = ++mutationSeq
+    return new Promise((resolve, reject) => {
+      const op: PendingHabitOp = {
+        opId: ++opIdSeq,
+        habitId: id,
+        kind: 'update',
+        patch,
+        seq,
+        startSeq: seq,
+        resolve,
+        reject,
+      }
+      const list = pendingOps.get(id) ?? []
+      list.push(op)
+      pendingOps.set(id, list)
+      emit()
+      enqueueMutation(async (runEpoch) => {
+        if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) {
+          removePendingOp(op)
+          reject(new RequestAbortedError())
           return
+        }
+        try {
+          op.startSeq = ++mutationSeq
+          const { habit } = await api.update(id, patch)
+          if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) {
+            removePendingOp(op)
+            reject(new RequestAbortedError())
+            return
+          }
+          removePendingOp(op)
+          applyUpdateSuccess(habit, patch, op.startSeq)
+          emit()
+          resolve(habit)
+        } catch (error) {
+          if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) {
+            removePendingOp(op)
+            reject(new RequestAbortedError())
+            return
+          }
+          removePendingOp(op)
+          emit()
+          if (isAbort(error)) {
+            reject(error)
+            return
+          }
+          reject(error)
+          reconcileAfterFailure(op.startSeq)
+        }
+      })
+    })
+  }
+
+  function resumeHabit(id: string): Promise<boolean> {
+    const target = displayedHabits().find((habit) => habit.id === id)
+    if (!target) return Promise.resolve(false)
+    if (target.status === 'active') return Promise.resolve(true)
+    const epoch = sessionEpoch
+    const seq = ++mutationSeq
+    return new Promise((resolve) => {
+      const op: PendingHabitOp = {
+        opId: ++opIdSeq,
+        habitId: id,
+        kind: 'resume',
+        patch: { status: 'active' },
+        seq,
+        startSeq: seq,
+        resolve: () => resolve(true),
+        reject: () => resolve(false),
+      }
+      // 这里不用 resolve/reject 字段，自己统一回 true/false。
+      const list = pendingOps.get(id) ?? []
+      list.push(op)
+      pendingOps.set(id, list)
+      emit()
+      enqueueMutation(async (runEpoch) => {
+        if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) {
+          removePendingOp(op)
+          resolve(false)
+          return
+        }
+        try {
+          op.startSeq = ++mutationSeq
+          const { habit } = await api.update(id, { status: 'active' })
+          if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) {
+            removePendingOp(op)
+            resolve(false)
+            return
+          }
+          removePendingOp(op)
+          applyUpdateSuccess(habit, { status: 'active' }, op.startSeq)
+          emit()
+          resolve(true)
+        } catch (error) {
+          if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) {
+            removePendingOp(op)
+            resolve(false)
+            return
+          }
+          removePendingOp(op)
+          emit()
+          if (isAbort(error)) {
+            resolve(false)
+            return
+          }
+          showNotice('没存上，已经改回来了')
+          emit()
+          resolve(false)
+          reconcileAfterFailure(op.startSeq)
+        }
+      })
+    })
+  }
+
+  function createHabit(input: {
+    id: string
+    name: string
+  }): Promise<HabitDto> {
+    const epoch = sessionEpoch
+    const seq = ++mutationSeq
+    return new Promise((resolve, reject) => {
+      const pending: PendingCreate = {
+        id: input.id,
+        name: input.name,
+        habit: {
+          id: input.id,
+          name: input.name,
+          status: 'active',
+          dates: [],
+          recent: [],
+        },
+        seq,
+        startSeq: seq,
+        resolve,
+        reject,
+      }
+      pendingCreates.set(input.id, pending)
+      emit()
+      enqueueMutation(async (runEpoch) => {
+        if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) {
+          pendingCreates.delete(input.id)
+          reject(new RequestAbortedError())
+          return
+        }
+        try {
+          pending.startSeq = ++mutationSeq
+          const { habit: created } = await api.create({
+            id: input.id,
+            name: input.name,
+          })
+          if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) {
+            pendingCreates.delete(input.id)
+            reject(new RequestAbortedError())
+            return
+          }
+          let finalHabit = created
+          if (created.name !== input.name) {
+            // 上一次其实存上了但回应丢了：带着同一个 id 拿到的是旧名字，再改成新名字。
+            if (!tombstones.has(created.id)) {
+              const merged = applyDateOps(cloneHabit(created))
+              replaceConfirmedHabit(merged, {
+                moveOnStatusChange: false,
+                forceEnd: true,
+              })
+              localAdds.set(created.id, {
+                seq: ++mutationSeq,
+                habit: cloneHabit(merged),
+                placement: { type: 'end' },
+              })
+              emit()
+            }
+            pending.startSeq = ++mutationSeq
+            const { habit: renamed } = await api.update(input.id, {
+              name: input.name,
+            })
+            if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) {
+              pendingCreates.delete(input.id)
+              reject(new RequestAbortedError())
+              return
+            }
+            finalHabit = renamed
+          }
+          pendingCreates.delete(input.id)
+          const successSeq = ++mutationSeq
+          if (!tombstones.has(input.id)) {
+            const merged = applyDateOps(cloneHabit(finalHabit))
+            replaceConfirmedHabit(merged, {
+              moveOnStatusChange: false,
+              forceEnd: true,
+            })
+            localName.set(input.id, {
+              value: merged.name,
+              seq: successSeq,
+            })
+            localAdds.set(input.id, {
+              seq: successSeq,
+              habit: cloneHabit(merged),
+              placement: { type: 'end' },
+            })
+          }
+          emit()
+          resolve(finalHabit)
+        } catch (error) {
+          if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) {
+            pendingCreates.delete(input.id)
+            reject(new RequestAbortedError())
+            return
+          }
+          pendingCreates.delete(input.id)
+          emit()
+          if (isAbort(error)) {
+            reject(error)
+            return
+          }
+          reject(error)
+          reconcileAfterFailure(pending.startSeq)
+        }
+      })
+    })
+  }
+
+  function moveActiveById(id: string, to: number): void {
+    const active = displayedHabits().filter(
+      (habit) => habit.status === 'active',
+    )
+    const from = active.findIndex((habit) => habit.id === id)
+    if (from < 0 || to < 0 || to >= active.length || from === to) return
+    const next = active.map((habit) => habit.id)
+    const [moved] = next.splice(from, 1)
+    if (!moved) return
+    next.splice(to, 0, moved)
+    const seq = ++mutationSeq
+    activeOrderOverride = { ids: next.slice(), seq }
+    sortPendingOrder = next.slice()
+    emit()
+    pumpSort()
+  }
+
+  function moveActive(from: number, to: number): void {
+    const active = displayedHabits().filter(
+      (habit) => habit.status === 'active',
+    )
+    const target = active[from]
+    if (!target) return
+    moveActiveById(target.id, to)
+  }
+
+  function deleteHabit(habitOrId: HabitDto | string): void {
+    const id = typeof habitOrId === 'string' ? habitOrId : habitOrId.id
+    const displayed = displayedHabits()
+    const habit = displayed.find((item) => item.id === id)
+    if (!habit) return
+    const group = groupKey(habit.status)
+    const groupHabits = displayed.filter(
+      (item) => item.status === habit.status,
+    )
+    const groupIndex = groupHabits.findIndex((item) => item.id === id)
+    const seq = ++mutationSeq
+    const record: UndoRecord = {
+      key: 0,
+      habit: cloneHabit(habit),
+      group,
+      index: groupIndex,
+      op: undefined as unknown as DeleteOp,
+    }
+    const op: DeleteOp = {
+      id,
+      habit: cloneHabit(habit),
+      group,
+      index: groupIndex,
+      seq,
+      startSeq: seq,
+      outcome: 'pending',
+      unknown: false,
+      undoRequested: false,
+      record,
+      toastKey: 0,
+    }
+    record.op = op
+    deleteOps.set(id, op)
+    tombstones.add(id)
+    removeConfirmedHabit(id)
+    removeFromOverride(id)
+    localAdds.delete(id)
+    pendingCreates.delete(id)
+    showUndo(record)
+    op.toastKey = record.key
+    emit()
+    const epoch = sessionEpoch
+    enqueueMutation(async (runEpoch) => {
+      if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) return
+      try {
+        await api.remove(id)
+        if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) return
+        op.outcome = 'success'
+        op.unknown = false
+        localName.delete(id)
+        localStatus.delete(id)
+        localAdds.delete(id)
+        for (const key of [...confirmedDateOps.keys()]) {
+          if (confirmedDateOps.get(key)?.habitId === id) {
+            confirmedDateOps.delete(key)
+          }
         }
         emit()
       } catch (error) {
-        if (epoch !== sessionEpoch) return
-        if (isAbort(error)) {
-          sortInFlightOrder = null
+        if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) return
+        if (isAbort(error)) return
+        if (error instanceof ApiError && error.status === 404) {
+          // 服务器上已经没有了，照删好了算。
+          op.outcome = 'success'
+          op.unknown = false
+          localName.delete(id)
+          localStatus.delete(id)
+          localAdds.delete(id)
+          emit()
           return
         }
-        sortInFlightOrder = null
-        sortPendingOrder = null
-        await recoverAfterSortFailure(epoch)
-      }
-    })()
-  }
-
-  async function recoverAfterSortFailure(epoch: number): Promise<void> {
-    try {
-      const result = await api.list()
-      if (epoch !== sessionEpoch) return
-      applyList(result, mutationSeq, true)
-      status = 'ready'
-      sortConfirmedSeq = ++mutationSeq
-    } catch (error) {
-      if (epoch !== sessionEpoch) return
-      if (isAbort(error)) return
-      // 取不到服务器现在的顺序时，退到最近一次知道的服务器顺序，不留半截。
-      const { active, paused } = activeAndPaused(serverHabits)
-      const byId = new Map(active.map((habit) => [habit.id, habit]))
-      const ordered: HabitDto[] = []
-      for (const id of confirmedActiveOrder) {
-        const habit = byId.get(id)
-        if (habit) {
-          ordered.push(habit)
-          byId.delete(id)
+        op.outcome = 'failed'
+        op.unknown = true
+        tombstones.delete(id)
+        if (!op.undoRequested) {
+          insertConfirmedHabit(cloneHabit(op.habit), op.group, op.index)
+          const restoreseq = ++mutationSeq
+          localAdds.set(id, {
+            seq: restoreseq,
+            habit: cloneHabit(op.habit),
+            placement: { type: 'insert', group: op.group, index: op.index },
+          })
+          localName.set(id, { value: op.habit.name, seq: restoreseq })
+          localStatus.set(id, {
+            value: op.habit.status,
+            seq: restoreseq,
+            moved: false,
+          })
+          insertIntoOverride(id, op.group, op.index)
+          if (toast === null || toast.key === op.toastKey) {
+            showNotice('没存上，已经改回来了')
+          }
         }
+        emit()
+        reconcileAfterFailure()
       }
-      for (const habit of active) {
-        if (byId.has(habit.id)) ordered.push(habit)
-      }
-      serverHabits = [...ordered, ...paused]
-      sortConfirmedSeq = ++mutationSeq
-    }
-    showNotice('没存上，已经改回来了')
-    emit()
+    })
   }
 
   function undoDelete(): void {
@@ -582,37 +1439,137 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
       }
       return
     }
-    const toastKey = record.key
+    const op = record.op
     undo = null
-    if (toast?.key === toastKey) toast = null
+    if (toast?.key === record.key) toast = null
+    op.undoRequested = true
+    tombstones.delete(op.id)
+    if (!confirmedHabits.some((habit) => habit.id === op.id)) {
+      insertConfirmedHabit(cloneHabit(op.habit), op.group, op.index)
+    }
+    const seq = ++mutationSeq
+    localAdds.set(op.id, {
+      seq,
+      habit: cloneHabit(op.habit),
+      placement: { type: 'insert', group: op.group, index: op.index },
+    })
+    insertIntoOverride(op.id, op.group, op.index)
     emit()
     const epoch = sessionEpoch
-    void (async () => {
-      if (record.deleteDone) {
-        await record.deleteDone.catch(() => false)
-        if (epoch !== sessionEpoch) return
+    enqueueMutation(async (runEpoch) => {
+      if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) return
+      if (op.outcome === 'failed' && !op.unknown) {
+        return
       }
-      // 删除本身失败时已经放回去了。
-      if (serverHabits.some((habit) => habit.id === record.habit.id)) return
       try {
-        const { habit } = await api.restore(record.habit.id)
-        if (epoch !== sessionEpoch) return
-        const group = groupKey(habit.status)
-        insertIntoGroup(habit, group, record.index)
-        touchedSeq.set(habit.id, ++mutationSeq)
-        deletedSeq.delete(habit.id)
+        const { habit } = await api.restore(op.id)
+        if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) return
+        const merged = applyDateOps(cloneHabit(habit))
+        insertConfirmedHabit(merged, groupKey(merged.status), op.index)
+        const successSeq = ++mutationSeq
+        localAdds.set(op.id, {
+          seq: successSeq,
+          habit: cloneHabit(merged),
+          placement: {
+            type: 'insert',
+            group: groupKey(merged.status),
+            index: op.index,
+          },
+        })
+        localName.set(op.id, { value: merged.name, seq: successSeq })
+        localStatus.set(op.id, {
+          value: merged.status,
+          seq: successSeq,
+          moved: false,
+        })
+        deleteOps.delete(op.id)
         emit()
       } catch (error) {
-        if (epoch !== sessionEpoch) return
+        if (runEpoch !== sessionEpoch || epoch !== sessionEpoch) return
         if (isAbort(error)) return
+        if (
+          error instanceof ApiError &&
+          error.status === 404 &&
+          op.outcome === 'failed' &&
+          op.unknown
+        ) {
+          // 删的时候回应丢了，不确定服务器上还有没有；重新取一次按服务器为准。
+          reconcileAfterFailure()
+          return
+        }
+        const definite =
+          error instanceof ApiError && error.status < 500
+        removeConfirmedHabit(op.id)
+        localAdds.delete(op.id)
+        localName.delete(op.id)
+        localStatus.delete(op.id)
+        if (definite) {
+          tombstones.add(op.id)
+        }
         const message =
           error instanceof ApiError
             ? error.message
             : '没存上，已经改回来了'
         showNotice(message)
         emit()
+        reconcileAfterFailure()
       }
-    })()
+    })
+  }
+
+  function toggleCheckin(habitId: string, date: string): void {
+    const habit = displayedHabits().find((item) => item.id === habitId)
+    if (!habit) return
+    if (habit.status !== 'active') return
+    const key = checkinKey(habitId, date)
+    const done = habit.dates.includes(date)
+    const desired = !done
+    let op = checkinOps.get(key)
+    if (!op) {
+      op = { desired, version: 0, inFlight: false, lastStartSeq: 0 }
+      checkinOps.set(key, op)
+    }
+    op.desired = desired
+    op.version += 1
+    checkinPending.set(key, {
+      habitId,
+      date,
+      value: desired,
+      seq: ++mutationSeq,
+      createdAt: desired ? new Date().toISOString() : null,
+    })
+    emit()
+    pumpCheckin(key, op)
+  }
+
+  function resetSession(username: string | null): void {
+    currentUser = username
+    sessionEpoch += 1
+    mutationRuntime = createMutationRuntime(sessionEpoch)
+    listRuntime = createListRuntime(sessionEpoch)
+    status = 'loading'
+    confirmedHabits = []
+    cards = null
+    mutationSeq = 0
+    cardsSeq = 0
+    tombstones.clear()
+    localName.clear()
+    localStatus.clear()
+    localAdds.clear()
+    confirmedDateOps.clear()
+    pendingOps.clear()
+    pendingCreates.clear()
+    deleteOps.clear()
+    checkinPending.clear()
+    checkinOps.clear()
+    activeOrderOverride = null
+    sortPendingOrder = null
+    sortInFlightOrder = null
+    sortPumpRunning = false
+    confirmedActiveOrder = []
+    toast = null
+    undo = null
+    emit()
   }
 
   return {
@@ -625,193 +1582,29 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     },
     setAuth(username) {
       if (username === currentUser) return
-      currentUser = username
-      sessionEpoch += 1
-      listRequestId += 1
-      listLoading = false
-      status = 'loading'
-      serverHabits = []
-      cards = null
-      checkinOverrides.clear()
-      checkinOps.clear()
-      touchedSeq.clear()
-      deletedSeq.clear()
-      toast = null
-      undo = null
-      sortInFlightOrder = null
-      sortPendingOrder = null
-      sortConfirmedSeq = 0
-      confirmedActiveOrder = []
-      mutationSeq = 0
-      cardsSeq = 0
-      emit()
+      resetSession(username)
     },
     setToday(nextToday) {
       today = nextToday
     },
     ensureLoaded() {
       if (currentUser === null) return
-      if (status === 'loading' && !listLoading) void load()
+      if (status === 'loading' && !listBusy()) void load()
     },
     load,
     retry() {
-      if (listLoading) return
+      if (currentUser === null) return
+      if (listBusy()) return
       void load()
     },
     refresh,
-    async createHabit(input) {
-      const epoch = sessionEpoch
-      const { habit: created } = await api.create({
-        id: input.id,
-        name: input.name,
-      })
-      if (epoch !== sessionEpoch) throw new RequestAbortedError()
-      let habit = created
-      if (created.name !== input.name) {
-        // 上一次其实存上了但回应丢了，这次带着同一个 id 拿到的是旧名字：先留下它，再改成新名字。
-        replaceOrInsert(created, false)
-        touchedSeq.set(created.id, ++mutationSeq)
-        emit()
-        const { habit: renamed } = await api.update(created.id, {
-          name: input.name,
-        })
-        if (epoch !== sessionEpoch) throw new RequestAbortedError()
-        habit = renamed
-      }
-      replaceOrInsert(habit, false)
-      touchedSeq.set(habit.id, ++mutationSeq)
-      emit()
-      return habit
-    },
-    async updateHabit(id, input) {
-      const epoch = sessionEpoch
-      const { habit } = await api.update(id, input)
-      if (epoch !== sessionEpoch) throw new RequestAbortedError()
-      replaceOrInsert(habit, false)
-      touchedSeq.set(habit.id, ++mutationSeq)
-      emit()
-      return habit
-    },
-    async resumeHabit(id) {
-      const target = serverHabits.find((habit) => habit.id === id)
-      if (!target) return false
-      if (target.status === 'active') return true
-      const epoch = sessionEpoch
-      const paused = serverHabits.filter((habit) => habit.status === 'paused')
-      const oldPausedIndex = paused.findIndex((habit) => habit.id === id)
-      replaceOrInsert({ ...target, status: 'active' }, true)
-      touchedSeq.set(id, ++mutationSeq)
-      emit()
-      try {
-        const { habit } = await api.update(id, { status: 'active' })
-        if (epoch !== sessionEpoch) return false
-        replaceOrInsert(habit, true)
-        touchedSeq.set(habit.id, ++mutationSeq)
-        emit()
-        return true
-      } catch (error) {
-        if (epoch !== sessionEpoch) return false
-        if (isAbort(error)) return false
-        insertIntoGroup(target, 'paused', oldPausedIndex)
-        touchedSeq.set(id, ++mutationSeq)
-        showNotice('没存上，已经改回来了')
-        emit()
-        return false
-      }
-    },
-    moveActive(from, to) {
-      const { active, paused } = activeAndPaused(serverHabits)
-      if (
-        from < 0 ||
-        to < 0 ||
-        from >= active.length ||
-        to >= active.length ||
-        from === to
-      ) {
-        return
-      }
-      const next = active.slice()
-      const [moved] = next.splice(from, 1)
-      if (!moved) return
-      next.splice(to, 0, moved)
-      serverHabits = [...next, ...paused]
-      mutationSeq += 1
-      sortPendingOrder = next.map((habit) => habit.id)
-      emit()
-      startSortPump()
-    },
-    deleteHabit(habitOrId) {
-      const id = typeof habitOrId === 'string' ? habitOrId : habitOrId.id
-      const index = serverHabits.findIndex((habit) => habit.id === id)
-      if (index === -1) return
-      const habit = serverHabits[index]
-      if (!habit) return
-      const group = groupKey(habit.status)
-      const groupHabits = serverHabits.filter(
-        (item) => item.status === habit.status,
-      )
-      const groupIndex = groupHabits.findIndex((item) => item.id === id)
-      serverHabits = serverHabits.filter((item) => item.id !== id)
-      deletedSeq.set(id, ++mutationSeq)
-      const record: UndoRecord = {
-        key: 0,
-        habit,
-        group,
-        index: groupIndex,
-        deleteDone: null,
-      }
-      showUndo(record)
-      emit()
-      const epoch = sessionEpoch
-      const deleteDone = api
-        .remove(id)
-        .then(() => true)
-        .catch((error: unknown) => {
-          if (epoch !== sessionEpoch) return false
-          if (isAbort(error)) return false
-          if (error instanceof ApiError && error.status === 404) {
-            // 服务器上已经没有了，照删好了算。
-            return true
-          }
-          if (!serverHabits.some((item) => item.id === id)) {
-            insertIntoGroup(habit, group, groupIndex)
-            touchedSeq.set(id, ++mutationSeq)
-            deletedSeq.delete(id)
-            if (toast === null || toast.key === record.key) {
-              showNotice('没存上，已经改回来了')
-            }
-            emit()
-          }
-          return false
-        })
-      record.deleteDone = deleteDone
-    },
-    toggleCheckin(habitId, date) {
-      const habit = serverHabits.find((item) => item.id === habitId)
-      if (!habit) return
-      if (habit.status !== 'active') return
-      const key = checkinKey(habitId, date)
-      const displayed = displayedHabits().find((item) => item.id === habitId)
-      const done = displayed?.dates.includes(date) ?? false
-      const desired = !done
-      let op = checkinOps.get(key)
-      if (!op) {
-        op = { desired, version: 0, inFlight: false }
-        checkinOps.set(key, op)
-      }
-      op.desired = desired
-      op.version += 1
-      checkinOverrides.set(key, {
-        habitId,
-        date,
-        value: desired,
-        seq: ++mutationSeq,
-        pending: true,
-        createdAt: desired ? new Date().toISOString() : null,
-      })
-      emit()
-      pumpCheckin(key, op)
-    },
+    createHabit,
+    updateHabit,
+    resumeHabit,
+    moveActive,
+    moveActiveById,
+    deleteHabit,
+    toggleCheckin,
     toastAction() {
       if (toast?.kind === 'undo') undoDelete()
       else if (toast !== null) {

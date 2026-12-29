@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   FOLD_ROW_KEY,
+  createPressTracker,
   arrangeSettleRows,
   doneSignature,
   signatureKeys,
@@ -154,5 +155,26 @@ describe('做完的放哪：排序和分组', () => {
     ])
     expect([...signatureKeys('')]).toEqual([])
     expect(doneSignature([], itemKey, done)).toBe('')
+  })
+})
+
+describe('按住状态：换种取消方式、多指、失焦都能放开', () => {
+  it('只有 touchcancel 没有 pointercancel 也能放开；一根手指放开另一根还按着；失焦全放开', () => {
+    const tracker = createPressTracker()
+    expect(tracker.held()).toBe(false)
+    tracker.down('touch', 1)
+    tracker.down('touch', 2)
+    expect(tracker.held()).toBe(true)
+    expect(tracker.up('touch', 1)).toBe(true)
+    expect(tracker.held()).toBe(true)
+    expect(tracker.up('touch', 2)).toBe(true)
+    expect(tracker.held()).toBe(false)
+    expect(tracker.up('touch', 2)).toBe(false)
+
+    tracker.down('pointer', 7)
+    tracker.down('touch', 9)
+    expect(tracker.releaseAll()).toBe(true)
+    expect(tracker.held()).toBe(false)
+    expect(tracker.releaseAll()).toBe(false)
   })
 })

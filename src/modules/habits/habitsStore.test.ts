@@ -10,6 +10,7 @@ import type {
 } from '../../../shared/schemas/index.ts'
 import { ApiError, NetworkError } from '../../lib/api'
 import type { HabitsApi } from './habitsApi'
+import type { HabitCheckinResult, HabitsListResult } from './habitsApi'
 import { createHabitsStore } from './habitsStore'
 import { habitStreak } from './habitForm'
 
@@ -752,5 +753,455 @@ describe('暂停和继续、换人退出', () => {
       store.getSnapshot().habits[0]?.recent.map((entry) => entry.date),
     ).toEqual([yesterday, TODAY])
     expect(store.getSnapshot().toast?.message).toBe('没存上，已经改回来了')
+  })
+})
+
+describe('三、返工必须修：退出再登录、删除、连点、改名顺序、旧列表', () => {
+  it('1. 同一个人退出再登录（不刷新）：旧列表、撤销提示、没发完的都作废，重新拿列表', async () => {
+    const fake = createFakeApi([habit('a', '旧的'), habit('b', '要删的')])
+    const originalList = fake.api.list
+    let listCalls = 0
+    fake.api.list = async () => {
+      listCalls += 1
+      return originalList()
+    }
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+    expect(listCalls).toBe(1)
+
+    const oldCheckin = deferred<HabitCheckinResult>()
+    fake.api.checkin = () => oldCheckin.promise
+    store.toggleCheckin('a', TODAY)
+    store.deleteHabit('b')
+    await flush()
+    expect(store.getSnapshot().toast?.actionLabel).toBe('撤销')
+
+    store.setAuth(null)
+    expect(store.getSnapshot()).toMatchObject({
+      owner: null,
+      status: 'loading',
+      habits: [],
+      cards: null,
+      toast: null,
+    })
+
+    // 退出后服务器上变了，同一个人再登录要重新拿，不留旧的。
+    fake.habits = [habit('a', '退出后改的')]
+    fake.cards = { left: 2, lastClaimDate: null }
+    store.setAuth('alice')
+    expect(store.getSnapshot()).toMatchObject({
+      owner: 'alice',
+      status: 'loading',
+      habits: [],
+      toast: null,
+    })
+    await store.load()
+    expect(listCalls).toBe(2)
+    expect(store.getSnapshot().habits.map((item) => item.name)).toEqual([
+      '退出后改的',
+    ])
+    expect(store.getSnapshot().cards?.left).toBe(2)
+    expect(store.getSnapshot().toast).toBeNull()
+
+    // 上一个人没发完的旧回应晚到，也不能改新登录后的列表。
+    oldCheckin.resolve({
+      date: TODAY,
+      done: true,
+      cards: { left: 9, lastClaimDate: null },
+    })
+    await flush()
+    expect(store.getSnapshot().habits[0]?.dates).toEqual([])
+    expect(store.getSnapshot().cards?.left).toBe(2)
+  })
+
+  it('2. 发出删除以后还没回来就刷新：任何列表都不能把它放回来；删成功也不消失', async () => {
+    const fake = createFakeApi([habit('a', '甲'), habit('b', '乙')])
+    const originalList = fake.api.list
+    let listCalls = 0
+    const staleList = deferred<HabitsListResult>()
+    fake.api.list = () => {
+      listCalls += 1
+      if (listCalls === 1) return originalList()
+      return staleList.promise
+    }
+    const removeDone = deferred<{ ok: true }>()
+    fake.api.remove = () => removeDone.promise
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+
+    store.deleteHabit('a')
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['b'])
+    const refreshing = store.refresh()
+    staleList.resolve({
+      habits: [habit('a', '甲'), habit('b', '乙')],
+      cards: { left: 0, lastClaimDate: null },
+    })
+    await refreshing
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['b'])
+
+    removeDone.resolve({ ok: true })
+    await flush()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['b'])
+    // 删除成功后服务器列表可能还有晚到的旧副本，也不能放回来。
+    await store.refresh()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['b'])
+  })
+
+  it('3. 连点打卡中间一次没成：后面点的接着发最后一次，不闪回；最后一次没成才弹回服务器样子', async () => {
+    const fake = createFakeApi([habit('a', '背单词')])
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+    const pending: Array<ReturnType<typeof deferred<HabitCheckinResult>>> = []
+    fake.api.checkin = (id, date, body) => {
+      fake.calls.checkin.push({ id, date, body: { ...body } })
+      const next = deferred<HabitCheckinResult>()
+      pending.push(next)
+      return next.promise
+    }
+
+    store.toggleCheckin('a', TODAY)
+    store.toggleCheckin('a', TODAY)
+    store.toggleCheckin('a', TODAY)
+    expect(store.getSnapshot().habits[0]?.dates).toEqual([TODAY])
+    expect(fake.calls.checkin).toHaveLength(1)
+
+    // 中间这一次出错，后面还有点的：不弹回、不提示，接着发最后那一次。
+    pending[0]?.reject(new NetworkError())
+    await flush()
+    expect(store.getSnapshot().habits[0]?.dates).toEqual([TODAY])
+    expect(store.getSnapshot().toast).toBeNull()
+    expect(fake.calls.checkin).toHaveLength(2)
+    expect(fake.calls.checkin[1]?.body.done).toBe(true)
+
+    // 最后一次也没存上：弹回服务器真的样子。
+    pending[1]?.reject(new NetworkError())
+    await flush()
+    expect(store.getSnapshot().habits[0]?.dates).toEqual([])
+    expect(store.getSnapshot().toast?.message).toBe('没存上，已经改回来了')
+  })
+
+  it('4. 改名 B 慢再改名 C 快：旧的回答不盖新的，同一习惯的修改排队发；暂停继续也一样', async () => {
+    const fake = createFakeApi([habit('a', '甲'), habit('b', '乙')])
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+
+    const pending: Array<
+      ReturnType<typeof deferred<{ habit: HabitDto }>>
+    > = []
+    fake.api.update = (id, input) => {
+      fake.calls.update.push({ id, input: { ...input } })
+      const next = deferred<{ habit: HabitDto }>()
+      pending.push(next)
+      return next.promise
+    }
+    const first = store.updateHabit('a', { name: 'B' })
+    expect(store.getSnapshot().habits.find((h) => h.id === 'a')?.name).toBe('B')
+    const second = store.updateHabit('a', { name: 'C' })
+    expect(store.getSnapshot().habits.find((h) => h.id === 'a')?.name).toBe('C')
+    expect(fake.calls.update).toHaveLength(1)
+    expect(fake.calls.update[0]?.input).toEqual({ name: 'B' })
+
+    // B 的回答后到，也不能把页面盖回 B；C 要等 B 完了才发。
+    pending[0]?.resolve({ habit: habit('a', 'B') })
+    await flush()
+    expect(store.getSnapshot().habits.find((h) => h.id === 'a')?.name).toBe('C')
+    expect(fake.calls.update).toHaveLength(2)
+    expect(fake.calls.update[1]?.input).toEqual({ name: 'C' })
+    pending[1]?.resolve({ habit: habit('a', 'C') })
+    await Promise.all([first, second])
+    expect(store.getSnapshot().habits.find((h) => h.id === 'a')?.name).toBe('C')
+
+    // 暂停（慢）再继续（快）：同样排队，旧的暂停回答回来也不闪回暂停。
+    const pausePending: Array<
+      ReturnType<typeof deferred<{ habit: HabitDto }>>
+    > = []
+    const before = fake.calls.update.length
+    fake.api.update = (id, input) => {
+      fake.calls.update.push({ id, input: { ...input } })
+      const next = deferred<{ habit: HabitDto }>()
+      pausePending.push(next)
+      return next.promise
+    }
+    const pause = store.updateHabit('a', { status: 'paused' })
+    expect(
+      store.getSnapshot().habits.find((h) => h.id === 'a')?.status,
+    ).toBe('paused')
+    const resume = store.resumeHabit('a')
+    expect(
+      store.getSnapshot().habits.find((h) => h.id === 'a')?.status,
+    ).toBe('active')
+    expect(fake.calls.update).toHaveLength(before + 1)
+    pausePending[0]?.resolve({ habit: habit('a', 'C', 'paused') })
+    await flush()
+    expect(
+      store.getSnapshot().habits.find((h) => h.id === 'a')?.status,
+    ).toBe('active')
+    expect(fake.calls.update).toHaveLength(before + 2)
+    expect(fake.calls.update[before + 1]?.input).toEqual({ status: 'active' })
+    pausePending[1]?.resolve({ habit: habit('a', 'C', 'active') })
+    expect(await pause).toMatchObject({ status: 'paused' })
+    expect(await resume).toBe(true)
+    expect(
+      store.getSnapshot().habits
+        .filter((item) => item.status === 'active')
+        .map((item) => item.id),
+    ).toEqual(['b', 'a'])
+  })
+
+  it('5. 排序没存上去拿列表很慢，期间新建、改名成功：旧列表回来都要留住', async () => {
+    const fake = createFakeApi([
+      habit('a', '甲'),
+      habit('b', '乙'),
+      habit('c', '丙'),
+    ])
+    const originalList = fake.api.list
+    let listCalls = 0
+    const slowList = deferred<HabitsListResult>()
+    fake.api.list = () => {
+      listCalls += 1
+      if (listCalls === 1) return originalList()
+      return slowList.promise
+    }
+    fake.api.reorder = async () => {
+      throw new ApiError(500, 'INTERNAL', '坏了')
+    }
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+
+    store.moveActive(0, 2)
+    await flush()
+    expect(listCalls).toBe(2)
+    // 列表还在路上：新建和改名都成功了。
+    await store.createHabit({ id: 'n1', name: '新建的' })
+    await store.updateHabit('a', { name: '甲改' })
+    expect(store.getSnapshot().habits.map((item) => item.name)).toContain(
+      '新建的',
+    )
+    expect(
+      store.getSnapshot().habits.find((item) => item.id === 'a')?.name,
+    ).toBe('甲改')
+
+    // 这份列表是发出去那一刻的旧样子：没有新建、名字也还是旧的。
+    slowList.resolve({
+      habits: [habit('a', '甲'), habit('b', '乙'), habit('c', '丙')],
+      cards: { left: 0, lastClaimDate: null },
+    })
+    await flush()
+    await flush()
+    const snapshot = store.getSnapshot()
+    expect(snapshot.habits.map((item) => item.id)).toEqual([
+      'a',
+      'b',
+      'c',
+      'n1',
+    ])
+    expect(snapshot.habits.find((item) => item.id === 'a')?.name).toBe('甲改')
+    expect(snapshot.habits.find((item) => item.id === 'n1')?.name).toBe(
+      '新建的',
+    )
+    expect(snapshot.toast?.message).toBe('没存上，已经改回来了')
+  })
+})
+
+describe('四处改坏必须让单元测试变红', () => {
+  it('旧刷新晚回来不能盖掉刚改成功的新名字', async () => {
+    const fake = createFakeApi([habit('a', '旧名')])
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+    const stale = deferred<HabitsListResult>()
+    fake.api.list = () => stale.promise
+    const refreshing = store.refresh()
+    await store.updateHabit('a', { name: '新名' })
+    expect(store.getSnapshot().habits[0]?.name).toBe('新名')
+    stale.resolve({
+      habits: [habit('a', '旧名')],
+      cards: { left: 0, lastClaimDate: null },
+    })
+    await refreshing
+    expect(store.getSnapshot().habits[0]?.name).toBe('新名')
+  })
+
+  it('刚删的还没回来时刷新，列表不能把它放回来', async () => {
+    const fake = createFakeApi([habit('a', '甲'), habit('b', '乙')])
+    const originalList = fake.api.list
+    let listCalls = 0
+    fake.api.list = () => {
+      listCalls += 1
+      if (listCalls === 1) return originalList()
+      return Promise.resolve({
+        habits: [habit('a', '甲'), habit('b', '乙')],
+        cards: { left: 0, lastClaimDate: null },
+      })
+    }
+    const removeDone = deferred<{ ok: true }>()
+    fake.api.remove = () => removeDone.promise
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+    store.deleteHabit('a')
+    await store.refresh()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['b'])
+    removeDone.resolve({ ok: true })
+    await flush()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual(['b'])
+  })
+
+  it('刷新回来时不能把发出去之后才新建成功的习惯抹掉', async () => {
+    const fake = createFakeApi([])
+    const originalList = fake.api.list
+    let listCalls = 0
+    const slowList = deferred<HabitsListResult>()
+    fake.api.list = () => {
+      listCalls += 1
+      if (listCalls === 1) return originalList()
+      return slowList.promise
+    }
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+    const refreshing = store.refresh()
+    await store.createHabit({ id: 'n1', name: '刚新建的' })
+    slowList.resolve({
+      habits: [],
+      cards: { left: 0, lastClaimDate: null },
+    })
+    await refreshing
+    expect(store.getSnapshot().habits.map((item) => item.name)).toEqual([
+      '刚新建的',
+    ])
+  })
+
+  it('删除失败要把习惯放回原来的位置并提示（不等重新取列表）', async () => {
+    const fake = createFakeApi([
+      habit('a', '甲'),
+      habit('b', '乙'),
+      habit('c', '丙'),
+    ])
+    const originalList = fake.api.list
+    let listCalls = 0
+    const slowList = deferred<HabitsListResult>()
+    fake.api.list = () => {
+      listCalls += 1
+      if (listCalls === 1) return originalList()
+      return slowList.promise
+    }
+    const removeDone = deferred<{ ok: true }>()
+    fake.api.remove = () => removeDone.promise
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+    store.deleteHabit('b')
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual([
+      'a',
+      'c',
+    ])
+    removeDone.reject(new NetworkError())
+    await flush()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual([
+      'a',
+      'b',
+      'c',
+    ])
+    expect(store.getSnapshot().toast?.message).toBe('没存上，已经改回来了')
+    slowList.resolve({
+      habits: [habit('a', '甲'), habit('b', '乙'), habit('c', '丙')],
+      cards: { left: 0, lastClaimDate: null },
+    })
+    await flush()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual([
+      'a',
+      'b',
+      'c',
+    ])
+  })
+})
+
+describe('排序失败排队：接着存最后的顺序，409 按服务器来', () => {
+  it('第一次存顺序失败时后面还挪了几次：接着存最后一次顺序，不丢', async () => {
+    const fake = createFakeApi([
+      habit('a', '甲'),
+      habit('b', '乙'),
+      habit('c', '丙'),
+    ])
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+    const pending: Array<ReturnType<typeof deferred<{ ok: true }>>> = []
+    fake.api.reorder = (ids) => {
+      fake.calls.reorder.push([...ids])
+      const next = deferred<{ ok: true }>()
+      pending.push(next)
+      return next.promise
+    }
+    store.moveActive(0, 2)
+    store.moveActive(0, 1)
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual([
+      'c',
+      'b',
+      'a',
+    ])
+    expect(fake.calls.reorder).toEqual([['b', 'c', 'a']])
+    pending[0]?.reject(new NetworkError())
+    await flush()
+    expect(fake.calls.reorder).toEqual([
+      ['b', 'c', 'a'],
+      ['c', 'b', 'a'],
+    ])
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual([
+      'c',
+      'b',
+      'a',
+    ])
+    pending[1]?.resolve({ ok: true })
+    await flush()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual([
+      'c',
+      'b',
+      'a',
+    ])
+    expect(store.getSnapshot().toast).toBeNull()
+  })
+
+  it('409 时按服务器顺序来并提示，排队的新顺序也不留半截', async () => {
+    const fake = createFakeApi([
+      habit('a', '甲'),
+      habit('b', '乙'),
+      habit('c', '丙'),
+    ])
+    const store = createHabitsStore({ api: fake.api, initialToday: TODAY })
+    store.setAuth('alice')
+    await store.load()
+    const pending: Array<ReturnType<typeof deferred<{ ok: true }>>> = []
+    fake.api.reorder = (ids) => {
+      fake.calls.reorder.push([...ids])
+      const next = deferred<{ ok: true }>()
+      pending.push(next)
+      return next.promise
+    }
+    fake.habits = [
+      habit('a', '甲'),
+      habit('b', '乙'),
+      habit('c', '丙'),
+      habit('d', '丁'),
+    ]
+    store.moveActive(0, 1)
+    store.moveActive(0, 1)
+    pending[0]?.reject(new ApiError(409, 'INVALID_INPUT', '习惯有变化'))
+    await flush()
+    await flush()
+    expect(store.getSnapshot().habits.map((item) => item.id)).toEqual([
+      'a',
+      'b',
+      'c',
+      'd',
+    ])
+    expect(store.getSnapshot().toast?.message).toBe('没存上，已经改回来了')
+    expect(fake.calls.reorder).toHaveLength(1)
   })
 })

@@ -20,6 +20,40 @@ export function signatureKeys(signature: string): Set<string> {
   return new Set(signature.split(SETTLE_SIGNATURE_SEP))
 }
 
+/**
+ * 手指/鼠标是否还按着：指针和触摸分开记，多根手指时放开一根还剩一根。
+ * 只来 touchcancel、没有 pointercancel 时，touch 那一份也要能放开；
+ * 窗口失焦、切到后台时一次全放开。
+ */
+export interface PressTracker {
+  down(source: 'pointer' | 'touch', id: number): void
+  up(source: 'pointer' | 'touch', id: number): boolean
+  releaseAll(): boolean
+  held(): boolean
+}
+
+export function createPressTracker(): PressTracker {
+  const pointers = new Set<number>()
+  const touches = new Set<number>()
+  return {
+    down(source, id) {
+      ;(source === 'touch' ? touches : pointers).add(id)
+    },
+    up(source, id) {
+      return (source === 'touch' ? touches : pointers).delete(id)
+    },
+    releaseAll() {
+      const had = pointers.size > 0 || touches.size > 0
+      pointers.clear()
+      touches.clear()
+      return had
+    },
+    held() {
+      return pointers.size > 0 || touches.size > 0
+    },
+  }
+}
+
 export interface SettleRow<T> {
   key: string
   item: T
