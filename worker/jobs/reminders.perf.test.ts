@@ -322,3 +322,221 @@ describe('提醒算力测量', () => {
     vi.restoreAllMocks()
   }, 30000)
 })
+
+const HABIT_USERS = 30
+const HABIT_COUNT = 10
+const HABIT_DAYS = 1095
+const HABIT_RUNS = 20
+const HABIT_NOW_DUE = Date.parse('2026-12-15T13:00:00Z') // 北京 21:00
+const HABIT_NOW_NOT_DUE = HABIT_NOW_DUE - 60_000 // 北京 20:59
+
+function habitTestEnv(overrides: Record<string, unknown> = {}): Env {
+  return {
+    ...(env as unknown as Record<string, unknown>),
+    ENCRYPTION_KEY,
+    ...overrides,
+  } as Env
+}
+
+function createSqlSpyDb(sqls: string[]): Env['DB'] {
+  const raw = Reflect.get(env, 'DB') as Env['DB']
+  return new Proxy(raw, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      if (prop === 'prepare') {
+        return (sql: string) => {
+          sqls.push(sql)
+          return (
+            value as (
+              query: string,
+            ) => ReturnType<Env['DB']['prepare']>
+          ).call(target, sql)
+        }
+      }
+      return (...args: unknown[]) =>
+        (value as (...a: unknown[]) => unknown).apply(target, args)
+    },
+  }) as Env['DB']
+}
+
+function habitSqlCount(sqls: readonly string[]): number {
+  return sqls.filter(
+    (sql) =>
+      /\bFROM\s+habits\b/i.test(sql) ||
+      /\bFROM\s+habit_checkins\b/i.test(sql),
+  ).length
+}
+
+describe('打卡提醒算力与查询次数', () => {
+  it('30 人 × 10 个习惯 × 3 年记录：到点多 1 条查询，算力在限额内', async () => {
+    const realLog = console.log.bind(console)
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    await prepareDatabase()
+    const db = createDb(habitTestEnv())
+    const key = testKey()
+    const notify = {
+      ...DEFAULT_NOTIFY,
+      summary: { ...DEFAULT_NOTIFY.summary, enabled: false },
+      deadline: { ...DEFAULT_NOTIFY.deadline, enabled: false },
+      itemReminder: { ...DEFAULT_NOTIFY.itemReminder, enabled: false },
+      habit: { ...DEFAULT_NOTIFY.habit, enabled: true, time: '21:00' },
+      backup: { ...DEFAULT_NOTIFY.backup, enabled: false },
+      holiday: { ...DEFAULT_NOTIFY.holiday, enabled: false },
+      wish: { ...DEFAULT_NOTIFY.wish, enabled: false },
+    }
+    const userKeyMap = new Map<string, string>()
+    const habitStatements: Array<{ sql: string; params: unknown[] }> = []
+    for (let i = 0; i < HABIT_USERS; i += 1) {
+      const userId = `u-habit-perf-${String(i).padStart(2, '0')}`
+      await insertUser(userId, userId.replace(/-/g, '_'))
+      const sendKey = `SCTFAKEHABITPERF${String(i).padStart(8, '0')}`
+      userKeyMap.set(sendKey, userId)
+      const secret = await encryptText(key, sendKey, {
+        userId,
+        purpose: 'push:serverchan',
+      })
+      if (!secret) throw new Error('测试加密失败')
+      await execSql(
+        `INSERT INTO push_channels (
+           id, user_id, provider, secret_encrypted, enabled,
+           last_success_at, last_error, session_encrypted,
+           updates_cursor, last_spoke_at, state, created_at
+         ) VALUES (?, ?, 'serverchan', ?, 1, NULL, NULL, NULL, NULL, NULL, 'ok', ?)`,
+        [newUuidV7(), userId, secret, '2026-12-01T00:00:00.000Z'],
+      )
+      await execSql(
+        `INSERT INTO user_prefs (user_id, notify) VALUES (?, ?)`,
+        [userId, JSON.stringify(notify)],
+      )
+      for (let j = 0; j < HABIT_COUNT; j += 1) {
+        habitStatements.push({
+          sql: `INSERT INTO habits (
+                  id, user_id, name, sort, status, created_at, updated_at, deleted_at
+                ) VALUES (?, ?, ?, ?, 'active', ?, ?, NULL)`,
+          params: [
+            `habit-${i}-${j}`,
+            userId,
+            `习惯${j}`,
+            j,
+            '2026-12-01T00:00:00.000Z',
+            '2026-12-01T00:00:00.000Z',
+          ],
+        })
+      }
+    }
+    for (let start = 0; start < habitStatements.length; start += 100) {
+      await batchRaw(db, habitStatements.slice(start, start + 100))
+    }
+    // 每个习惯的 3 年记录到昨天为止，今天全部没打；一条 SQL 插入全部。
+    await execSql(
+      `WITH digits(d) AS (
+         VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)
+       ),
+       nums(n) AS (
+         SELECT d0.d + 10 * d1.d + 100 * d2.d + 1000 * d3.d
+           FROM digits d0, digits d1, digits d2, digits d3
+          WHERE d0.d + 10 * d1.d + 100 * d2.d + 1000 * d3.d
+                BETWEEN 1 AND ?
+       )
+       INSERT INTO habit_checkins (id, habit_id, user_id, date)
+       SELECT 'c-' || h.id || '-' || n, h.id, h.user_id,
+              date('2026-12-15', '-' || n || ' days')
+         FROM habits h CROSS JOIN nums`,
+      [HABIT_DAYS],
+    )
+    const counts = await queryAll<{ habits: number; checkins: number }>(
+      `SELECT
+         (SELECT COUNT(*) FROM habits) AS habits,
+         (SELECT COUNT(*) FROM habit_checkins) AS checkins`,
+    )
+    expect(counts[0]).toEqual({
+      habits: HABIT_USERS * HABIT_COUNT,
+      checkins: HABIT_USERS * HABIT_COUNT * HABIT_DAYS,
+    })
+
+    let serverchanCalls = 0
+    const fetchImpl: FetchLike = async (input) => {
+      const url = String(input)
+      const match = /sctapi\.ftqq\.com\/([^/]+)\.send/.exec(url)
+      const userId = match ? userKeyMap.get(match[1] ?? '') : undefined
+      if (!userId) throw new Error('未知的 Server酱 测试地址')
+      serverchanCalls += 1
+      return new Response(JSON.stringify({ code: 0, message: 'ok' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+
+    // 查询次数：没到点一条习惯查询都没有、空跑还是 3 条；
+    // 到点 30 个人合在一次查询里查完。
+    const quietSqls: string[] = []
+    await runReminderJob({
+      key,
+      getDb: () => createDb(habitTestEnv({ DB: createSqlSpyDb(quietSqls) })),
+      fetch: fetchImpl,
+      now: () => HABIT_NOW_NOT_DUE,
+    })
+    expect(habitSqlCount(quietSqls)).toBe(0)
+    expect(quietSqls).toHaveLength(3)
+    const dueSqls: string[] = []
+    await runReminderJob({
+      key,
+      getDb: () => createDb(habitTestEnv({ DB: createSqlSpyDb(dueSqls) })),
+      fetch: fetchImpl,
+      now: () => HABIT_NOW_DUE,
+    })
+    expect(habitSqlCount(dueSqls)).toBe(1)
+    expect(serverchanCalls).toBe(HABIT_COUNT)
+
+    let lastCpu = 0
+    async function runHabitOnce(at: number): Promise<void> {
+      await runReminderJob({
+        key,
+        getDb: () => createDb(habitTestEnv()),
+        fetch: fetchImpl,
+        now: () => at,
+        onCpu: (ms) => {
+          lastCpu = ms
+        },
+      })
+    }
+    const reset = async (): Promise<void> => {
+      await execSql(
+        `DELETE FROM push_log WHERE dedupe_key = 'habit:2026-12-15'`,
+      )
+    }
+
+    await reset()
+    await runHabitOnce(HABIT_NOW_NOT_DUE)
+    const quietCpu: number[] = []
+    for (let round = 0; round < HABIT_RUNS; round += 1) {
+      await reset()
+      await runHabitOnce(HABIT_NOW_NOT_DUE)
+      quietCpu.push(lastCpu)
+    }
+    expect(serverchanCalls).toBe(HABIT_COUNT)
+
+    await reset()
+    await runHabitOnce(HABIT_NOW_DUE)
+    const dueCpu: number[] = []
+    const beforeDue = serverchanCalls
+    for (let round = 0; round < HABIT_RUNS; round += 1) {
+      await reset()
+      await runHabitOnce(HABIT_NOW_DUE)
+      dueCpu.push(lastCpu)
+    }
+    // 一次最多挑 10 个人发，30 个人分三次；这里只量算力，发送数单独核对。
+    expect(serverchanCalls - beforeDue).toBe(HABIT_COUNT * HABIT_RUNS)
+    const quiet = summarize(quietCpu)
+    const due = summarize(dueCpu)
+    const extraCpu =
+      Math.round((due.median - quiet.median) * 1000) / 1000
+    realLog(
+      `MEASURE remind-habit-30x10x3y extraQueries=1 quietCpuMedian=${quiet.median}ms quietCpuMax=${quiet.max}ms dueCpuMedian=${due.median}ms dueCpuMax=${due.max}ms extraCpuMedian=${extraCpu}ms runs=${HABIT_RUNS}`,
+    )
+    // 免费版一次运行只有 10 毫秒算力，这里留出余量。
+    expect(due.median).toBeLessThanOrEqual(10)
+    vi.restoreAllMocks()
+  }, 60000)
+})
