@@ -641,7 +641,16 @@ test('5. 今天页勾了去日历也是勾的；没存上两边都弹回', async
   await expect(row(calendarDay, '一起勾')).toHaveAttribute('data-done', '')
   await clickNav(page, '今天')
   await expectTodayPage(page)
-  await expect(row(listSection(page, '日程'), '一起勾')).toHaveAttribute(
+  // 默认收成一行：重新打开页面时已经做完的直接收着
+  const backSchedule = listSection(page, '日程')
+  const fold = backSchedule.getByRole('button', { name: '做完的 1 个' })
+  await expect(fold).toBeVisible()
+  await expect(
+    backSchedule.locator('.hd-row__title').filter({ hasText: '一起勾' }),
+  ).toHaveCount(0)
+  await fold.click()
+  await expect(fold).toHaveAttribute('aria-expanded', 'true')
+  await expect(row(backSchedule, '一起勾')).toHaveAttribute(
     'data-done',
     '',
   )
@@ -654,13 +663,13 @@ test('5. 今天页勾了去日历也是勾的；没存上两边都弹回', async
       body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
     }),
   )
-  await checkbox(listSection(page, '日程'), '一起勾').click()
+  await checkbox(backSchedule, '一起勾').click()
   await expect(undoToast(page)).toContainText('没存上，已经改回来了')
-  await expect(row(listSection(page, '日程'), '一起勾')).toHaveAttribute(
+  await expect(row(backSchedule, '一起勾')).toHaveAttribute(
     'data-done',
     '',
   )
-  await expect(checkbox(listSection(page, '日程'), '一起勾')).toHaveAttribute(
+  await expect(checkbox(backSchedule, '一起勾')).toHaveAttribute(
     'aria-checked',
     'true',
   )

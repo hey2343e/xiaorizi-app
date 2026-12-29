@@ -1047,6 +1047,8 @@ describe('节日装扮的 8 格设置', () => {
       holidayPen: 'wide',
       holidayInk: 'green',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: true,
       festival: false,
       festivalSway: true,

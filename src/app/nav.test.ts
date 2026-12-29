@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_NAV } from '../../shared/schemas/nav'
 import type { Nav } from '../../shared/schemas/nav'
-import { PAGES, computeNavigation, pageHasBottomNav } from './nav'
+import { PAGES, getSettingsCategory, computeNavigation, pageHasBottomNav } from './nav'
 
 describe('导航清单与「功能」计算', () => {
   it('默认 5 项时，导航栏是 5 项，「功能」只有分类', () => {
@@ -78,6 +78,37 @@ describe('导航清单与「功能」计算', () => {
       expect(page.title.length).toBeGreaterThan(0)
       expect(page.icon.length).toBeGreaterThan(0)
       if (page.parent) expect(PAGES[page.parent]).toBeDefined()
+    }
+  })
+
+  it('外观第二级前三行是颜色、做完以后、日历样子，都是外观的第三级、没有底部导航', () => {
+    expect(getSettingsCategory('appearance').items).toEqual([
+      'colors',
+      'donePlace',
+      'calendarLook',
+      'festival',
+      'navigation',
+    ])
+    expect(PAGES.colors).toMatchObject({
+      path: '/settings/colors',
+      title: '颜色',
+      parent: 'appearance',
+      icon: 'palette',
+    })
+    expect(PAGES.donePlace).toMatchObject({
+      path: '/settings/done-place',
+      title: '做完以后',
+      parent: 'appearance',
+      icon: 'checkbox-on',
+    })
+    expect(PAGES.calendarLook).toMatchObject({
+      path: '/settings/calendar-look',
+      title: '日历样子',
+      parent: 'appearance',
+      icon: 'calendar',
+    })
+    for (const id of ['colors', 'donePlace', 'calendarLook'] as const) {
+      expect(pageHasBottomNav(PAGES[id], DEFAULT_NAV)).toBe(false)
     }
   })
 

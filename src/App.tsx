@@ -254,6 +254,18 @@ function AppRoutes() {
           </Route>
           <Route element={<PlainLayout />}>
             <Route
+              path={PAGES.colors.path}
+              element={<SettingsCategoryPage category="appearance" part="colors" />}
+            />
+            <Route
+              path={PAGES.donePlace.path}
+              element={<SettingsCategoryPage category="appearance" part="donePlace" />}
+            />
+            <Route
+              path={PAGES.calendarLook.path}
+              element={<SettingsCategoryPage category="appearance" part="calendarLook" />}
+            />
+            <Route
               path={PAGES.festival.path}
               element={<FestivalSettingsPage />}
             />

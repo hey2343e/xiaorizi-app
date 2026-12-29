@@ -221,6 +221,9 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
       ['/me', '我的', true],
       ['/settings/categories', '分类', false],
       ['/settings/appearance', '外观', false],
+      ['/settings/colors', '颜色', false],
+      ['/settings/done-place', '做完以后', false],
+      ['/settings/calendar-look', '日历样子', false],
       ['/settings/reminders', '提醒', false],
       ['/settings/schedule', '日历和课表', false],
       ['/settings/account-data', '账号和数据', false],
@@ -499,8 +502,8 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     page,
   }) => {
     await mockSignedIn(page, ADMIN)
-    await page.goto('/settings/appearance')
-    await expect(heading(page, '外观')).toBeVisible()
+    await page.goto('/settings/colors')
+    await expect(heading(page, '颜色')).toBeVisible()
 
     await page
       .getByRole('radiogroup', { name: '马克笔' })
@@ -514,7 +517,7 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
 
     await page.reload()
-    await expect(heading(page, '外观')).toBeVisible()
+    await expect(heading(page, '颜色')).toBeVisible()
     await expect(page.locator('html')).toHaveAttribute('data-marker', 'pink')
     await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
 
@@ -589,6 +592,9 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
       '/calendar',
       '/me',
       '/settings/appearance',
+      '/settings/colors',
+      '/settings/done-place',
+      '/settings/calendar-look',
       '/settings/account-data',
       '/settings/account',
     ]) {

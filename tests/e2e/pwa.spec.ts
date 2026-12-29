@@ -1258,9 +1258,9 @@ test('点刷新没反应时，5 秒后直接刷新这一页', async ({ context }
 test('弹窗开着时先不出，关掉再出，没有底部导航时用低位置', async ({
   context,
 }) => {
-  const { page } = await openLoggedInPage(context, '/settings/appearance')
+  const { page } = await openLoggedInPage(context, '/settings/done-place')
   await waitForServiceWorker(page)
-  await expect(page.getByRole('heading', { name: '外观' })).toBeVisible({
+  await expect(page.getByRole('heading', { name: '做完以后' })).toBeVisible({
     timeout: 15000,
   })
   await page.getByRole('button', { name: '预览打卡横线' }).click()
@@ -1303,9 +1303,9 @@ test('正在输入框里填写时先不出，离开后再说', async ({ context 
 })
 
 test('撤销提示在显示时先不出，等它收起再出', async ({ context }) => {
-  const { page } = await openLoggedInPage(context, '/settings/appearance')
+  const { page } = await openLoggedInPage(context, '/settings/colors')
   await waitForServiceWorker(page)
-  await expect(page.getByRole('heading', { name: '外观' })).toBeVisible({
+  await expect(page.getByRole('heading', { name: '颜色' })).toBeVisible({
     timeout: 15000,
   })
   server?.setFailPrefsPatch(true)

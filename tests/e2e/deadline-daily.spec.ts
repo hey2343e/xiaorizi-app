@@ -652,17 +652,30 @@ test('6. 今天页：每天提醒的截止排在今天后面、去重、首页�
   await expect(row(schedule, '后一条')).toContainText('1月5日 12:00')
   await expect(row(schedule, '今天到期')).toContainText('今天截止')
 
-  // 勾了留在原处划掉，取消勾选马上变回来
+  // 默认收成一行：勾了先划掉，等 1.3 秒再收进「做完的 1 个」
   await waitCompletion(page, () =>
     checkbox(schedule, '每日截止').click(),
   )
   await expect(row(schedule, '每日截止')).toHaveAttribute('data-done', '')
   await expect(checkbox(schedule, '每日截止')).toBeChecked()
+  await expect(
+    schedule.getByRole('button', { name: '做完的 1 个' }),
+  ).toHaveCount(0)
+  await page.clock.fastForward(1300)
+  const fold = schedule.getByRole('button', { name: '做完的 1 个' })
+  await expect(fold).toBeVisible()
+  await expect(row(schedule, '每日截止')).toHaveCount(0)
+  await fold.click()
+  await expect(row(schedule, '每日截止')).toHaveAttribute('data-done', '')
+  // 取消勾选：等 1.3 秒回到原来的位置
   await waitCompletion(page, () =>
     checkbox(schedule, '每日截止').click(),
   )
   await expect(row(schedule, '每日截止')).not.toHaveAttribute('data-done', '')
   await expect(checkbox(schedule, '每日截止')).not.toBeChecked()
+  await page.clock.fastForward(1300)
+  await expect(fold).toHaveCount(0)
+  await expect(row(schedule, '每日截止')).toBeVisible()
   await waitCompletion(page, () =>
     checkbox(schedule, '每日截止').click(),
   )

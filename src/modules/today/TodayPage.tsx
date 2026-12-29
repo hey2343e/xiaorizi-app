@@ -69,6 +69,7 @@ export function TodayPage() {
     hasContent: boolean
   } | null>(null)
   const [refreshToken, setRefreshToken] = useState(0)
+  const [localToggleToken, setLocalToggleToken] = useState(0)
 
   // 只要今天前 30 天到今天这一段；每进一次页面都悄悄取一次（严格模式也只取一次）。
   useEffect(() => {
@@ -177,6 +178,7 @@ export function TodayPage() {
   showLocationToastRef.current = showLocationToast
 
   const handleToggle = useCallback((item: CalendarItem) => {
+    setLocalToggleToken((value) => value + 1)
     calendarStore.toggleItem(item)
   }, [])
   const handlePresence = useCallback(
@@ -268,6 +270,8 @@ export function TodayPage() {
           strike={effects.strike}
           refreshToken={refreshToken}
           dailyItems={dailyItems}
+          doneToday={effects.doneToday}
+          localToggleToken={localToggleToken}
           onToggle={handleToggle}
           onEdit={requestEdit}
           onDelete={requestDelete}

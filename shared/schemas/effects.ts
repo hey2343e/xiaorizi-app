@@ -8,6 +8,14 @@ export type FestivalPile = (typeof FESTIVAL_PILES)[number]
 export const LIST_STYLES = ['card', 'side'] as const
 export type ListStyle = (typeof LIST_STYLES)[number]
 
+/** 做完的放哪：打完的卡（打卡）收成一行（默认）、排到下面。 */
+export const DONE_HABIT_MODES = ['fold', 'sink'] as const
+export type DoneHabitMode = (typeof DONE_HABIT_MODES)[number]
+
+/** 做完的放哪：今天页做完的日程收成一行（默认）、排到下面、留在原处。 */
+export const DONE_TODAY_MODES = ['fold', 'sink', 'stay'] as const
+export type DoneTodayMode = (typeof DONE_TODAY_MODES)[number]
+
 /** 日视图换天：按钮（默认）、翻页、平移。 */
 export const DAY_TURNS = ['button', 'turn', 'slide'] as const
 export type DayTurn = (typeof DAY_TURNS)[number]
@@ -43,6 +51,8 @@ export const effectsSchema = z
     holidayPen: z.enum(HOLIDAY_PENS),
     holidayInk: z.enum(HOLIDAY_INKS),
     listStyle: z.enum(LIST_STYLES),
+    doneHabits: z.enum(DONE_HABIT_MODES),
+    doneToday: z.enum(DONE_TODAY_MODES),
     noteFlat: z.boolean(),
     festival: z.boolean(),
     festivalSway: z.boolean(),
@@ -65,6 +75,8 @@ export const effectsPatchSchema = z
     holidayPen: z.enum(HOLIDAY_PENS).optional(),
     holidayInk: z.enum(HOLIDAY_INKS).optional(),
     listStyle: z.enum(LIST_STYLES).optional(),
+    doneHabits: z.enum(DONE_HABIT_MODES).optional(),
+    doneToday: z.enum(DONE_TODAY_MODES).optional(),
     noteFlat: z.boolean().optional(),
     festival: z.boolean().optional(),
     festivalSway: z.boolean().optional(),
@@ -84,7 +96,7 @@ export const effectsPatchSchema = z
 export type Effects = z.infer<typeof effectsSchema>
 export type EffectsPatch = z.infer<typeof effectsPatchSchema>
 
-/** 默认值：细笔 + 翻页 + 日视图用按钮换天 + 列表卡片 + 不粘住便利贴的角；节日装扮全开、堆积正常、不过哪个节、不启动保护计划、还没放过跨年。 */
+/** 默认值：细笔 + 翻页 + 日视图用按钮换天 + 列表卡片 + 做完的都收成一行 + 不粘住便利贴的角；节日装扮全开、堆积正常、不过哪个节、不启动保护计划、还没放过跨年。 */
 export const DEFAULT_EFFECTS: Effects = {
   strike: 'pen',
   monthTurn: 'turn',
@@ -92,6 +104,8 @@ export const DEFAULT_EFFECTS: Effects = {
   holidayPen: 'wide',
   holidayInk: 'green',
   listStyle: 'card',
+  doneHabits: 'fold',
+  doneToday: 'fold',
   noteFlat: false,
   festival: true,
   festivalSway: true,
@@ -144,6 +158,18 @@ function parseListStyle(value: unknown): ListStyle {
     : DEFAULT_EFFECTS.listStyle
 }
 
+function parseDoneHabits(value: unknown): DoneHabitMode {
+  return value === 'fold' || value === 'sink'
+    ? value
+    : DEFAULT_EFFECTS.doneHabits
+}
+
+function parseDoneToday(value: unknown): DoneTodayMode {
+  return value === 'fold' || value === 'sink' || value === 'stay'
+    ? value
+    : DEFAULT_EFFECTS.doneToday
+}
+
 function parseBool(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback
 }
@@ -181,6 +207,8 @@ export function parseEffects(raw: unknown): Effects {
     holidayPen: parseHolidayPen(record.holidayPen),
     holidayInk: parseHolidayInk(record.holidayInk),
     listStyle: parseListStyle(record.listStyle),
+    doneHabits: parseDoneHabits(record.doneHabits),
+    doneToday: parseDoneToday(record.doneToday),
     noteFlat: parseBool(record.noteFlat, DEFAULT_EFFECTS.noteFlat),
     festival: parseBool(record.festival, DEFAULT_EFFECTS.festival),
     festivalSway: parseBool(

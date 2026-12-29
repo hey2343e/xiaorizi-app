@@ -817,6 +817,18 @@ const KNOWN_ROUTES: readonly KnownRoute[] = [
     howToOpen: '登录后打开；外观设置分类页',
   },
   {
+    path: '/settings/colors',
+    howToOpen: '登录后打开；外观的颜色第三级页',
+  },
+  {
+    path: '/settings/done-place',
+    howToOpen: '登录后打开；外观的做完以后第三级页',
+  },
+  {
+    path: '/settings/calendar-look',
+    howToOpen: '登录后打开；外观的日历样子第三级页',
+  },
+  {
     path: '/settings/install',
     howToOpen: '登录后打开；添加到桌面页',
   },
