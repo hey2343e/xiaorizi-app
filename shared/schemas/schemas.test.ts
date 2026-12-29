@@ -102,6 +102,8 @@ describe('默认值', () => {
       holidayPen: 'wide',
       holidayInk: 'green',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -228,6 +230,8 @@ describe('读取容错', () => {
       holidayPen: 'wide',
       holidayInk: 'green',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -245,6 +249,8 @@ describe('读取容错', () => {
       holidayPen: 'wide',
       holidayInk: 'green',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -276,6 +282,8 @@ describe('读取容错', () => {
       holidayPen: 'wide',
       holidayInk: 'green',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: true,
       festival: false,
       festivalSway: false,
@@ -307,6 +315,8 @@ describe('读取容错', () => {
       holidayPen: 'wide',
       holidayInk: 'green',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -355,6 +365,49 @@ describe('读取容错', () => {
     expect(unknown.festivalNewYear).toBe(2027)
     expect(parseEffects({ listStyle: 'side' }).listStyle).toBe('side')
     expect(effectsSchema.parse({ ...DEFAULT_EFFECTS, listStyle: 'side' }).listStyle).toBe('side')
+  })
+
+  it('effects 的做完的放哪：两格默认都收成一行；旧数据没有、坏值都退回默认；只传一样只改一样', () => {
+    const old = parseEffects({ strike: 'marker', monthTurn: 'slide' })
+    expect(old.doneHabits).toBe('fold')
+    expect(old.doneToday).toBe('fold')
+    expect(old.strike).toBe('marker')
+
+    const bad = parseEffects({
+      doneHabits: 'stay',
+      doneToday: 'above',
+      strike: 'marker',
+    })
+    expect(bad.doneHabits).toBe('fold')
+    expect(bad.doneToday).toBe('fold')
+    expect(bad.strike).toBe('marker')
+
+    expect(parseEffects({ doneHabits: 'sink' }).doneHabits).toBe('sink')
+    expect(parseEffects({ doneToday: 'sink' }).doneToday).toBe('sink')
+    expect(parseEffects({ doneToday: 'stay' }).doneToday).toBe('stay')
+    expect(parseEffects({ doneHabits: 'sink' }).doneToday).toBe('fold')
+    expect(parseEffects({ doneToday: 'stay' }).doneHabits).toBe('fold')
+    expect(
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, doneHabits: 'sink' }).doneHabits,
+    ).toBe('sink')
+    expect(
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, doneToday: 'stay' }).doneToday,
+    ).toBe('stay')
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, doneHabits: 'stay' }),
+    ).toThrow()
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, doneToday: 'above' }),
+    ).toThrow()
+    expect(effectsPatchSchema.parse({ doneHabits: 'sink' })).toEqual({
+      doneHabits: 'sink',
+    })
+    expect(effectsPatchSchema.parse({ doneToday: 'stay' })).toEqual({
+      doneToday: 'stay',
+    })
+    expect(() =>
+      effectsPatchSchema.parse({ doneToday: 'above' }),
+    ).toThrow()
   })
 
   it('effects 的日视图换天：默认按钮，旧数据没有这一格读成按钮，值不认识也退回按钮；认识的值保留', () => {
@@ -414,6 +467,8 @@ describe('读取容错', () => {
       holidayPen: 'thin',
       holidayInk: 'blue',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: false,
       festival: true,
       festivalSway: true,
