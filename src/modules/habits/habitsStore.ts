@@ -1512,7 +1512,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
             : '没存上，已经改回来了'
         showNotice(message)
         emit()
-        reconcileAfterFailure()
+        if (!definite) reconcileAfterFailure()
       }
     })
   }

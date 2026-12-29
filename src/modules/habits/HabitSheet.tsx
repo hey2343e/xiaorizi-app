@@ -117,7 +117,7 @@ export function HabitSheet({
   const trimmedName = normalizeHabitName(name)
   const validationError = composing
     ? undefined
-    : habitNameError(name, habits, editing?.id ?? null)
+    : habitNameError(name, habits, editing?.id ?? createIdRef.current)
 
   let nameError: string | undefined
   if (!composing) {
@@ -197,7 +197,7 @@ export function HabitSheet({
     setTried(true)
     const error = overLimit
       ? HABIT_NAME_TOO_LONG_MESSAGE
-      : habitNameError(name, habits, editing?.id ?? null)
+      : habitNameError(name, habits, editing?.id ?? createIdRef.current)
     if (error) {
       setNameErrorFocus((count) => count + 1)
       return
