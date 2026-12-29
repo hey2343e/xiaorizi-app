@@ -811,9 +811,9 @@ test('10. 320 宽、125% 字号、浅色和夜间没有横向滚动', async ({
     document.documentElement.style.fontSize = '125%'
   })
   await expectNoHorizontalOverflow(page, sample(page))
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await page
     .getByRole('radiogroup', { name: '底色' })

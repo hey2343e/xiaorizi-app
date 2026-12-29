@@ -958,9 +958,9 @@ test('13. 外观：翻页效果改名，日视图换天三档，存服务器', a
   page,
 }, testInfo) => {
   await prepareDayUser(page, testInfo, 12)
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/calendar-look')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '日历样子', level: 1 }),
   ).toBeVisible()
   await expect(page.getByText('换月效果')).toHaveCount(0)
   const turnGroup = page.getByRole('radiogroup', { name: '翻页效果' })

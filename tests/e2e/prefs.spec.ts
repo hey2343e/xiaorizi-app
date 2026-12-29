@@ -159,14 +159,18 @@ async function waitSheetStable(dialog: Locator): Promise<void> {
 }
 
 async function logoutViaUiWithoutReload(page: Page): Promise<void> {
-  const backToMe = page.getByRole('button', { name: '返回我的' })
-  if ((await backToMe.count()) > 0) {
-    await backToMe.click()
-  } else {
+  for (let step = 0; step < 4; step += 1) {
+    if (/\/me$/.test(new URL(page.url()).pathname)) break
+    const back = page.getByRole('button', { name: /^返回/ })
+    if ((await back.count()) > 0 && (await back.first().isVisible())) {
+      await back.first().click()
+      continue
+    }
     await page
       .getByRole('navigation', { name: '主导航' })
       .getByRole('link', { name: '我的' })
       .click()
+    break
   }
   await expect(page).toHaveURL(/\/me$/)
   await page.getByRole('link', { name: '账号和数据' }).click()
@@ -208,6 +212,11 @@ async function openAppearanceInApp(page: Page): Promise<void> {
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
   ).toBeVisible()
+  await page.getByRole('link', { name: '颜色' }).click()
+  await expect(page).toHaveURL(/\/settings\/colors$/)
+  await expect(
+    page.getByRole('heading', { name: '颜色', level: 1 }),
+  ).toBeVisible()
 }
 
 async function openAppearanceFromAccountWithoutReload(
@@ -225,6 +234,11 @@ async function openAppearanceFromAccountWithoutReload(
   await expect(page).toHaveURL(/\/settings\/appearance$/)
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+  await page.getByRole('link', { name: '颜色' }).click()
+  await expect(page).toHaveURL(/\/settings\/colors$/)
+  await expect(
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
 }
 
@@ -371,9 +385,9 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
     await route.continue()
   })
 
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await page
     .getByRole('radiogroup', { name: '底色' })
@@ -383,6 +397,10 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
     .getByRole('radiogroup', { name: '马克笔' })
     .getByRole('radio', { name: '粉' })
     .click()
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
   await page.getByRole('switch', { name: '粘住便利贴的角' }).click()
   await expectServerPrefs(page, {
     theme: { v: 1, marker: 'pink', base: 'dark' },
@@ -405,7 +423,10 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
     theme: null,
     effects: null,
   })
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
+  await expect(
+    page.getByRole('heading', { name: '颜色', level: 1 }),
+  ).toBeVisible()
   await expect(
     page.getByRole('radiogroup', { name: '底色' }).getByRole('radio', { name: '跟随系统' }),
   ).toBeChecked()
@@ -423,9 +444,9 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
   const contextA = await makeContext(browser, baseURL)
   const pageA = await contextA.newPage()
   await resetPrefs(pageA, user)
-  await pageA.goto('/settings/appearance')
+  await pageA.goto('/settings/colors')
   await expect(
-    pageA.getByRole('heading', { name: '外观', level: 1 }),
+    pageA.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await pageA
     .getByRole('radiogroup', { name: '底色' })
@@ -435,14 +456,26 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
     .getByRole('radiogroup', { name: '马克笔' })
     .getByRole('radio', { name: '粉' })
     .click()
+  await pageA.goto('/settings/done-place')
+  await expect(
+    pageA.getByRole('heading', { name: '做完以后', level: 1 }),
+  ).toBeVisible()
   await pageA
-    .getByRole('radiogroup', { name: '打卡横线' })
+    .getByRole('radiogroup', { name: '横线' })
     .getByRole('radio', { name: '马克笔' })
     .click()
+  await pageA.goto('/settings/calendar-look')
+  await expect(
+    pageA.getByRole('heading', { name: '日历样子', level: 1 }),
+  ).toBeVisible()
   await pageA
     .getByRole('radiogroup', { name: '翻页效果' })
     .getByRole('radio', { name: '平移' })
     .click()
+  await pageA.goto('/settings/appearance')
+  await expect(
+    pageA.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
   await pageA.getByRole('switch', { name: '粘住便利贴的角' }).click()
   await expectServerPrefs(pageA, {
     theme: { v: 1, marker: 'pink', base: 'dark' },
@@ -480,19 +513,25 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
   expect(pageEntries.every((entry) => entry.marker === 'pink')).toBe(true)
   expect(pageEntries[0].marker).toBe('pink')
 
-  await pageB.goto('/settings/appearance')
+  await pageB.goto('/settings/colors')
+  await expect(
+    pageB.getByRole('heading', { name: '颜色', level: 1 }),
+  ).toBeVisible()
   await expect(
     pageB.getByRole('radiogroup', { name: '底色' }).getByRole('radio', { name: '夜间手账' }),
   ).toBeChecked()
   await expect(
     pageB.getByRole('radiogroup', { name: '马克笔' }).getByRole('radio', { name: '粉' }),
   ).toBeChecked()
+  await pageB.goto('/settings/done-place')
   await expect(
-    pageB.getByRole('radiogroup', { name: '打卡横线' }).getByRole('radio', { name: '马克笔' }),
+    pageB.getByRole('radiogroup', { name: '横线' }).getByRole('radio', { name: '马克笔' }),
   ).toBeChecked()
+  await pageB.goto('/settings/calendar-look')
   await expect(
     pageB.getByRole('radiogroup', { name: '翻页效果' }).getByRole('radio', { name: '平移' }),
   ).toBeChecked()
+  await pageB.goto('/settings/appearance')
   await expect(pageB.getByRole('switch', { name: '粘住便利贴的角' })).toBeChecked()
   await pageB.goto('/settings/notifications')
   await expect(
@@ -546,7 +585,7 @@ test('搬一次：浏览器旧颜色搬到服务器；换没存过的人登录�
     theme: null,
     effects: null,
   })
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
     page.getByRole('radiogroup', { name: '底色' }).getByRole('radio', { name: '跟随系统' }),
   ).toBeChecked()
@@ -608,9 +647,9 @@ test('重现一：搬一次失败后甲不刷新退出，乙登录不会拿到�
     theme: null,
     effects: null,
   })
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await expect(
     page
@@ -781,7 +820,7 @@ test('换人登录（退出）：甲卡住的重新生成回应到乙登录后�
     .getByRole('radio', { name: '绿' })
     .click()
   expect((await patchResponse).status()).toBe(200)
-  await expect(page).toHaveURL(/\/settings\/appearance$/)
+  await expect(page).toHaveURL(/\/settings\/colors$/)
   await expect(page.getByText('登录已过期，请重新登录')).toHaveCount(0)
   await expectServerPrefs(page, {
     theme: { v: 1, marker: 'green', base: 'system' },
@@ -906,7 +945,7 @@ test('换人登录（登录过期）：甲卡住的 401 回应（带删 Cookie �
     .getByRole('radio', { name: '绿' })
     .click()
   expect((await patchResponse).status()).toBe(200)
-  await expect(page).toHaveURL(/\/settings\/appearance$/)
+  await expect(page).toHaveURL(/\/settings\/colors$/)
   await expect(page.getByText('登录已过期，请重新登录')).toHaveCount(0)
   await expectServerPrefs(page, {
     theme: { v: 1, marker: 'green', base: 'system' },
@@ -1030,6 +1069,8 @@ test('消息提醒页弹窗开着时按浏览器返回先关弹窗，再返回�
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
   ).toBeVisible()
+  await page.getByRole('link', { name: '颜色' }).click()
+  await expect(page).toHaveURL(/\/settings\/colors$/)
 
   await page
     .getByRole('radiogroup', { name: '马克笔' })
@@ -1103,9 +1144,9 @@ test('重现二：搬一次失败后甲改绿存成功再退出，乙登录仍�
     theme: null,
     effects: null,
   })
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await expect(
     page
@@ -1124,21 +1165,21 @@ test('外观：弹窗里选了两边一起变，换月小样能换月，示例�
   page,
 }, testInfo) => {
   await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 3))
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/done-place')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '做完以后', level: 1 }),
   ).toBeVisible()
 
   await page.getByRole('button', { name: '预览打卡横线' }).click()
   const strikeDialog = page.getByRole('dialog', { name: '打卡横线' })
   await expect(strikeDialog).toBeVisible()
   await strikeDialog
-    .getByRole('radiogroup', { name: '打卡横线' })
+    .getByRole('radiogroup', { name: '横线' })
     .getByRole('radio', { name: '马克笔' })
     .click()
   await expect(
     page
-      .getByRole('radiogroup', { name: '打卡横线' })
+      .getByRole('radiogroup', { name: '横线' })
       .getByRole('radio', { name: '马克笔' }),
   ).toBeChecked()
   const sampleRows = strikeDialog.locator('.hd-row')
@@ -1151,7 +1192,7 @@ test('外观：弹窗里选了两边一起变，换月小样能换月，示例�
   await expect(strikeDialog).toHaveCount(0)
   await expect(
     page
-      .getByRole('radiogroup', { name: '打卡横线' })
+      .getByRole('radiogroup', { name: '横线' })
       .getByRole('radio', { name: '马克笔' }),
   ).toBeChecked()
   // 示例打卡的勾选不存：重开后只有第一条是划掉的。
@@ -1166,6 +1207,10 @@ test('外观：弹窗里选了两边一起变，换月小样能换月，示例�
   )
   await strikeDialog2.getByRole('button', { name: '好了', exact: true }).click()
 
+  await page.goto('/settings/calendar-look')
+  await expect(
+    page.getByRole('heading', { name: '日历样子', level: 1 }),
+  ).toBeVisible()
   await page.getByRole('button', { name: '预览翻页效果' }).click()
   const turnDialog = page.getByRole('dialog', { name: '翻页效果' })
   await expect(turnDialog).toBeVisible()
@@ -1706,7 +1751,10 @@ test('存失败：颜色、开关、文字都弹回来并提示；断网时禁�
     })
   })
 
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
+  await expect(
+    page.getByRole('heading', { name: '颜色', level: 1 }),
+  ).toBeVisible()
   await page
     .getByRole('radiogroup', { name: '马克笔' })
     .getByRole('radio', { name: '粉' })
@@ -1723,6 +1771,10 @@ test('存失败：颜色、开关、文字都弹回来并提示；断网时禁�
   await toast.getByRole('button', { name: '知道了' }).click()
   await expect(toast).toHaveCount(0)
 
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
   const flatSwitch = page.getByRole('switch', { name: '粘住便利贴的角' })
   await flatSwitch.click()
   await expect(flatSwitch).toBeChecked()
@@ -1761,9 +1813,9 @@ test('存失败：颜色、开关、文字都弹回来并提示；断网时禁�
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.context().setOffline(false)
 
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await page.context().setOffline(true)
   await expect(
@@ -1771,6 +1823,10 @@ test('存失败：颜色、开关、文字都弹回来并提示；断网时禁�
       name: '粉',
     }),
   ).toBeDisabled()
+  await page.getByRole('button', { name: '返回外观', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
   await expect(
     page.getByRole('switch', { name: '粘住便利贴的角' }),
   ).toBeDisabled()
@@ -2252,9 +2308,9 @@ test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向�
 
   const checkPagesAt = async (width: number): Promise<void> => {
     await page.setViewportSize({ width, height: 780 })
-    await page.goto('/settings/appearance')
+    await page.goto('/settings/done-place')
     await expect(
-      page.getByRole('heading', { name: '外观', level: 1 }),
+      page.getByRole('heading', { name: '做完以后', level: 1 }),
     ).toBeVisible()
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '125%'
@@ -2283,7 +2339,7 @@ test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向�
     await checkPagesAt(width)
   }
 
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await page.evaluate(() => {
     document.documentElement.style.fontSize = '125%'
   })
@@ -2307,9 +2363,9 @@ test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
   const userA = accountAt(testInfo, 'prefsUsers', 8)
   const userB = accountAt(testInfo, 'migrateUsers', 6)
   await loginWith(page, userA)
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
 
   let releasePatch: (() => void) | null = null
@@ -2378,7 +2434,7 @@ test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
     .getByRole('radio', { name: '绿' })
     .click()
   expect((await bPatchResponse).status()).toBe(200)
-  await expect(page).toHaveURL(/\/settings\/appearance$/)
+  await expect(page).toHaveURL(/\/settings\/colors$/)
   await expect(page.getByText('登录已过期，请重新登录')).toHaveCount(0)
   await expectServerPrefs(page, {
     theme: { v: 1, marker: 'green', base: 'system' },
@@ -2394,9 +2450,9 @@ test('同一次登录里的请求返回 401 仍然回登录页并提示登录已
   page,
 }, testInfo) => {
   await loginWith(page, accountAt(testInfo, 'prefsUsers', 9))
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await page.route('**/api/prefs', async (route) => {
     if (route.request().method() !== 'PATCH') {
@@ -2783,9 +2839,9 @@ test('登录过期时也写标记：搬失败后甲真过期，不刷新换乙�
     theme: null,
     effects: null,
   })
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await expect(
     page

@@ -62,6 +62,19 @@ test('1. 外观里换列表样子：预览能勾不发请求、选了两边一�
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
   ).toBeVisible()
+  // 第二级外观里「日历样子」在前三行，「节日装扮」在它后面
+  const appearanceTitles = await page
+    .locator('.hd-row--setting .hd-row__title')
+    .allTextContents()
+  expect(appearanceTitles.slice(0, 3)).toEqual(['颜色', '做完以后', '日历样子'])
+  expect(appearanceTitles.indexOf('日历样子')).toBeLessThan(
+    appearanceTitles.indexOf('节日装扮'),
+  )
+  await page.getByRole('link', { name: '日历样子' }).click()
+  await expect(page).toHaveURL(/\/settings\/calendar-look$/)
+  await expect(
+    page.getByRole('heading', { name: '日历样子', level: 1 }),
+  ).toBeVisible()
   await expect(
     styleRadio(page).getByRole('radio', { name: '卡片' }),
   ).toBeChecked()
@@ -72,17 +85,17 @@ test('1. 外观里换列表样子：预览能勾不发请求、选了两边一�
   await expect(
     styleRow.getByRole('button', { name: '预览列表样子' }),
   ).toBeVisible()
-  // 位置在换月效果下面、节日装扮上面
+  // 位置在翻页效果、日视图换天下面
   const rowTexts = await page
-    .locator('.hd-row--pick, .hd-row--setting')
+    .locator('.hd-row--pick')
     .evaluateAll((elements) =>
       elements.map((element) => element.textContent?.trim() ?? ''),
     )
   const styleIndex = rowTexts.findIndex((text) => text.includes('列表样子'))
   const turnIndex = rowTexts.findIndex((text) => text.includes('翻页效果'))
-  const festivalIndex = rowTexts.findIndex((text) => text.includes('节日装扮'))
+  const dayTurnIndex = rowTexts.findIndex((text) => text.includes('日视图换天'))
   expect(styleIndex).toBeGreaterThan(turnIndex)
-  expect(festivalIndex).toBeGreaterThan(styleIndex)
+  expect(styleIndex).toBeGreaterThan(dayTurnIndex)
 
   await styleRow.getByRole('button', { name: '预览列表样子' }).click()
   const sheet = dialog(page, '列表样子')
@@ -165,7 +178,7 @@ test('1. 外观里换列表样子：预览能勾不发请求、选了两边一�
   // 刷新还在
   await page.reload()
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '日历样子', level: 1 }),
   ).toBeVisible()
   await expect(
     styleRadio(page).getByRole('radio', { name: '日期在左' }),
@@ -188,9 +201,9 @@ test('1. 外观里换列表样子：预览能勾不发请求、选了两边一�
     'data-style',
     'side',
   )
-  await pageB.goto('/settings/appearance')
+  await pageB.goto('/settings/calendar-look')
   await expect(
-    pageB.getByRole('heading', { name: '外观', level: 1 }),
+    pageB.getByRole('heading', { name: '日历样子', level: 1 }),
   ).toBeVisible()
   await expect(
     styleRadio(pageB).getByRole('radio', { name: '日期在左' }),
@@ -241,18 +254,26 @@ test('2. 旧数据没有列表样子、值不认识都按卡片显示，别的�
       'data-style',
       'card',
     )
-    await page.goto('/settings/appearance')
+    await page.goto('/settings/calendar-look')
     await expect(
-      page.getByRole('heading', { name: '外观', level: 1 }),
+      page.getByRole('heading', { name: '日历样子', level: 1 }),
     ).toBeVisible()
     await expect(
       styleRadio(page).getByRole('radio', { name: '卡片' }),
     ).toBeChecked()
+    await page.goto('/settings/done-place')
+    await expect(
+      page.getByRole('heading', { name: '做完以后', level: 1 }),
+    ).toBeVisible()
     await expect(
       page
-        .getByRole('radiogroup', { name: '打卡横线' })
+        .getByRole('radiogroup', { name: '横线' })
         .getByRole('radio', { name: '马克笔' }),
     ).toBeChecked()
+    await page.goto('/settings/appearance')
+    await expect(
+      page.getByRole('heading', { name: '外观', level: 1 }),
+    ).toBeVisible()
     await expect(
       page.getByRole('switch', { name: '粘住便利贴的角' }),
     ).toBeChecked()
@@ -267,9 +288,9 @@ test('3. 换人登录：甲选日期在左，乙看到默认卡片，甲再登�
   const userB = accountAt(testInfo, 'todayUsers', 4)
   await prepareAgendaStyleUser(page, testInfo, 'todayUsers', 3)
   await patchEffects(page, { ...DEFAULT_EFFECTS, festival: false })
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/calendar-look')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '日历样子', level: 1 }),
   ).toBeVisible()
   await styleRadio(page)
     .getByRole('radio', { name: '日期在左' })
@@ -289,9 +310,9 @@ test('3. 换人登录：甲选日期在左，乙看到默认卡片，甲再登�
     'data-style',
     'card',
   )
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/calendar-look')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '日历样子', level: 1 }),
   ).toBeVisible()
   await expect(
     styleRadio(page).getByRole('radio', { name: '卡片' }),
@@ -299,9 +320,9 @@ test('3. 换人登录：甲选日期在左，乙看到默认卡片，甲再登�
   await logoutViaUi(page)
 
   await loginWith(page, userA)
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/calendar-look')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '日历样子', level: 1 }),
   ).toBeVisible()
   await expect(
     styleRadio(page).getByRole('radio', { name: '日期在左' }),
@@ -390,12 +411,18 @@ test('4. 换了列表样子回到列表还停在同一天，展开的不收起�
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
   ).toBeVisible()
+  await page.getByRole('link', { name: '日历样子' }).click()
+  await expect(
+    page.getByRole('heading', { name: '日历样子', level: 1 }),
+  ).toBeVisible()
   await styleRadio(page)
     .getByRole('radio', { name: '日期在左' })
     .click()
   await expect.poll(async () => readServerEffects(page)).toMatchObject({
     listStyle: 'side',
   })
+  await page.getByRole('button', { name: '返回外观' }).click()
+  await expect(page).toHaveURL(/\/settings\/appearance$/)
   await page.getByRole('button', { name: '返回我的' }).click()
   await expect(page).toHaveURL(/\/me$/)
   await page
