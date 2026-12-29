@@ -5,7 +5,7 @@ import { isMarker } from '../../../shared/logic/theme'
 import type { PagerKind } from '../../design/assets/monthPager'
 import type { StrikeKind } from '../../design/assets/strike'
 import { getSettingsCategory, PAGES } from '../../app/nav'
-import type { CategoryId } from '../../app/nav'
+import type { CategoryId, PageId } from '../../app/nav'
 import { BackButton } from '../../app/BackButton'
 import { BottomSheet } from '../../components/ui/BottomSheet'
 import { Button } from '../../components/ui/Button'
@@ -22,7 +22,14 @@ import { usePrefs } from '../prefs/prefs-context'
 import { useInstallState } from '../install/useInstallState'
 import { MonthSample } from './MonthSample'
 import { ListSample } from './ListSample'
-import type { DayTurn, ListStyle } from '../../../shared/schemas/effects'
+import type {
+  DayTurn,
+  DoneHabitMode,
+  DoneTodayMode,
+  ListStyle,
+} from '../../../shared/schemas/effects'
+
+export type AppearancePart = 'colors' | 'donePlace' | 'calendarLook'
 
 const BASE_OPTIONS: readonly RadioOption[] = [
   { value: 'light', label: '浅色纸' },
@@ -58,6 +65,40 @@ const LIST_STYLE_OPTIONS: readonly RadioOption[] = [
   { value: 'side', label: '日期在左' },
 ]
 
+const DONE_HABITS_OPTIONS: readonly RadioOption[] = [
+  { value: 'fold', label: '收成一行' },
+  { value: 'sink', label: '排到下面' },
+]
+
+const DONE_TODAY_OPTIONS: readonly RadioOption[] = [
+  { value: 'fold', label: '收成一行' },
+  { value: 'sink', label: '排到下面' },
+  { value: 'stay', label: '留在原处' },
+]
+
+const TUCK_SAY: Record<DoneHabitMode, string> = {
+  fold: '全收成一行，点开能看',
+  sink: '划掉，排到没打的下面',
+}
+
+const PLAN_SAY: Record<DoneTodayMode, string> = {
+  fold: '全收成一行，点开能看',
+  sink: '划掉，排到没做的下面',
+  stay: '不排序，一直按时间排',
+}
+
+const PART_TITLES: Record<AppearancePart, string> = {
+  colors: '颜色',
+  donePlace: '做完以后',
+  calendarLook: '日历样子',
+}
+
+const APPEARANCE_SUBS: Partial<Record<PageId, string>> = {
+  colors: '底色、马克笔',
+  donePlace: '横线、收起来、排到下面',
+  calendarLook: '翻页、换天、列表',
+}
+
 const SAMPLE_HABITS = [
   '背单词',
   '晨跑',
@@ -88,6 +129,16 @@ function parseListStyle(value: string): ListStyle | null {
   return value === 'card' || value === 'side' ? value : null
 }
 
+function parseDoneHabits(value: string): DoneHabitMode | null {
+  return value === 'fold' || value === 'sink' ? value : null
+}
+
+function parseDoneToday(value: string): DoneTodayMode | null {
+  return value === 'fold' || value === 'sink' || value === 'stay'
+    ? value
+    : null
+}
+
 function HabitSample({
   title,
   kind,
@@ -116,8 +167,14 @@ function HabitSample({
   )
 }
 
-/** 设置大类页（外观、提醒、日历和课表、账号和数据、管理）。 */
-export function SettingsCategoryPage({ category }: { category: CategoryId }) {
+/** 设置大类页（外观、提醒、日历和课表、账号和数据、管理）和外观的三个第三级页。 */
+export function SettingsCategoryPage({
+  category,
+  part,
+}: {
+  category: CategoryId
+  part?: AppearancePart
+}) {
   const location = useLocation()
   const def = getSettingsCategory(category)
   const online = useBrowserOnline()
@@ -150,6 +207,10 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
     }
   }, [category])
 
+  useEffect(() => {
+    setPreview(null)
+  }, [part])
+
   const updateTheme = (patch: { base?: Base; marker?: typeof theme.marker }): void => {
     setTheme({
       v: 1,
@@ -175,7 +236,7 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
 
   const strikeRadio = (
     <RadioOptions
-      label="打卡横线"
+      label="横线"
       value={effects.strike}
       options={STRIKE_OPTIONS}
       disabled={!online}
@@ -217,15 +278,19 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
     />
   )
 
+  const title = part ? PART_TITLES[part] : def.title
+
   return (
     <>
       <PageHeader
-        title={def.title}
+        title={title}
         titleTabIndex={-1}
-        actions={[<BackButton key="back" parent="me" />]}
+        actions={[
+          <BackButton key="back" parent={part ? 'appearance' : 'me'} />,
+        ]}
       />
       <List>
-        {category === 'appearance' ? (
+        {part === 'colors' ? (
           <>
             <div className="hd-row hd-row--pick">
               <span className="hd-text-strong">底色</span>
@@ -252,13 +317,49 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
                 }}
               />
             </div>
+          </>
+        ) : null}
+        {part === 'donePlace' ? (
+          <>
             <div className="hd-row hd-row--pick">
-              <span className="hd-text-strong">打卡横线</span>
+              <span className="hd-text-strong">横线</span>
               <div className="hd-row__pick">
                 {strikeRadio}
                 {previewButton('strike', '打卡横线')}
               </div>
             </div>
+            <div className="hd-row hd-row--pick">
+              <span className="hd-text-strong">打完的卡</span>
+              <RadioOptions
+                label="打完的卡"
+                value={effects.doneHabits}
+                options={DONE_HABITS_OPTIONS}
+                disabled={!online}
+                onValueChange={(value) => {
+                  const doneHabits = parseDoneHabits(value)
+                  if (doneHabits) updateEffects({ doneHabits })
+                }}
+              />
+              <p className="hd-text-sub">{TUCK_SAY[effects.doneHabits]}</p>
+            </div>
+            <div className="hd-row hd-row--pick">
+              <span className="hd-text-strong">今天页做完的日程</span>
+              <RadioOptions
+                label="今天页做完的日程"
+                value={effects.doneToday}
+                options={DONE_TODAY_OPTIONS}
+                disabled={!online}
+                onValueChange={(value) => {
+                  const doneToday = parseDoneToday(value)
+                  if (doneToday) updateEffects({ doneToday })
+                }}
+              />
+              <p className="hd-text-sub">{PLAN_SAY[effects.doneToday]}</p>
+            </div>
+          </>
+        ) : null}
+        {part === 'calendarLook' ? (
+          <>
             <div className="hd-row hd-row--pick">
               <span className="hd-text-strong">翻页效果</span>
               <div className="hd-row__pick">
@@ -290,32 +391,35 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
           </>
         ) : null}
 
-        {def.items.map((pageId) => {
-          const page = PAGES[pageId]
-          const offlineBlocked = pageId === 'push' && !online
-          return (
-            <ListRow
-              key={pageId}
-              setting
-              icon={page.icon}
-              title={page.title}
-              end={
-                pageId === 'push' ? (
-                  pushTag ? (
-                    <span className="hd-text-sub">{pushTag}</span>
-                  ) : undefined
-                ) : page.soon ? (
-                  <span className="hd-text-sub">即将推出</span>
-                ) : undefined
-              }
-              arrow={!offlineBlocked}
-              href={offlineBlocked ? undefined : page.path}
-              state={offlineBlocked ? undefined : from}
-            />
-          )
-        })}
+        {part === undefined
+          ? def.items.map((pageId) => {
+              const page = PAGES[pageId]
+              const offlineBlocked = pageId === 'push' && !online
+              return (
+                <ListRow
+                  key={pageId}
+                  setting
+                  icon={page.icon}
+                  title={page.title}
+                  subtitle={APPEARANCE_SUBS[pageId]}
+                  end={
+                    pageId === 'push' ? (
+                      pushTag ? (
+                        <span className="hd-text-sub">{pushTag}</span>
+                      ) : undefined
+                    ) : page.soon ? (
+                      <span className="hd-text-sub">即将推出</span>
+                    ) : undefined
+                  }
+                  arrow={!offlineBlocked}
+                  href={offlineBlocked ? undefined : page.path}
+                  state={offlineBlocked ? undefined : from}
+                />
+              )
+            })
+          : null}
 
-        {category === 'appearance' ? (
+        {part === undefined && category === 'appearance' ? (
           <ListRow
             setting
             icon="note"
@@ -333,7 +437,9 @@ export function SettingsCategoryPage({ category }: { category: CategoryId }) {
           />
         ) : null}
 
-        {category === 'appearance' && !standalone ? (
+        {part === undefined &&
+        category === 'appearance' &&
+        !standalone ? (
           <ListRow
             setting
             icon="to-desktop"

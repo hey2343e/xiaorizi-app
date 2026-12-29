@@ -10,6 +10,9 @@ export type PageId =
   | 'me'
   | 'categories'
   | 'appearance'
+  | 'colors'
+  | 'donePlace'
+  | 'calendarLook'
   | 'install'
   | 'festival'
   | 'reminders'
@@ -97,6 +100,27 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '外观',
     parent: 'me',
     icon: 'palette',
+  },
+  colors: {
+    id: 'colors',
+    path: '/settings/colors',
+    title: '颜色',
+    parent: 'appearance',
+    icon: 'palette',
+  },
+  donePlace: {
+    id: 'donePlace',
+    path: '/settings/done-place',
+    title: '做完以后',
+    parent: 'appearance',
+    icon: 'checkbox-on',
+  },
+  calendarLook: {
+    id: 'calendarLook',
+    path: '/settings/calendar-look',
+    title: '日历样子',
+    parent: 'appearance',
+    icon: 'calendar',
   },
   install: {
     id: 'install',
@@ -353,7 +377,13 @@ const CATEGORY_DEFS: Record<CategoryId, SettingsCategoryDef> = {
     id: 'appearance',
     title: PAGES.appearance.title,
     icon: PAGES.appearance.icon,
-    items: ['festival', 'navigation'],
+    items: [
+      'colors',
+      'donePlace',
+      'calendarLook',
+      'festival',
+      'navigation',
+    ],
   },
   reminders: {
     id: 'reminders',
