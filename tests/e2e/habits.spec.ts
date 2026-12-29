@@ -67,6 +67,7 @@ interface HabitsFixture {
   failUpdateRemaining: number
   rejectReorderOnce: boolean
   reorderGates: Promise<void>[]
+  removeGates: Promise<void>[]
   addHabit(name: string, status?: HabitStatus, dates?: string[], user?: FakeUser): FakeHabit
   habits(): FakeHabit[]
   setHabits(next: FakeHabit[]): void
@@ -157,6 +158,7 @@ async function setupHabits(
     failUpdateRemaining: 0,
     rejectReorderOnce: false,
     reorderGates: [],
+    removeGates: [],
     addHabit(name, status = 'active', dates = [], target = user) {
       const list = habitsByUser.get(target.username) ?? []
       const created: FakeHabit = {
@@ -416,6 +418,8 @@ async function setupHabits(
     if (patchMatch && method === 'DELETE') {
       const id = decodeURIComponent(patchMatch[1] ?? '')
       fixture.calls.remove.push(id)
+      const removeGate = fixture.removeGates.shift()
+      if (removeGate) await removeGate
       const current = list()
       const index = current.findIndex((habit) => habit.id === id)
       if (index < 0) {
@@ -929,6 +933,13 @@ test('新习惯：20 个表情能打进去、第 21 个打不进并提示；重�
   await input.focus()
   await page.keyboard.insertText('😀')
   await expect(input).toHaveValue(twenty)
+  await expect(sheet.locator('.hd-field__error')).toContainText(
+    '名字最多 20 个字',
+  )
+
+  // 前面有空格粘 21 个字：先去掉前导空格再截，留下 20 个字。
+  await input.fill(`   ${'字'.repeat(21)}`)
+  await expect(input).toHaveValue('字'.repeat(20))
   await expect(sheet.locator('.hd-field__error')).toContainText(
     '名字最多 20 个字',
   )
@@ -1564,6 +1575,195 @@ test('换人登录、退出以后不留上一个人的习惯；日志和别人�
   expect(logs.join('\n')).not.toContain('私密习惯甲')
   expect(logs.join('\n')).not.toContain('私密习惯乙')
   expect(logs.join('\n')).not.toContain('另一个人的习惯')
+})
+
+test('同一个人退出再登录（页面不刷新）：旧列表、旧的已删除撤销、没发完的都没了，重新拿列表', async ({
+  page,
+}) => {
+  const fixture = await setupHabits(page, {
+    habits: [{ name: '旧习惯' }, { name: '要删的' }],
+  })
+  await gotoHabits(page, 2)
+  await editButton(page, '要删的').click()
+  const sheet = dialog(page, '改习惯')
+  await waitSheetIn(sheet)
+  await sheet.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(toast(page)).toContainText('已删除')
+  await expect.poll(() => fixture.calls.remove.length).toBe(1)
+
+  // 从别的页面退出，页面没有整个刷新。
+  await page.getByRole('button', { name: '返回学习' }).click()
+  await page.getByRole('navigation', { name: '主导航' })
+    .getByRole('link', { name: '我的', exact: true })
+    .click()
+  await expect(heading(page, '我的')).toBeVisible({ timeout: 15000 })
+  await page.getByRole('link', { name: '账号和数据' }).click()
+  await page.getByRole('link', { name: '账号与安全' }).click()
+  await expect(heading(page, '账号与安全')).toBeVisible({ timeout: 15000 })
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+
+  // 退出以后服务器上变了；同一个人再登录，一定要重新拿一次。
+  fixture.setHabits([
+    {
+      id: '00000000-0000-4000-8000-0000000000aa',
+      name: '新来的',
+      status: 'active',
+      dates: [],
+      recent: [],
+    },
+  ])
+  const listBefore = fixture.calls.list
+  const gate = deferred()
+  fixture.listGate = gate.promise
+  await page.getByLabel('用户名').fill('alice')
+  await page.getByLabel('密码', { exact: true }).fill('password-123')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(heading(page, '今天')).toBeVisible({ timeout: 15000 })
+  await expect.poll(() => fixture.calls.list).toBeGreaterThan(listBefore)
+  await expect(page.locator('body')).not.toContainText('旧习惯')
+  await expect(page.locator('body')).not.toContainText('要删的')
+  await expect(toast(page)).toHaveCount(0)
+  gate.release()
+  fixture.listGate = null
+  await expect(page.getByText('新来的', { exact: true }).first()).toBeVisible()
+  await expect(page.locator('body')).not.toContainText('旧习惯')
+  await expect(toast(page)).toHaveCount(0)
+})
+
+test('删了还没回来时刷新，列表不能把它放回来；删成功了也不消失', async ({
+  page,
+}) => {
+  const fixture = await setupHabits(page, {
+    habits: [{ name: '甲' }, { name: '乙' }],
+  })
+  await gotoHabits(page, 2)
+  const gate = deferred()
+  fixture.removeGates.push(gate.promise)
+  await editButton(page, '甲').click()
+  const sheet = dialog(page, '改习惯')
+  await waitSheetIn(sheet)
+  await sheet.getByRole('button', { name: '删除', exact: true }).click()
+  await expect.poll(() => fixture.calls.remove.length).toBe(1)
+  await expect(editButton(page, '甲')).toHaveCount(0)
+
+  // 删除请求还在路上，这时刷新拿到的还是带「甲」的旧列表。
+  const firstList = fixture.calls.list
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'))
+  })
+  await expect.poll(() => fixture.calls.list).toBeGreaterThan(firstList)
+  await expect(editButton(page, '甲')).toHaveCount(0)
+  await expect(editButton(page, '乙')).toBeVisible()
+
+  gate.release()
+  await expect
+    .poll(() => fixture.habits().some((habit) => habit.name === '甲'))
+    .toBe(false)
+  await expect(editButton(page, '甲')).toHaveCount(0)
+
+  // 删除成功以后再刷新，也不能把「甲」放回来。
+  const afterDelete = fixture.calls.list
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'))
+  })
+  await expect.poll(() => fixture.calls.list).toBeGreaterThan(afterDelete)
+  await expect(editButton(page, '甲')).toHaveCount(0)
+  await expect(editButton(page, '乙')).toBeVisible()
+})
+
+test('习惯管理页代码单独下载：首页不加载，下载失败显示现成的提示和重试', async ({
+  page,
+}) => {
+  await setupHabits(page, {
+    habits: [{ name: '背单词' }],
+  })
+  const requested: string[] = []
+  page.on('request', (request) => requested.push(request.url()))
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: '今天', level: 1 })).toBeVisible()
+  await expect(page.getByText('背单词', { exact: true }).first()).toBeVisible()
+  expect(
+    requested.some((url) => url.includes('/src/modules/habits/HabitsPage')),
+  ).toBe(false)
+
+  await page
+    .getByRole('navigation', { name: '主导航' })
+    .getByRole('link', { name: '学习', exact: true })
+    .click()
+  await expect(page.getByRole('heading', { name: '学习', level: 1 })).toBeVisible()
+  expect(
+    requested.some((url) => url.includes('/src/modules/habits/HabitsPage')),
+  ).toBe(false)
+
+  // 下载不到这一页的代码：用现成的加载失败提示，点重试能打开。
+  let fail = true
+  await page.route('**/src/modules/habits/HabitsPage*', async (route) => {
+    if (fail) {
+      fail = false
+      await route.abort('failed')
+      return
+    }
+    await route.continue()
+  })
+  await page.getByRole('button', { name: '管理习惯' }).click()
+  await expect(page.getByText('加载失败，请稍后重试', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '重试' }).click()
+  await expect(heading(page, '习惯')).toBeVisible({ timeout: 15000 })
+})
+
+test('拖动时最前面多了别人加的一个：松手按编号算，发出去的顺序不错位', async ({
+  page,
+  browserName,
+}) => {
+  const fixture = await setupHabits(page, {
+    habits: [{ name: '甲' }, { name: '乙' }, { name: '丙' }],
+  })
+  await gotoHabits(page, 3)
+  const pointer = await makePointer(page, browserName)
+  try {
+    const gripBox = await handle(page, '甲').boundingBox()
+    const targetBox = await row(page, '丙').boundingBox()
+    if (!gripBox || !targetBox) throw new Error('找不到拖动的位置')
+    const x = gripBox.x + gripBox.width / 2
+    const y = gripBox.y + gripBox.height / 2
+    const listBefore = fixture.calls.list
+    await pointer.drag(
+      x,
+      y,
+      targetBox.y + targetBox.height + 8 - y,
+      async () => {
+        fixture.setHabits([
+          {
+            id: '00000000-0000-4000-8000-000000000099',
+            name: '丁',
+            status: 'active',
+            dates: [],
+            recent: [],
+          },
+          ...fixture.habits(),
+        ])
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event('online'))
+        })
+        await expect.poll(() => fixture.calls.list).toBeGreaterThan(listBefore)
+        await expect
+          .poll(async () => activeTitles(page))
+          .toContain('丁')
+      },
+    )
+  } finally {
+    await pointer.close()
+  }
+  await expect.poll(async () => activeTitles(page)).toEqual([
+    '丁',
+    '乙',
+    '丙',
+    '甲',
+  ])
+  await expect
+    .poll(() => fixture.habits().map((habit) => habit.name))
+    .toEqual(['丁', '乙', '丙', '甲'])
 })
 
 test('320 宽、125% 字号、夜间、20 个长字不出格；无障碍检查', async ({

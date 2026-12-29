@@ -586,6 +586,7 @@ test('5. 焦点在被收起来的那一行上：移到「做完的 N 个」，�
   await expect(list.locator('button[data-fold]')).toHaveCount(0)
   await expect(row(list, '第一件')).toBeVisible()
   await expect(row(list, '第一件')).not.toHaveAttribute('data-done', '')
+  await expect(checkbox(list, '第一件')).toBeFocused()
 })
 
 test('6. 重复日程同一天出现、跨夜、同名、同一时间：key 不撞，顺序和原来一样', async ({

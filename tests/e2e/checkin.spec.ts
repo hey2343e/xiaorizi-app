@@ -1377,3 +1377,113 @@ test('16. 补打卡开着时，学习页先不显示补打昨天这一块', asyn
   await expect(page.getByRole('button', { name: /补打昨天的/ })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /补打以前的/ })).toHaveCount(0)
 })
+
+test('17. 手指按着时只来 touchcancel 没有 pointercancel 也能放开；多指一根放开还按着；失焦、切后台也能放开', async ({
+  page,
+}) => {
+  await setupHabits(page, {
+    habits: [{ name: '甲' }, { name: '乙' }, { name: '丙' }],
+  })
+  await page.goto('/study')
+  await expect(page.getByRole('heading', { name: '学习', level: 1 })).toBeVisible()
+  const card = studyTodayCard(page)
+
+  // 甲先打卡；计时器到点前在丙那一行按下两根手指（同时发 touch 的 pointerdown 给旧写法）。
+  await waitCheckinPut(page, () => checkboxIn(page, card, '甲').click())
+  const target = rowIn(page, card, '丙').locator('.hd-row__title')
+  await target.evaluate((element) => {
+    const withTouches = (type: string, ids: number[]): void => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'changedTouches', {
+        value: ids.map((identifier) => ({ identifier })),
+      })
+      element.dispatchEvent(event)
+    }
+    element.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 7,
+        pointerType: 'touch',
+        isPrimary: true,
+        button: 0,
+        clientX: 10,
+        clientY: 10,
+      }),
+    )
+    withTouches('touchstart', [7, 8])
+    ;(
+      window as unknown as {
+        __fireTouches?: (type: string, ids: number[]) => void
+      }
+    ).__fireTouches = withTouches
+  })
+  await page.clock.fastForward(1300)
+  await expect(foldButton(card, 1)).toHaveCount(0)
+  // 放开第一根，第二根还按着：还不挪。
+  await target.evaluate((element) => {
+    const fire = (
+      window as unknown as {
+        __fireTouches?: (type: string, ids: number[]) => void
+      }
+    ).__fireTouches
+    fire?.('touchend', [7])
+    void element
+  })
+  await expect(foldButton(card, 1)).toHaveCount(0)
+  // 只来 touchcancel，没有 pointercancel：放开最后一根就挪。
+  await target.evaluate(() => {
+    const fire = (
+      window as unknown as {
+        __fireTouches?: (type: string, ids: number[]) => void
+      }
+    ).__fireTouches
+    fire?.('touchcancel', [8])
+  })
+  await expect(foldButton(card, 1)).toBeVisible()
+
+  // 鼠标按着列表时窗口失焦：马上放开，到点的就挪。
+  await waitCheckinPut(page, () => checkboxIn(page, card, '乙').click())
+  const rowBox = await rowIn(page, card, '丙').locator('.hd-row__title').boundingBox()
+  if (!rowBox) throw new Error('找不到按住的列')
+  await page.mouse.move(rowBox.x + rowBox.width / 2, rowBox.y + rowBox.height / 2)
+  await page.mouse.down()
+  await page.clock.fastForward(1300)
+  await expect(foldButton(card, 1)).toBeVisible()
+  await expect(foldButton(card, 2)).toHaveCount(0)
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('blur'))
+  })
+  await expect(foldButton(card, 2)).toBeVisible()
+  await page.mouse.move(4, 4)
+  await page.mouse.up()
+
+  // 鼠标按着列表时切到后台：也能放开，回前台再挪。
+  await waitCheckinPut(page, () => checkboxIn(page, card, '丙').click())
+  const rowBox2 = await rowIn(page, card, '丙').locator('.hd-row__title').boundingBox()
+  if (!rowBox2) throw new Error('找不到按住的列')
+  await page.mouse.move(rowBox2.x + rowBox2.width / 2, rowBox2.y + rowBox2.height / 2)
+  await page.mouse.down()
+  await page.clock.fastForward(1300)
+  await expect(foldButton(card, 2)).toBeVisible()
+  await expect(foldButton(card, 3)).toHaveCount(0)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.clock.fastForward(1300)
+  await expect(foldButton(card, 3)).toBeVisible()
+  await page.mouse.move(4, 4)
+  await page.mouse.up()
+})
+

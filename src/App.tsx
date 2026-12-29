@@ -26,7 +26,7 @@ import { useRecoveryCodes } from './modules/account/recovery-codes-context'
 import { RecoveryCodesView } from './modules/account/RecoveryCodesView'
 import { SetupPage } from './modules/account/SetupPage'
 import { CategoriesPage } from './modules/categories/CategoriesPage'
-import { HabitsPage } from './modules/habits/HabitsPage'
+import { habitsStore } from './modules/habits/useHabits'
 import { MePage } from './modules/me/MePage'
 import { NotifySettingsPage } from './modules/settings/NotifySettingsPage'
 import { SettingsCategoryPage } from './modules/settings/SettingsCategoryPage'
@@ -78,6 +78,12 @@ const StudyPage = createLazyPage(() =>
   })),
 )
 
+const HabitsPage = createLazyPage(() =>
+  import('./modules/habits/HabitsPage').then((module) => ({
+    default: module.HabitsPage,
+  })),
+)
+
 function AccountPaper({ children }: { children: ReactNode }) {
   return <div className="hd-paper min-h-dvh">{children}</div>
 }
@@ -110,6 +116,22 @@ function AdminLoading() {
 
 function StudyLoading() {
   return <Skeleton rows={4} label="正在加载" />
+}
+
+function HabitsLoading() {
+  return <Skeleton rows={4} label="正在加载习惯" />
+}
+
+/** 在别的页面退出、换人也要把习惯的数据和撤销提示清掉；再登录一定重新拿。 */
+function HabitsSessionSync() {
+  const { state } = useAuth()
+  const username =
+    state.status === 'authenticated' ? state.user.username : null
+  useEffect(() => {
+    habitsStore.setAuth(username)
+    if (username !== null) habitsStore.ensureLoaded()
+  }, [username])
+  return null
 }
 
 /** 退出登录或换人时，清掉 ClawBot 的 pending；平时不加载这块代码。 */
@@ -287,7 +309,10 @@ function AppRoutes() {
               path={PAGES.categories.path}
               element={<CategoriesPage />}
             />
-            <Route path={PAGES.habits.path} element={<HabitsPage />} />
+            <Route
+              path={PAGES.habits.path}
+              element={<HabitsPage fallback={<HabitsLoading />} />}
+            />
             <Route
               path={`${PAGES.push.path}/*`}
               element={<PushPage fallback={<PushLoading />} />}
@@ -352,6 +377,7 @@ function App() {
         <FestivalProvider>
           <RecoveryCodesProvider>
             <PushPendingCleanup />
+            <HabitsSessionSync />
             <AppRoutes />
           </RecoveryCodesProvider>
         </FestivalProvider>

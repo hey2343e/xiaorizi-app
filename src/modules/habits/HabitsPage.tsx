@@ -33,6 +33,8 @@ export function HabitsPage() {
   const activeIdsRef = useRef<string[]>([])
   const namesRef = useRef(new Map<string, string>())
   const storeRef = useRef(store)
+  const dragIdsRef = useRef<string[] | null>(null)
+  const dragClearRef = useRef<number | null>(null)
 
   storeRef.current = store
   const active = habits.filter((habit) => habit.status === 'active')
@@ -45,19 +47,76 @@ export function HabitsPage() {
   useLayoutEffect(() => {
     const card = cardRef.current
     if (!card) return
-    return attachRowSort(card, {
+    const clearDragTimer = (): void => {
+      if (dragClearRef.current !== null) {
+        window.clearTimeout(dragClearRef.current)
+        dragClearRef.current = null
+      }
+    }
+    const onDragDown = (event: PointerEvent): void => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      const grip = target.closest<HTMLButtonElement>('.hd-handle')
+      if (!grip || grip.disabled) return
+      clearDragTimer()
+      dragIdsRef.current = [...activeIdsRef.current]
+    }
+    const scheduleClearDrag = (): void => {
+      clearDragTimer()
+      dragClearRef.current = window.setTimeout(() => {
+        dragClearRef.current = null
+        dragIdsRef.current = null
+      }, 450)
+    }
+    card.addEventListener('pointerdown', onDragDown, true)
+    window.addEventListener('pointerup', scheduleClearDrag, true)
+    window.addEventListener('pointercancel', scheduleClearDrag, true)
+    const stopSort = attachRowSort(card, {
       onSort: (from, to) => {
-        const ids = [...activeIdsRef.current]
+        clearDragTimer()
+        const snapshot = dragIdsRef.current
+        dragIdsRef.current = null
+        const currentIds = [...activeIdsRef.current]
+        if (snapshot !== null) {
+          const moved = snapshot[from]
+          if (!moved) return
+          const anchor = snapshot[to]
+          const ids = currentIds.filter((id) => id !== moved)
+          let insertAt = Math.min(to, ids.length)
+          if (anchor !== undefined) {
+            const anchorIndex = ids.indexOf(anchor)
+            if (anchorIndex >= 0) {
+              insertAt = to > from ? anchorIndex + 1 : anchorIndex
+            }
+          } else {
+            insertAt = to > from ? ids.length : 0
+          }
+          const name = namesRef.current.get(moved) ?? ''
+          flushSync(() => {
+            storeRef.current.moveActiveById(moved, insertAt)
+            setSaid(`${name}，挪到第 ${insertAt + 1} 个`)
+          })
+          return
+        }
+        const ids = [...currentIds]
         const [moved] = ids.splice(from, 1)
         if (!moved) return
         ids.splice(to, 0, moved)
         const name = namesRef.current.get(moved) ?? ''
         flushSync(() => {
-          storeRef.current.moveActive(from, to)
+          storeRef.current.moveActiveById(moved, to)
           setSaid(`${name}，挪到第 ${to + 1} 个`)
         })
       },
     })
+    return () => {
+      stopSort()
+      card.removeEventListener('pointerdown', onDragDown, true)
+      window.removeEventListener('pointerup', scheduleClearDrag, true)
+      window.removeEventListener('pointercancel', scheduleClearDrag, true)
+      clearDragTimer()
+      dragIdsRef.current = null
+    }
   }, [hasActive])
 
   // 切回前台、恢复联网时悄悄对一次服务器；排序和拖动中也不会把本地顺序盖掉。
