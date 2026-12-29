@@ -11,6 +11,7 @@ import type {
 import { ApiError, NetworkError } from '../../lib/api'
 import type { HabitsApi } from './habitsApi'
 import { createHabitsStore } from './habitsStore'
+import { habitStreak } from './habitForm'
 
 const TODAY = '2026-12-28'
 
@@ -229,8 +230,26 @@ describe('取数：列表、先显示后保存、乱序和弹回', () => {
     ])
     store.toggleCheckin('a', TODAY)
     expect(store.getSnapshot().habits[0]?.dates).toEqual([TODAY])
+    expect(
+      habitStreak(store.getSnapshot().habits[0]!, TODAY).current,
+    ).toBe(1)
     await flush()
     expect(store.getSnapshot().habits[0]?.dates).toEqual([TODAY])
+  })
+
+  it('过了零点：用设置的新今天去打卡', async () => {
+    const fake = createFakeApi([habit('a', '背单词')])
+    const store = createHabitsStore({
+      api: fake.api,
+      initialToday: '2026-12-28',
+    })
+    store.setAuth('alice')
+    await store.load()
+    store.setToday('2026-12-29')
+    store.toggleCheckin('a', '2026-12-29')
+    await flush()
+    expect(fake.calls.checkin[0]?.body.today).toBe('2026-12-29')
+    expect(store.getSnapshot().habits[0]?.dates).toEqual(['2026-12-29'])
   })
 
   it('连着点同一个：界面跟最后一次点的一样，服务器也收到最后那一下', async () => {

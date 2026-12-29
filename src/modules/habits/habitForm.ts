@@ -16,8 +16,7 @@ export const HABIT_NAME_TOO_LONG_MESSAGE = (() => {
   const result = habitNameSchema.safeParse(
     'x'.repeat(HABIT_NAME_MAX_LENGTH + 1),
   )
-  if (result.success) return `名字最多 ${HABIT_NAME_MAX_LENGTH} 个字`
-  return result.error.issues[0]?.message ?? ''
+  return result.success ? '' : (result.error.issues[0]?.message ?? '')
 })()
 
 /** 名字的错误提示；空、换行、超长用共享 schema 的原话，重名也要用共享的文案。 */

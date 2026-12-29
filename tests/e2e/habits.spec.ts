@@ -854,6 +854,25 @@ test('加载中用骨架屏；没加载出来能重试', async ({ page }) => {
   await expect(row(page, '背单词')).toBeVisible()
 })
 
+test('过了零点：今天跟着变，连续天数立刻跟着变', async ({ page }) => {
+  await page.clock.install({
+    time: new Date('2026-12-28T23:59:00+08:00'),
+  })
+  await setupHabits(page, {
+    habits: [
+      {
+        name: '背单词',
+        dates: ['2026-12-27'],
+      },
+    ],
+  })
+  await gotoHabits(page, 1)
+  await expect(row(page, '背单词')).toContainText('连续 1 天 · 最长 1 天')
+  await page.clock.fastForward(120000)
+  await expect(row(page, '背单词')).toContainText('最长 1 天')
+  await expect(row(page, '背单词')).not.toContainText('连续')
+})
+
 test('断网：+、把手、继续、行都不能点，能看；恢复后能点', async ({
   page,
 }) => {
