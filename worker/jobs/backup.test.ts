@@ -49,6 +49,265 @@ beforeEach(async () => {
   }
 })
 
+describe('习惯与打卡记录的备份和清理', () => {
+  async function seedHabit(input: {
+    id: string
+    userId: string
+    name: string
+    sort: number
+    status?: string
+    createdAt?: string
+    updatedAt?: string
+    deletedAt?: string | null
+  }): Promise<void> {
+    await execSql(
+      `INSERT INTO habits (
+         id, user_id, name, sort, status, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.id,
+        input.userId,
+        input.name,
+        input.sort,
+        input.status ?? 'active',
+        input.createdAt ?? '2026-12-01T00:00:00.000Z',
+        input.updatedAt ?? '2026-12-01T00:00:00.000Z',
+        input.deletedAt ?? null,
+      ],
+    )
+  }
+
+  async function seedCheckin(input: {
+    id: string
+    habitId: string
+    userId: string
+    date: string
+    createdAt?: string
+  }): Promise<void> {
+    await execSql(
+      `INSERT INTO habit_checkins (
+         id, habit_id, user_id, date, created_at
+       ) VALUES (?, ?, ?, ?, ?)`,
+      [
+        input.id,
+        input.habitId,
+        input.userId,
+        input.date,
+        input.createdAt ?? '2026-12-15T00:00:00.000Z',
+      ],
+    )
+  }
+
+  it('两张表能备（软删除也备）、能还原，再备一次一字不差；只留挂在这份备份习惯上的打卡记录', async () => {
+    await insertUser('u-habit', 'u_habit')
+    await insertUser('u-other', 'u_other')
+    await seedHabit({
+      id: 'h-active',
+      userId: 'u-habit',
+      name: '背单词',
+      sort: 0,
+    })
+    await seedHabit({
+      id: 'h-paused',
+      userId: 'u-habit',
+      name: '跑步',
+      sort: 1,
+      status: 'paused',
+    })
+    await seedHabit({
+      id: 'h-deleted',
+      userId: 'u-habit',
+      name: '删掉的',
+      sort: 2,
+      deletedAt: '2026-12-10T00:00:00.000Z',
+    })
+    await seedCheckin({
+      id: 'c1',
+      habitId: 'h-active',
+      userId: 'u-habit',
+      date: '2026-12-14',
+    })
+    await seedCheckin({
+      id: 'c2',
+      habitId: 'h-active',
+      userId: 'u-habit',
+      date: '2026-12-15',
+    })
+    await seedCheckin({
+      id: 'c3',
+      habitId: 'h-paused',
+      userId: 'u-habit',
+      date: '2026-12-13',
+    })
+    await seedCheckin({
+      id: 'c4',
+      habitId: 'h-deleted',
+      userId: 'u-habit',
+      date: '2026-12-01',
+    })
+    // 这一条挂在别人的习惯上，不属于 u-other 的这份备份。
+    await seedCheckin({
+      id: 'c-cross',
+      habitId: 'h-active',
+      userId: 'u-other',
+      date: '2026-12-12',
+    })
+
+    await runScheduled(beijing('2026-12-15', '03:05'))
+    const first = await readBackupJson('2026-12-15')
+    expect(first.schemaVersion).toBe(1)
+    const habitTables = first.users.find((user) => user.userId === 'u-habit')
+      ?.tables
+    const otherTables = first.users.find((user) => user.userId === 'u-other')
+      ?.tables
+    expect(habitTables?.habits).toEqual([
+      {
+        id: 'h-active',
+        user_id: 'u-habit',
+        name: '背单词',
+        sort: 0,
+        status: 'active',
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        id: 'h-deleted',
+        user_id: 'u-habit',
+        name: '删掉的',
+        sort: 2,
+        status: 'active',
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+        deleted_at: '2026-12-10T00:00:00.000Z',
+      },
+      {
+        id: 'h-paused',
+        user_id: 'u-habit',
+        name: '跑步',
+        sort: 1,
+        status: 'paused',
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+        deleted_at: null,
+      },
+    ])
+    expect(habitTables?.habit_checkins?.map((row) => row.id)).toEqual([
+      'c1',
+      'c2',
+      'c3',
+      'c4',
+    ])
+    expect(otherTables?.habits).toEqual([])
+    expect(otherTables?.habit_checkins).toEqual([])
+
+    await clearData()
+    await restoreBackup(first)
+    await runScheduled(beijing('2026-12-16', '03:05'))
+    const second = await readBackupJson('2026-12-16')
+    expect(second.schemaVersion).toBe(1)
+    expect(JSON.stringify(second.users)).toBe(JSON.stringify(first.users))
+  })
+
+  it('清理：29 天留、31 天连同打卡记录一起清，没删除的习惯和记录一行不少，脏日期不清', async () => {
+    await insertUser('u-hclean', 'u_hclean')
+    await setPrefs('u-hclean', { notify: JSON.stringify(quietNotify()) })
+    const at = beijing('2026-12-15', '03:05')
+    await seedHabit({
+      id: 'h-live',
+      userId: 'u-hclean',
+      name: '正常习惯',
+      sort: 0,
+    })
+    await seedHabit({
+      id: 'h-29',
+      userId: 'u-hclean',
+      name: '29 天',
+      sort: 1,
+      deletedAt: new Date(at - 29 * DAY_MS).toISOString(),
+    })
+    await seedHabit({
+      id: 'h-31',
+      userId: 'u-hclean',
+      name: '31 天',
+      sort: 2,
+      deletedAt: new Date(at - 31 * DAY_MS).toISOString(),
+    })
+    await seedHabit({
+      id: 'h-dirty',
+      userId: 'u-hclean',
+      name: '日期不对',
+      sort: 3,
+      deletedAt: '不是日期',
+    })
+    await seedCheckin({
+      id: 'c-live',
+      habitId: 'h-live',
+      userId: 'u-hclean',
+      date: '2026-12-15',
+    })
+    await seedCheckin({
+      id: 'c-29',
+      habitId: 'h-29',
+      userId: 'u-hclean',
+      date: '2026-12-14',
+    })
+    await seedCheckin({
+      id: 'c-31',
+      habitId: 'h-31',
+      userId: 'u-hclean',
+      date: '2026-12-13',
+    })
+    await seedCheckin({
+      id: 'c-dirty',
+      habitId: 'h-dirty',
+      userId: 'u-hclean',
+      date: '2026-12-12',
+    })
+
+    await runScheduled(beijing('2026-12-15', '03:05'))
+    expect(
+      await queryAll(`SELECT id FROM habits WHERE id = 'h-31'`),
+    ).toHaveLength(1)
+    expect(
+      await queryAll(`SELECT id FROM habit_checkins WHERE id = 'c-31'`),
+    ).toHaveLength(1)
+    await runScheduled(beijing('2026-12-15', '03:09'))
+    expect(
+      await queryAll(`SELECT id FROM habits WHERE id = 'h-31'`),
+    ).toHaveLength(1)
+    const sqlLog: string[] = []
+    await runScheduled(
+      beijing('2026-12-15', '03:10'),
+      testEnv({ DB: makeSqlLogDb(sqlLog) }),
+    )
+    expect((await readState()).cleanupDate).toBe('2026-12-15')
+
+    expect(
+      (
+        await queryAll<{ id: string }>(
+          `SELECT id FROM habits ORDER BY id`,
+        )
+      ).map((row) => row.id),
+    ).toEqual(['h-29', 'h-dirty', 'h-live'])
+    expect(
+      (
+        await queryAll<{ id: string }>(
+          `SELECT id FROM habit_checkins ORDER BY id`,
+        )
+      ).map((row) => row.id),
+    ).toEqual(['c-29', 'c-dirty', 'c-live'])
+    // D1 外键始终开着，删除习惯时级联也会带走打卡记录；这里再确认清理自己
+    // 明确删了旧习惯的打卡记录，不依赖级联这一层保险。
+    expect(
+      sqlLog.some((sql) => /DELETE\s+FROM\s+habit_checkins\b/i.test(sql)),
+    ).toBe(true)
+    expect(
+      sqlLog.some((sql) => /DELETE\s+FROM\s+habits\b/i.test(sql)),
+    ).toBe(true)
+  })
+})
+
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -253,6 +512,25 @@ function makeHookedDb(
           )
       }
       return (value as (...a: unknown[]) => unknown).bind(target)
+    },
+  }) as Env['DB']
+}
+
+/** 测试用：记录经过 prepare 的 SQL 文字（含 batch 里的），不改结果。 */
+function makeSqlLogDb(sqlLog: string[]): Env['DB'] {
+  const rawDb = Reflect.get(env, 'DB') as Env['DB']
+  return new Proxy(rawDb, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (prop === 'prepare' && typeof value === 'function') {
+        return (sql: string) => {
+          sqlLog.push(sql)
+          return (
+            value as (text: string) => ReturnType<Env['DB']['prepare']>
+          ).call(target, sql)
+        }
+      }
+      return typeof value === 'function' ? value.bind(target) : value
     },
   }) as Env['DB']
 }
@@ -805,6 +1083,10 @@ describe('能还原、内容与保留份数', () => {
           shares: JSON.stringify(first.users[0]?.tables.shares ?? []),
           push_channels: JSON.stringify(
             first.users[0]?.tables.push_channels ?? [],
+          ),
+          habits: JSON.stringify(first.users[0]?.tables.habits ?? []),
+          habit_checkins: JSON.stringify(
+            first.users[0]?.tables.habit_checkins ?? [],
           ),
         },
         first.exportedAt,

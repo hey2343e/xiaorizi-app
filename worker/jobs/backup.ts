@@ -236,6 +236,23 @@ export const BACKUP_COLUMNS: Record<string, Record<string, boolean>> = {
     patch: true,
     completed_at: true,
   },
+  habits: {
+    id: true,
+    user_id: true,
+    name: true,
+    sort: true,
+    status: true,
+    created_at: true,
+    updated_at: true,
+    deleted_at: true,
+  },
+  habit_checkins: {
+    id: true,
+    habit_id: true,
+    user_id: true,
+    date: true,
+    created_at: true,
+  },
 }
 
 export const BACKUP_TABLE_ORDER = [
@@ -246,6 +263,8 @@ export const BACKUP_TABLE_ORDER = [
   'event_overrides',
   'shares',
   'push_channels',
+  'habits',
+  'habit_checkins',
 ] as const
 
 export type BackupTableName = (typeof BACKUP_TABLE_ORDER)[number]
@@ -256,6 +275,7 @@ interface TableSpec {
   columns: string[]
   filterColumn: string
   orderBy: string
+  parentColumn?: string
 }
 
 function backedColumnsFor(table: string): string[] {
@@ -268,18 +288,29 @@ function backedColumnsFor(table: string): string[] {
 
 const TABLE_FILTERS: Record<
   BackupTableName,
-  { filterColumn: string; orderBy: string }
+  { filterColumn: string; orderBy: string; parentColumn?: string }
 > = {
   users: { filterColumn: 'id', orderBy: 'id' },
   user_prefs: { filterColumn: 'user_id', orderBy: 'user_id' },
   categories: { filterColumn: 'user_id', orderBy: 'id' },
   events: { filterColumn: 'user_id', orderBy: 'id' },
   // 单次改动挂在日程上，也按 user_id 归到这个人。
-  event_overrides: { filterColumn: 'user_id', orderBy: 'id' },
+  event_overrides: {
+    filterColumn: 'user_id',
+    orderBy: 'id',
+    parentColumn: 'event_id',
+  },
   // 共享关系由授权的人保留；被共享者不需要在备份里再存一份，否则还原会重复。
   shares: { filterColumn: 'owner_user_id', orderBy: 'id' },
   // 密码、令牌、会话标识、SendKey 都不备；只记绑过哪种、开关有没有开。
   push_channels: { filterColumn: 'user_id', orderBy: 'provider' },
+  habits: { filterColumn: 'user_id', orderBy: 'id' },
+  // 打卡记录只留挂在这份备份里的习惯上的。
+  habit_checkins: {
+    filterColumn: 'user_id',
+    orderBy: 'id',
+    parentColumn: 'habit_id',
+  },
 }
 
 const TABLE_SPECS: Record<BackupTableName, TableSpec> = Object.fromEntries(
@@ -293,6 +324,9 @@ const TABLE_SPECS: Record<BackupTableName, TableSpec> = Object.fromEntries(
         columns: backedColumnsFor(table),
         filterColumn: filter.filterColumn,
         orderBy: filter.orderBy,
+        ...(filter.parentColumn
+          ? { parentColumn: filter.parentColumn }
+          : {}),
       },
     ]
   }),
@@ -499,7 +533,9 @@ async function fetchRange(
     params.push(afterKey)
   }
   if (allowedIdsJson !== null) {
-    conditions.push(`"event_id" IN (SELECT value FROM json_each(?))`)
+    conditions.push(
+      `"${spec.parentColumn ?? 'event_id'}" IN (SELECT value FROM json_each(?))`,
+    )
     params.push(allowedIdsJson)
   }
   params.push(limit)
@@ -727,11 +763,20 @@ export async function collectBackup(
     const rowCounts = {} as Record<BackupTableName, number>
     const tableBytes = {} as Record<BackupTableName, number>
     const needsEventIds = estimates.event_overrides.count > 0
+    const needsHabitIds = estimates.habit_checkins.count > 0
     let eventIdsJson = '[]'
+    let habitIdsJson = '[]'
     for (const table of BACKUP_TABLE_ORDER) {
       const spec = TABLE_SPECS[table]
-      const collectKeys = table === 'events' && needsEventIds
-      const allowedIdsJson = table === 'event_overrides' ? eventIdsJson : null
+      const collectKeys =
+        (table === 'events' && needsEventIds) ||
+        (table === 'habits' && needsHabitIds)
+      const allowedIdsJson =
+        table === 'event_overrides'
+          ? eventIdsJson
+          : table === 'habit_checkins'
+            ? habitIdsJson
+            : null
       const fetched = await fetchUserTableJson(
         db,
         spec,
@@ -744,6 +789,10 @@ export async function collectBackup(
       if (table === 'events' && needsEventIds) {
         // 先取日程，记下这份备份里实际有哪些日程；单次改动只留挂在这些日程上的。
         eventIdsJson = JSON.stringify(fetched.keys ?? [])
+      }
+      if (table === 'habits' && needsHabitIds) {
+        // 先取习惯，记下这份备份里实际有哪些习惯；打卡记录只留挂在这些习惯上的。
+        habitIdsJson = JSON.stringify(fetched.keys ?? [])
       }
       tables[table] = fetched.json
       rowCounts[table] = fetched.rows
@@ -858,6 +907,19 @@ async function purgeSoftDeleted(
     },
     {
       sql: `DELETE FROM events
+             WHERE ${validDeletedAt} AND deleted_at < ?`,
+      params: [cutoff],
+    },
+    {
+      sql: `DELETE FROM habit_checkins
+             WHERE habit_id IN (
+               SELECT id FROM habits
+                WHERE ${validDeletedAt} AND deleted_at < ?
+             )`,
+      params: [cutoff],
+    },
+    {
+      sql: `DELETE FROM habits
              WHERE ${validDeletedAt} AND deleted_at < ?`,
       params: [cutoff],
     },
