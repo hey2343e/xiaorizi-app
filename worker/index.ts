@@ -39,6 +39,15 @@ import {
   updateCategoryHandler,
 } from './routes/categories.ts'
 import {
+  createHabitHandler,
+  deleteHabitHandler,
+  listHabitsHandler,
+  reorderHabitsHandler,
+  restoreHabitHandler,
+  setHabitCheckinHandler,
+  updateHabitHandler,
+} from './routes/habits.ts'
+import {
   createEventHandler,
   deleteEventHandler,
   getEventHandler,
@@ -92,6 +101,13 @@ app.get('/api/categories', listCategoriesHandler)
 app.post('/api/categories', createCategoryHandler)
 app.patch('/api/categories/:id', updateCategoryHandler)
 app.delete('/api/categories/:id', deleteCategoryHandler)
+app.get('/api/habits', listHabitsHandler)
+app.post('/api/habits', createHabitHandler)
+app.put('/api/habits/order', reorderHabitsHandler)
+app.patch('/api/habits/:id', updateHabitHandler)
+app.delete('/api/habits/:id', deleteHabitHandler)
+app.post('/api/habits/:id/restore', restoreHabitHandler)
+app.put('/api/habits/:id/checkins/:date', setHabitCheckinHandler)
 app.get('/api/events', listEventsHandler)
 app.get('/api/events/:id', getEventHandler)
 app.post('/api/events', createEventHandler)
