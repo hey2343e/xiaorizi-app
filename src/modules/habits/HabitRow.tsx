@@ -20,6 +20,8 @@ export interface HabitRowProps {
   dot?: boolean
   /** 学习页名字下面写最长天数；今天页只写「还没开始」 */
   longest?: boolean
+  /** 补打卡面板里没有卡时没打的那一行不能点 */
+  disabled?: boolean
   onToggle: (habit: HabitDto, day: string) => void
 }
 
@@ -37,11 +39,13 @@ export function HabitRow({
   online,
   dot = false,
   longest = false,
+  disabled = false,
   onToggle,
 }: HabitRowProps) {
   const done = habit.dates.includes(day)
   const streak = habitStreak(habit, today)
   const isToday = day === today
+  const interactive = online && !disabled
   const still = useRef(done)
   if (!done) still.current = false
   const flame = isToday && streak.current > 0
@@ -82,14 +86,14 @@ export function HabitRow({
           </span>
         ) : undefined
       }
-      onClick={online ? () => onToggle(habit, day) : undefined}
+      onClick={interactive ? () => onToggle(habit, day) : undefined}
       control={
         <Checkbox
           aria-label={`${dayPrefix(day, today)}${habit.name}`}
           checked={done}
-          disabled={!online}
+          disabled={!interactive}
           onCheckedChange={() => {
-            if (!online) return
+            if (!interactive) return
             onToggle(habit, day)
           }}
         />

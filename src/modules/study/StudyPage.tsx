@@ -1,4 +1,5 @@
-// 学习页（docs/02 第 9.10 节）：打卡列表、补打昨天、四个「即将推出」小格子。
+// 学习页（docs/02 第 9.10 节）：打卡列表、补打昨天/补打以前的、四个「即将推出」小格子。
+import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { formatDateLabel } from '../../../shared/logic/dateTime.ts'
 import { PAGES } from '../../app/nav'
@@ -11,7 +12,9 @@ import { Skeleton } from '../../components/ui/Skeleton'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { useHabits } from '../habits/useHabits'
 import { DayHabits } from '../habits/DayHabits'
+import { HabitSheet } from '../habits/HabitSheet'
 import { HabitsToast } from '../habits/HabitsToast'
+import { Makeup } from '../habits/Makeup'
 import { Yesterday } from '../habits/Yesterday'
 import { useHabitToggle } from '../habits/useHabitToggle'
 import { usePrefs } from '../prefs/prefs-context'
@@ -29,7 +32,8 @@ export function StudyPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const { effects } = usePrefs()
-  const { status, habits, toast, today, timeZone, store } = useHabits()
+  const { status, habits, cards, toast, today, timeZone, store } = useHabits()
+  const [newHabitOpen, setNewHabitOpen] = useState(false)
   const toggle = useHabitToggle(store)
   const active = habits.filter((habit) => habit.status === 'active')
   const doneToday = active.filter((habit) => habit.dates.includes(today)).length
@@ -90,7 +94,19 @@ export function StudyPage() {
               onToggle={toggle}
             />
           </section>
-          {!effects.makeup.on ? (
+          {effects.makeup.on ? (
+            <Makeup
+              habits={active}
+              cards={cards}
+              makeup={effects.makeup}
+              today={today}
+              timeZone={timeZone}
+              strike={effects.strike}
+              online={online}
+              onToggle={toggle}
+              onClaim={() => store.claimCard()}
+            />
+          ) : (
             <Yesterday
               habits={active}
               today={today}
@@ -99,7 +115,7 @@ export function StudyPage() {
               online={online}
               onToggle={toggle}
             />
-          ) : null}
+          )}
         </>
       ) : habits.length > 0 ? (
         <EmptyState
@@ -111,7 +127,7 @@ export function StudyPage() {
         <EmptyState
           description="想每天坚持点什么？"
           actionLabel={online ? '添加第一个习惯' : undefined}
-          onAction={online ? openHabits : undefined}
+          onAction={online ? () => setNewHabitOpen(true) : undefined}
         />
       )}
 
@@ -140,6 +156,17 @@ export function StudyPage() {
         onAction={() => store.toastAction()}
         onDismiss={(key) => store.dismissToast(key)}
       />
+
+      {newHabitOpen ? (
+        <HabitSheet
+          key="new-habit"
+          habit={null}
+          habits={habits}
+          online={online}
+          onClose={() => setNewHabitOpen(false)}
+          onDeleted={() => undefined}
+        />
+      ) : null}
     </>
   )
 }

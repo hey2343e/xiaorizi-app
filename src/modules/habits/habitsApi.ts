@@ -1,4 +1,4 @@
-// 习惯接口：列表、新建、改名、暂停/继续、排序、删除、撤销、打卡/取消。
+// 习惯接口：列表、新建、改名、暂停/继续、排序、删除、撤销、打卡/取消、领卡。
 // 只用 apiFetch，不在这里处理界面和重试。
 import type {
   HabitCreateInput,
@@ -35,6 +35,7 @@ export interface HabitsApi {
     date: string,
     body: { done: boolean; today: string },
   ): Promise<HabitCheckinResult>
+  claim(today: string): Promise<{ cards: MakeupCards }>
 }
 
 function jsonInit(body: unknown, method: string): RequestInit {
@@ -84,6 +85,12 @@ export const habitsApi: HabitsApi = {
     apiFetch<HabitCheckinResult>(
       `${habitPath(id)}/checkins/${encodeURIComponent(date)}`,
       jsonInit(body, 'PUT'),
+      { timeoutMs: HABITS_TIMEOUT_MS },
+    ),
+  claim: (today) =>
+    apiFetch<{ cards: MakeupCards }>(
+      '/api/habits/cards/claim',
+      jsonInit({ today }, 'POST'),
       { timeoutMs: HABITS_TIMEOUT_MS },
     ),
 }

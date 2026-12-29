@@ -787,22 +787,31 @@ test('管理页：数量、分组、补打卡没开/2 张、空状态和满 10 �
   ).toBeVisible()
   const makeup = makeupCard(page)
   await expect(makeup).toContainText('补打卡')
-  await expect(makeup.locator('.hd-row__end')).toHaveText('没开')
-  await expect(makeup.locator('.hd-row__end svg')).toHaveCount(0)
-  await expect(makeup.getByRole('button')).toHaveCount(0)
-  await makeup.click()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(makeup.locator('.hd-row__end')).toContainText('没开')
+  await expect(makeup.locator('.hd-row__end svg')).toHaveCount(1)
+  await expect(makeup.getByRole('button')).toHaveCount(1)
+  await makeup.getByRole('button').click()
+  const sheet = dialog(page, '补打卡')
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
 
-  // 开了补打卡后右边写张数，没有箭头，不能点。
+  // 开了补打卡后右边写张数，同样有箭头、能点开设置。
   await setupHabits(page, {
     makeupOn: true,
     cards: { left: 2, lastClaimDate: null },
     habits: [{ name: '背单词' }],
   })
   await gotoHabits(page, 1)
-  await expect(makeupCard(page).locator('.hd-row__end')).toHaveText('2 张')
-  await expect(makeupCard(page).locator('.hd-row__end svg')).toHaveCount(0)
-  await expect(makeupCard(page).getByRole('button')).toHaveCount(0)
+  await expect(makeupCard(page).locator('.hd-row__end')).toContainText('2 张')
+  await expect(makeupCard(page).locator('.hd-row__end svg')).toHaveCount(1)
+  await expect(makeupCard(page).getByRole('button')).toHaveCount(1)
+  await makeupCard(page).getByRole('button').click()
+  await expect(dialog(page, '补打卡')).toBeVisible()
+  await dialog(page, '补打卡')
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+  await expect(dialog(page, '补打卡')).toHaveCount(0)
 
   // 空了的样子和「添加第一个习惯」。
   await setupHabits(page, { habits: [] })

@@ -1,12 +1,16 @@
 // 打卡习惯的取数与先显示后保存：学习页、今天页、习惯管理页共用这一份。
 // 所有读写只针对当前登录的人；换人、退出时会把上一个人的习惯、提示和没回来的结果都作废。
+import { DEFAULT_MAKEUP } from '../../../shared/schemas/makeup.ts'
 import type {
   HabitDto,
   HabitStatus,
   MakeupCards,
+  MakeupSettings,
 } from '../../../shared/schemas/index.ts'
+import { computeStreak } from '../../../shared/logic/streak.ts'
 import { ApiError, RequestAbortedError } from '../../lib/api'
 import type { HabitCheckinResult, HabitsApi, HabitsListResult } from './habitsApi'
+import { canToggleMakeupDay } from './makeupLogic.ts'
 
 export type HabitsStatus = 'loading' | 'ready' | 'error'
 
@@ -51,6 +55,8 @@ export interface HabitsStore {
   moveActiveById(id: string, to: number): void
   deleteHabit(habitOrId: HabitDto | string): void
   toggleCheckin(habitId: string, date: string): void
+  claimCard(): Promise<boolean>
+  setMakeup(makeup: MakeupSettings): void
   toastAction(): void
   dismissToast(key?: number): void
 }
@@ -138,6 +144,7 @@ interface MutationRuntime {
 interface ListTask {
   mode: 'load' | 'refresh'
   mergeSeq?: number
+  cardMergeSeq?: number
   forceServerOrder?: boolean
   resolve: () => void
   onSuccess?: () => void
@@ -243,9 +250,14 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
 
   let status: HabitsStatus = 'loading'
   let confirmedHabits: HabitDto[] = []
-  let cards: MakeupCards | null = null
+  let confirmedCards: MakeupCards | null = null
+  let makeupSettings: MakeupSettings = { ...DEFAULT_MAKEUP }
+  let claimOp: { today: string } | null = null
+  let giftToast: { habitId: string; date: string; toastKey: number } | null =
+    null
   let mutationSeq = 0
   let cardsSeq = 0
+  let appliedCardStartSeq = 0
   let opIdSeq = 0
 
   const tombstones = new Set<string>()
@@ -292,12 +304,44 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     return { epoch, queue: [], running: false }
   }
 
+  /** 先显示的张数：服务器确认的张数加上还没回来的补打/取消/领卡。 */
+  function pendingCardsDelta(): number {
+    if (!confirmedCards || !makeupSettings.on) return 0
+    let delta = 0
+    for (const [key, override] of checkinPending) {
+      const { habitId, date } = parseCheckinKey(key)
+      const confirmed = confirmedHabits.find((habit) => habit.id === habitId)
+      if (!confirmed) continue
+      // 今天送的卡、取消今天收回的卡以后台回答为准。
+      if (date >= today) continue
+      const confirmedDone = confirmed.dates.includes(date)
+      if (override.value === confirmedDone) continue
+      delta += override.value ? -1 : 1
+    }
+    if (claimOp && confirmedCards.lastClaimDate !== claimOp.today) {
+      delta += 1
+    }
+    return delta
+  }
+
+  function displayedCards(): MakeupCards | null {
+    if (!confirmedCards) return null
+    const left = Math.max(0, confirmedCards.left + pendingCardsDelta())
+    return {
+      left,
+      lastClaimDate:
+        claimOp && confirmedCards.lastClaimDate !== claimOp.today
+          ? claimOp.today
+          : confirmedCards.lastClaimDate,
+    }
+  }
+
   function emit(): void {
     snapshot = {
       owner: currentUser,
       status,
       habits: displayedHabits(),
-      cards,
+      cards: displayedCards(),
       toast,
     }
     for (const listener of listeners) listener()
@@ -312,6 +356,22 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
       actionLabel: '知道了',
     }
     undo = null
+  }
+
+  function showAwardNotice(
+    habitId: string,
+    date: string,
+    days: number,
+  ): void {
+    showNotice(`打满 ${days} 天，送你 1 张补打卡`)
+    giftToast = { habitId, date, toastKey: toastSeq }
+  }
+
+  function clearAwardNotice(habitId: string, date: string): void {
+    if (!giftToast) return
+    if (giftToast.habitId !== habitId || giftToast.date !== date) return
+    if (toast && toast.key === giftToast.toastKey) toast = null
+    giftToast = null
   }
 
   function showUndo(record: UndoRecord): void {
@@ -558,6 +618,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     result: HabitsListResult,
     fetchStartSeq: number,
     forceServerOrder: boolean,
+    cardFetchStartSeq: number = fetchStartSeq,
   ): void {
     const oldById = new Map(confirmedHabits.map((habit) => [habit.id, habit]))
     const mergedById = new Map<string, HabitDto>()
@@ -724,8 +785,8 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     for (const [id, add] of localAdds) {
       if (add.seq <= fetchStartSeq) localAdds.delete(id)
     }
-    if (cardsSeq <= fetchStartSeq) {
-      cards = cloneCards(result.cards)
+    if (cardsSeq <= cardFetchStartSeq) {
+      confirmedCards = cloneCards(result.cards)
     }
     confirmedActiveOrder = result.habits
       .filter((habit) => habit.status === 'active')
@@ -796,7 +857,12 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     try {
       const result = await api.list()
       if (epoch !== sessionEpoch) return
-      applyList(result, fetchStartSeq, task.forceServerOrder === true)
+      applyList(
+        result,
+        fetchStartSeq,
+        task.forceServerOrder === true,
+        task.cardMergeSeq ?? fetchStartSeq,
+      )
       status = 'ready'
       task.onSuccess?.()
       emit()
@@ -820,6 +886,9 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     enqueueList({
       mode: 'refresh',
       mergeSeq,
+      // 失败以后取回来的列表至少能对上刚才失败的这一笔，张数按它对齐；
+      // 之后又有新的打卡成功会拿到更大的序号，不会被这份旧列表盖掉。
+      cardMergeSeq: ++mutationSeq,
       resolve: () => undefined,
     })
   }
@@ -886,8 +955,29 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
           ? (requestCreatedAt ?? new Date().toISOString())
           : null
         applyCheckinSuccess(habitId, date, result.done, createdAt)
-        cards = cloneCards(result.cards)
-        cardsSeq = ++mutationSeq
+        if (startSeq >= appliedCardStartSeq) {
+          appliedCardStartSeq = startSeq
+          confirmedCards = cloneCards(result.cards)
+          cardsSeq = ++mutationSeq
+        }
+        if (
+          result.done &&
+          result.awarded === true &&
+          op.version === requestVersion
+        ) {
+          const habit = confirmedHabits.find((item) => item.id === habitId)
+          if (habit) {
+            const streak = computeStreak({
+              dates: habit.dates,
+              restDays: [],
+              today: result.date,
+            })
+            showAwardNotice(habitId, result.date, streak.current)
+          }
+        }
+        if (!result.done && result.date === today) {
+          clearAwardNotice(habitId, today)
+        }
         if (op.version !== requestVersion) {
           // 后面还有点的：保留界面最后点的那一下，接着发。
           op.inFlight = false
@@ -914,7 +1004,11 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
         if (checkinOps.get(key) === op) checkinOps.delete(key)
         checkinPending.delete(key)
         op.inFlight = false
-        showNotice('没存上，已经改回来了')
+        const message =
+          error instanceof ApiError && error.status === 400
+            ? error.message
+            : '没存上，已经改回来了'
+        showNotice(message)
         emit()
         reconcileAfterFailure(startSeq)
       }
@@ -1524,6 +1618,19 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     const key = checkinKey(habitId, date)
     const done = habit.dates.includes(date)
     const desired = !done
+    if (
+      !canToggleMakeupDay({
+        habit,
+        date,
+        today,
+        makeup: makeupSettings,
+        cards: displayedCards(),
+        online: true,
+        done,
+      })
+    ) {
+      return
+    }
     let op = checkinOps.get(key)
     if (!op) {
       op = { desired, version: 0, inFlight: false, lastStartSeq: 0 }
@@ -1542,6 +1649,61 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     pumpCheckin(key, op)
   }
 
+  function claimCard(): Promise<boolean> {
+    if (currentUser === null) return Promise.resolve(false)
+    if (!confirmedCards) return Promise.resolve(false)
+    if (claimOp !== null) return Promise.resolve(false)
+    const claimToday = today
+    if (confirmedCards.lastClaimDate === claimToday) return Promise.resolve(false)
+    if (
+      !makeupSettings.on ||
+      makeupSettings.task.trim() === ''
+    ) {
+      return Promise.resolve(false)
+    }
+    const epoch = sessionEpoch
+    const startSeq = ++mutationSeq
+    claimOp = { today: claimToday }
+    emit()
+    return (async () => {
+      try {
+        const result = await api.claim(claimToday)
+        if (epoch !== sessionEpoch) return false
+        const before = confirmedCards
+        claimOp = null
+        if (startSeq >= appliedCardStartSeq) {
+          appliedCardStartSeq = startSeq
+          confirmedCards = cloneCards(result.cards)
+          cardsSeq = ++mutationSeq
+        }
+        if (
+          before === null ||
+          result.cards.left > before.left ||
+          result.cards.lastClaimDate === claimToday
+        ) {
+          showNotice('领到 1 张补打卡')
+        }
+        emit()
+        return true
+      } catch (error) {
+        if (epoch !== sessionEpoch) return false
+        claimOp = null
+        if (isAbort(error)) {
+          emit()
+          return false
+        }
+        const message =
+          error instanceof ApiError && error.status === 400
+            ? error.message
+            : '没存上，已经改回来了'
+        showNotice(message)
+        emit()
+        reconcileAfterFailure(startSeq)
+        return false
+      }
+    })()
+  }
+
   function resetSession(username: string | null): void {
     currentUser = username
     sessionEpoch += 1
@@ -1549,9 +1711,13 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     listRuntime = createListRuntime(sessionEpoch)
     status = 'loading'
     confirmedHabits = []
-    cards = null
+    confirmedCards = null
+    makeupSettings = { ...DEFAULT_MAKEUP }
+    claimOp = null
+    giftToast = null
     mutationSeq = 0
     cardsSeq = 0
+    appliedCardStartSeq = 0
     tombstones.clear()
     localName.clear()
     localStatus.clear()
@@ -1585,7 +1751,9 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
       resetSession(username)
     },
     setToday(nextToday) {
+      if (nextToday === today) return
       today = nextToday
+      emit()
     },
     ensureLoaded() {
       if (currentUser === null) return
@@ -1605,6 +1773,20 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     moveActiveById,
     deleteHabit,
     toggleCheckin,
+    claimCard,
+    setMakeup(next) {
+      if (
+        next.on === makeupSettings.on &&
+        next.task === makeupSettings.task &&
+        next.minutes === makeupSettings.minutes &&
+        next.every === makeupSettings.every &&
+        next.reach === makeupSettings.reach
+      ) {
+        return
+      }
+      makeupSettings = { ...next }
+      emit()
+    },
     toastAction() {
       if (toast?.kind === 'undo') undoDelete()
       else if (toast !== null) {

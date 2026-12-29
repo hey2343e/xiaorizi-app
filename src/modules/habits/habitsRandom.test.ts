@@ -6,14 +6,18 @@ import {
   habitLimitMessage,
 } from '../../../shared/schemas/habit.ts'
 import { addDays } from '../../../shared/logic/dateTime.ts'
+import { canCheckIn, computeStreak } from '../../../shared/logic/streak.ts'
+import { DEFAULT_MAKEUP } from '../../../shared/schemas/makeup.ts'
 import type {
   HabitDto,
   HabitStatus,
   MakeupCards,
+  MakeupSettings,
 } from '../../../shared/schemas/index.ts'
 import { ApiError, NetworkError } from '../../lib/api'
 import type { HabitsApi } from './habitsApi'
 import { createHabitsStore } from './habitsStore'
+import { canToggleMakeupDay } from './makeupLogic.ts'
 
 const START_TODAY = '2026-12-28'
 const GROUPS = 300
@@ -53,10 +57,28 @@ function randomPick<T>(rng: () => number, items: readonly T[]): T | undefined {
   return items[Math.floor(rng() * items.length)]
 }
 
+function pickOne<T>(rng: () => number, items: readonly T[]): T {
+  return items[Math.floor(rng() * items.length)]!
+}
+
 /** 假服务器的状态：只记最笨的事实，所有接口都直接读写这一份。 */
+interface FakeCard {
+  id: number
+  source: 'task' | 'streak'
+  earnedDate: string
+  earnedHabitId: string | null
+  usedHabitId: string | null
+  usedDate: string | null
+}
+
+const TOTAL_STATS = { use: 0, refund: 0, claim: 0, award: 0, revoke: 0 }
+
 class FakeServer {
   habits: HabitDto[] = []
   cards: MakeupCards = { left: 0, lastClaimDate: null }
+  makeup: MakeupSettings = { ...DEFAULT_MAKEUP }
+  private cardList: FakeCard[] = []
+  private cardSeq = 0
   readonly deleted = new Map<
     string,
     { habit: HabitDto; group: 'active' | 'paused'; index: number }
@@ -66,6 +88,103 @@ class FakeServer {
 
   constructor(rng: () => number) {
     this.rng = rng
+  }
+
+  setMakeup(next: MakeupSettings): void {
+    this.makeup = { ...next }
+  }
+
+  seedDates(id: string, dates: string[]): void {
+    const target = this.habits.find((habit) => habit.id === id)
+    if (!target) return
+    target.dates = [...new Set(dates)].filter((date) => date <= START_TODAY).sort()
+    target.recent = target.dates.map((date) => ({
+      date,
+      createdAt: `${date}T09:00:00+08:00`,
+    }))
+  }
+
+  private syncCards(): void {
+    const left = this.cardList.filter((card) => card.usedDate === null).length
+    const taskDates = this.cardList
+      .filter((card) => card.source === 'task')
+      .map((card) => card.earnedDate)
+      .sort()
+    this.cards = {
+      left,
+      lastClaimDate:
+        taskDates.length > 0 ? taskDates[taskDates.length - 1]! : null,
+    }
+  }
+
+  private addCheckin(target: HabitDto, date: string, today: string): void {
+    if (!target.dates.includes(date)) {
+      target.dates = [...target.dates, date].sort()
+    }
+    if (!target.recent.some((entry) => entry.date === date)) {
+      this.checkinSeq += 1
+      target.recent = [
+        ...target.recent,
+        {
+          date,
+          createdAt: `${today}T12:00:${String(this.checkinSeq % 60).padStart(2, '0')}+08:00`,
+        },
+      ].sort(
+        (left, right) =>
+          left.date.localeCompare(right.date) ||
+          left.createdAt.localeCompare(right.createdAt),
+      )
+    }
+  }
+
+  private removeStreakCard(habitId: string, date: string): void {
+    const index = this.cardList.findIndex(
+      (card) =>
+        card.source === 'streak' &&
+        card.earnedHabitId === habitId &&
+        card.earnedDate === date &&
+        card.usedDate === null,
+    )
+    if (index < 0) return
+    this.cardList.splice(index, 1)
+    TOTAL_STATS.revoke += 1
+  }
+
+  private refundUsed(habitId: string, date: string): void {
+    const card = this.cardList.find(
+      (item) =>
+        item.usedHabitId === habitId &&
+        item.usedDate === date &&
+        item.usedDate !== null,
+    )
+    if (!card) return
+    card.usedHabitId = null
+    card.usedDate = null
+    TOTAL_STATS.refund += 1
+  }
+
+  claim(today: string): MakeupCards {
+    if (!this.makeup.on || this.makeup.task === '') {
+      throw new ApiError(400, 'INVALID_INPUT', '这个没有开')
+    }
+    if (
+      !this.cardList.some(
+        (card) => card.source === 'task' && card.earnedDate === today,
+      )
+    ) {
+      this.cardSeq += 1
+      this.cardList.push({
+        id: this.cardSeq,
+        source: 'task',
+        earnedDate: today,
+        earnedHabitId: null,
+        usedHabitId: null,
+        usedDate: null,
+      })
+      TOTAL_STATS.claim += 1
+    }
+    this.syncCards()
+    return { ...this.cards }
   }
 
   private cloneList(): HabitDto[] {
@@ -220,6 +339,7 @@ class FakeServer {
     date: string
     done: boolean
     cards: MakeupCards
+    awarded?: boolean
   } {
     const target = this.habits.find((habit) => habit.id === id)
     if (!target) throw new ApiError(404, 'NOT_FOUND', '找不到这个习惯')
@@ -227,32 +347,130 @@ class FakeServer {
       throw new ApiError(400, 'INVALID_INPUT', '这个习惯暂停了')
     }
     const has = target.dates.includes(date)
-    target.dates = body.done
-      ? has
-        ? target.dates
-        : [...target.dates, date].sort()
-      : target.dates.filter((item) => item !== date)
-    if (body.done) {
-      if (!target.recent.some((entry) => entry.date === date)) {
-        this.checkinSeq += 1
-        target.recent = [
-          ...target.recent,
-          {
-            date,
-            createdAt: `2026-12-28T10:00:${String(
-              this.checkinSeq % 60,
-            ).padStart(2, '0')}+08:00`,
-          },
-        ].sort(
-          (left, right) =>
-            left.date.localeCompare(right.date) ||
-            left.createdAt.localeCompare(right.createdAt),
+    const today = body.today
+    const yesterday = addDays(today, -1)
+    if (!body.done) {
+      if (!this.makeup.on) {
+        if (date !== today && date !== yesterday) {
+          throw new ApiError(400, 'INVALID_INPUT', '只能补打前一天')
+        }
+        if (date < today) this.refundUsed(id, date)
+        if (date === today) this.removeStreakCard(id, today)
+      } else if (date === today || date === yesterday) {
+        if (date < today) this.refundUsed(id, date)
+        if (date === today) this.removeStreakCard(id, today)
+      } else {
+        const used = this.cardList.some(
+          (card) =>
+            card.usedHabitId === id &&
+            card.usedDate === date &&
+            card.usedDate !== null,
         )
+        if (!used) {
+          throw new ApiError(400, 'INVALID_INPUT', '这一天不是用卡补的')
+        }
+        this.refundUsed(id, date)
       }
-    } else {
-      target.recent = target.recent.filter((entry) => entry.date !== date)
+      if (has) {
+        target.dates = target.dates.filter((item) => item !== date)
+        target.recent = target.recent.filter((entry) => entry.date !== date)
+      }
+      this.syncCards()
+      return { date, done: false, cards: { ...this.cards } }
     }
-    return { date, done: body.done, cards: { ...this.cards } }
+    if (!this.makeup.on) {
+      if (date !== today && date !== yesterday) {
+        throw new ApiError(400, 'INVALID_INPUT', '只能补打前一天')
+      }
+      this.addCheckin(target, date, today)
+      this.syncCards()
+      return {
+        date,
+        done: true,
+        cards: { ...this.cards },
+        awarded: false,
+      }
+    }
+    const firstDate = [...target.dates].sort()[0] ?? null
+    const check = canCheckIn(date, today, {
+      makeupReach: this.makeup.reach,
+      firstCheckinDate: firstDate,
+    })
+    if (!check.ok) {
+      throw new ApiError(400, 'INVALID_INPUT', check.message ?? '不能补')
+    }
+    if (date === today) {
+      const streakDates = has ? target.dates : [...target.dates, date]
+      const streak = computeStreak({
+        dates: streakDates,
+        restDays: [],
+        today: date,
+      })
+      this.addCheckin(target, date, today)
+      const shouldAward =
+        this.makeup.every !== 0 &&
+        streak.current > 0 &&
+        streak.current % this.makeup.every === 0
+      let awarded = false
+      if (
+        shouldAward &&
+        !this.cardList.some(
+          (card) =>
+            card.source === 'streak' &&
+            card.earnedHabitId === id &&
+            card.earnedDate === date,
+        )
+      ) {
+        this.cardSeq += 1
+        this.cardList.push({
+          id: this.cardSeq,
+          source: 'streak',
+          earnedDate: date,
+          earnedHabitId: id,
+          usedHabitId: null,
+          usedDate: null,
+        })
+        TOTAL_STATS.award += 1
+        awarded = true
+      }
+      this.syncCards()
+      return {
+        date,
+        done: true,
+        cards: { ...this.cards },
+        awarded,
+      }
+    }
+    if (has) {
+      this.syncCards()
+      return {
+        date,
+        done: true,
+        cards: { ...this.cards },
+        awarded: false,
+      }
+    }
+    const unused = this.cardList
+      .filter((card) => card.usedDate === null)
+      .sort(
+        (left, right) =>
+          left.earnedDate.localeCompare(right.earnedDate) ||
+          left.id - right.id,
+      )[0]
+    if (!unused) {
+      throw new ApiError(400, 'INVALID_INPUT', '没有补打卡了')
+    }
+    unused.usedHabitId = id
+    unused.usedDate = date
+    TOTAL_STATS.use += 1
+    this.addCheckin(target, date, today)
+    this.syncCards()
+    return {
+      date,
+      done: true,
+      cards: { ...this.cards },
+      awarded: false,
+    }
   }
 
   /** 别的手机直接改服务器，不经过这个页面。 */
@@ -420,6 +638,10 @@ function createApi(server: FakeServer, net: FakeNetwork): HabitsApi {
     checkin: (id, date, body) =>
       net.mutate({
         apply: () => server.checkin(id, date, body),
+      }),
+    claim: (today) =>
+      net.mutate({
+        apply: () => ({ cards: server.claim(today) }),
       }),
   }
 }
@@ -699,13 +921,194 @@ async function runGroup(groupIndex: number): Promise<void> {
   )
 }
 
+const MAKEUP_GROUPS = 300
+const MAKEUP_BASE_SEED = 20261229
+
+async function runMakeupGroup(groupIndex: number): Promise<void> {
+  const seed = MAKEUP_BASE_SEED + groupIndex * 7919
+  const rng = mulberry32(seed)
+  const netRng = mulberry32(seed ^ 0x51ed270b)
+  const server = new FakeServer(mulberry32(seed ^ 0x9e3779b9))
+  const net = new FakeNetwork(netRng)
+  const store = createHabitsStore({
+    api: createApi(server, net),
+    initialToday: START_TODAY,
+  })
+  store.setAuth('alice')
+  const everyPick = pickOne(rng, [0, 7, 7, 14, 21, 30] as const)
+  let task = rng() < 0.7 ? pickOne(rng, ['跑步', '阅读', '背单词'] as const) : ''
+  if (task === '' && everyPick === 0) task = '跑步'
+  const makeup: MakeupSettings = {
+    on: rng() < 0.85,
+    task,
+    minutes: pickOne(rng, [10, 20, 30, 45, 60] as const),
+    every: everyPick,
+    reach: pickOne(rng, [7, 30] as const),
+  }
+  server.setMakeup(makeup)
+  store.setMakeup(makeup)
+  const habitCount = randomInt(rng, 1, 3)
+  for (let index = 0; index < habitCount; index += 1) {
+    const created = server.create({
+      id: `m-${groupIndex}-${index}`,
+      name: `补${groupIndex}-${index}`,
+    })
+    const roll = rng()
+    if (index === 0 && makeup.on && makeup.every !== 0 && roll < 0.7) {
+      server.seedDates(
+        created.id,
+        Array.from({ length: 6 }, (_, offset) =>
+          addDays(START_TODAY, -1 - offset),
+        ),
+      )
+    } else if (roll < 0.5) {
+      const older = addDays(
+        START_TODAY,
+        -randomInt(rng, makeup.reach + 1, 45),
+      )
+      server.seedDates(created.id, [older])
+    } else if (roll < 0.8) {
+      server.seedDates(
+        created.id,
+        Array.from({ length: 6 }, (_, offset) =>
+          addDays(START_TODAY, -1 - offset),
+        ),
+      )
+    }
+  }
+  if (makeup.on && makeup.task !== '' && rng() < 0.5) {
+    server.claim(addDays(START_TODAY, -1))
+  }
+  void store.load()
+  await drain(net)
+
+  let today = START_TODAY
+  const steps = randomInt(rng, 30, 60)
+  const context = `补打卡组 ${groupIndex} 种子 ${seed}`
+  for (let step = 0; step < steps; step += 1) {
+    const before = store.getSnapshot()
+    const active = before.habits.filter((habit) => habit.status === 'active')
+    const roll = rng()
+    if (roll < 0.62) {
+      const target = randomPick(rng, active)
+      if (target) {
+        const dateRoll = rng()
+        const date =
+          dateRoll < 0.35
+            ? today
+            : dateRoll < 0.6 || !makeup.on
+              ? addDays(today, -1)
+              : addDays(
+                  today,
+                  -randomInt(rng, 2, Math.max(2, makeup.reach)),
+                )
+        const wasDone = target.dates.includes(date)
+        const canToggle = canToggleMakeupDay({
+          habit: target,
+          date,
+          today,
+          makeup,
+          cards: before.cards,
+          online: true,
+          done: wasDone,
+        })
+        store.toggleCheckin(target.id, date)
+        const after = store
+          .getSnapshot()
+          .habits.find((habit) => habit.id === target.id)
+        expect(
+          after?.dates.includes(date),
+          `${context} 第 ${step} 步打卡后页面没马上变`,
+        ).toBe(canToggle ? !wasDone : wasDone)
+      }
+    } else if (roll < 0.8) {
+      if (makeup.on && makeup.task !== '') {
+        const beforeClaim = store.getSnapshot().cards
+        if (beforeClaim === null) {
+          void store.claimCard()
+          expect(store.getSnapshot().cards).toBeNull()
+        } else {
+          const claimed = beforeClaim.lastClaimDate === today
+          void store.claimCard()
+          const afterClaim = store.getSnapshot().cards
+          if (claimed) {
+            expect(
+              afterClaim,
+              `${context} 第 ${step} 步重复领卡`,
+            ).toEqual(beforeClaim)
+          } else {
+            // 同时还有别的打卡、或上一张昨领的卡还没回来时，先显示的张数可能
+            // 暂时不变；只要不倒退，安静以后会跟服务器一模一样。
+            expect(
+              afterClaim?.left ?? 0,
+              `${context} 第 ${step} 步领卡张数`,
+            ).toBeGreaterThanOrEqual(beforeClaim.left)
+          }
+        }
+      }
+    } else if (roll < 0.9) {
+      today = addDays(today, 1)
+      store.setToday(today)
+      expect(
+        comparable(store.getSnapshot().habits),
+        `${context} 第 ${step} 步过零点页面马上变了`,
+      ).toEqual(comparable(before.habits))
+    } else if (roll < 0.96) {
+      void store.refresh()
+      expect(
+        comparable(store.getSnapshot().habits),
+        `${context} 第 ${step} 步刷新时页面马上变了`,
+      ).toEqual(comparable(before.habits))
+    } else {
+      store.setAuth(null)
+      expect(store.getSnapshot()).toMatchObject({
+        owner: null,
+        status: 'loading',
+        habits: [],
+        cards: null,
+        toast: null,
+      })
+      store.setAuth('alice')
+      store.setMakeup(makeup)
+      expect(store.getSnapshot()).toMatchObject({
+        owner: 'alice',
+        status: 'loading',
+        habits: [],
+        cards: null,
+        toast: null,
+      })
+      store.ensureLoaded()
+    }
+    await flushSome(randomInt(rng, 0, 3))
+  }
+
+  await drain(net)
+  const snapshot = store.getSnapshot()
+  expect(snapshot.owner, `${context} 退出后没登录回来`).toBe('alice')
+  expect(
+    comparable(snapshot.habits),
+    `${context} 安静以后页面和服务器不一样`,
+  ).toEqual(comparable(server.habits))
+  expect(snapshot.cards, `${context} 补打卡张数和服务器不一样`).toEqual(
+    server.cards,
+  )
+}
+
 describe('随机对比：页面和服务器最后一模一样', () => {
   it(
-    `固定种子 ${GROUPS} 组、每组 35 到 65 步`,
+    `固定种子 ${GROUPS} 组、每组 35 到 65 步；补打卡 ${MAKEUP_GROUPS} 组`,
     async () => {
       for (let index = 0; index < GROUPS; index += 1) {
         await runGroup(index)
       }
+      for (let index = 0; index < MAKEUP_GROUPS; index += 1) {
+        await runMakeupGroup(index)
+      }
+      expect(TOTAL_STATS.use, '补打用卡').toBeGreaterThan(0)
+      expect(TOTAL_STATS.refund, '取消补打还卡').toBeGreaterThan(0)
+      expect(TOTAL_STATS.claim, '做完一件事领卡').toBeGreaterThan(0)
+      expect(TOTAL_STATS.award, '连着打满送卡').toBeGreaterThan(0)
+      expect(TOTAL_STATS.revoke, '取消今天收回卡').toBeGreaterThan(0)
     },
     30000,
   )

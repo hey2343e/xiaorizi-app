@@ -64,6 +64,7 @@ function createFakeApi(
       date: string
       body: { done: boolean; today: string }
     }>,
+    claim: [] as string[],
   }
 
   const api: HabitsApi = {
@@ -190,6 +191,13 @@ function createFakeApi(
           : [...target.dates, date].sort()
         : target.dates.filter((item) => item !== date)
       return { date, done: body.done, cards: clone(cards) }
+    },
+    async claim(today) {
+      calls.claim.push(today)
+      if (cards.lastClaimDate !== today) {
+        cards = { left: cards.left + 1, lastClaimDate: today }
+      }
+      return { cards: clone(cards) }
     },
   }
 
@@ -324,6 +332,7 @@ describe('取数：列表、先显示后保存、乱序和弹回', () => {
       [TODAY],
     ])
     // b 的回先到、a 的回后到而且失败：只弹回 a。
+    fake.cards = { left: 1, lastClaimDate: null }
     pending.get('b')?.resolve({
       date: TODAY,
       done: true,

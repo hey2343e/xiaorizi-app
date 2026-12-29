@@ -17,6 +17,7 @@ import { attachRowSort } from '../../design/assets/rowSort'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { HabitSheet } from './HabitSheet'
 import { HabitsToast } from './HabitsToast'
+import { MakeupSheet } from './MakeupSheet'
 import { habitStreak } from './habitForm'
 import { useHabits } from './useHabits'
 import { usePrefs } from '../prefs/prefs-context'
@@ -28,6 +29,7 @@ export function HabitsPage() {
   const [editing, setEditing] = useState<{ habit: HabitDto | null } | null>(
     null,
   )
+  const [makeupOpen, setMakeupOpen] = useState(false)
   const [said, setSaid] = useState('')
   const cardRef = useRef<HTMLDivElement>(null)
   const activeIdsRef = useRef<string[]>([])
@@ -267,6 +269,8 @@ export function HabitsPage() {
                 icon="ticket"
                 title="补打卡"
                 end={<span className="hd-text-sub hd-num">{makeupText}</span>}
+                arrow={online}
+                onClick={online ? () => setMakeupOpen(true) : undefined}
               />
             </Card>
           ) : null}
@@ -298,6 +302,14 @@ export function HabitsPage() {
             store.deleteHabit(habit)
             setEditing(null)
           }}
+        />
+      ) : null}
+
+      {makeupOpen ? (
+        <MakeupSheet
+          initial={effects.makeup}
+          online={online}
+          onClose={() => setMakeupOpen(false)}
         />
       ) : null}
 

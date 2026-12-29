@@ -1362,7 +1362,7 @@ test('15. 学习页代码单独下载：只打开今天页不加载学习页代�
   expect(requested.some((url) => url.includes('/src/modules/study/'))).toBe(true)
 })
 
-test('16. 补打卡开着时，学习页先不显示补打昨天这一块', async ({
+test('16. 补打卡开着时，学习页换成补打以前的这一块', async ({
   page,
 }) => {
   await setupHabits(page, {
@@ -1375,7 +1375,7 @@ test('16. 补打卡开着时，学习页先不显示补打昨天这一块', asyn
     checkboxIn(page, studyTodayCard(page), '没打昨天'),
   ).toBeVisible()
   await expect(page.getByRole('button', { name: /补打昨天的/ })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: /补打以前的/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /补打以前的/ })).toBeVisible()
 })
 
 test('17. 手指按着时只来 touchcancel 没有 pointercancel 也能放开；多指一根放开还按着；失焦、切后台也能放开', async ({

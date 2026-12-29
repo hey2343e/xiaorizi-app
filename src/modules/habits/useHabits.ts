@@ -3,6 +3,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { currentTimeZone, localToday } from '../../../shared/logic/dateTime.ts'
 import { useAuth } from '../account/auth-context'
 import { useLocalToday } from '../../lib/useLocalToday'
+import { usePrefs } from '../prefs/prefs-context'
 import { habitsApi } from './habitsApi'
 import { createHabitsStore } from './habitsStore'
 import type { HabitsSnapshot, HabitsStore } from './habitsStore'
@@ -25,6 +26,7 @@ export function useHabits() {
   const username =
     authState.status === 'authenticated' ? authState.user.username : null
   const { today, timeZone } = useLocalToday()
+  const { effects } = usePrefs()
   const snapshot = useSyncExternalStore(
     habitsStore.subscribe,
     habitsStore.getSnapshot,
@@ -35,6 +37,10 @@ export function useHabits() {
     habitsStore.setToday(today)
     if (username !== null) habitsStore.ensureLoaded()
   }, [username, today])
+
+  useEffect(() => {
+    habitsStore.setMakeup(effects.makeup)
+  }, [effects.makeup])
 
   // 切回前台、恢复联网时悄悄对一次服务器；同一个人两页共用这份数据。
   useEffect(() => {
