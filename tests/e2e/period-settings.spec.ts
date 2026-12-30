@@ -723,12 +723,18 @@ test('三个弹窗：月经来了的各种选择', async ({ page }) => {
   await expect(ask).toHaveCount(0)
   await expect(section.getByText(/记下来了|接着上次记了/)).toHaveCount(0)
 
-  // 别的日子：不能晚于今天，不能和已有的一次重叠
+  // 别的日子：不能选明天以后，不能和已有的一次重叠
   await section.getByRole('button', { name: '打开月经来了' }).click()
   await dialog.getByRole('radio', { name: '别的日子' }).click()
-  await setDateField(page, dialog, '日期', '2026-12-17')
-  await dialog.getByRole('button', { name: '记下来', exact: true }).click()
-  await expect(dialog.getByText('还没到这一天')).toBeVisible()
+  await dialog.getByRole('button', { name: /^日期：/ }).click()
+  const futurePanel = page.getByRole('dialog', { name: '选日期' })
+  const futureDay = futurePanel.locator(
+    'button.hd-day[data-date="2026-12-17"]',
+  )
+  await expect(futureDay).toBeDisabled()
+  await expect(futureDay).toHaveAttribute('aria-label', /不能选/)
+  await futurePanel.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(futurePanel).toHaveCount(0)
   await setDateField(page, dialog, '日期', '2026-12-09')
   await dialog.getByRole('button', { name: '记下来', exact: true }).click()
   await expect(dialog.getByText(OVERLAP_MESSAGE)).toBeVisible()
@@ -765,9 +771,15 @@ test('三个弹窗：月经走了和改这一次的各种选择', async ({ page 
   await setDateField(page, gone, '日期', '2026-12-13')
   await gone.getByRole('button', { name: '记下来', exact: true }).click()
   await expect(gone.getByText('不能早于开始那天（12月14日）')).toBeVisible()
-  await setDateField(page, gone, '日期', '2026-12-17')
-  await gone.getByRole('button', { name: '记下来', exact: true }).click()
-  await expect(gone.getByText('还没到这一天')).toBeVisible()
+  await gone.getByRole('button', { name: /^日期：/ }).click()
+  const futurePanel = page.getByRole('dialog', { name: '选日期' })
+  const futureDay = futurePanel.locator(
+    'button.hd-day[data-date="2026-12-17"]',
+  )
+  await expect(futureDay).toBeDisabled()
+  await expect(futureDay).toHaveAttribute('aria-label', /不能选/)
+  await futurePanel.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(futurePanel).toHaveCount(0)
   await setDateField(page, gone, '日期', '2026-12-15')
   await gone.getByRole('button', { name: '记下来', exact: true }).click()
   await expect(gone).toHaveCount(0)
