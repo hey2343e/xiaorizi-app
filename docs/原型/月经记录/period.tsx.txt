@@ -59,17 +59,21 @@ const ymOf = (d: string) => parts(d).year * 12 + parts(d).month - 1
 type Cycle = { start: string; end: string | null }
 const MOST = 10, FAR = 60
 const mean = (l: number[]) => { const r = l.slice(-6); return r.length ? Math.floor(r.reduce((a, b) => a + b, 0) / r.length + .5) : null }
-function calc(list: Cycle[]) {
+/** 一般多久来一次、一次几天：第一次用时自己填的。记满两次以后按实际的算 */
+type Usual = { cycle: number; days: number }
+const COMMON: Usual = { cycle: 28, days: 5 }
+function calc(list: Cycle[], usual: Usual | null = null) {
   const c = [...list].sort((a, b) => a.start.localeCompare(b.start)), last = c.at(-1)
   const gaps = c.slice(1).map((x, i) => diff(x.start, c[i]!.start)), good = gaps.filter((n) => n <= FAR), few = good.slice(-6)
   const cycle = mean(good), days = mean(c.filter((x) => x.end).map((x) => diff(x.end!, x.start) + 1)), stale = !!last && diff(TODAY, last.start) > FAR
-  const next = last && !stale ? addDays(last.start, cycle ?? 28) : null, ov = next && good.length >= 3 ? addDays(next, -14) : null
+  const by = cycle ?? usual?.cycle ?? COMMON.cycle, long = days ?? usual?.days ?? null
+  const next = last && !stale ? addDays(last.start, by) : null, ov = next && good.length >= 3 ? addDays(next, -14) : null
   const irregular = few.length > 1 && Math.max(...few) - Math.min(...few) > 7
   /** 涂到哪天：没记哪天走的，最近一次涂到今天、最多第 10 天；更早的只涂开始那天 */
   const till = (x: Cycle) => x.end ?? (x === last ? [TODAY, addDays(x.start, MOST - 1)].sort()[0]! : x.start)
   const recorded = (d: string) => c.find((x) => d >= x.start && d <= till(x))
-  const kind = (d: string) => recorded(d) ? 'recorded' : ov && d === ov ? 'ovulation' : ov && d >= addDays(ov, -5) && d <= addDays(ov, 1) ? 'fertile' : next && d >= next && d <= addDays(next, (days ?? 1) - 1) ? 'predicted' : ''
-  return { c, last, gaps, few, cycle, days, stale, next, ov, irregular, kind, recorded, count: good.length }
+  const kind = (d: string) => recorded(d) ? 'recorded' : ov && d === ov ? 'ovulation' : ov && d >= addDays(ov, -5) && d <= addDays(ov, 1) ? 'fertile' : next && d >= next && d <= addDays(next, (long ?? 1) - 1) ? 'predicted' : ''
+  return { c, last, gaps, few, cycle, days, by, long, usual, stale, next, ov, irregular, kind, recorded, count: good.length }
 }
 type Calc = ReturnType<typeof calc>
 
@@ -224,20 +228,43 @@ const Legend = ({ c }: { c: Calc }) => <div className="leg hd-text-small" role="
   {c.ov ? <><span><i className="l-fer" />易孕期（估算）</span><span><i className="l-ov" />排卵日（估算）</span></> : c.count < 3 ? <span>记录满 3 个周期后显示估算</span> : null}</div>
 
 /* ===== 最上面那张卡：现在怎么样 + 来了 / 走了 ===== */
-type Do = { came: () => void; gone: () => void; add: () => void; calm: boolean; still: () => void }
+type Do = { came: () => void; gone: () => void; add: () => void; calm: boolean; still: () => void; fill: () => void }
 function Status({ c, off, act }: { c: Calc; off: boolean; act: Do }) {
   const l = c.last, day = l ? diff(TODAY, l.start) + 1 : 0, open = !!l && (!l.end || l.end >= TODAY), came = (v: 'primary' | 'text' = 'primary') => <Button variant={v} disabled={off} onClick={act.came}>{v === 'text' ? '又来了' : '月经来了'}</Button>, gone = <Button variant="primary" disabled={off} onClick={act.gone}>月经走了</Button>
   let big: ReactNode, sub: ReactNode = null, btn: ReactNode = null, low: ReactNode = null
-  if (!l) { big = '还没记过'; sub = '来的那天点一下，记过一次就能估下次'; btn = came(); low = <Button variant="text" disabled={off} onClick={act.add}>补记以前的</Button> }
+  if (!l) { big = '还没记过'; sub = '来的那天点一下，或者先填上次的'; btn = came(); low = <Button variant="text" disabled={off} onClick={act.fill}>填上次的，先预测</Button> }
   else if (open && !l.end && day > MOST && !act.calm) { big = `第 ${day} 天了，走了吗？`; sub = '日历上先涂到第 10 天'; low = <>{gone}<Button variant="secondary" disabled={off} onClick={act.still}>还没走</Button>{came('text')}</> }
-  else if (open) { big = <>经期第 <b>{day}</b> 天</>; const e = l.end ?? (c.days ? addDays(l.start, c.days - 1) : null); sub = l.end ? '今天是最后一天' : !e ? null : e < TODAY ? `平常 ${c.days} 天` : e === TODAY ? '预计今天结束' : `预计 ${md(e)} 结束`; if (!l.end) btn = gone }
+  else if (open) { big = <>经期第 <b>{day}</b> 天</>; const e = l.end ?? (c.long ? addDays(l.start, c.long - 1) : null); sub = l.end ? '今天是最后一天' : !e ? null : e < TODAY ? `平常 ${c.long} 天` : e === TODAY ? '预计今天结束' : `预计 ${md(e)} 结束`; if (!l.end) btn = gone }
   else if (c.stale) { big = `上次是 ${md(l.start)}`; sub = '隔得有点久，先不预测。下次来了记一下，又能接着估'; btn = came() }
   else { const n = diff(c.next!, TODAY); big = n > 0 ? <>距下次约 <b>{n}</b> 天</> : n === 0 ? '预计今天来' : <>比预计晚了 <b>{-n}</b> 天</>; sub = n > 0 ? `预计 ${md(c.next!)} ${wd(c.next!)}` : n < 0 ? `原来预计 ${md(c.next!)}` : null; btn = came() }
-  const warn = !l || c.stale ? null : c.irregular ? '周期不规律，预测可能不准确' : c.cycle === null ? '只记过一次，先按 28 天估' : null
+  const warn = !l || c.stale ? null : c.irregular ? '周期不规律，预测可能不准确' : c.cycle === null ? (c.usual ? `先按你填的 ${c.by} 天估，下次来了会更准` : '只记过一次，先按 28 天估') : null
   return <section className="hd-card st" aria-label="现在"><div className="st__row"><div className="min-w-0"><p className="st__big hd-num">{big}</p>{sub ? <p className="hd-text-sub hd-num">{sub}</p> : null}</div>{btn}</div>
     {warn && !(open && !l?.end) ? <p className="hd-text-sub st__warn">{c.irregular ? <Icon name="alert" /> : <Icon name="info" />}{warn}</p> : null}
     {low ? <div className="st__low">{low}</div> : null}</section>
 }
+
+/* ===== 第一次用：先填三样，马上预测（用户 2026-12-30 提的） ===== */
+/** 加减数字：点一下差 1，按住连着变 */
+function Num({ label, value, set, min, max, off }: { label: string; value: number; set: (n: number) => void; min: number; max: number; off: boolean }) {
+  const now = useRef(value), t = useRef(0); now.current = value
+  const go = (by: number) => { const n = Math.max(min, Math.min(max, now.current + by)); if (n !== now.current) { now.current = n; set(n) } }
+  const stop = () => clearTimeout(t.current), hold = (by: number) => { stop(); const again = () => { go(by); t.current = window.setTimeout(again, 90) }; t.current = window.setTimeout(again, 420) }
+  useEffect(() => stop, [])
+  const side = (by: number, icon: IconName, text: string) => <IconButton icon={icon} variant="sketch" aria-label={`${label}，${text}`} disabled={off || (by < 0 ? value <= min : value >= max)} onClick={() => go(by)} onPointerDown={(e) => { if (!e.button) hold(by) }} onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop} onContextMenu={(e) => e.preventDefault()} />
+  return <div className="num" role="group" aria-label={label}>{side(-1, 'minus', '少一天')}<output className="hd-num" aria-live="polite"><b>{value}</b> 天</output>{side(1, 'plus', '多一天')}</div>
+}
+function Setup({ usual, off, save, skip, s }: { usual: Usual | null; off: boolean; save: (start: string, u: Usual) => void; skip: () => void; s: Shared }) {
+  const [d, setD] = useState(q.get('last') ?? ''), [u, setU] = useState<Usual>(usual ?? COMMON), [tried, setTried] = useState(false)
+  const bad = !d ? '选一下最近一次是哪天来的' : d > TODAY ? '还没到这一天' : '', c = bad ? null : calc([first(d, u)], u), n = c?.next ? diff(c.next, TODAY) : 0
+  return <section className="hd-card st setup" aria-label="先填三样"><div><h2 className="hd-text-headline">先填三样，马上就能预测</h2><p className="hd-text-sub">记不清就填个大概，以后记的会自动算准。</p></div>
+    <DateField label="最近一次哪天来的" value={d} onValueChange={setD} customDates={s.dates} onCustomDatesChange={s.setDates} theme={THEME} disabled={off} error={(tried || d) && bad ? bad : undefined} />
+    <div className="setup__row"><span className="hd-text-body">一般多久来一次</span><Num label="一般多久来一次" value={u.cycle} set={(cycle) => setU({ ...u, cycle })} min={15} max={FAR} off={off} /></div>
+    <div className="setup__row"><span className="hd-text-body">一次来几天</span><Num label="一次来几天" value={u.days} set={(days) => setU({ ...u, days })} min={1} max={MOST} off={off} /></div>
+    {c ? <p className="hd-text-sub hd-num" role="status">{c.next ? `${n >= 0 ? '预计下次' : '算下来应该'} ${md(c.next)} ${wd(c.next)}来${n < 0 ? `，已经晚了 ${-n} 天` : ''}` : '隔得有点久，先不预测，下次来了再接着估'}</p> : null}
+    <div className="setup__end"><Button variant="text" onClick={skip}>先不填</Button><Button variant="primary" disabled={off} onClick={() => bad ? setTried(true) : save(d, u)}>填好了</Button></div></section>
+}
+/** 填的最近一次：按「一次几天」算还没结束的，就当还没走 */
+const first = (start: string, u: Usual): Cycle => { const e = addDays(start, u.days - 1); return { start, end: e < TODAY ? e : null } }
 
 /* ===== 弹窗：来了、走了、改一次 ===== */
 const Foot = ({ cancel, ok, yes = '记下来' }: { cancel: () => void; ok: () => void; yes?: string }) => <><Button variant="secondary" block onClick={cancel}>取消</Button><Button variant="primary" block onClick={ok}>{yes}</Button></>
@@ -276,7 +303,7 @@ function CycleSheet({ x, c, close, save, del, s }: { x: Cycle | null; c: Calc; c
     <div className="flex min-w-0 flex-col gap-4">
       <DateField label="哪天来的" value={a} onValueChange={(d) => { setA(d); setSure(false) }} customDates={s.dates} onCustomDatesChange={s.setDates} theme={THEME} error={tried ? e1 || undefined : undefined} />
       {b === null ? null : <DateField label="最后一天" value={b} onValueChange={setB} customDates={s.dates} onCustomDatesChange={s.setDates} theme={THEME} error={tried ? e2 || undefined : undefined} />}
-      <ListRow className="-my-2" title={last && !x?.end && x ? '还没走' : '不记得哪天走的'} control={<Switch aria-label="不记哪天走的" checked={b === null} onCheckedChange={(v) => { if (v) { before.current = b; setB(null) } else setB(before.current ?? addDays(a, (c.days ?? 5) - 1)) }} />} />
+      <ListRow className="-my-2" title={last && !x?.end && x ? '还没走' : '不记得哪天走的'} control={<Switch aria-label="不记哪天走的" checked={b === null} onCheckedChange={(v) => { if (v) { before.current = b; setB(null) } else setB(before.current ?? addDays(a, (c.long ?? 5) - 1)) }} />} />
       <p className="hd-text-sub hd-num" role="status">{sure && near ? `和 ${md(near.start)} 那次只隔 ${Math.abs(diff(near.start, a))} 天，填对了吗？` : b && !e1 && !e2 ? `一共 ${diff(b, a) + 1} 天` : ' '}</p>
       {x ? <Button variant="danger" block onClick={del}>删除</Button> : null}
     </div></BottomSheet>
@@ -288,8 +315,8 @@ function Stats({ c, off, edit, add, back }: { c: Calc; off: boolean; edit: (x: C
   return <main className="main">
     <PageHeader title="统计" subtitle={<span className="hd-num">{c.c.length ? `记了 ${c.c.length} 次` : '还没有记录'}</span>} actions={[<IconButton key="a" icon="plus" variant="ink" aria-label="补记一次" disabled={off} onClick={add} />, <IconButton key="b" icon="back" variant="sketch" aria-label="返回日历" onClick={back} />]} />
     {c.c.length ? <>
-      <section className="hd-card nums" aria-label="平均"><p><b className="hd-num">{c.cycle ?? '—'}<small>天</small></b><span className="hd-text-sub">平均隔多久来一次</span></p><p><b className="hd-num">{c.days ?? '—'}<small>天</small></b><span className="hd-text-sub">平均每次多久</span></p>
-        <p className="hd-text-sub hd-num nums__say">{n ? `按最近 ${n} 段算${n > 1 ? `，最短 ${Math.min(...c.few)} 天，最长 ${Math.max(...c.few)} 天` : ''}` : '记满两次就能算平均几天来一次'}</p></section>
+      <section className="hd-card nums" aria-label="平均"><p><b className="hd-num">{c.cycle ?? c.usual?.cycle ?? '—'}<small>天</small></b><span className="hd-text-sub">{c.cycle || !c.usual ? '平均隔多久来一次' : '多久来一次（你填的）'}</span></p><p><b className="hd-num">{c.days ?? '—'}<small>天</small></b><span className="hd-text-sub">平均每次多久</span></p>
+        <p className="hd-text-sub hd-num nums__say">{n ? `按最近 ${n} 段算${n > 1 ? `，最短 ${Math.min(...c.few)} 天，最长 ${Math.max(...c.few)} 天` : ''}` : '下次来了记一下，就按实际的算'}</p></section>
       {c.irregular ? <p className="hd-text-sub st__warn"><Icon name="alert" />周期不规律，预测可能不准确</p> : null}
       <section className="flex min-w-0 flex-col gap-2"><h3 className="hd-text-headline">每一次</h3><div className="hd-card hd-card--list">
         {list.map((x) => { const i = c.c.indexOf(x), gap = c.gaps[i], far = gap !== undefined && gap > FAR, days = x.end ? diff(x.end, x.start) + 1 : null, len = Math.min(top, gap ?? diff(TODAY, x.start) + 1), now = gap === undefined
@@ -303,13 +330,15 @@ function Stats({ c, off, edit, add, back }: { c: Calc; off: boolean; edit: (x: C
 }
 
 /* ===== 设置：我的 → 花期 ===== */
-type Set2 = { items: Items; handle: string; dots: boolean; on: boolean }
+type Set2 = { items: Items; handle: string; dots: boolean; on: boolean; usual: Usual | null }
 function Setting({ v, set, off, back }: { v: Set2; set: (x: Partial<Set2>) => void; off: boolean; back: () => void }) {
   const [try1, setTry] = useState(2)
   return <main className="main"><PageHeader title="花期" actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回" onClick={back} />]} />
     <List><ListRow setting title="用花期" subtitle={v.on ? '关掉就不显示小花，记过的都还在' : '打开后，日历右上角有朵小花，点它来记'} control={<Switch aria-label="用花期" disabled={off} checked={v.on} onCheckedChange={(on) => set({ on })} />} /></List>
     <div className="fold" data-open={v.on || undefined} inert={!v.on}><div>
     <List title="记哪些">{ITEMS.map(([k, t]) => <ListRow key={k} setting title={t} subtitle={k === 'sex' ? '打开才会出现' : undefined} control={<Switch aria-label={t} disabled={off} checked={v.items[k]} onCheckedChange={(on) => set({ items: { ...v.items, [k]: on } })} />} />)}</List>
+    <List title="平时">{([['多久来一次', 'cycle', 15, FAR], ['一次来几天', 'days', 1, MOST]] as const).map(([t, k, min, max]) => <div key={k} className="hd-row setup__row"><span className="hd-row__title">{t}</span><Num label={t} value={(v.usual ?? COMMON)[k]} set={(n) => set({ usual: { ...(v.usual ?? COMMON), [k]: n } })} min={min} max={max} off={off} /></div>)}</List>
+    <p className="hd-text-sub tight">刚开始记时按这个估，记满两次就按实际的算。</p>
     <List title="流量的把手"><div className="hd-row hd-row--pick"><RadioOptions label="流量的把手" value={v.handle} disabled={off} onValueChange={(handle) => set({ handle })} options={[{ value: 'bud', label: '花苞' }, { value: 'cloud', label: '小云' }]} /><Lever value={try1} set={setTry} kind={v.handle} /></div></List>
     <List title="日历上"><ListRow setting title="经期那几天放小花" subtitle="平常的日历上，只有小花，不写字" control={<Switch aria-label="经期那几天放小花" disabled={off} checked={v.dots} onCheckedChange={(dots) => set({ dots })} />} /></List>
     </div></div></main>
@@ -320,10 +349,10 @@ function Me({ open }: { open: () => void }) {
 }
 
 /* ===== 日历页：普通、花期 ===== */
-type CalProps = { o: Opt; flower: boolean; c: Calc; logs: Record<string, Rec>; put: (d: string, x: Partial<Rec>) => void; v: Set2; own: Own; act: Do; came: (d: string) => void; flip: () => void; hint: boolean; go: (p: string) => void }
+type CalProps = { o: Opt; flower: boolean; c: Calc; logs: Record<string, Rec>; put: (d: string, x: Partial<Rec>) => void; v: Set2; own: Own; act: Do; came: (d: string) => void; flip: () => void; hint: boolean; go: (p: string) => void; setup: ReactNode }
 /** 花期里的月历平时多高（rem）：六行，加上星期那一行 */
 const SHORT = 3.4 * 6 + 1.5
-function Calendar({ o, flower, c, logs, put, v, own, act, came, flip, hint, go }: CalProps) {
+function Calendar({ o, flower, c, logs, put, v, own, act, came, flip, hint, go, setup }: CalProps) {
   const [ym, setYm] = useState(ymOf(q.get('d') ?? TODAY) + Number(q.get('m') ?? 0)), [sel, setSel] = useState(q.get('d') ?? TODAY), [open, setOpen] = useState(false), [height, setHeight] = useState(330), [side, setSide] = useState<Record<string, number>>({}), [room, setRoom] = useState(0), [failed, setFailed] = useState(o.state === 'error')
   const ymRef = useRef(ym), sideRef = useRef(side), want = useRef<string | undefined>(undefined), pages = useRef<HTMLDivElement>(null), pager = useRef<MonthPager | null>(null), day = useRef<DayOpen | null>(null), cal = useRef<HTMLDivElement>(null), from = useRef(0); ymRef.current = ym; sideRef.current = side
   const off = o.state === 'off' || failed, fixed = !flower, days = flower && !failed
@@ -348,8 +377,8 @@ function Calendar({ o, flower, c, logs, put, v, own, act, came, flip, hint, go }
   const form = (d: string) => { if (o.state === 'load') return <Skeleton delay={0} rows={4} />; if (d > TODAY) return <p className="hd-text-body">还没到这一天，到了再记。</p>
     const rec = logs[d] ?? NOTHING, ask = rec.flow > 0 && !c.recorded(d) ? <div className="ask"><p className="hd-text-sub">这天不在经期里，是来了吗？</p><Button variant="secondary" onClick={() => came(d)}>月经来了</Button></div> : null
     return <Form key={d} rec={rec} put={(x) => put(d, x)} items={v.items} handle={v.handle} own={own} off={off} ask={ask} /> }
-  const status = failed ? null : <Status c={c} off={off} act={act} />
-  const links = <List><ListRow setting icon="chart" title="统计" subtitle={c.cycle ? `平均 ${c.cycle} 天来一次${c.days ? `，每次 ${c.days} 天` : ''}` : '以前的每一次都在这里'} arrow onClick={() => go('stats')} /><ListRow setting icon="calendar-flower" title="记哪些" subtitle="不想记的可以关掉" arrow onClick={() => go('setting')} /></List>
+  const status = failed ? null : setup ?? <Status c={c} off={off} act={act} />
+  const links = <List><ListRow setting icon="chart" title="统计" subtitle={c.cycle ? `平均 ${c.cycle} 天来一次${c.days ? `，每次 ${c.days} 天` : ''}` : c.usual && c.last ? `先按 ${c.by} 天来一次估` : '以前的每一次都在这里'} arrow onClick={() => go('stats')} /><ListRow setting icon="calendar-flower" title="记哪些" subtitle="不想记的可以关掉" arrow onClick={() => go('setting')} /></List>
   return <main className="main" data-nav="" data-fixed={fixed || undefined} data-day={open || undefined}>
     <div className="top">{hint && !flower && v.on ? <span className="hint hd-text-small" aria-hidden="true">点点小花<Icon name="hint-arrow" /></span> : null}
       <PageHeader title={flower ? <span className="ttl">{m}月<small>· 花期</small></span> : `${m}月`} subtitle={<span className="hd-num">{y}年</span>} actions={[<Button key="t" variant="text" onClick={toToday}>今天</Button>, v.on ? <FlowerModeButton key="f" active={flower} onToggle={flip} /> : null, flower ? <IconButton key="s" icon="chart" variant="sketch" aria-label="统计" onClick={() => go('stats')} /> : <IconButton key="a" icon="plus" variant="ink" aria-label="添加日程" disabled={off} />].filter(Boolean)} /></div>
@@ -375,17 +404,17 @@ function Calendar({ o, flower, c, logs, put, v, own, act, came, flip, hint, go }
 const seedOf = (s: string) => SEEDS[s] ?? SEEDS.before!
 type Old = { list: Cycle[]; key: number; msg: string }
 function Pages({ o, setO, flip }: { o: Opt; setO: SetO; flip: () => void }) {
-  const [list, setList] = useState(() => seedOf(o.state)), [logs, setLogs] = useState(() => seedLogs(seedOf(o.state))), [v, setV] = useState<Set2>(() => ({ items: { flow: true, mood: true, sym: true, dis: true, sex: q.has('sex'), note: true }, handle: 'bud', dots: true, on: true })), [ownList, setOwn] = useState<string[]>([])
+  const [list, setList] = useState(() => seedOf(o.state)), [logs, setLogs] = useState(() => seedLogs(seedOf(o.state))), [v, setV] = useState<Set2>(() => ({ items: { flow: true, mood: true, sym: true, dis: true, sex: q.has('sex'), note: true }, handle: 'bud', dots: true, on: true, usual: null })), [skip, setSkip] = useState(false), [ownList, setOwn] = useState<string[]>([])
   const [sheet, setSheet] = useState<{ k: string; x?: Cycle | null; d?: string } | null>(() => q.has('sheet') ? { k: q.get('sheet')!, x: q.has('new') ? null : seedOf(o.state).at(-1)! } : null), [undo, setUndo] = useState<Old | null>(null), [bad, setBad] = useState(0), [calm, setCalm] = useState(false), [hint, setHint] = useState(true), [dates, setDates] = useState<CustomDate[]>([])
-  const c = useMemo(() => calc(list), [list]), s: Shared = { dates, setDates }, off = o.state === 'off', go = setO('page'), fail = o.state === 'fail', flower = o.mode === 'flower'
+  const c = useMemo(() => calc(list, v.usual), [list, v.usual]), s: Shared = { dates, setDates }, off = o.state === 'off', go = setO('page'), fail = o.state === 'fail', flower = o.mode === 'flower'
   useEffect(() => { if (!v.on && o.mode === 'flower') setO('mode')('plain') }, [v.on, o.mode])
   const change = (next: Cycle[], msg: string) => { setSheet(null); const old = list; setList(next); if (fail) setTimeout(() => { setList(old); setUndo(null); setBad(Date.now()) }, 900); else { setBad(0); setUndo({ list: old, key: Date.now(), msg }) } }
   const put = (d: string, x: Partial<Rec>) => { const old = logs[d] ?? NOTHING; setLogs((l) => ({ ...l, [d]: { ...(l[d] ?? NOTHING), ...x } })); if (fail) setTimeout(() => { setLogs((l) => ({ ...l, [d]: old })); setBad(Date.now()) }, 900) }
-  const act: Do = { came: () => setSheet({ k: 'came', d: TODAY }), gone: () => setSheet({ k: 'gone' }), add: () => setSheet({ k: 'edit', x: null }), calm, still: () => setCalm(true) }
+  const act: Do = { came: () => setSheet({ k: 'came', d: TODAY }), gone: () => setSheet({ k: 'gone' }), add: () => setSheet({ k: 'edit', x: null }), calm, still: () => setCalm(true), fill: () => setSkip(false) }
   const own: Own = { list: ownList, set: setOwn, gone: (t) => setOwn((l) => l.filter((x) => x !== t)) }, low = o.page === 'stats' || o.page === 'setting' ? 'hd-toast--low' : undefined, close = () => setSheet(null)
   return <>
     {o.page === 'me' ? <Me open={() => go('setting')} /> : o.page === 'setting' ? <Setting v={v} set={(x) => setV({ ...v, ...x })} off={off} back={() => go(q.get('page') === 'me' ? 'me' : 'cal')} /> : o.page === 'stats' ? <Stats c={c} off={off} edit={(x) => setSheet({ k: 'edit', x })} add={act.add} back={() => go('cal')} />
-      : <Calendar o={o} flower={flower} c={c} logs={logs} put={put} v={v} own={own} act={act} came={(d) => setSheet({ k: 'came', d })} flip={() => { setHint(false); flip() }} hint={hint} go={go} />}
+      : <Calendar o={o} flower={flower} c={c} logs={logs} put={put} v={v} own={own} act={act} came={(d) => setSheet({ k: 'came', d })} flip={() => { setHint(false); flip() }} hint={hint} go={go} setup={!list.length && !skip && o.state !== 'load' ? <Setup usual={v.usual} off={off} s={s} skip={() => setSkip(true)} save={(d, usual) => { setV({ ...v, usual }); change([first(d, usual)], '填好了') }} /> : null} />}
     {sheet?.k === 'came' ? <CameSheet c={c} first={sheet.d ?? TODAY} s={s} close={close} save={(d) => change([...list, { start: d, end: null }], '记下来了')} resume={() => change(list.map((x) => x === c.last ? { ...x, end: null } : x), '接着上次记了')} />
       : sheet?.k === 'gone' ? <GoneSheet c={c} s={s} close={close} save={(d) => change(list.map((x) => x === c.last ? { ...x, end: d } : x), '记下来了')} />
       : sheet?.k === 'edit' ? <CycleSheet x={sheet.x ?? null} c={c} s={s} close={close} save={(n) => change(sheet.x ? list.map((x) => x === sheet.x ? n : x) : [...list, n], sheet.x ? '改好了' : '记下来了')} del={() => change(list.filter((x) => x !== sheet.x), '已删除')} /> : null}
@@ -410,7 +439,7 @@ function App() {
       <G k="page" label="看哪页" items={[['cal', '日历'], ['stats', '统计'], ['me', '我的（设置）'], ['setting', '花期设置']]} />
       <div className="g"><b>1 点一天</b><p>两种都有：今天的直接在月历下面记；别的日子，点月历上那一天，展开来记。</p></div>
       <G k="at" label="2 状态卡" items={[['top', rec('放最上面')], ['low', '放月历下面']]} />
-      <G k="state" label="情况" items={[['before', '还没来'], ['during', '正来着'], ['late', '晚了'], ['forgot', '忘点「走了」'], ['soon', '才 8 天又来'], ['one', '只记过一次'], ['odd', '不规律'], ['gap', '隔了很久'], ['none', '没记过'], ['off', '断网'], ['error', '没加载出来'], ['fail', '没存上']]} />
+      <G k="state" label="情况" items={[['before', '还没来'], ['during', '正来着'], ['late', '晚了'], ['forgot', '忘点「走了」'], ['soon', '才 8 天又来'], ['one', '只记过一次'], ['odd', '不规律'], ['gap', '隔了很久'], ['none', '第一次用'], ['off', '断网'], ['error', '没加载出来'], ['fail', '没存上']]} />
       <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
       <p>日期和记录全是编的，「今天」固定在 12月16日，刷新就恢复。点右上角的小花能换回平常的日历。</p>
     </aside>

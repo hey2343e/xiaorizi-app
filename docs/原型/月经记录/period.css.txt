@@ -173,3 +173,12 @@ button.mk:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .fold[data-open]{grid-template-rows:1fr;opacity:1}
 .fold>div{min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:20px;padding:0 20px}.fold>div::before{content:""}.fold>div::after{content:"";height:4px;flex:none;margin-top:-20px}
 @media (prefers-reduced-motion:reduce){.fold{transition:none}}
+
+/* 第一次用：先填三样 */
+.num{display:inline-flex;align-items:center;gap:2px;flex:none;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+.num output{min-width:3.4em;text-align:center;font-size:var(--text-body);white-space:nowrap}.num b{font-size:var(--text-title);font-weight:700}
+.setup{gap:14px;padding-block:16px}.setup .hd-text-headline + p{margin-top:4px}
+.setup__row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px}
+.setup__row .num{margin-left:auto}
+.setup__end{display:flex;align-items:center;justify-content:space-between;gap:12px}.setup__end>.hd-btn--text{margin-left:-14px}
+.tight{margin-top:-10px}
