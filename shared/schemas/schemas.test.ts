@@ -73,12 +73,15 @@ describe('默认值', () => {
   it('period_items 默认除性生活外全部开启', () => {
     expect(DEFAULT_PERIOD_ITEMS).toEqual({
       flow: true,
-      pain: true,
+      mood: true,
       symptoms: true,
-      moods: true,
       discharge: true,
       intimacy: false,
       note: true,
+      flowHandle: 'bud',
+      enabled: true,
+      usualCycleDays: null,
+      usualPeriodDays: null,
     })
     expect(parsePeriodItems(undefined)).toEqual(DEFAULT_PERIOD_ITEMS)
   })
@@ -178,18 +181,31 @@ describe('读取容错', () => {
     })
   })
 
-  it('period_items 缺失或非布尔字段只退回该项默认', () => {
-    expect(parsePeriodItems({ flow: false, intimacy: true, note: 'bad' })).toEqual(
-      {
+  it('period_items 缺失或非布尔字段只退回该项默认，旧字段忽略', () => {
+    expect(
+      parsePeriodItems({
         flow: false,
-        pain: true,
-        symptoms: true,
-        moods: true,
-        discharge: true,
         intimacy: true,
-        note: true,
-      },
-    )
+        note: 'bad',
+        pain: false,
+        moods: false,
+        flowHandle: 'cloud',
+        enabled: false,
+        usualCycleDays: 30,
+        usualPeriodDays: 5,
+      }),
+    ).toEqual({
+      flow: false,
+      mood: true,
+      symptoms: true,
+      discharge: true,
+      intimacy: true,
+      note: true,
+      flowHandle: 'cloud',
+      enabled: false,
+      usualCycleDays: 30,
+      usualPeriodDays: 5,
+    })
     expect(parsePeriodItems('{bad')).toEqual(DEFAULT_PERIOD_ITEMS)
   })
 

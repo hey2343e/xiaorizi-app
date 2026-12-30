@@ -1298,6 +1298,15 @@ describe('能还原、内容与保留份数', () => {
           makeup_cards: JSON.stringify(
             first.users[0]?.tables.makeup_cards ?? [],
           ),
+          custom_symptoms: JSON.stringify(
+            first.users[0]?.tables.custom_symptoms ?? [],
+          ),
+          period_cycles: JSON.stringify(
+            first.users[0]?.tables.period_cycles ?? [],
+          ),
+          daily_logs: JSON.stringify(
+            first.users[0]?.tables.daily_logs ?? [],
+          ),
         },
         first.exportedAt,
       ),

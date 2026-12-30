@@ -263,6 +263,38 @@ export const BACKUP_COLUMNS: Record<string, Record<string, boolean>> = {
     used_date: true,
     created_at: true,
   },
+  custom_symptoms: {
+    id: true,
+    user_id: true,
+    name: true,
+    created_at: true,
+    deleted_at: true,
+  },
+  period_cycles: {
+    id: true,
+    owner_user_id: true,
+    start_date: true,
+    end_date: true,
+    updated_by: true,
+    created_at: true,
+    updated_at: true,
+    deleted_at: true,
+  },
+  daily_logs: {
+    id: true,
+    owner_user_id: true,
+    date: true,
+    flow: true,
+    mood: true,
+    symptoms: true,
+    discharge: true,
+    intimacy: true,
+    protection: true,
+    note: true,
+    updated_by: true,
+    created_at: true,
+    updated_at: true,
+  },
 }
 
 export const BACKUP_TABLE_ORDER = [
@@ -276,6 +308,9 @@ export const BACKUP_TABLE_ORDER = [
   'habits',
   'habit_checkins',
   'makeup_cards',
+  'custom_symptoms',
+  'period_cycles',
+  'daily_logs',
 ] as const
 
 export type BackupTableName = (typeof BACKUP_TABLE_ORDER)[number]
@@ -323,6 +358,9 @@ const TABLE_FILTERS: Record<
     parentColumn: 'habit_id',
   },
   makeup_cards: { filterColumn: 'user_id', orderBy: 'id' },
+  custom_symptoms: { filterColumn: 'user_id', orderBy: 'id' },
+  period_cycles: { filterColumn: 'owner_user_id', orderBy: 'id' },
+  daily_logs: { filterColumn: 'owner_user_id', orderBy: 'id' },
 }
 
 const TABLE_SPECS: Record<BackupTableName, TableSpec> = Object.fromEntries(
@@ -986,6 +1024,11 @@ async function purgeSoftDeleted(
     },
     {
       sql: `DELETE FROM habits
+             WHERE ${validDeletedAt} AND deleted_at < ?`,
+      params: [cutoff],
+    },
+    {
+      sql: `DELETE FROM period_cycles
              WHERE ${validDeletedAt} AND deleted_at < ?`,
       params: [cutoff],
     },

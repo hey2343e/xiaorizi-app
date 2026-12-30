@@ -23,6 +23,7 @@ import {
   parsePeriodItems,
   parseTheme,
   periodItemsSchema,
+  periodItemsPatchSchema,
   resolveNotifyTextEntry,
   themeSchema,
   validateNotifyText,
@@ -34,6 +35,7 @@ import {
   type Theme,
   type NotifyTextKey,
   type PeriodItems,
+  type PeriodItemsPatch,
   type Nav,
 } from '../../shared/schemas/index.ts'
 import {
@@ -63,7 +65,12 @@ export interface ClientPrefs {
   theme: Theme
   effects: Effects
   notify: Notify
-  calendar: { customTimes: string[]; customDates: CustomDate[] }
+  period_items: PeriodItems
+  calendar: {
+    customTimes: string[]
+    customDates: CustomDate[]
+    showPeriodDots: boolean
+  }
 }
 
 /** 登录、me、setup 返回的偏好；从来没存过时各组是 null。 */
@@ -90,15 +97,19 @@ const clientPatchSchema = z
     theme: themeSchema.optional(),
     effects: effectsPatchSchema.optional(),
     notify: notifyPatchSchema.optional(),
+    period_items: periodItemsPatchSchema.optional(),
     calendar: z
       .object({
         customTimes: customTimesSchema.optional(),
         customDates: customDatesSchema.optional(),
+        showPeriodDots: z.boolean().optional(),
       })
       .strict()
       .refine(
         (value) =>
-          value.customTimes !== undefined || value.customDates !== undefined,
+          value.customTimes !== undefined ||
+          value.customDates !== undefined ||
+          value.showPeriodDots !== undefined,
         { message: '至少带一样设置' },
       )
       .optional(),
@@ -172,6 +183,9 @@ function toApiError(error: unknown): unknown {
     }
     return invalidInput()
   }
+  if (issue.path.includes('period_items')) {
+    return invalidInput('请求内容不完整或格式不对')
+  }
   if (
     message === '至少选一类节日' ||
     message === '节日类别不能重复' ||
@@ -241,6 +255,8 @@ export async function updateUserPrefs(
     changes,
     parsed.effects,
     undefined,
+    undefined,
+    undefined,
     updatedAt,
   )
 
@@ -261,9 +277,11 @@ export async function getClientPrefs(
     theme: parseTheme(row?.theme ?? null),
     effects: parseEffects(row?.effects ?? null),
     notify: parseNotify(row?.notify ?? null),
+    period_items: parsePeriodItems(row?.periodItems ?? null),
     calendar: {
       customTimes: parseCalendar(row?.calendar ?? null).customTimes,
       customDates: parseCalendar(row?.calendar ?? null).customDates,
+      showPeriodDots: parseCalendar(row?.calendar ?? null).showPeriodDots,
     },
   }
 }
@@ -535,12 +553,152 @@ function mergeEffectsSql(patch: EffectsPatch): SQL {
   )`
 }
 
+/**
+ * 在一条 SQL 里把 period_items 合并进数据库里当时的内容：
+ * 只改本次带了的格子；没带、缺失或坏掉的格子逐项退回默认值。
+ */
+function mergePeriodItemsSql(patch: PeriodItemsPatch): SQL {
+  const existing = sql`(CASE
+    WHEN json_valid(period_items) THEN
+      CASE WHEN json_type(period_items) = 'object' THEN period_items ELSE '{}' END
+    ELSE '{}' END)`
+  const path = (key: keyof PeriodItems): SQL => sql.raw(`'$.${key}'`)
+  const boolLiteral = (value: boolean): SQL =>
+    value ? sql`json('true')` : sql`json('false')`
+  const boolField = (
+    value: boolean | undefined,
+    fallback: boolean,
+    key: keyof PeriodItems,
+  ): SQL => {
+    if (value !== undefined) return boolLiteral(value)
+    return sql`CASE
+      WHEN json_type(${existing}, ${path(key)}) = 'true' THEN json('true')
+      WHEN json_type(${existing}, ${path(key)}) = 'false' THEN json('false')
+      ELSE ${boolLiteral(fallback)}
+    END`
+  }
+  const existingHandle = sql`CASE
+    WHEN json_type(${existing}, ${path('flowHandle')}) = 'text'
+      AND json_extract(${existing}, ${path('flowHandle')}) IN ('bud', 'cloud')
+      THEN json_extract(${existing}, ${path('flowHandle')})
+    ELSE 'bud'
+  END`
+  const handleValue =
+    patch.flowHandle !== undefined
+      ? sql`${patch.flowHandle}`
+      : existingHandle
+  const numberField = (
+    value: number | null | undefined,
+    min: number,
+    max: number,
+    key: 'usualCycleDays' | 'usualPeriodDays',
+  ): SQL => {
+    if (value !== undefined) {
+      return value === null ? sql`NULL` : sql`${value}`
+    }
+    const current = sql`json_extract(${existing}, ${path(key)})`
+    return sql`CASE
+      WHEN json_type(${existing}, ${path(key)}) = 'integer'
+        AND ${current} BETWEEN ${min} AND ${max}
+        THEN ${current}
+      ELSE NULL
+    END`
+  }
+  return sql`json_object(
+    'flow', ${boolField(patch.flow, DEFAULT_PERIOD_ITEMS.flow, 'flow')},
+    'mood', ${boolField(patch.mood, DEFAULT_PERIOD_ITEMS.mood, 'mood')},
+    'symptoms', ${boolField(patch.symptoms, DEFAULT_PERIOD_ITEMS.symptoms, 'symptoms')},
+    'discharge', ${boolField(patch.discharge, DEFAULT_PERIOD_ITEMS.discharge, 'discharge')},
+    'intimacy', ${boolField(patch.intimacy, DEFAULT_PERIOD_ITEMS.intimacy, 'intimacy')},
+    'note', ${boolField(patch.note, DEFAULT_PERIOD_ITEMS.note, 'note')},
+    'flowHandle', ${handleValue},
+    'enabled', ${boolField(patch.enabled, DEFAULT_PERIOD_ITEMS.enabled, 'enabled')},
+    'usualCycleDays', ${numberField(patch.usualCycleDays, 15, 60, 'usualCycleDays')},
+    'usualPeriodDays', ${numberField(patch.usualPeriodDays, 1, 10, 'usualPeriodDays')}
+  )`
+}
+
+type ClientCalendarPatch = {
+  customTimes?: string[]
+  customDates?: CustomDate[]
+  showPeriodDots?: boolean
+}
+
+function normalizeCalendarPatch(
+  patch: ClientCalendarPatch,
+): ClientCalendarPatch {
+  return {
+    ...(patch.showPeriodDots !== undefined
+      ? { showPeriodDots: patch.showPeriodDots }
+      : {}),
+    ...(patch.customTimes !== undefined
+      ? { customTimes: normalizeCustomTimes(patch.customTimes) }
+      : {}),
+    ...(patch.customDates !== undefined
+      ? { customDates: patch.customDates }
+      : {}),
+  }
+}
+
+function calendarInsertValue(patch: ClientCalendarPatch): string {
+  return JSON.stringify({ ...DEFAULT_CALENDAR, ...patch })
+}
+
+/** 在一条 SQL 里把 calendar 合并进数据库里当时的内容；只改本次带了的键。 */
+function mergeCalendarSql(patch: ClientCalendarPatch): SQL {
+  const existing = sql`(CASE
+    WHEN json_valid(calendar) THEN
+      CASE WHEN json_type(calendar) = 'object' THEN calendar ELSE '{}' END
+    ELSE '{}' END)`
+  const path = (key: string): SQL => sql.raw(`'$.${key}'`)
+  const boolLiteral = (value: boolean): SQL =>
+    value ? sql`json('true')` : sql`json('false')`
+  const boolField = (
+    value: boolean | undefined,
+    fallback: boolean,
+    key: string,
+  ): SQL => {
+    if (value !== undefined) return boolLiteral(value)
+    return sql`CASE
+      WHEN json_type(${existing}, ${path(key)}) = 'true' THEN json('true')
+      WHEN json_type(${existing}, ${path(key)}) = 'false' THEN json('false')
+      ELSE ${boolLiteral(fallback)}
+    END`
+  }
+  const modeValue = sql`CASE
+    WHEN json_type(${existing}, '$.weekNumberMode') = 'text'
+      AND json_extract(${existing}, '$.weekNumberMode') IN ('auto', 'teaching', 'year')
+      THEN json_extract(${existing}, '$.weekNumberMode')
+    ELSE 'auto'
+  END`
+  const arrayField = (
+    value: unknown[] | undefined,
+    key: 'customTimes' | 'customDates',
+  ): SQL => {
+    if (value !== undefined) return sql`json(${JSON.stringify(value)})`
+    return sql`CASE
+      WHEN json_type(${existing}, ${path(key)}) = 'array'
+        THEN json(json_extract(${existing}, ${path(key)}))
+      ELSE json('[]')
+    END`
+  }
+  return sql`json_object(
+    'showPeriodDots', ${boolField(patch.showPeriodDots, DEFAULT_CALENDAR.showPeriodDots, 'showPeriodDots')},
+    'showOffWeekCourses', ${boolField(undefined, DEFAULT_CALENDAR.showOffWeekCourses, 'showOffWeekCourses')},
+    'weekNumberMode', ${modeValue},
+    'customTimes', ${arrayField(patch.customTimes, 'customTimes')},
+    'customDates', ${arrayField(patch.customDates, 'customDates')}
+  )`
+}
+
 async function upsertUserPrefs(
   db: Database,
   userId: string,
   changes: Partial<typeof userPrefs.$inferInsert>,
   effectsPatch: EffectsPatch | undefined,
   notifyPatch: Partial<Notify> | undefined,
+  periodItemsPatch: PeriodItemsPatch | undefined,
+  calendarPatch: ClientCalendarPatch | undefined,
   updatedAt: string,
 ): Promise<void> {
   const set = {
@@ -550,6 +708,12 @@ async function upsertUserPrefs(
       : {}),
     ...(notifyPatch !== undefined
       ? { notify: mergeNotifySql(notifyPatch) }
+      : {}),
+    ...(periodItemsPatch !== undefined
+      ? { periodItems: mergePeriodItemsSql(periodItemsPatch) }
+      : {}),
+    ...(calendarPatch !== undefined
+      ? { calendar: mergeCalendarSql(calendarPatch) }
       : {}),
     updatedAt,
   }
@@ -567,7 +731,8 @@ async function upsertUserPrefs(
  * - 只更新带了的列和 updated_at，没带的列原样不动；
  * - effects 只带几项时和已有合并；
  * - notify 带了的条目整条替换，没带的不动；text 没带就是清掉；
- * - calendar 收 customTimes / customDates，只改带了的那个，另一个原样保留；
+ * - period_items 只带几项时和已有合并；
+ * - calendar 收 customTimes / customDates / showPeriodDots，只改带了的那个；
  * - 没有这一行时新建；库里内容坏了就在默认值上合并。
  */
 export async function patchClientPrefs(
@@ -582,18 +747,9 @@ export async function patchClientPrefs(
     throw toApiError(error)
   }
 
-  // 只有 calendar 还需要在内存里合并；effects 和 notify 完全交给 SQL。
-  const row =
-    parsed.calendar !== undefined
-      ? await db
-          .select()
-          .from(userPrefs)
-          .where(eq(userPrefs.userId, userId))
-          .get()
-      : undefined
-
   const changes: Partial<typeof userPrefs.$inferInsert> = {}
   let notifyPatch: Partial<Notify> | undefined
+  let calendarPatch: ClientCalendarPatch | undefined
   if (parsed.theme !== undefined) {
     changes.theme = JSON.stringify(parsed.theme)
   }
@@ -604,17 +760,15 @@ export async function patchClientPrefs(
     notifyPatch = cleanNotifyPatch(parsed.notify)
     changes.notify = notifyInsertValue(notifyPatch)
   }
-  if (parsed.calendar !== undefined) {
-    const base = parseCalendar(row?.calendar ?? null)
-    changes.calendar = JSON.stringify({
-      ...base,
-      ...(parsed.calendar.customTimes !== undefined
-        ? { customTimes: normalizeCustomTimes(parsed.calendar.customTimes) }
-        : {}),
-      ...(parsed.calendar.customDates !== undefined
-        ? { customDates: parsed.calendar.customDates }
-        : {}),
+  if (parsed.period_items !== undefined) {
+    changes.periodItems = JSON.stringify({
+      ...DEFAULT_PERIOD_ITEMS,
+      ...parsed.period_items,
     })
+  }
+  if (parsed.calendar !== undefined) {
+    calendarPatch = normalizeCalendarPatch(parsed.calendar)
+    changes.calendar = calendarInsertValue(calendarPatch)
   }
 
   if (Object.keys(changes).length === 0) {
@@ -628,6 +782,8 @@ export async function patchClientPrefs(
     changes,
     parsed.effects,
     notifyPatch,
+    parsed.period_items,
+    calendarPatch,
     updatedAt,
   )
 

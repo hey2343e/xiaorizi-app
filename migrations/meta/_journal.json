@@ -36,6 +36,13 @@
       "when": 1798511736993,
       "tag": "0004_makeup_cards",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1798595412090,
+      "tag": "0005_period",
+      "breakpoints": true
     }
   ]
 }

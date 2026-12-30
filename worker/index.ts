@@ -58,6 +58,18 @@ import {
   updateEventHandler,
 } from './routes/events.ts'
 import {
+  createCycleHandler,
+  createSymptomHandler,
+  deleteCycleHandler,
+  deleteSymptomHandler,
+  listPeriodHandler,
+  listPeriodLogsHandler,
+  restoreCycleHandler,
+  restoreSymptomHandler,
+  updateCycleHandler,
+  updatePeriodLogHandler,
+} from './routes/period.ts'
+import {
   bindServerchanHandler,
   checkClawbotHandler,
   deleteClawbotHandler,
@@ -110,6 +122,16 @@ app.patch('/api/habits/:id', updateHabitHandler)
 app.delete('/api/habits/:id', deleteHabitHandler)
 app.post('/api/habits/:id/restore', restoreHabitHandler)
 app.put('/api/habits/:id/checkins/:date', setHabitCheckinHandler)
+app.get('/api/period', listPeriodHandler)
+app.post('/api/period/cycles', createCycleHandler)
+app.patch('/api/period/cycles/:id', updateCycleHandler)
+app.delete('/api/period/cycles/:id', deleteCycleHandler)
+app.post('/api/period/cycles/:id/restore', restoreCycleHandler)
+app.get('/api/period/logs', listPeriodLogsHandler)
+app.patch('/api/period/logs/:date', updatePeriodLogHandler)
+app.post('/api/period/symptoms', createSymptomHandler)
+app.delete('/api/period/symptoms/:id', deleteSymptomHandler)
+app.post('/api/period/symptoms/:id/restore', restoreSymptomHandler)
 app.get('/api/events', listEventsHandler)
 app.get('/api/events/:id', getEventHandler)
 app.post('/api/events', createEventHandler)
