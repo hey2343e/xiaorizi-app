@@ -3535,7 +3535,7 @@ describe('微信助理代发', () => {
     })
   }
 
-  it('只对两个密钥都配好的管理员生效，别的账号看不出；409 接口不往外发请求', async () => {
+  it('只对两个密钥都配好的管理员生效，别的账号看不出', async () => {
     const adminToken = await addAdmin()
     const userToken = await login('u1')
     await bindClawbot(adminToken)
@@ -3584,7 +3584,13 @@ describe('微信助理代发', () => {
     )
     expect(adminStatus.assistant).toEqual({ state: 'ok' })
     expect(adminStatus).toHaveProperty('serverchan')
+    expect(await channelRows('admin1')).toEqual(beforeRow)
+  })
 
+  it('配好助理以后 409 接口不往外发请求，以前留下的行不动', async () => {
+    const adminToken = await addAdmin()
+    await bindClawbot(adminToken)
+    const beforeRow = await channelRows('admin1')
     fake.calls.length = 0
     for (const [method, path, body] of [
       ['POST', '/api/push/clawbot/qr', {}],

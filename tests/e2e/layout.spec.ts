@@ -281,7 +281,15 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     await expect(heading(page, '我的')).toBeVisible()
     await expect(page.getByText('管理', { exact: true })).toHaveCount(0)
     await expect(page.locator('a[href="/admin"]')).toHaveCount(0)
-    await expect(page.locator('.hd-note a.hd-row')).toHaveCount(4)
+    const meRows = page.locator('.hd-note a.hd-row')
+    await expect(meRows).toHaveCount(5)
+    await expect(meRows).toHaveText([
+      '外观',
+      '提醒',
+      '日历和课表',
+      '花期',
+      '账号和数据',
+    ])
 
     for (const path of ['/admin', '/admin/users']) {
       await page.goto(path)
@@ -390,6 +398,11 @@ test.describe('布局外框、底部导航、今天页、我的页', () => {
     await page.goto('/me')
     await waitStickyReady(page)
     const grip2 = page.getByRole('button', { name: '拨一下便利贴的角' })
+    // 多了一行花期以后便利贴变高，苹果视口里卷角中心会被底部导航盖住；
+    // 先把卷角滚到屏幕中间再拖，免得按到导航上。
+    await grip2.evaluate((element) =>
+      element.scrollIntoView({ block: 'center', inline: 'center' }),
+    )
     const box = await grip2.boundingBox()
     expect(box).not.toBeNull()
     await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2)

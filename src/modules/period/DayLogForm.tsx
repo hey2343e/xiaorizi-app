@@ -7,6 +7,7 @@ import { Button } from '../../components/ui/Button'
 import { FlowLever } from './FlowLever'
 import { MoodBloom } from './MoodBloom'
 import { NoteField } from './NoteField'
+import type { NoteChangeResult } from './noteController'
 import { Symptoms } from './Symptoms'
 import {
   DISCHARGE_OPTIONS,
@@ -32,6 +33,7 @@ import {
   intimacyPatch,
   sameStringList,
 } from './logLogic'
+import { monthDayLabel } from './periodText'
 
 interface Option<T extends string> {
   readonly value: T
@@ -154,7 +156,7 @@ export interface DayLogFormProps {
   customSymptoms: readonly CustomSymptom[]
   disabled?: boolean
   askCame?: boolean
-  onChange: (patch: Partial<DayLog>) => void
+  onChange: (patch: Partial<DayLog>) => NoteChangeResult
   onCame?: () => void
   onAddSymptom: (name: string) => CustomSymptom
   onRemoveSymptom: (id: string) => void
@@ -162,6 +164,8 @@ export interface DayLogFormProps {
   id?: string
   /** 可选：同页有两份表单时，给读屏名字和整组加的前缀，例如「今天的记录」。 */
   label?: string
+  /** 可选：这一份记的是哪一天（YYYY-MM-DD）；不传 label 时用它区分同页的表单。 */
+  date?: string
 }
 
 export function DayLogForm({
@@ -177,11 +181,14 @@ export function DayLogForm({
   onRemoveSymptom,
   id,
   label,
+  date,
 }: DayLogFormProps) {
   const autoId = useId()
   const scopeId = id ?? autoId
-  const groupLabel = label ?? '今日记录'
-  const prefix = label ? `${label}，` : ''
+  const dayLabel = date ? monthDayLabel(date, date) : ''
+  const groupLabel = label ?? (dayLabel ? `${dayLabel}的今日记录` : '今日记录')
+  const prefixSource = label ?? dayLabel
+  const prefix = prefixSource ? `${prefixSource}，` : ''
 
   if (!LOG_ITEM_KEYS.some((key) => items[key])) {
     return (
@@ -329,9 +336,11 @@ export function DayLogForm({
         <div className="hd-log__row" data-top="">
           <b className="hd-log__name hd-text-sub">{LOG_ITEM_LABELS.note}</b>
           <NoteField
+            key={date ?? 'today'}
             value={log.note}
             onChange={(note) => {
-              if (note !== log.note) onChange({ note })
+              if (note === log.note) return true
+              return onChange({ note })
             }}
             disabled={disabled}
             prefix={prefix}

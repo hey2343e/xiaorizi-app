@@ -3,12 +3,14 @@
 import { useState } from 'react'
 import type { PeriodCycleDto } from '../../../shared/schemas/index.ts'
 import { Button } from '../../components/ui/Button'
+import { UndoToast } from '../../components/ui/UndoToast'
 import { CameSheet } from '../../modules/period/CameSheet'
 import { CycleSheet } from '../../modules/period/CycleSheet'
 import { DayLogForm } from '../../modules/period/DayLogForm'
 import { FlowLever } from '../../modules/period/FlowLever'
 import { GoneSheet } from '../../modules/period/GoneSheet'
 import { Stepper } from '../../modules/period/Stepper'
+import { usePeriod } from '../../modules/period/usePeriod'
 import { nextCustomSymptomId } from '../../modules/period/logLogic'
 import {
   FLOW_HANDLE_OPTIONS,
@@ -21,6 +23,75 @@ import {
   type DayLog,
   type FlowValue,
 } from '../../modules/period/logTypes'
+
+function LivePeriodLog() {
+  const { status, logs, symptoms, store, online, toast } = usePeriod()
+  const [date, setDate] = useState('2026-12-16')
+  const log = logs[date] ?? createEmptyDayLog()
+  const items = createAllLogItems()
+  const handle = FLOW_HANDLE_OPTIONS[0].value
+  return (
+    <section
+      data-showcase="period-log-live"
+      aria-label="连服务器的今日记录"
+      className="flex min-w-0 flex-col gap-3"
+    >
+      <div role="heading" aria-level={3} className="hd-text-headline">
+        连服务器的今日记录
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {['2026-12-16', '2026-12-15'].map((day) => (
+          <button
+            key={day}
+            type="button"
+            className="hd-chip"
+            data-live-day={day}
+            aria-pressed={date === day}
+            onClick={() => setDate(day)}
+          >
+            {day === '2026-12-16' ? '12月16日' : '12月15日'}
+          </button>
+        ))}
+      </div>
+      <div className="hd-card min-w-0">
+        {status === 'ready' ? (
+          <DayLogForm
+            date={date}
+            log={log}
+            items={items}
+            handle={handle}
+            customSymptoms={symptoms}
+            disabled={!online}
+            onChange={(patch) => store.updateLog(date, patch)}
+            onAddSymptom={(name) =>
+              store.addSymptom(name, date) ?? { id: `offline-${name}`, name }
+            }
+            onRemoveSymptom={(id) => store.removeSymptom(id)}
+          />
+        ) : (
+          <p className="hd-text-body">
+            {status === 'error' ? '记录没加载出来' : '加载中'}
+          </p>
+        )}
+      </div>
+      <UndoToast
+        open={toast !== null}
+        toastKey={toast?.key ?? 'period-live'}
+        message={toast?.message ?? ''}
+        actionLabel={toast?.actionLabel ?? '知道了'}
+        duration={5000}
+        onUndo={() => store.toastAction()}
+        onConfirm={(key) =>
+          store.dismissToast(typeof key === 'number' ? key : undefined)
+        }
+        onDismiss={(key) =>
+          store.dismissToast(typeof key === 'number' ? key : undefined)
+        }
+        className="hd-toast--low"
+      />
+    </section>
+  )
+}
 
 export function PeriodLogSection() {
   const [items] = useState(createAllLogItems)
@@ -67,9 +138,21 @@ export function PeriodLogSection() {
   const [editIndex, setEditIndex] = useState<number | null>(null)
 
   const addSymptom = (name: string): CustomSymptom => {
+    const trimmed = name.trim()
+    const existing = customSymptoms.find((item) => item.name === trimmed)
+    if (existing) {
+      if (existing.deleted) {
+        const restored: CustomSymptom = { ...existing, deleted: false }
+        setCustomSymptoms((previous) =>
+          previous.map((item) => (item.id === existing.id ? restored : item)),
+        )
+        return restored
+      }
+      return existing
+    }
     const item: CustomSymptom = {
       id: nextCustomSymptomId(customSymptoms),
-      name,
+      name: trimmed,
     }
     setCustomSymptoms((previous) => [...previous, item])
     return item
@@ -87,6 +170,9 @@ export function PeriodLogSection() {
   const handle = FLOW_HANDLE_OPTIONS[0].value
 
   const handleLabel = (index: number): string => FLOW_HANDLE_OPTIONS[index].label
+  const live =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('live') === '1'
 
   return (
     <section
@@ -109,6 +195,7 @@ export function PeriodLogSection() {
         </p>
         <div className="hd-card min-w-0">
           <DayLogForm
+            date="2026-12-16"
             log={log}
             items={items}
             handle={handle}
@@ -161,12 +248,12 @@ export function PeriodLogSection() {
         </div>
         <div className="hd-card min-w-0">
           <DayLogForm
+            date="2026-12-15"
             log={offlineLog}
             items={items}
             handle={FLOW_HANDLE_OPTIONS[1].value}
             customSymptoms={customSymptoms}
             disabled
-            label="断网时"
             onChange={() => undefined}
             onCame={() => undefined}
             onAddSymptom={addSymptom}
@@ -174,6 +261,7 @@ export function PeriodLogSection() {
           />
         </div>
       </section>
+      {live ? <LivePeriodLog /> : null}
 
       <section className="flex min-w-0 flex-col gap-3">
         <div role="heading" aria-level={3} className="hd-text-headline">

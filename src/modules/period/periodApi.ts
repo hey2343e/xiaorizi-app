@@ -112,7 +112,8 @@ export const periodApi: PeriodApi = {
   updateLog: (date, input) =>
     apiFetch<{ log: PeriodLogDto }>(
       `/api/period/logs/${encodeURIComponent(date)}`,
-      jsonInit(input, 'PATCH'),
+      // 关页面或切后台时也要把请求送出去（和偏好一样用保活请求）。
+      { ...jsonInit(input, 'PATCH'), keepalive: true },
       { timeoutMs: PERIOD_TIMEOUT_MS },
     ),
   createSymptom: (input) =>

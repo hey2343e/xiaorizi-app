@@ -110,7 +110,7 @@ async function prepare(
     time: new Date(`${browserToday}T09:00:00+08:00`),
   })
   const origin = await apiOrigin(page)
-  const user = accountAt(testInfo, 'categoryUsers', slot)
+  const user = accountAt(testInfo, 'backKeyBrowserUsers', slot)
   await loginApi(page, origin, user)
   await resetPrefs(page, origin, options)
   await seedCycles(page, origin, options.cycles ?? [], serverToday)
@@ -164,7 +164,7 @@ async function openFlowerSettings(page: Page): Promise<void> {
 test('花期设置：每一样改了刷新还在，没碰过的天数不存 28、5', async ({
   page,
 }, testInfo) => {
-  const { serverToday } = await prepare(page, testInfo, 38)
+  const { serverToday } = await prepare(page, testInfo, 0)
   const patches: Array<Record<string, unknown>> = []
   page.on('request', (request) => {
     if (
@@ -313,7 +313,7 @@ test('花期设置：每一样改了刷新还在，没碰过的天数不存 28�
 })
 
 test('花期设置：关掉再打开，记录还在', async ({ page }, testInfo) => {
-  await prepare(page, testInfo, 39, {
+  await prepare(page, testInfo, 1, {
     cycles: [['2026-12-01', '2026-12-05']],
   })
   await openFlowerSettings(page)
@@ -338,7 +338,7 @@ test('花期设置：关掉再打开，记录还在', async ({ page }, testInfo)
 })
 
 test('统计 P9：平均 28、最短 28、最长 29', async ({ page }, testInfo) => {
-  await prepare(page, testInfo, 40, {
+  await prepare(page, testInfo, 2, {
     browserToday: '2026-10-01',
     cycles: [
       ['2026-04-12', '2026-04-16'],
@@ -365,7 +365,7 @@ test('统计 P9：平均 28、最短 28、最长 29', async ({ page }, testInfo)
 })
 
 test('统计 P13：没有平均每次几天', async ({ page }, testInfo) => {
-  await prepare(page, testInfo, 41, {
+  await prepare(page, testInfo, 3, {
     browserToday: '2026-11-30',
     cycles: [
       ['2026-11-01', null],
@@ -388,7 +388,7 @@ test('统计 P13：没有平均每次几天', async ({ page }, testInfo) => {
 })
 
 test('统计 P16：用实际的 28、5', async ({ page }, testInfo) => {
-  await prepare(page, testInfo, 42, {
+  await prepare(page, testInfo, 4, {
     browserToday: '2026-12-10',
     periodItems: { usualCycleDays: 40, usualPeriodDays: 8 },
     cycles: [
@@ -416,7 +416,7 @@ test('统计 P16：用实际的 28、5', async ({ page }, testInfo) => {
 })
 
 test('统计：补记、改、重叠被拦、删除再撤销', async ({ page }, testInfo) => {
-  await prepare(page, testInfo, 43, {
+  await prepare(page, testInfo, 5, {
     cycles: [['2026-12-01', '2026-12-05']],
   })
   await page.goto('/calendar/flower-stats')
@@ -489,7 +489,7 @@ test('统计：补记、改、重叠被拦、删除再撤销', async ({ page }, 
 })
 
 test('统计：一次都没有时的样子', async ({ page }, testInfo) => {
-  await prepare(page, testInfo, 44)
+  await prepare(page, testInfo, 6)
   await page.goto('/calendar/flower-stats')
   await expect(
     page.getByRole('heading', { name: '统计', level: 1 }),
@@ -505,7 +505,7 @@ test('统计：一次都没有时的样子', async ({ page }, testInfo) => {
 })
 
 test('统计：不规律提示', async ({ page }, testInfo) => {
-  await prepare(page, testInfo, 45, {
+  await prepare(page, testInfo, 7, {
     browserToday: '2026-03-05',
     cycles: [
       ['2026-01-01', '2026-01-05'],
@@ -523,7 +523,7 @@ test('统计：不规律提示', async ({ page }, testInfo) => {
 })
 
 test('断网时花期设置不能改', async ({ page }, testInfo) => {
-  await prepare(page, testInfo, 46)
+  await prepare(page, testInfo, 8)
   await openFlowerSettings(page)
   await page.context().setOffline(true)
   await expect(
@@ -545,7 +545,7 @@ test('断网时花期设置不能改', async ({ page }, testInfo) => {
 })
 
 test('断网时统计只能看不能点', async ({ page }, testInfo) => {
-  await prepare(page, testInfo, 49, {
+  await prepare(page, testInfo, 11, {
     cycles: [['2026-12-01', '2026-12-05']],
   })
   await page.goto('/calendar/flower-stats')
@@ -566,7 +566,7 @@ test('断网时统计只能看不能点', async ({ page }, testInfo) => {
 test('花期设置和统计：320、412 宽和 125% 字号不横向滚动', async ({
   page,
 }, testInfo) => {
-  await prepare(page, testInfo, 47, {
+  await prepare(page, testInfo, 9, {
     cycles: [
       ['2026-11-01', '2026-11-05'],
       ['2026-11-29', '2026-12-03'],
@@ -603,7 +603,7 @@ test('花期设置和统计：320、412 宽和 125% 字号不横向滚动', asyn
 })
 
 test('没点进花期页面时没有 /api/period 请求', async ({ page }, testInfo) => {
-  await prepare(page, testInfo, 48)
+  await prepare(page, testInfo, 10)
   const periodRequests: string[] = []
   page.on('request', (request) => {
     const url = new URL(request.url())

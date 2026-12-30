@@ -111,6 +111,8 @@ interface SymptomOp {
   symptom: CustomSymptomDto
   date?: string
   selectedByThis: boolean
+  /** 删掉时那天原来选了它的日子；撤销时把这些天的勾一起放回来。 */
+  selectedDates?: string[]
   isUndo: boolean
   resolve?: (ok: boolean) => void
 }
@@ -288,6 +290,7 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
   const logPumpScheduled = new Set<string>()
   const logDateVersion = new Map<string, number>()
   let logSeq = 0
+  const logFieldWaiters = new Map<number, Array<(ok: boolean) => void>>()
 
   let listInFlight = false
   let refreshInFlight = false
@@ -580,6 +583,8 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
             if (op.kind === 'create') {
               pendingSymptomCreates.delete(op.id)
               revertAddedSymptomSelection(op)
+            } else if (op.kind === 'restore') {
+              revertAddedSymptomSelection(op)
             }
             resolveSymptomOp(op, false)
             emit()
@@ -591,6 +596,8 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
             symptomQueue = symptomQueue.filter((item) => item !== op)
             if (op.kind === 'create') {
               pendingSymptomCreates.delete(op.id)
+              revertAddedSymptomSelection(op)
+            } else if (op.kind === 'restore') {
               revertAddedSymptomSelection(op)
             }
             if (op.isUndo && isConflict(error)) {
@@ -618,6 +625,16 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
           upsertConfirmedSymptom({ ...op.symptom, deleted: true })
         } else if (responseSymptom) {
           upsertConfirmedSymptom(responseSymptom)
+          if (op.kind === 'restore' && op.selectedDates?.length) {
+            const key = `custom:${op.id}`
+            for (const date of op.selectedDates) {
+              const current = currentDisplayedLog(date)
+              if (!current.symptoms.includes(key)) {
+                setLogField(date, 'symptoms', [...current.symptoms, key])
+                scheduleLogPump(date)
+              }
+            }
+          }
         }
         resolveSymptomOp(op, ok)
         emit()
@@ -652,8 +669,10 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     const confirmed = logFromConfirmed(op.date).symptoms
     if (sameValue('symptoms', next, confirmed)) {
       fields.delete('symptoms')
+      settleLogField(overlay.seq, false)
       if (fields.size === 0) logOverlays.delete(op.date)
     } else {
+      settleLogField(overlay.seq, false)
       fields.set('symptoms', {
         field: 'symptoms',
         value: next,
@@ -666,13 +685,36 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     return (log as unknown as Record<string, unknown>)[field]
   }
 
-  function setLogField(date: string, field: LogField, value: unknown): void {
+  function waitLogField(seq: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const waiters = logFieldWaiters.get(seq)
+      if (waiters) waiters.push(resolve)
+      else logFieldWaiters.set(seq, [resolve])
+    })
+  }
+
+  function settleLogField(seq: number, ok: boolean): void {
+    const waiters = logFieldWaiters.get(seq)
+    if (!waiters) return
+    logFieldWaiters.delete(seq)
+    for (const resolve of waiters) resolve(ok)
+  }
+
+  function settleAllLogFields(ok: boolean): void {
+    for (const seq of [...logFieldWaiters.keys()]) {
+      settleLogField(seq, ok)
+    }
+  }
+
+  function setLogField(date: string, field: LogField, value: unknown): number {
     let fields = logOverlays.get(date)
     if (!fields) {
       fields = new Map()
       logOverlays.set(date, fields)
     }
-    fields.set(field, { field, value: cloneValue(field, value), seq: ++logSeq })
+    const seq = ++logSeq
+    fields.set(field, { field, value: cloneValue(field, value), seq })
+    return seq
   }
 
   function hasBlockingSymptom(symptoms: readonly string[]): boolean {
@@ -710,6 +752,7 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
       for (const [field, overlay] of [...fields]) {
         if (sameValue(field, overlay.value, logFieldValue(confirmed, field))) {
           fields.delete(field)
+          settleLogField(overlay.seq, true)
           continue
         }
         if (
@@ -749,6 +792,7 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
         if (epoch !== sessionEpoch) return
         if (isAbort(error)) {
           logInFlight.delete(date)
+          for (const { seq } of sent) settleLogField(seq, false)
           return
         }
         failed = true
@@ -769,17 +813,22 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
         for (const { field, seq } of sent) {
           const overlay = current?.get(field)
           if (overlay && overlay.seq === seq) current?.delete(field)
+          settleLogField(seq, true)
         }
       } else if (failed) {
-        let reverted = false
+        const reverted: LogField[] = []
         for (const { field, seq } of sent) {
           const overlay = current?.get(field)
           if (overlay && overlay.seq === seq) {
             current?.delete(field)
-            reverted = true
+            reverted.push(field)
           }
+          settleLogField(seq, false)
         }
-        if (reverted) showNotice('没存上，已经改回来了')
+        // 备注没存上时框里会留着草稿、自己写「没存上」，不弹已经改回来的提示。
+        if (reverted.some((field) => field !== 'note')) {
+          showNotice('没存上，已经改回来了')
+        }
       }
       if (current && current.size === 0) logOverlays.delete(date)
       emit()
@@ -943,6 +992,7 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     logInFlight.clear()
     logPumpScheduled.clear()
     logDateVersion.clear()
+    settleAllLogFields(false)
     listInFlight = false
     refreshInFlight = false
     toast = null
@@ -1043,6 +1093,7 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     if (currentUser === null || !online) return Promise.resolve(false)
     const current = currentDisplayedLog(date)
     let changed = false
+    const waits: Array<Promise<boolean>> = []
     for (const field of LOG_FIELDS) {
       if (!(field in patch)) continue
       const value = (patch as Record<string, unknown>)[field]
@@ -1051,13 +1102,16 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
         ? (value ?? [])
         : value
       if (sameValue(field, fieldValue, logFieldValue(current, field))) continue
-      setLogField(date, field, fieldValue)
+      const seq = setLogField(date, field, fieldValue)
+      waits.push(waitLogField(seq))
       changed = true
     }
     if (!changed) return Promise.resolve(true)
     emit()
     scheduleLogPump(date)
-    return Promise.resolve(true)
+    return Promise.all(waits).then((results) =>
+      results.every((ok) => ok),
+    )
   }
 
   function addSymptom(name: string, date?: string): CustomSymptomDto | null {
@@ -1079,6 +1133,36 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
         }
       }
       return { id: existing.id, name: existing.name, deleted: false }
+    }
+    // 删掉以后又加同名的：把原来那条恢复回来，不新建第二条。
+    const deleted = displayed.find(
+      (item) => item.deleted && item.name === trimmed,
+    )
+    if (deleted) {
+      const key = `custom:${deleted.id}`
+      let addedSelection = false
+      if (date) {
+        const current = currentDisplayedLog(date)
+        if (!current.symptoms.includes(key)) {
+          setLogField(date, 'symptoms', [...current.symptoms, key])
+          addedSelection = true
+        }
+      }
+      const restored: CustomSymptomDto = {
+        id: deleted.id,
+        name: deleted.name,
+        deleted: false,
+      }
+      void enqueueSymptomOp({
+        kind: 'restore',
+        id: deleted.id,
+        symptom: restored,
+        date,
+        selectedByThis: addedSelection,
+        isUndo: false,
+      })
+      if (date) scheduleLogPump(date)
+      return { ...restored }
     }
     const id = newId()
     const symptom: CustomSymptomDto = { id, name: trimmed, deleted: false }
@@ -1111,15 +1195,21 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
       name: current.name,
       deleted: true,
     }
+    const key = `custom:${id}`
+    const logs = displayedLogs()
+    const selectedDates = Object.entries(logs)
+      .filter(([, log]) => log.symptoms.includes(key))
+      .map(([date]) => date)
     void enqueueSymptomOp(
       {
         kind: 'delete',
         id,
         symptom,
+        selectedDates,
         selectedByThis: false,
         isUndo: false,
       },
-      { message: '已删除' },
+      { message: '删掉了' },
     )
   }
 
@@ -1174,6 +1264,7 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
           kind: 'restore',
           id: original.id,
           symptom: { ...original.symptom, deleted: false },
+          selectedDates: original.selectedDates,
           selectedByThis: false,
           isUndo: true,
         })

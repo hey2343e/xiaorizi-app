@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NOTE_MAX_CHARS } from './logTypes'
-import { createNoteController } from './noteController'
+import {
+  bindNoteFlush,
+  createNoteController,
+} from './noteController'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -13,7 +16,9 @@ function setup(initial: string | null = null) {
   const calls: Array<string | null> = []
   const controller = createNoteController({
     value: initial,
-    onChange: (next) => calls.push(next),
+    onChange: (next) => {
+      calls.push(next)
+    },
     debounceMs: 600,
   })
   return { calls, controller }
@@ -99,5 +104,120 @@ describe('备注：停下来才交，正在打字时外面变了不盖掉', () =
     expect(controller.getDraft().length).toBe(NOTE_MAX_CHARS)
     controller.input('😀'.repeat(NOTE_MAX_CHARS + 3))
     expect(Array.from(controller.getDraft())).toHaveLength(NOTE_MAX_CHARS)
+  })
+
+  it('切到后台和关页面时马上交出去，只交一次；前台变化不交', () => {
+    const { calls, controller } = setup('原来')
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+    const win = new EventTarget()
+    const unbind = bindNoteFlush(controller, { document: doc, window: win })
+    controller.focus()
+    controller.input('切后台前写的')
+
+    doc.visibilityState = 'visible'
+    doc.dispatchEvent(new Event('visibilitychange'))
+    expect(calls).toEqual([])
+
+    doc.visibilityState = 'hidden'
+    doc.dispatchEvent(new Event('visibilitychange'))
+    win.dispatchEvent(new Event('pagehide'))
+    expect(calls).toEqual(['切后台前写的'])
+    vi.advanceTimersByTime(2000)
+    expect(calls).toEqual(['切后台前写的'])
+    unbind()
+  })
+
+  it('没存上时草稿留着；外面的旧值盖不掉；再点存能重试', () => {
+    const calls: Array<string | null> = []
+    let succeed = false
+    const controller = createNoteController({
+      value: '原来',
+      onChange: (next) => {
+        calls.push(next)
+        return succeed
+      },
+      debounceMs: 600,
+    })
+    controller.focus()
+    controller.input('断网时打的字')
+    vi.advanceTimersByTime(600)
+    expect(calls).toEqual(['断网时打的字'])
+    expect(controller.getStatus()).toBe('error')
+    expect(controller.getDraft()).toBe('断网时打的字')
+
+    // 外面变回旧值（或别的日子传进来的旧值）也不能把草稿盖掉。
+    controller.syncValue('原来')
+    controller.syncValue('别的旧值')
+    expect(controller.getDraft()).toBe('断网时打的字')
+    expect(controller.getStatus()).toBe('error')
+
+    succeed = true
+    controller.flush()
+    expect(calls).toEqual(['断网时打的字', '断网时打的字'])
+    expect(controller.getStatus()).toBe('idle')
+    expect(controller.getDraft()).toBe('断网时打的字')
+    controller.syncValue('断网时打的字')
+    expect(controller.getDraft()).toBe('断网时打的字')
+  })
+
+  it('异步保存时外面先放进草稿再退回旧值：失败后草稿还在，重试成功才清掉提示', async () => {
+    const calls: Array<string | null> = []
+    const pending: Array<(ok: boolean) => void> = []
+    const controller = createNoteController({
+      value: '原来',
+      onChange: (next): Promise<boolean> => {
+        calls.push(next)
+        return new Promise<boolean>((resolve) => {
+          pending.push(resolve)
+        })
+      },
+      debounceMs: 600,
+    })
+    controller.focus()
+    controller.input('先放上去再失败')
+    vi.advanceTimersByTime(600)
+    expect(calls).toEqual(['先放上去再失败'])
+    expect(controller.getStatus()).toBe('saving')
+    // 先显示后保存：外面的值先跟着草稿
+    controller.syncValue('先放上去再失败')
+    expect(controller.getDraft()).toBe('先放上去再失败')
+    pending[0]!(false)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(controller.getStatus()).toBe('error')
+    // 失败后退回旧值，但草稿不能被盖掉
+    controller.syncValue(null)
+    expect(controller.getDraft()).toBe('先放上去再失败')
+    expect(controller.getStatus()).toBe('error')
+
+    controller.flush()
+    expect(calls).toEqual(['先放上去再失败', '先放上去再失败'])
+    expect(controller.getStatus()).toBe('saving')
+    pending[1]!(true)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(controller.getStatus()).toBe('idle')
+    expect(controller.getDraft()).toBe('先放上去再失败')
+  })
+
+  it('保存中或没存上时外面的值改了不盖掉草稿，保存一次只交一次', () => {
+    const calls: Array<string | null> = []
+    const controller = createNoteController({
+      value: '原来',
+      onChange: (next) => {
+        calls.push(next)
+      },
+      debounceMs: 600,
+    })
+    controller.focus()
+    controller.input('只交一次')
+    controller.flush()
+    controller.flush()
+    expect(calls).toEqual(['只交一次'])
+    expect(controller.getStatus()).toBe('idle')
+    controller.syncValue('旧值')
+    expect(controller.getDraft()).toBe('只交一次')
+    controller.syncValue('别的旧值')
+    expect(controller.getDraft()).toBe('只交一次')
   })
 })

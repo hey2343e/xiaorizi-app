@@ -807,6 +807,7 @@ async function expectCopyUnclickable(page: Page): Promise<void> {
 test('月视图翻页：翻完清掉复印件，翻时点不到、读屏念不到、id 不重复', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   await prepareUser(page, testInfo, 'calendarUsers', 14)
   await gotoMonth(page)
   const selected = page.locator(
@@ -839,6 +840,7 @@ test('月视图翻页：翻完清掉复印件，翻时点不到、读屏念不�
 test('日视图翻页：翻完清掉复印件，翻时点不到、读屏念不到，停在原来的钟点', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   await prepareUser(page, testInfo, 'calendarUsers', 15, {
     effects: { dayTurn: 'turn' },
   })
@@ -951,6 +953,7 @@ test('翻到一半松手弹回不改日期也不多历史；连滑 4 次停在�
 test('翻的时候按返回键、切换视图、过零点，不留下复印件', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   await prepareUser(page, testInfo, 'todayUsers', 6, {
     time: new Date('2026-12-31T23:59:00+08:00'),
   })
@@ -1160,6 +1163,7 @@ test('选平移时照旧：月视图和日视图都能滑，不出现复印件',
 test('翻页途中过零点：落点按开始翻的那天算，往回翻、周视图过周日零点、平移都不多跳', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   const late = new Date('2026-12-31T23:59:00+08:00')
   await prepareUser(page, testInfo, 'todayUsers', 9, {
     time: late,
@@ -1234,6 +1238,7 @@ test('翻页途中过零点：落点按开始翻的那天算，往回翻、周�
 test('翻页途中点今天或日期条原来那天：停掉翻页回到原来那天，并滚到现在', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   await prepareUser(page, testInfo, 'todayUsers', 10, {
     time: new Date('2026-12-24T20:30:00+08:00'),
     effects: { dayTurn: 'turn' },
@@ -2082,6 +2087,7 @@ test.describe('新翻法：页面拍成一张图来翻', () => {
     await expect(monthHeading(page)).toHaveText('3月', { timeout: 8000 })
     await waitSettled(page)
     await expect.poll(() => canvasHasOn(page)).toBe(false)
+    await waitPaperIdle(page)
 
     // 翻到一半点「今天」，回到 12 月
     await holdDrag(page, 'left', 100)

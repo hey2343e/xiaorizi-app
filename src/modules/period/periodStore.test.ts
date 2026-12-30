@@ -275,7 +275,7 @@ describe('自定义症状：加了并选上是一起的两步，症状没存上�
     await store.whenIdle()
     expect(store.getSnapshot().toast).toMatchObject({
       kind: 'undo',
-      message: '已删除',
+      message: '删掉了',
     })
     store.toastAction()
     expect(store.getSnapshot().symptoms.find((item) => item.id === 's1')?.deleted).toBe(false)
@@ -284,6 +284,109 @@ describe('自定义症状：加了并选上是一起的两步，症状没存上�
     api.resolveNext()
     await store.whenIdle()
     expect(api.activeSymptoms()[0]?.deleted).toBe(false)
+  })
+
+  it('删掉后撤销：原来那天的勾一起回来；删掉又加同名的只有一个', async () => {
+    const { api, store } = await createLoaded({
+      symptoms: [{ id: 's1', name: '腰疼', deleted: false }],
+    })
+    api.manual = true
+    store.addSymptom('腰疼', '2026-12-16')
+    await flush()
+    expect(api.pending.map((item) => item.method)).toEqual(['updateLog'])
+    api.resolveNext()
+    await store.whenIdle()
+    expect(store.getSnapshot().logs['2026-12-16']?.symptoms).toEqual([
+      'custom:s1',
+    ])
+
+    // 删除：组件同时把那天勾掉；提示「删掉了」。
+    store.removeSymptom('s1')
+    store.updateLog('2026-12-16', { symptoms: [] })
+    expect(store.getSnapshot().logs['2026-12-16']?.symptoms).toEqual([])
+    expect(store.getSnapshot().toast).toMatchObject({
+      kind: 'undo',
+      message: '删掉了',
+    })
+    await flush()
+    const deleteIndex = api.pending.findIndex(
+      (item) => item.method === 'deleteSymptom',
+    )
+    expect(deleteIndex).toBeGreaterThanOrEqual(0)
+    api.resolveAt(deleteIndex)
+    const removeLogIndex = api.pending.findIndex(
+      (item) => item.method === 'updateLog',
+    )
+    expect(removeLogIndex).toBeGreaterThanOrEqual(0)
+    api.resolveAt(removeLogIndex)
+    await store.whenIdle()
+
+    // 撤销：症状回来，原来那天的勾也回来（服务端也收到加回去的请求）。
+    store.toastAction()
+    await flush()
+    const restoreIndex = api.pending.findIndex(
+      (item) => item.method === 'restoreSymptom',
+    )
+    expect(restoreIndex).toBeGreaterThanOrEqual(0)
+    api.resolveAt(restoreIndex)
+    await flush()
+    expect(store.getSnapshot().logs['2026-12-16']?.symptoms).toEqual([
+      'custom:s1',
+    ])
+    const logIndex = api.pending.findIndex(
+      (item) => item.method === 'updateLog',
+    )
+    expect(logIndex).toBeGreaterThanOrEqual(0)
+    expect(
+      api.calls.filter((call) => call.method === 'updateLog').at(-1)?.args[1],
+    ).toMatchObject({
+      symptoms: ['custom:s1'],
+    })
+    api.resolveAt(logIndex)
+    await store.whenIdle()
+    expect(store.getSnapshot().logs['2026-12-16']?.symptoms).toEqual([
+      'custom:s1',
+    ])
+
+    // 删掉以后又加同名的：恢复原来那条，记录里不会出现两个。
+    store.removeSymptom('s1')
+    store.updateLog('2026-12-16', { symptoms: [] })
+    await flush()
+    const deleteIndex2 = api.pending.findIndex(
+      (item) => item.method === 'deleteSymptom',
+    )
+    api.resolveAt(deleteIndex2)
+    const removeLogIndex2 = api.pending.findIndex(
+      (item) => item.method === 'updateLog',
+    )
+    api.resolveAt(removeLogIndex2)
+    await store.whenIdle()
+    const readded = store.addSymptom('腰疼', '2026-12-16')
+    expect(readded?.id).toBe('s1')
+    await flush()
+    const restoreIndex2 = api.pending.findIndex(
+      (item) => item.method === 'restoreSymptom',
+    )
+    expect(restoreIndex2).toBeGreaterThanOrEqual(0)
+    expect(api.pending.some((item) => item.method === 'createSymptom')).toBe(
+      false,
+    )
+    api.resolveAt(restoreIndex2)
+    await flush()
+    const logIndex2 = api.pending.findIndex(
+      (item) => item.method === 'updateLog',
+    )
+    api.resolveAt(logIndex2)
+    await store.whenIdle()
+    expect(
+      store
+        .getSnapshot()
+        .symptoms.filter((item) => item.id === 's1' && !item.deleted),
+    ).toHaveLength(1)
+    expect(api.activeSymptoms().filter((item) => item.name === '腰疼')).toHaveLength(1)
+    expect(store.getSnapshot().logs['2026-12-16']?.symptoms).toEqual([
+      'custom:s1',
+    ])
   })
 })
 
