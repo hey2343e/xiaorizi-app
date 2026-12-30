@@ -475,6 +475,14 @@ export const ACCOUNT_ALLOCATIONS = {
   'categoryUsers:57': { spec: 'flower-calendar.spec.ts', title: '切换动画、减少动态效果、返回键、连切 10 次只退一次、三个按钮位置一致' },
   'categoryUsers:58': { spec: 'flower-calendar.spec.ts', title: '从统计设置返回还在花期、换标签回普通、关掉用花期没有按钮、没点小花不请求' },
   'categoryUsers:59': { spec: 'flower-calendar.spec.ts', title: '加载中不显示先填三样、没加载出来重试、断网能看不能点、没存上变回来、宽度字号不横向滚动' },
+  'categoryUsers:70': { spec: 'flower-day.spec.ts', title: '花期展开、左右滑换一天、点同周别的日子、返回四步顺序、上下让开和滚动位置不变' },
+  'categoryUsers:71': { spec: 'flower-day.spec.ts', title: '今天卡片和下面两边同步；从展开的那天点月经来了日期先放那一天、存好一起更新且卡片不关' },
+  'categoryUsers:72': { spec: 'flower-day.spec.ts', title: '打着备注时收起、换一天、切回普通、离开页面：字都存到原来那一天' },
+  'categoryUsers:73': { spec: 'flower-day.spec.ts', title: '展开时换月备注存到原来那天；没到的日子只写提示' },
+  'categoryUsers:74': { spec: 'flower-day.spec.ts', title: '普通日历小花在哪几天写死、没有可读文字、关两个开关没有也不请求' },
+  'categoryUsers:75': { spec: 'flower-day.spec.ts', title: '翻页的图拍过以后小花才到，翻过去也要有' },
+  'categoryUsers:76': { spec: 'flower-day.spec.ts', title: '点点小花只出现一次、换账号重新算；320 和 412 宽、字最大不出屏也不挡今天和加号' },
+  'categoryUsers:77': { spec: 'flower-day.spec.ts', title: '点点小花只出现一次、换账号重新算；320 和 412 宽、字最大不出屏也不挡今天和加号' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();

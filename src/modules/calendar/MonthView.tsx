@@ -110,6 +110,8 @@ export function MonthCalendar({
   onDelete,
   onAdd,
   flowerEnabled = false,
+  flowerDates,
+  showFlowerHint = false,
   onToggleFlower,
   focusRequest,
   dataVersion,
@@ -127,6 +129,8 @@ export function MonthCalendar({
   sessionKey,
 }: MonthCalendarProps & {
   flowerEnabled?: boolean
+  flowerDates?: ReadonlySet<string>
+  showFlowerHint?: boolean
   onToggleFlower?: () => void
 }) {
   const savedSession = useRef(
@@ -1235,6 +1239,7 @@ export function MonthCalendar({
       ref={mainRef}
       className="hd-zoom flex min-h-0 flex-1 flex-col gap-[14px]"
     >
+      <div className="relative min-w-0">
       <PageHeader
         title={
           view === 'month' ? (
@@ -1285,6 +1290,13 @@ export function MonthCalendar({
         }
         actions={actions}
       />
+      {showFlowerHint ? (
+        <span className="hd-flowerhint">
+          点点小花
+          <Icon name="hint-arrow" />
+        </span>
+      ) : null}
+      </div>
       <div className="hd-zoom__stage">
         <div className="hd-zoom__month" inert={inYear}>
           {viewOptions}
@@ -1374,6 +1386,7 @@ export function MonthCalendar({
                     holidayInk={holidayInk}
                     items={listFor(monthSerial)}
                     onPick={pick}
+                    flowerDates={flowerDates}
                     lifted={
                       drag
                         ? {

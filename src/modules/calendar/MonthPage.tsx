@@ -45,6 +45,8 @@ export interface MonthPageProps {
   holidayPen?: HolidayPen
   holidayInk?: HolidayInk
   items: readonly CalendarItem[]
+  /** 已记录经期的日子（普通日历上的小花）。 */
+  flowerDates?: ReadonlySet<string>
   onPick: (date: string, week: number) => void
   lifted?: LiftedMark | null
   placed?: PlacedMark | null
@@ -98,6 +100,7 @@ interface DayCellProps {
   expanded: boolean
   holiday: boolean
   holidayPen: HolidayPen
+  hasFlower: boolean
   which: number
   rowHeight: number
   rem: number
@@ -126,6 +129,7 @@ function cellHtml(
   day: number,
   isToday: boolean,
   note: CalendarCellNote,
+  hasFlower: boolean,
   which: number,
   items: readonly CalendarItem[],
   show: number,
@@ -136,6 +140,9 @@ function cellHtml(
     ? `<svg class="hd-cell__circle" data-drawn="" viewBox="${CIRCLE_VIEW_BOX}" aria-hidden="true"><path d="${todayCircle(Number(date.replaceAll('-', '')), which)}"/></svg>`
     : ''
   const lunarSpecial = note.kind !== 'lunar' ? ' data-special=""' : ''
+  const flower = hasFlower
+    ? '<span class="hd-flower hd-flower--pink hd-cell__flower" aria-hidden="true"></span>'
+    : ''
   const bars = items.slice(0, show).map((item) => {
     const isLifted =
       lifted !== null &&
@@ -158,7 +165,7 @@ function cellHtml(
     items.length > show
       ? `<span class="hd-cell__more">+${items.length - show}</span>`
       : ''
-  return `<span class="hd-cell__top"><span class="hd-cell__num">${day}${circle}</span><span class="hd-cell__lunar"${lunarSpecial}>${escapeHtml(note.text)}</span></span><span class="hd-cell__bars">${bars.join('')}${more}</span>`
+  return `<span class="hd-cell__top"><span class="hd-cell__num">${day}${circle}</span><span class="hd-cell__lunar"${lunarSpecial}>${escapeHtml(note.text)}</span>${flower}</span><span class="hd-cell__bars">${bars.join('')}${more}</span>`
 }
 
 const DayCell = memo(function DayCell({
@@ -171,6 +178,7 @@ const DayCell = memo(function DayCell({
   expanded,
   holiday,
   holidayPen,
+  hasFlower,
   which,
   rowHeight,
   rem,
@@ -203,6 +211,7 @@ const DayCell = memo(function DayCell({
           day,
           isToday,
           note,
+          hasFlower,
           which,
           items,
           show,
@@ -226,6 +235,7 @@ interface WeekBodyProps {
   holidayInk: HolidayInk
   rowHeight: number
   rem: number
+  flowerDates?: ReadonlySet<string>
   weekIndex: number
   onPick: (date: string, week: number) => void
   lifted?: LiftedMark | null
@@ -245,6 +255,7 @@ const WeekBody = memo(function WeekBody({
   holidayInk,
   rowHeight,
   rem,
+  flowerDates,
   weekIndex,
   onPick,
   lifted,
@@ -307,6 +318,7 @@ const WeekBody = memo(function WeekBody({
               expanded={open && date === selected}
               holiday={holidayAt(date) !== null}
               holidayPen={holidayPen}
+              hasFlower={flowerDates?.has(date) === true}
               which={which}
               rowHeight={rowHeight}
               rem={rem}
@@ -335,6 +347,7 @@ export const MonthPage = memo(function MonthPage({
   holidayPen = 'wide',
   holidayInk = 'green',
   items,
+  flowerDates,
   onPick,
   lifted,
   placed,
@@ -422,6 +435,7 @@ export const MonthPage = memo(function MonthPage({
                 holidayInk={holidayInk}
                 rowHeight={rowHeight}
                 rem={rem}
+                flowerDates={flowerDates}
                 weekIndex={weekIndex}
                 onPick={onPick}
                 lifted={lifted}

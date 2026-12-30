@@ -20,6 +20,15 @@ import flowersYellow from '../../design/assets/flowers/flowers-yellow.webp'
 import { useAuth } from '../account/auth-context'
 import { FlowerCalendar } from '../period/FlowerCalendar'
 import {
+  hasSeenFlowerHint,
+  markFlowerHintSeen,
+} from '../period/flowerHint'
+import {
+  setPlainFlowerCycles,
+  usePlainFlowerDates,
+} from '../period/flowerMarks'
+import { periodStore } from '../period/usePeriod'
+import {
   setFlowerModeState,
   stopFlowerRouteWatch,
   useFlowerMode,
@@ -57,14 +66,47 @@ function readNavigationFocus(state: unknown): CalendarFocusRequest | null {
 
 /** 日历页：从设置和浏览器拿换月效果、打卡横线、联网状态，日程来自仓库。 */
 export function CalendarPage() {
-  const { effects, periodItems } = usePrefs()
+  const { effects, periodItems, showPeriodDots, notify } = usePrefs()
   const { state: authState } = useAuth()
+  const username =
+    authState.status === 'authenticated' ? authState.user.username : null
   const online = useBrowserOnline()
   const { today } = useLocalToday()
   const location = useLocation()
   const navigate = useNavigate()
   const flower = useFlowerMode()
   const activeFlower = flower && periodItems.enabled
+  const prefsReady = notify !== null
+  const showPlainFlowers =
+    !activeFlower &&
+    prefsReady &&
+    periodItems.enabled &&
+    showPeriodDots
+  const flowerDates = usePlainFlowerDates(
+    showPlainFlowers,
+    username,
+    today,
+  )
+  const [hintSeen, setHintSeen] = useState(() =>
+    hasSeenFlowerHint(username),
+  )
+  useEffect(() => {
+    setHintSeen(hasSeenFlowerHint(username))
+  }, [username])
+  const wasFlowerRef = useRef(false)
+  useEffect(() => {
+    if (activeFlower) {
+      wasFlowerRef.current = true
+      return
+    }
+    if (!wasFlowerRef.current) return
+    wasFlowerRef.current = false
+    if (username === null) return
+    const snapshot = periodStore.getSnapshot()
+    if (snapshot.owner === username && snapshot.status === 'ready') {
+      setPlainFlowerCycles(username, snapshot.cycles)
+    }
+  }, [activeFlower, username])
   const [announcement, setAnnouncement] = useState('')
   const snapshot = useSyncExternalStore(
     calendarStore.subscribe,
@@ -204,6 +246,10 @@ export function CalendarPage() {
   const changeFlower = useCallback(
     (next: boolean, animate: boolean) => {
       if (next && !periodItems.enabled) return
+      if (next) {
+        markFlowerHintSeen(username)
+        setHintSeen(true)
+      }
       const apply = (): void => {
         flushSync(() => {
           setFlowerModeState(next)
@@ -228,7 +274,7 @@ export function CalendarPage() {
         onSwitch: apply,
       }).catch(() => undefined)
     },
-    [periodItems.enabled],
+    [periodItems.enabled, username],
   )
 
   return (
@@ -255,6 +301,10 @@ export function CalendarPage() {
           onDelete={requestDelete}
           onAdd={requestAdd}
           flowerEnabled={periodItems.enabled}
+          flowerDates={flowerDates}
+          showFlowerHint={
+            prefsReady && periodItems.enabled && !hintSeen
+          }
           onToggleFlower={() => changeFlower(true, true)}
           focusRequest={focusRequest}
           online={online}

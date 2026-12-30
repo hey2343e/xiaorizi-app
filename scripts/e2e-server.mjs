@@ -92,7 +92,7 @@ const EXPIRE_B_USERNAMES = ['expireb0', 'expireb1', 'expireb2']
 const RELOGIN_USERNAMES = ['relogin0', 'relogin1', 'relogin2']
 // 分类页测试用的普通用户：两套服务器都预置，不是管理员。
 const CATEGORY_USERNAMES = Array.from(
-  { length: 180 },
+  { length: 300 },
   (_, index) => `category${index}`,
 )
 // 节日装扮测试专用的普通用户：和分类、返回键等其他测试分开；
