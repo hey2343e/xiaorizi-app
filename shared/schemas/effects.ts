@@ -1,5 +1,10 @@
 import { z } from 'zod'
-import { DEFAULT_MAKEUP, makeupSchema, parseMakeup } from './makeup.ts'
+import {
+  DEFAULT_MAKEUP,
+  MAKEUP_TASK_OPEN,
+  makeupSchema,
+  parseMakeup,
+} from './makeup.ts'
 import { asRecord } from './parse.ts'
 
 export const FESTIVAL_PILES = ['off', 'slow', 'normal', 'fast'] as const
@@ -230,6 +235,6 @@ export function parseEffects(raw: unknown): Effects {
       DEFAULT_EFFECTS.festivalSolo,
     ),
     festivalNewYear: parseFestivalNewYear(record.festivalNewYear),
-    makeup: parseMakeup(record.makeup),
+    makeup: parseMakeup(record.makeup, MAKEUP_TASK_OPEN),
   }
 }
