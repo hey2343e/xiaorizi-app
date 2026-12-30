@@ -40,10 +40,7 @@ function notify(entry: CacheEntry): void {
   for (const listener of [...entry.listeners]) listener()
 }
 
-function load(
-  username: string,
-  entry: CacheEntry,
-): Promise<readonly PeriodCycleDto[]> {
+function load(entry: CacheEntry): Promise<readonly PeriodCycleDto[]> {
   const version = entry.version
   const pending = apiFetch<{ cycles: PeriodCycleDto[] }>(
     '/api/period',
@@ -78,7 +75,7 @@ export function refreshPlainFlowerCycles(
   const entry = entryFor(username)
   if (entry.pending) return entry.pending
   if (entry.cycles !== null && now - entry.fetchedAt <= MAX_AGE_MS) return null
-  return load(username, entry)
+  return load(entry)
 }
 
 /** 当前缓存着的周期；还没取到过时返回 null。 */
