@@ -623,7 +623,11 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
           }
           pumpAllLogs()
         } else if (op.kind === 'delete') {
-          upsertConfirmedSymptom({ ...op.symptom, deleted: true })
+          // 新建失败后紧跟着的删除会收到 404；服务器上本来就没有这一条，
+          // 不要再往已确认清单里塞一个不存在的「已删除」记录。
+          if (confirmedSymptoms.some((item) => item.id === op.id)) {
+            upsertConfirmedSymptom({ ...op.symptom, deleted: true })
+          }
         } else if (responseSymptom) {
           upsertConfirmedSymptom(responseSymptom)
           if (op.kind === 'restore' && op.selectedDates?.length) {
@@ -680,6 +684,9 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
         seq: ++logSeq,
       })
     }
+    // 自定义症状没存上：只退掉这一个，剩下的勾留在界面上，并且照常送给服务器。
+    // 之前因为等这个症状而没发出去的那次记录，在这里接着发。
+    if (logOverlays.has(op.date)) scheduleLogPump(op.date)
   }
 
   function logFieldValue(log: DayLog, field: LogField): unknown {

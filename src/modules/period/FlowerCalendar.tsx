@@ -21,6 +21,10 @@ import {
   type PeriodDayKind,
 } from '../../../shared/logic/period.ts'
 import { setFlowerMode } from '../../design/themes'
+import { attachDayOpen } from '../../design/assets/dayOpen'
+import type { DayOpen } from '../../design/assets/dayOpen'
+import { attachDayRoom } from '../../design/assets/dayRoom'
+import type { DayRoom } from '../../design/assets/dayRoom'
 import { attachMonthPager } from '../../design/assets/monthPager'
 import type { MonthPager } from '../../design/assets/monthPager'
 import { AlertBar } from '../../components/ui/AlertBar'
@@ -34,6 +38,7 @@ import { Skeleton } from '../../components/ui/Skeleton'
 import { UndoToast } from '../../components/ui/UndoToast'
 import { useBackLayer } from '../../lib/backLayers'
 import {
+  buildMonthWeeks,
   dateMonthSerial,
   firstDateOfMonth,
   isMonthSerialInRange,
@@ -43,9 +48,11 @@ import {
 import { YearView } from '../calendar/YearView'
 import { useYearZoom } from '../calendar/useYearZoom'
 import { usePrefs } from '../prefs/prefs-context'
+import { useCalendarDayHistory } from '../calendar/useCalendarDayHistory'
 import { CameSheet } from './CameSheet'
 import { GoneSheet } from './GoneSheet'
 import { DayLogForm } from './DayLogForm'
+import { FlowerDayView } from './FlowerDayView'
 import { FlowerMonthPage } from './FlowerMonth'
 import { FlowerSetup } from './FlowerSetup'
 import { FlowerStatus } from './FlowerStatus'
@@ -213,6 +220,8 @@ export function FlowerCalendar({
   )
   const [setupError, setSetupError] = useState<string | null>(null)
   const [sheet, setSheet] = useState<SheetState>(null)
+  const [selected, setSelected] = useState(today)
+  const [open, setOpen] = useState(false)
 
   const [yearBuilt, setYearBuilt] = useState(false)
   const [yearWake, setYearWake] = useState(false)
@@ -223,11 +232,19 @@ export function FlowerCalendar({
   const pageRef = useRef<HTMLDivElement>(null)
   const pagesRef = useRef<HTMLDivElement>(null)
   const pagerRef = useRef<MonthPager | null>(null)
+  const dayRef = useRef<DayOpen | null>(null)
+  const roomRef = useRef<DayRoom | null>(null)
+  const openRef = useRef(open)
+  const selectedRef = useRef(selected)
+  const moveDayRef = useRef<(delta: 1 | -1) => void>(() => undefined)
+  const pendingOpenRef = useRef(false)
   const ymRef = useRef(ym)
   const kindRef = useRef(effects.monthTurn)
   const savingRef = useRef(false)
   const setupAttemptRef = useRef<{ key: string; id: string } | null>(null)
   ymRef.current = ym
+  openRef.current = open
+  selectedRef.current = selected
   kindRef.current = effects.monthTurn
   yearBuiltRef.current = yearBuilt
   yearWakeRef.current = yearWake
@@ -242,6 +259,56 @@ export function FlowerCalendar({
 
   // 手机返回键：花期里先回普通日历，走全站统一的返回分层。
   useBackLayer(true, onBackToPlain)
+
+  const onDayChange = useCalendarDayHistory(openRef, dayRef, false)
+  const handleDayChange = useCallback(
+    (nextOpen: boolean) => {
+      setOpen(nextOpen)
+      onDayChange(nextOpen)
+    },
+    [onDayChange],
+  )
+
+  // 展开时状态卡和月历下面的内容让开，收回后再回来。
+  useLayoutEffect(() => {
+    const page = pageRef.current
+    if (!page) return
+    const room = attachDayRoom(page)
+    roomRef.current = room
+    return () => {
+      room.destroy()
+      if (roomRef.current === room) roomRef.current = null
+    }
+  }, [])
+
+  const closeDayNow = useCallback((): void => {
+    if (!openRef.current) return
+    if (dayRef.current) dayRef.current.snap(false)
+    else handleDayChange(false)
+  }, [handleDayChange])
+
+  const landMonth = useCallback(
+    (target: number, date?: string): void => {
+      closeDayNow()
+      const clamped = Math.min(
+        Math.max(target, dateMonthSerial('1970-01-01')),
+        dateMonthSerial('9999-12-31'),
+      )
+      setYm(clamped)
+      if (date) {
+        setSelected(date)
+        return
+      }
+      setSelected(
+        clamped === dateMonthSerial(today)
+          ? today
+          : firstDateOfMonth(clamped),
+      )
+    },
+    [closeDayNow, today],
+  )
+  const landMonthRef = useRef(landMonth)
+  landMonthRef.current = landMonth
 
   // 花期配色和页面底色写在页面容器和底部导航自己身上，在切换的那一帧就位。
   useLayoutEffect(() => {
@@ -335,7 +402,7 @@ export function FlowerCalendar({
       (direction) => {
         const target = ymRef.current + direction
         if (!isMonthSerialInRange(target)) return
-        flushSync(() => setYm(target))
+        flushSync(() => landMonthRef.current(target))
       },
       () => kindRef.current,
     )
@@ -359,10 +426,84 @@ export function FlowerCalendar({
     const previous = previousTodayRef.current
     previousTodayRef.current = today
     if (previous === today) return
+    if (selectedRef.current === previous) setSelected(today)
     if (dateMonthSerial(previous) !== ymRef.current) return
     const target = dateMonthSerial(today)
-    if (target !== ymRef.current) flushSync(() => setYm(target))
+    if (target !== ymRef.current) flushSync(() => landMonthRef.current(target))
   }, [today])
+
+  // 挂上点开一天：先让 dayRoom 腾地方，再改 React 的状态。
+  useLayoutEffect(() => {
+    const days = pageRef.current?.querySelector<HTMLElement>(
+      '.hd-page[data-at="now"] .hd-days',
+    )
+    if (!days) return
+    const day = attachDayOpen(days, (nextOpen) => {
+      roomRef.current?.set(nextOpen)
+      handleDayChange(nextOpen)
+    })
+    dayRef.current = day
+    if (openRef.current) {
+      day.snap(false)
+      handleDayChange(false)
+    }
+    if (pendingOpenRef.current) {
+      pendingOpenRef.current = false
+      const target = selectedRef.current
+      const { year: targetYear, month: targetMonth } = yearMonthOf(ymRef.current)
+      const week = buildMonthWeeks(targetYear, targetMonth).findIndex(
+        (dates) => dates.includes(target),
+      )
+      day.open(week >= 0 ? week : 0)
+    }
+    return () => {
+      day.destroy()
+      if (dayRef.current === day) dayRef.current = null
+    }
+  }, [ym, handleDayChange])
+
+  // 展开着时左右滑换一天：从卡片上横着滑过去，不收起也不翻月。
+  useLayoutEffect(() => {
+    const days = pageRef.current?.querySelector<HTMLElement>(
+      '.hd-page[data-at="now"] .hd-days',
+    )
+    if (!days) return
+    let drag: { id: number; x: number; y: number; done: boolean } | null = null
+    const down = (event: PointerEvent): void => {
+      if (!openRef.current || !event.isPrimary || event.button !== 0) return
+      const target = event.target as Element | null
+      if (
+        target?.closest(
+          'input, textarea, button, [role="slider"], .hd-lever, .hd-chip, .hd-swipe',
+        )
+      ) {
+        drag = null
+        return
+      }
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, done: false }
+    }
+    const move = (event: PointerEvent): void => {
+      if (!drag || drag.id !== event.pointerId || drag.done) return
+      const dx = event.clientX - drag.x
+      const dy = event.clientY - drag.y
+      if (Math.abs(dx) < 44 || Math.abs(dx) <= Math.abs(dy)) return
+      drag.done = true
+      moveDayRef.current(dx < 0 ? 1 : -1)
+    }
+    const up = (event: PointerEvent): void => {
+      if (drag?.id === event.pointerId) drag = null
+    }
+    days.addEventListener('pointerdown', down)
+    days.addEventListener('pointermove', move)
+    days.addEventListener('pointerup', up)
+    days.addEventListener('pointercancel', up)
+    return () => {
+      days.removeEventListener('pointerdown', down)
+      days.removeEventListener('pointermove', move)
+      days.removeEventListener('pointerup', up)
+      days.removeEventListener('pointercancel', up)
+    }
+  }, [ym])
 
   const zoom = useYearZoom({
     rootRef: zoomRootRef,
@@ -371,12 +512,13 @@ export function FlowerCalendar({
     selected: () => today,
     show: (nextYear, nextMonth) => {
       flushSync(() => {
-        setYm(nextYear * 12 + nextMonth - 1)
+        landMonthRef.current(nextYear * 12 + nextMonth - 1)
       })
     },
     releaseHold: () => undefined,
     before: () => {
       pagerRef.current?.settle()
+      closeDayNow()
       wakeYear()
     },
     onView: (view) => {
@@ -391,17 +533,48 @@ export function FlowerCalendar({
     pagerRef.current?.settle()
     const target = dateMonthSerial(today)
     if (inYear) {
+      closeDayNow()
       zoom.toToday()
       return
     }
     const diff = target - ymRef.current
-    if (diff === 0) return
+    if (diff === 0) {
+      if (openRef.current) {
+        closeDayNow()
+        setSelected(today)
+      }
+      return
+    }
+    closeDayNow()
     if (Math.abs(diff) === 1) {
       pagerRef.current?.go(diff > 0 ? 1 : -1)
       return
     }
     zoom.toToday()
   }
+
+  const pickDay = useCallback((date: string, week: number): void => {
+    if (openRef.current) {
+      if (date === selectedRef.current) dayRef.current?.close()
+      else setSelected(date)
+      return
+    }
+    setSelected(date)
+    dayRef.current?.open(week)
+  }, [])
+
+  const moveDay = useCallback((delta: 1 | -1): void => {
+    if (!openRef.current) return
+    const next = addDays(selectedRef.current, delta)
+    const target = dateMonthSerial(next)
+    if (target === ymRef.current) {
+      setSelected(next)
+      return
+    }
+    pendingOpenRef.current = true
+    landMonthRef.current(target, next)
+  }, [])
+  moveDayRef.current = moveDay
 
   // 三个月的格子一次用 periodDayKinds 算好（连同月初前一天、月末后一天，跨周才接得上）。
   const prevSerial = prevMonth
@@ -434,9 +607,13 @@ export function FlowerCalendar({
   }, [logs])
 
   const todayLog: DayLog = logs[today] ?? createEmptyDayLog()
+  const selectedLog: DayLog = logs[selected] ?? createEmptyDayLog()
   const todayKind = kinds.get(today) ?? null
+  const selectedKind = kinds.get(selected) ?? null
   const askCame =
     todayKind !== 'recorded' && isFlowRecorded(todayLog.flow)
+  const askCameSelected =
+    selectedKind !== 'recorded' && isFlowRecorded(selectedLog.flow)
   const todayAbout =
     todayKind === 'recorded'
       ? statusData.kind === 'during'
@@ -685,7 +862,36 @@ export function FlowerCalendar({
                   today={today}
                   kinds={kinds}
                   flowDots={flowDots}
-                />
+                  selected={selected}
+                  open={open}
+                  onPick={pickDay}
+                >
+                  {at === 'now' ? (
+                    <FlowerDayView
+                      date={selected}
+                      open={open}
+                      today={today}
+                      log={selectedLog}
+                      items={items}
+                      handle={periodItems.flowHandle}
+                      customSymptoms={symptoms}
+                      disabled={disabled}
+                      askCame={askCameSelected}
+                      onChange={(patch) => {
+                        void store.updateLog(selected, patch)
+                      }}
+                      onCame={() => openCame(selected)}
+                      onAddSymptom={(name) =>
+                        store.addSymptom(name, selected) ?? {
+                          id: '',
+                          name,
+                          deleted: false,
+                        }
+                      }
+                      onRemoveSymptom={(id) => store.removeSymptom(id)}
+                    />
+                  ) : null}
+                </FlowerMonthPage>
               ))}
               <span className="sr-only" aria-live="polite">
                 {`${year}年${month}月`}

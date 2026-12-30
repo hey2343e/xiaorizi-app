@@ -846,8 +846,13 @@ test('从统计设置返回还在花期、换标签回普通、关掉用花期�
     }
   })
   await gotoCalendar(page)
-  await page.waitForTimeout(150)
-  expect(periodRequests).toEqual([])
+  // 普通月历上的小花只取周期那一份，不取每日记录
+  await expect
+    .poll(() => periodRequests.filter((path) => path === '/api/period').length)
+    .toBe(1)
+  expect(
+    periodRequests.filter((path) => path.startsWith('/api/period/logs')),
+  ).toEqual([])
 
   await enterFlower(page)
   await expect
@@ -932,6 +937,11 @@ test('加载中不显示先填三样、没加载出来重试、断网能看不�
   await page.route('**/api/period', async (route) => {
     const path = new URL(route.request().url()).pathname
     if (path !== '/api/period') {
+      await route.continue()
+      return
+    }
+    // 普通月历也会取周期给小花；这里只拦进花期以后的那一次
+    if ((await page.locator('.hd-flowerpage').count()) === 0) {
       await route.continue()
       return
     }

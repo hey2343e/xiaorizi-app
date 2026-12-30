@@ -2,14 +2,17 @@
 // 覆盖：改每日记录、加改删周期、撤销、加删症状、断网、晚到的旧回答、报错。
 import { describe, expect, it } from 'vitest'
 import { ApiError, NetworkError } from '../../lib/api'
-import type { PeriodLogDto } from '../../../shared/schemas/index.ts'
+import {
+  periodLogPatchSchema,
+  type PeriodLogDto,
+} from '../../../shared/schemas/index.ts'
 import type { DayLog } from './logTypes'
 import { createPeriodStore } from './periodStore'
 import { MemoryPeriodApi } from './periodTestApi'
 
 const START_TODAY = '2026-12-16'
-const GROUPS = 300
-const BASE_SEED = 20261216
+const GROUPS = 180
+const SEEDS = [20261216, 20261217, 20261218, 20261219] as const
 
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0
@@ -167,9 +170,9 @@ function compare(store: ReturnType<typeof createPeriodStore>, api: MemoryPeriodA
   expect(normalizeLogs(snapshot.logs)).toEqual(normalizeServerLogs(api))
 }
 
-describe('随机对比：300 组操作以后页面和服务器一样', () => {
-  it('改、加、删、撤销、断网、晚到、报错', async () => {
-    const rng = mulberry32(BASE_SEED)
+describe('随机对比：多组种子操作以后页面和服务器一样，请求里的值也对', () => {
+  it.each(SEEDS)('改、加、删、撤销、断网、晚到、报错（种子 %i）', async (seed) => {
+    const rng = mulberry32(seed)
     const api = new MemoryPeriodApi()
     api.seed([
       { id: 'seed-1', startDate: '2026-11-01', endDate: '2026-11-05' },
@@ -201,6 +204,64 @@ describe('随机对比：300 组操作以后页面和服务器一样', () => {
       return null
     }
 
+    // 记下每次手动改的值，核对发出去的请求里带的确实是用户点过的值
+    const askedValues = new Map<string, Map<string, unknown[]>>()
+    const rememberAsked = (
+      date: string,
+      field: string,
+      value: unknown,
+    ): void => {
+      let fields = askedValues.get(date)
+      if (!fields) {
+        fields = new Map()
+        askedValues.set(date, fields)
+      }
+      const list = fields.get(field) ?? []
+      if (!list.some((item) => JSON.stringify(item) === JSON.stringify(value))) {
+        list.push(value)
+      }
+      fields.set(field, list)
+    }
+    const askedCallCount = { value: 0 }
+    const checkNewCalls = (): void => {
+      const calls = api.calls.slice(askedCallCount.value)
+      askedCallCount.value = api.calls.length
+      for (const call of calls) {
+        if (call.method !== 'updateLog') continue
+        const [date, body] = call.args as [
+          string,
+          Record<string, unknown>,
+        ]
+        expect(LOG_DATES).toContain(date)
+        expect(periodLogPatchSchema.safeParse(body).success).toBe(true)
+        expect(body.today).toBe(START_TODAY)
+        for (const [field, value] of Object.entries(body)) {
+          if (field === 'today') continue
+          const asked = askedValues.get(date)?.get(field) ?? []
+          if (field === 'symptoms') {
+            // 自定义症状失败时会从勾里去掉失败的那个，请求里的勾应当是点过的某一组去掉若干项
+            const list = value as string[]
+            const askedLists = asked.filter(Array.isArray) as string[][]
+            expect(
+              askedLists.some(
+                (one) =>
+                  list.length <= one.length &&
+                  list.every((key) => one.includes(key)),
+              ),
+              `${date} symptoms 收到 ${JSON.stringify(list)}，点过 ${JSON.stringify(askedLists)}`,
+            ).toBe(true)
+          } else {
+            expect(
+              asked.some(
+                (one) => JSON.stringify(one) === JSON.stringify(value),
+              ),
+              `${date} ${field} 收到 ${JSON.stringify(value)}，点过 ${JSON.stringify(asked)}`,
+            ).toBe(true)
+          }
+        }
+      }
+    }
+
     const runOp = (): string => {
       const snapshot = store.getSnapshot()
       const choice = randomInt(rng, 1, 10)
@@ -209,35 +270,42 @@ describe('随机对比：300 组操作以后页面和服务器一样', () => {
         const field = randomInt(rng, 1, 7)
         if (field === 1) {
           const flow = pick(rng, FLOWS)
+          rememberAsked(date, 'flow', flow)
           void store.updateLog(date, { flow })
           return `flow ${date} ${String(flow)}`
         }
         if (field === 2) {
           const mood = pick(rng, MOODS)
+          rememberAsked(date, 'mood', mood)
           void store.updateLog(date, { mood })
           return `mood ${date} ${String(mood)}`
         }
         if (field === 3) {
           const symptoms = pick(rng, SYMPTOM_SETS)
+          rememberAsked(date, 'symptoms', symptoms)
           void store.updateLog(date, { symptoms: [...symptoms] })
           return `symptoms ${date} ${symptoms.join(',')}`
         }
         if (field === 4) {
           const discharge = pick(rng, DISCHARGES)
+          rememberAsked(date, 'discharge', discharge)
           void store.updateLog(date, { discharge })
           return `discharge ${date} ${String(discharge)}`
         }
         if (field === 5) {
           const intimacy = pick(rng, INTIMACIES)
+          rememberAsked(date, 'intimacy', intimacy)
           void store.updateLog(date, { intimacy })
           return `intimacy ${date} ${String(intimacy)}`
         }
         if (field === 6) {
           const protection = pick(rng, PROTECTIONS)
+          rememberAsked(date, 'protection', protection)
           void store.updateLog(date, { protection: [...protection] })
           return `protection ${date} ${protection.join(',')}`
         }
         const note = pick(rng, NOTES)
+        rememberAsked(date, 'note', note)
         void store.updateLog(date, { note })
         return `note ${date} ${String(note)}`
       }
@@ -284,7 +352,20 @@ describe('随机对比：300 组操作以后页面和服务器一样', () => {
         if (rng() < 0.4) {
           const name = pick(rng, SYMPTOM_NAMES)
           const date = rng() < 0.7 ? pick(rng, LOG_DATES) : undefined
-          store.addSymptom(name, date)
+          const added = store.addSymptom(name, date)
+          if (date && added) {
+            const symptoms =
+              store.getSnapshot().logs[date]?.symptoms ??
+              snapshot.logs[date]?.symptoms ??
+              []
+            rememberAsked(date, 'symptoms', [...symptoms])
+            if (!symptoms.includes(`custom:${added.id}`)) {
+              rememberAsked(date, 'symptoms', [
+                ...symptoms,
+                `custom:${added.id}`,
+              ])
+            }
+          }
           return `addSymptom ${name} ${String(date)}`
         }
         const removed = snapshot.symptoms.filter((item) => !item.deleted)
@@ -315,6 +396,7 @@ describe('随机对比：300 组操作以后页面和服务器一样', () => {
         store.setOnline(true)
         await store.whenIdle()
       }
+      checkNewCalls()
       try {
         compare(store, api)
       } catch (error) {

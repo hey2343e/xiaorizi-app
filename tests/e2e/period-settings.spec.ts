@@ -457,7 +457,7 @@ test('统计：补记、改、重叠被拦、删除再撤销', async ({ page }, 
   await page.locator('.hd-cycle').filter({ hasText: '12月1日' }).click()
   const editDialog = page.getByRole('dialog', { name: '改这一次' })
   await expect(editDialog).toBeVisible()
-  const unended = editDialog.getByRole('switch', { name: '不记哪天走的' })
+  const unended = editDialog.getByRole('switch', { name: '不记得哪天走的' })
   await expect(unended).not.toBeChecked()
   await unended.click()
   await expect(editDialog.getByText('最后一天', { exact: true })).toHaveCount(0)
@@ -716,7 +716,7 @@ test('三个弹窗：月经走了和改这一次的各种选择', async ({ page 
   await expect(add).toHaveCount(0)
 
   await section.getByRole('button', { name: '打开补记一次' }).click()
-  await add.getByRole('switch', { name: '不记哪天走的' }).click()
+  await add.getByRole('switch', { name: '不记得哪天走的' }).click()
   await expect(add.getByText('最后一天', { exact: true })).toHaveCount(0)
   await add.getByRole('button', { name: '取消', exact: true }).click()
   const leaveAdd = page.getByRole('dialog', { name: '写的不要了？' })

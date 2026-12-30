@@ -1,7 +1,7 @@
 // 花期月历的一页（上个月、本月、下个月三页叠着翻）。
 // 涂色全部来自外面用 periodDayKinds 算好的 kinds；这里只负责画。
 import { memo, useMemo } from 'react'
-import type { CSSProperties } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { addDays, parseDateParts } from '../../../shared/logic/dateTime.ts'
 import type { PeriodDayKind } from '../../../shared/logic/period.ts'
 import { dashedBox, highlight } from '../../design/assets/highlighter'
@@ -34,6 +34,10 @@ export interface FlowerMonthPageProps {
   today: string
   kinds: ReadonlyMap<string, PeriodDayKind | null>
   flowDots: ReadonlyMap<string, number>
+  selected: string
+  open: boolean
+  onPick: (date: string, week: number) => void
+  children?: ReactNode
 }
 
 export const FlowerMonthPage = memo(function FlowerMonthPage({
@@ -42,11 +46,18 @@ export const FlowerMonthPage = memo(function FlowerMonthPage({
   today,
   kinds,
   flowDots,
+  selected,
+  open,
+  onPick,
+  children,
 }: FlowerMonthPageProps) {
   const { year, month } = yearMonthOf(serial)
   const weeks = useMemo(() => buildMonthWeeks(year, month), [year, month])
   const isNow = at === 'now'
   const circleSeed = Number(today.replaceAll('-', ''))
+  const selectedWeek = isNow
+    ? weeks.findIndex((week) => week.includes(selected))
+    : -1
 
   return (
     <div
@@ -94,7 +105,16 @@ export const FlowerMonthPage = memo(function FlowerMonthPage({
             <div
               key={weekIndex}
               className="hd-weekrow"
-              data-pos="on"
+              data-pos={
+                weekIndex < selectedWeek
+                  ? 'up'
+                  : weekIndex > selectedWeek
+                    ? 'down'
+                    : 'on'
+              }
+              inert={
+                isNow && open && selectedWeek >= 0 && weekIndex !== selectedWeek
+              }
               style={{ '--hd-i': weekIndex } as CSSProperties}
             >
               <span className="hd-weekno" aria-label={`第 ${weekNumber} 周`}>
@@ -173,6 +193,9 @@ export const FlowerMonthPage = memo(function FlowerMonthPage({
                       type="button"
                       className="hd-cell"
                       data-date={date}
+                      data-selected={
+                        isNow && open && date === selected ? '' : undefined
+                      }
                       data-period={
                         kind === 'recorded' || kind === 'predicted'
                           ? kind
@@ -184,7 +207,11 @@ export const FlowerMonthPage = memo(function FlowerMonthPage({
                           : undefined
                       }
                       aria-current={date === today ? 'date' : undefined}
+                      aria-expanded={isNow && open && date === selected}
                       aria-label={label}
+                      onClick={
+                        isNow ? () => onPick(date, weekIndex) : undefined
+                      }
                     >
                       <span className="hd-cell__top">
                         <span className="hd-cell__num">
@@ -224,6 +251,7 @@ export const FlowerMonthPage = memo(function FlowerMonthPage({
             </div>
           )
         })}
+        {children}
       </div>
     </div>
   )
