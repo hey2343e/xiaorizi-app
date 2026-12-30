@@ -463,6 +463,63 @@ test('打包后的页面正常显示、图片加载出来，没有 CSP 违规和
   await audit.checkClean()
 })
 
+test('新翻法带着正式的 CSP 响应头翻月，没有被拦的报错', async ({
+  page,
+  browserName,
+}) => {
+  const audit = await preparePage(page)
+  await page.goto(siteUrl('/calendar'))
+  await expect(page.locator('.hd-cal')).toBeVisible({ timeout: 15000 })
+  const root = page.locator('.hd-cal > .hd-pages:not(.hd-strip)')
+  await expect(root.locator('.hd-page[data-at]')).toHaveCount(3, {
+    timeout: 15000,
+  })
+  const canvas = page.locator('canvas.hd-paper-flip')
+  if (browserName === 'chromium') {
+    // 正式响应头下 WebGL 和拍页面用的 SVG 图都要能正常用
+    await expect(canvas).toHaveCount(1, { timeout: 10000 })
+    await page.waitForTimeout(800)
+  } else {
+    // 苹果上是原来的复印件
+    await expect(canvas).toHaveCount(0)
+    await expect
+      .poll(() => page.locator('.hd-leaf[data-idle]').count(), {
+        timeout: 10000,
+      })
+      .toBeGreaterThan(0)
+  }
+  const box = await root.boundingBox()
+  if (!box) throw new Error('找不到月历区域')
+  const y = box.y + box.height / 2
+  const startX = box.x + box.width * 0.82
+  const endX = box.x + box.width * 0.4
+  const monthTitle = page.locator('h1 [data-when="month"]')
+  const beforeTitle = await monthTitle.textContent()
+  await page.mouse.move(startX, y)
+  await page.mouse.down()
+  for (let step = 1; step <= 8; step += 1) {
+    await page.mouse.move(startX + ((endX - startX) * step) / 8, y)
+    await page.waitForTimeout(6)
+  }
+  if (browserName === 'chromium') {
+    await expect(canvas).toHaveAttribute('data-on', '')
+  }
+  await page.waitForTimeout(130)
+  await page.mouse.up()
+  await expect
+    .poll(() => root.getAttribute('data-moving'), { timeout: 5000 })
+    .toBeNull()
+  await expect
+    .poll(() => monthTitle.textContent(), { timeout: 5000 })
+    .not.toBe(beforeTitle)
+  if (browserName === 'chromium') {
+    await expect
+      .poll(() => canvas.evaluate((element) => element.hasAttribute('data-on')))
+      .toBe(false)
+  }
+  await audit.checkClean()
+})
+
 test('节日装扮正常显示，没有 CSP 违规和报错', async ({ page }) => {
   await page.clock.install({
     time: new Date('2026-12-25T10:00:00+08:00'),

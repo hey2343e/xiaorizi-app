@@ -28,6 +28,297 @@ interface FlipWindow extends Window {
     animateCalls: number
   }
   __flipObserver?: MutationObserver
+  __paperTexUploads?: number
+  __paperDraws?: number
+  __paperTextures?: number
+  __paperCreateImage?: number
+}
+
+/** 让这台浏览器拿不到 webgl2，新翻法会退回原来的复印件，旧测试测的还是复印件。 */
+async function disableWebgl2(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function (
+      this: HTMLCanvasElement,
+      type: string,
+      ...args: unknown[]
+    ): unknown {
+      if (type === 'webgl2') return null
+      return (
+        original as unknown as (
+          this: HTMLCanvasElement,
+          type: string,
+          ...rest: unknown[]
+        ) => unknown
+      ).call(this, type, ...args)
+    } as typeof HTMLCanvasElement.prototype.getContext
+  })
+}
+
+/** 记下新翻法在 WebGL 里的动作：传了几张图、画了几帧、还留着几张纹理。 */
+async function probePaper(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const w = window as unknown as FlipWindow
+    w.__paperTexUploads = 0
+    w.__paperDraws = 0
+    w.__paperTextures = 0
+    if (typeof WebGL2RenderingContext === 'undefined') return
+    const proto = WebGL2RenderingContext.prototype as unknown as {
+      texImage2D: (...args: unknown[]) => unknown
+      drawArrays: (...args: unknown[]) => unknown
+      createTexture: (...args: unknown[]) => unknown
+      deleteTexture: (...args: unknown[]) => unknown
+    }
+    const texImage2D = proto.texImage2D
+    proto.texImage2D = function (
+      this: WebGL2RenderingContext,
+      ...args: unknown[]
+    ): unknown {
+      w.__paperTexUploads = (w.__paperTexUploads ?? 0) + 1
+      return texImage2D.apply(this, args)
+    }
+    const drawArrays = proto.drawArrays
+    proto.drawArrays = function (
+      this: WebGL2RenderingContext,
+      ...args: unknown[]
+    ): unknown {
+      w.__paperDraws = (w.__paperDraws ?? 0) + 1
+      return drawArrays.apply(this, args)
+    }
+    const createTexture = proto.createTexture
+    proto.createTexture = function (
+      this: WebGL2RenderingContext,
+      ...args: unknown[]
+    ): unknown {
+      w.__paperTextures = (w.__paperTextures ?? 0) + 1
+      return createTexture.apply(this, args)
+    }
+    const deleteTexture = proto.deleteTexture
+    proto.deleteTexture = function (
+      this: WebGL2RenderingContext,
+      ...args: unknown[]
+    ): unknown {
+      w.__paperTextures = (w.__paperTextures ?? 0) - 1
+      return deleteTexture.apply(this, args)
+    }
+  })
+}
+
+async function paperUploads(page: Page): Promise<number> {
+  return page.evaluate(
+    () => (window as unknown as FlipWindow).__paperTexUploads ?? 0,
+  )
+}
+
+async function waitUploadsAtLeast(
+  page: Page,
+  atLeast: number,
+  timeout = 8000,
+): Promise<void> {
+  await expect
+    .poll(() => paperUploads(page), { timeout })
+    .toBeGreaterThanOrEqual(atLeast)
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  )
+}
+
+/** 等三页都拍好、闲着不再传图。 */
+async function waitPaperIdle(page: Page, timeout = 10000): Promise<void> {
+  const canvas = page.locator('canvas.hd-paper-flip')
+  await expect(canvas).toHaveCount(1, { timeout })
+  let last = -1
+  let stable = 0
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const count = await paperUploads(page)
+    if (count === last) stable += 1
+    else {
+      last = count
+      stable = 0
+    }
+    if (stable >= 4) return
+    await page.waitForTimeout(80)
+  }
+  throw new Error('等新翻法把三页拍好超时了')
+}
+
+async function pagesBox(
+  page: Page,
+): Promise<{ x: number; y: number; width: number; height: number }> {
+  const box = await mainPagesRoot(page).boundingBox()
+  if (!box) throw new Error('找不到月历区域')
+  return box
+}
+
+async function screenshotBase64(page: Page): Promise<string> {
+  const data = await page.screenshot({ scale: 'css' })
+  return data.toString('base64')
+}
+
+interface ImageRegion {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** 两张截图的像素差：平均每通道差多少、差得明显的像素占多少。 */
+async function compareScreenshots(
+  page: Page,
+  first: string,
+  second: string,
+  region: ImageRegion,
+): Promise<{ mean: number; fraction: number }> {
+  return page.evaluate(
+    async ({ a, b, area }) => {
+      const load = async (text: string): Promise<ImageData> => {
+        const image = new Image()
+        image.src = `data:image/png;base64,${text}`
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = image.naturalWidth
+        canvas.height = image.naturalHeight
+        const ctx = canvas.getContext('2d', {
+          willReadFrequently: true,
+        })!
+        ctx.drawImage(image, 0, 0)
+        return ctx.getImageData(0, 0, canvas.width, canvas.height)
+      }
+      const [one, two] = await Promise.all([load(a), load(b)])
+      const sx = one.width / window.innerWidth
+      const sy = one.height / window.innerHeight
+      const x0 = Math.max(0, Math.floor(area.x * sx))
+      const y0 = Math.max(0, Math.floor(area.y * sy))
+      const x1 = Math.min(one.width, Math.ceil((area.x + area.width) * sx))
+      const y1 = Math.min(one.height, Math.ceil((area.y + area.height) * sy))
+      let sum = 0
+      let changed = 0
+      let count = 0
+      for (let y = y0; y < y1; y += 1) {
+        for (let x = x0; x < x1; x += 1) {
+          const index = (y * one.width + x) * 4
+          const dr = Math.abs(one.data[index]! - two.data[index]!)
+          const dg = Math.abs(one.data[index + 1]! - two.data[index + 1]!)
+          const db = Math.abs(one.data[index + 2]! - two.data[index + 2]!)
+          sum += (dr + dg + db) / 3
+          if (Math.max(dr, dg, db) > 40) changed += 1
+          count += 1
+        }
+      }
+      return {
+        mean: count === 0 ? 0 : sum / count,
+        fraction: count === 0 ? 0 : changed / count,
+      }
+    },
+    { a: first, b: second, area: region },
+  )
+}
+
+/** 一块区域的平均亮度（0 到 255）。 */
+async function regionLuminance(
+  page: Page,
+  png: string,
+  region: ImageRegion,
+): Promise<number> {
+  return page.evaluate(
+    async ({ data, area }) => {
+      const image = new Image()
+      image.src = `data:image/png;base64,${data}`
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = image.naturalWidth
+      canvas.height = image.naturalHeight
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+      ctx.drawImage(image, 0, 0)
+      const sx = canvas.width / window.innerWidth
+      const sy = canvas.height / window.innerHeight
+      const x0 = Math.max(0, Math.floor(area.x * sx))
+      const y0 = Math.max(0, Math.floor(area.y * sy))
+      const x1 = Math.min(canvas.width, Math.ceil((area.x + area.width) * sx))
+      const y1 = Math.min(canvas.height, Math.ceil((area.y + area.height) * sy))
+      const pixels = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data
+      let sum = 0
+      for (let index = 0; index < pixels.length; index += 4) {
+        sum +=
+          0.2126 * pixels[index]! +
+          0.7152 * pixels[index + 1]! +
+          0.0722 * pixels[index + 2]!
+      }
+      return sum / (pixels.length / 4)
+    },
+    { data: png, area: region },
+  )
+}
+
+/** 一块区域里接近指定颜色的像素有多少。 */
+async function countColor(
+  page: Page,
+  png: string,
+  region: ImageRegion,
+  target: { r: number; g: number; b: number },
+  tolerance = 24,
+): Promise<{ count: number; total: number }> {
+  return page.evaluate(
+    async ({ data, area, color, tol }) => {
+      const image = new Image()
+      image.src = `data:image/png;base64,${data}`
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = image.naturalWidth
+      canvas.height = image.naturalHeight
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+      ctx.drawImage(image, 0, 0)
+      const sx = canvas.width / window.innerWidth
+      const sy = canvas.height / window.innerHeight
+      const x0 = Math.max(0, Math.floor(area.x * sx))
+      const y0 = Math.max(0, Math.floor(area.y * sy))
+      const x1 = Math.min(canvas.width, Math.ceil((area.x + area.width) * sx))
+      const y1 = Math.min(canvas.height, Math.ceil((area.y + area.height) * sy))
+      const pixels = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data
+      let count = 0
+      for (let index = 0; index < pixels.length; index += 4) {
+        if (
+          Math.abs(pixels[index]! - color.r) <= tol &&
+          Math.abs(pixels[index + 1]! - color.g) <= tol &&
+          Math.abs(pixels[index + 2]! - color.b) <= tol
+        ) {
+          count += 1
+        }
+      }
+      return { count, total: pixels.length / 4 }
+    },
+    { data: png, area: region, color: target, tol: tolerance },
+  )
+}
+
+/** 把一条日程加成蓝色分类（学习），方便在画布像素里认出它。 */
+async function addBlueEvent(page: Page, title: string): Promise<void> {
+  await topAddButton(page).click()
+  const sheet = dialog(page, '添加日程')
+  await waitSheetIn(sheet)
+  await fillEventTitle(sheet, title)
+  await sheet
+    .locator('button.hd-row')
+    .filter({ hasText: '更多选项' })
+    .click()
+  await sheet
+    .locator('button.hd-row')
+    .filter({ hasText: /^分类/ })
+    .click()
+  const picker = dialog(page, '分类')
+  await waitSheetIn(picker)
+  await picker
+    .getByRole('radiogroup', { name: '分类' })
+    .getByRole('radio', { name: '学习', exact: true })
+    .click()
+  await picker.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(picker).toHaveCount(0)
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0, { timeout: 10000 })
 }
 
 async function prepareUser(
@@ -1072,6 +1363,7 @@ test('翻页途中点今天或日期条原来那天：停掉翻页回到原来�
 test('翻页跟手：按住往左往右各慢慢拖 20、60、120 像素纸边跟手，拖一点松手弹回，藏着的纸读屏点不到也 Tab 不到', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   await prepareUser(page, testInfo, 'todayUsers', 11)
   await gotoMonth(page)
   const nowBox = await page.locator('.hd-page[data-at="now"]').boundingBox()
@@ -1204,6 +1496,7 @@ test('翻页跟手：按住往左往右各慢慢拖 20、60、120 像素纸边�
 test('藏着的纸做好后日程改了，再翻看到的是新的', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   await prepareUser(page, testInfo, 'todayUsers', 12)
   await gotoMonth(page)
   await waitFullIdleLeaf(page)
@@ -1240,6 +1533,7 @@ test('藏着的纸做好后日程改了，再翻看到的是新的', async ({
 test('按下就备好纸但不露出来：点日期照常打开不翻页不多历史', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   await prepareUser(page, testInfo, 'categoryUsers', 30)
   await gotoMonth(page)
   await waitFullIdleLeaf(page)
@@ -1313,6 +1607,7 @@ test('按下就备好纸但不露出来：点日期照常打开不翻页不多�
 test('按住不动一会儿再拖：第一帧纸就跟着手指走', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   await prepareUser(page, testInfo, 'categoryUsers', 31)
   await gotoMonth(page)
   const nowBox = await page.locator('.hd-page[data-at="now"]').boundingBox()
@@ -1378,6 +1673,7 @@ test('按住不动一会儿再拖：第一帧纸就跟着手指走', async ({
 test('藏着的纸做好后放假笔迹换了，再翻看到的是新的', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   await prepareUser(page, testInfo, 'todayUsers', 13, {
     time: new Date('2026-10-03T09:00:00+08:00'),
   })
@@ -1419,6 +1715,7 @@ test('藏着的纸做好后放假笔迹换了，再翻看到的是新的', async
 test('藏着的纸做好后换了主题，再翻看到的是新的', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   await prepareUser(page, testInfo, 'todayUsers', 14)
   await gotoMonth(page)
   await waitFullIdleLeaf(page)
@@ -1463,6 +1760,7 @@ test('藏着的纸做好后换了主题，再翻看到的是新的', async ({
 test('藏着的纸做好后过了零点，再翻看到的是新的', async ({
   page,
 }, testInfo) => {
+  await disableWebgl2(page)
   await prepareUser(page, testInfo, 'todayUsers', 15, {
     time: new Date('2026-12-24T23:59:00+08:00'),
   })
@@ -1492,4 +1790,499 @@ test('藏着的纸做好后过了零点，再翻看到的是新的', async ({
   await finishPausedFlip(page)
   await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
   await waitSettled(page)
+})
+
+async function canvasHasOn(page: Page): Promise<boolean> {
+  return page.evaluate(
+    () =>
+      document
+        .querySelector('canvas.hd-paper-flip')
+        ?.hasAttribute('data-on') ?? false,
+  )
+}
+
+async function startTinyDrag(
+  page: Page,
+): Promise<{ startX: number; y: number }> {
+  const box = await pagesBox(page)
+  const y = box.y + box.height / 2
+  const startX = box.x + box.width * 0.72
+  await page.mouse.move(startX, y)
+  await page.mouse.down()
+  await page.mouse.move(startX - 4, y)
+  await expect.poll(() => canvasHasOn(page)).toBe(true)
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  )
+  return { startX, y }
+}
+
+async function endTinyDrag(
+  page: Page,
+  start: { startX: number; y: number },
+): Promise<void> {
+  await page.mouse.move(start.startX, start.y)
+  await page.waitForTimeout(130)
+  await page.mouse.up()
+  await waitSettled(page)
+  await expect.poll(() => canvasHasOn(page)).toBe(false)
+}
+
+function expandRegion(
+  box: { x: number; y: number; width: number; height: number },
+  pad: number,
+): ImageRegion {
+  return {
+    x: Math.max(0, box.x - pad),
+    y: Math.max(0, box.y - pad),
+    width: box.width + pad * 2,
+    height: box.height + pad * 2,
+  }
+}
+
+test.describe('新翻法：页面拍成一张图来翻', () => {
+  test.beforeEach(({ browserName }) => {
+    test.skip(browserName !== 'chromium', '新翻法只在 Chrome 内核里用')
+  })
+
+  test('新翻法：趁闲着拍好后左右滑，翻时画布亮起、翻完收掉，只剩一份能点的日子', async ({
+    page,
+  }, testInfo) => {
+    await probePaper(page)
+    await prepareUser(page, testInfo, 'categoryUsers', 32)
+    await gotoMonth(page)
+    await waitPaperIdle(page)
+    const canvas = page.locator('canvas.hd-paper-flip')
+    await expect(canvas).toHaveCount(1)
+    await expect(page.locator('.hd-leaf')).toHaveCount(0)
+    const baselineButtons = await page.getByRole('button').count()
+
+    await holdDrag(page, 'left', 80)
+    await expect(canvas).toHaveAttribute('data-on', '')
+    await expect(page.locator('.hd-leaf:not([data-idle])')).toHaveCount(0)
+    // 画布不接点击，真正能点的只有现在这一页
+    await expect(page.getByRole('button')).toHaveCount(baselineButtons)
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-cell'),
+    ).toHaveCount(31)
+
+    await releaseDrag(page)
+    await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
+    await expect.poll(() => canvasHasOn(page)).toBe(false)
+    await expect(canvas).toHaveCount(1)
+    await expect(page.locator('.hd-leaf')).toHaveCount(0)
+    await expect(page.getByRole('button')).toHaveCount(baselineButtons)
+    // 翻完点一天能展开，说明只有一份日子接住了点击
+    const day = page.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2027-01-05"]',
+    )
+    await day.click()
+    await expect(day).toHaveAttribute('aria-expanded', 'true')
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-dayview__list'),
+    ).toBeVisible()
+  })
+
+  test('新翻法：换主题后重拍，画布里的颜色是新的', async ({
+    page,
+  }, testInfo) => {
+    await probePaper(page)
+    await prepareUser(page, testInfo, 'categoryUsers', 33)
+    await gotoMonth(page)
+    await waitPaperIdle(page)
+    const before = await paperUploads(page)
+    await liveSetTheme(page, { v: 1, marker: 'blue', base: 'dark' })
+    await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark')
+    await waitUploadsAtLeast(page, before + 3, 4000)
+
+    const box = await pagesBox(page)
+    await holdDrag(page, 'left', 80)
+    await expect.poll(() => canvasHasOn(page)).toBe(true)
+    const png = await screenshotBase64(page)
+    const light = await regionLuminance(page, png, {
+      x: box.x + box.width * 0.12,
+      y: box.y + box.height * 0.18,
+      width: box.width * 0.55,
+      height: box.height * 0.5,
+    })
+    // 夜间纸底平均亮度约 35，浅色纸底约 230；旧图没重拍会明显偏亮
+    expect(light).toBeLessThan(100)
+    await page.mouse.up()
+    await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
+    await waitSettled(page)
+    await expect.poll(() => canvasHasOn(page)).toBe(false)
+  })
+
+  test('新翻法：加一条日程后重拍，画布里的内容是新的', async ({
+    page,
+  }, testInfo) => {
+    await probePaper(page)
+    await prepareUser(page, testInfo, 'categoryUsers', 34)
+    await gotoMonth(page)
+    await waitPaperIdle(page)
+    const before = await paperUploads(page)
+    await addBlueEvent(page, '新加的蓝色日程')
+    const bar = page.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"] .hd-bar[data-cat="blue"]',
+    )
+    await expect(bar).toContainText('新加的蓝色日程')
+    await waitUploadsAtLeast(page, before + 1)
+    const barBox = await bar.boundingBox()
+    if (!barBox) throw new Error('找不到新日程的色条')
+
+    const start = await startTinyDrag(page)
+    const png = await screenshotBase64(page)
+    const blue = await countColor(
+      page,
+      png,
+      expandRegion(barBox, 18),
+      { r: 208, g: 224, b: 254 },
+      30,
+    )
+    // 蓝色分类色条在格子里占好几百个像素；旧图里这一天没有色条，蓝色像素为 0
+    expect(blue.count).toBeGreaterThan(60)
+    await endTinyDrag(page, start)
+    await expect(monthHeading(page)).toHaveText('12月')
+  })
+
+  test('新翻法：换日期在左后回到月历，等拍好后还是用画布翻', async ({
+    page,
+  }, testInfo) => {
+    await probePaper(page)
+    await prepareUser(page, testInfo, 'categoryUsers', 35)
+    await gotoMonth(page)
+    await waitPaperIdle(page)
+    const beforeAdd = await paperUploads(page)
+    await addBlueEvent(page, '日期在左也在')
+    const bar = page.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"] .hd-bar[data-cat="blue"]',
+    )
+    await expect(bar).toContainText('日期在左也在')
+    await waitUploadsAtLeast(page, beforeAdd + 1)
+
+    await viewRadio(page, '列表').click()
+    const agenda = page.locator('.hd-cal.hd-agenda')
+    await expect(agenda).toBeVisible()
+    await liveUpdateEffects(page, { listStyle: 'side' })
+    await expect(agenda).toHaveAttribute('data-style', 'side')
+
+    const beforeBack = await paperUploads(page)
+    await viewRadio(page, '月').click()
+    await expect(mainPages(page)).toHaveCount(3, { timeout: 15000 })
+    await waitUploadsAtLeast(page, beforeBack + 1)
+    await waitPaperIdle(page)
+    const barBox = await page
+      .locator(
+        '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"] .hd-bar[data-cat="blue"]',
+      )
+      .boundingBox()
+    if (!barBox) throw new Error('回到月历后找不到新日程的色条')
+
+    const start = await startTinyDrag(page)
+    await expect(page.locator('canvas.hd-paper-flip')).toHaveCount(1)
+    const png = await screenshotBase64(page)
+    const blue = await countColor(
+      page,
+      png,
+      expandRegion(barBox, 18),
+      { r: 208, g: 224, b: 254 },
+      30,
+    )
+    expect(blue.count).toBeGreaterThan(60)
+    await endTinyDrag(page, start)
+  })
+
+  test('新翻法：刚改完马上就翻，还没拍好也翻得动、不露出旧内容', async ({
+    page,
+  }, testInfo) => {
+    await probePaper(page)
+    await prepareUser(page, testInfo, 'categoryUsers', 36)
+    await gotoMonth(page)
+    await waitPaperIdle(page)
+    await addBlueEvent(page, '马上就翻的新日程')
+    const bar = page.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-24"] .hd-bar[data-cat="blue"]',
+    )
+    await expect(bar).toContainText('马上就翻的新日程')
+    const barBox = await bar.boundingBox()
+    if (!barBox) throw new Error('找不到刚加日程的色条')
+
+    // 不等闲着重拍，直接开始拖
+    const box = await pagesBox(page)
+    const y = box.y + box.height / 2
+    const startX = box.x + box.width * 0.82
+    await page.mouse.move(startX, y)
+    await page.mouse.down()
+    await page.mouse.move(startX - 80, y, { steps: 4 })
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          Boolean(
+            document.querySelector(
+              '.hd-leaf:not([data-idle]), canvas.hd-paper-flip[data-on]',
+            ),
+          ),
+        ),
+      )
+      .toBe(true)
+    const state = await page.evaluate(() => {
+      const copy = document.querySelector('.hd-leaf:not([data-idle])')
+      const canvas = document.querySelector('canvas.hd-paper-flip')
+      return {
+        hasCopy: copy !== null,
+        copyHasNew: copy?.textContent?.includes('马上就翻的新日程') ?? false,
+        canvasOn: canvas?.hasAttribute('data-on') ?? false,
+      }
+    })
+    if (state.hasCopy) {
+      expect(state.copyHasNew).toBe(true)
+    } else {
+      expect(state.canvasOn).toBe(true)
+      const png = await screenshotBase64(page)
+      const blue = await countColor(
+        page,
+        png,
+        expandRegion(barBox, 24),
+        { r: 208, g: 224, b: 254 },
+        30,
+      )
+      expect(blue.count).toBeGreaterThan(60)
+    }
+    await page.mouse.up()
+    await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
+    await waitSettled(page)
+    await expect.poll(() => canvasHasOn(page)).toBe(false)
+  })
+
+  test('新翻法：翻到一半松手退回、连翻三页、翻到一半点今天，最后月份对、画布收掉、能点开一天', async ({
+    page,
+  }, testInfo) => {
+    await probePaper(page)
+    await prepareUser(page, testInfo, 'categoryUsers', 38)
+    await gotoMonth(page)
+    await waitPaperIdle(page)
+
+    // 没滑够，松手退回 12 月
+    await swipe(page, mainPagesRoot(page), 'left', {
+      startFrac: 0.82,
+      endFrac: 0.78,
+      waitBeforeUp: 120,
+    })
+    await waitSettled(page)
+    await expect(monthHeading(page)).toHaveText('12月')
+    await expect.poll(() => canvasHasOn(page)).toBe(false)
+
+    // 连翻三页到 3 月
+    for (let index = 0; index < 3; index += 1) {
+      await swipe(page, mainPagesRoot(page), 'left')
+    }
+    await expect(monthHeading(page)).toHaveText('3月', { timeout: 8000 })
+    await waitSettled(page)
+    await expect.poll(() => canvasHasOn(page)).toBe(false)
+
+    // 翻到一半点「今天」，回到 12 月
+    await holdDrag(page, 'left', 100)
+    await expect.poll(() => canvasHasOn(page)).toBe(true)
+    await page.evaluate(() => {
+      const button = [...document.querySelectorAll('button')].find(
+        (item) =>
+          item.querySelector('.hd-btn__label')?.textContent?.trim() === '今天',
+      )
+      if (!button) throw new Error('找不到今天')
+      button.click()
+    })
+    await page.mouse.up()
+    await expect(monthHeading(page)).toHaveText('12月', { timeout: 5000 })
+    await waitSettled(page)
+    await expect.poll(() => canvasHasOn(page)).toBe(false)
+    await expect(page.locator('.hd-leaf:not([data-idle])')).toHaveCount(0)
+
+    // 画布收掉后没有透明的东西挡着，点一天能展开
+    const day = page.locator(
+      '.hd-page[data-at="now"] .hd-cell[data-date="2026-12-15"]',
+    )
+    await day.click()
+    await expect(day).toHaveAttribute('aria-expanded', 'true')
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-dayview'),
+    ).toHaveAttribute('aria-label', '12月15日的安排')
+  })
+
+  test('新翻法：画布上下文丢了自动用复印件，页面不空白、控制台没有报错', async ({
+    page,
+  }, testInfo) => {
+    const errors: string[] = []
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text())
+    })
+    page.on('pageerror', (error) => errors.push(error.message))
+    await probePaper(page)
+    await prepareUser(page, testInfo, 'categoryUsers', 39)
+    await gotoMonth(page)
+    await waitPaperIdle(page)
+    const lost = await page.evaluate(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>(
+        'canvas.hd-paper-flip',
+      )
+      const gl = canvas?.getContext('webgl2')
+      const extension = gl?.getExtension('WEBGL_lose_context')
+      if (!canvas || !extension) return false
+      extension.loseContext()
+      return true
+    })
+    expect(lost).toBe(true)
+    await expect(page.locator('canvas.hd-paper-flip')).toHaveCount(0, {
+      timeout: 3000,
+    })
+
+    await holdDrag(page, 'left', 80)
+    await expect(page.locator('.hd-leaf:not([data-idle])')).toHaveCount(1)
+    await releaseDrag(page)
+    await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
+    await expect(
+      page.locator('.hd-page[data-at="now"] .hd-cell'),
+    ).toHaveCount(31)
+    await expect(page.locator('.hd-page[data-at="now"]')).toBeVisible()
+    expect(errors, errors.join('\n')).toEqual([])
+  })
+
+  test('新翻法：减少动态效果时不用画布', async ({ page }, testInfo) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await probePaper(page)
+    await prepareUser(page, testInfo, 'categoryUsers', 40)
+    await gotoMonth(page)
+    await page.waitForTimeout(800)
+    await expect(page.locator('canvas.hd-paper-flip')).toHaveCount(0)
+    expect(await paperUploads(page)).toBe(0)
+    await swipe(page, mainPagesRoot(page), 'left')
+    await expect(monthHeading(page)).toHaveText('1月', { timeout: 1000 })
+    await waitSettled(page)
+    await expect(page.locator('canvas.hd-paper-flip')).toHaveCount(0)
+  })
+
+  test('新翻法：320 和 412 宽、125% 字号，翻起来第一帧和不翻时对得上', async ({
+    page,
+  }, testInfo) => {
+    await probePaper(page)
+    await prepareUser(page, testInfo, 'categoryUsers', 41)
+    await page.addInitScript(() => {
+      const set = (): boolean => {
+        if (!document.documentElement) return false
+        document.documentElement.style.fontSize = '125%'
+        return true
+      }
+      if (set()) return
+      const observer = new MutationObserver(() => {
+        if (set()) observer.disconnect()
+      })
+      observer.observe(document, { childList: true })
+    })
+    for (const [width, height] of [
+      [320, 760],
+      [412, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await page.goto('/calendar')
+      await expect(monthHeading(page)).toHaveText('12月', { timeout: 15000 })
+      await expect(mainPages(page)).toHaveCount(3, { timeout: 15000 })
+      expect(
+        await page.evaluate(
+          () => getComputedStyle(document.documentElement).fontSize,
+        ),
+      ).toBe('20px')
+      await waitPaperIdle(page)
+      const box = await pagesBox(page)
+      const before = await screenshotBase64(page)
+      const start = await startTinyDrag(page)
+      const during = await screenshotBase64(page)
+      const diff = await compareScreenshots(page, before, during, {
+        x: box.x + box.width * 0.04,
+        y: box.y + box.height * 0.04,
+        width: box.width * 0.42,
+        height: box.height * 0.72,
+      })
+      // 只挪了 4px，纸边近书脊处几乎不动；实测平均每通道差约 4～5、明显差异像素约 4～6%，
+      // 来自 4px 的轻微弯折和 SVG 截图与页面抗锯齿的差别。上限放到平均 8、明显差异 8%：
+      // 要是字体回退、缩放或位置错开，文字和数字会有大片像素对不上，会明显超过。
+      expect(diff.mean, `宽 ${width} 平均差 ${diff.mean}`).toBeLessThanOrEqual(
+        8,
+      )
+      expect(
+        diff.fraction,
+        `宽 ${width} 差异像素占比 ${diff.fraction}`,
+      ).toBeLessThanOrEqual(0.08)
+      await endTinyDrag(page, start)
+      await expect(monthHeading(page)).toHaveText('12月')
+    }
+  })
+
+  test('新翻法：来回翻 30 次以后画布、复印件、离屏图个数不增加', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120000)
+    await probePaper(page)
+    await prepareUser(page, testInfo, 'categoryUsers', 42)
+    await gotoMonth(page)
+    await waitPaperIdle(page)
+    const counts = (): Promise<{
+      canvases: number
+      paperCanvases: number
+      leaves: number
+      images: number
+      textures: number
+    }> =>
+      page.evaluate(() => {
+        const w = window as unknown as FlipWindow
+        return {
+          canvases: document.querySelectorAll('canvas').length,
+          paperCanvases: document.querySelectorAll('canvas.hd-paper-flip')
+            .length,
+          leaves: document.querySelectorAll('.hd-leaf').length,
+          images: document.querySelectorAll('img').length,
+          textures: w.__paperTextures ?? 0,
+        }
+      })
+    const before = await counts()
+    expect(before.paperCanvases).toBe(1)
+    for (let index = 0; index < 30; index += 1) {
+      await swipe(
+        page,
+        mainPagesRoot(page),
+        index % 2 === 0 ? 'left' : 'right',
+        { steps: 5, stepMs: 0 },
+      )
+      await waitSettled(page)
+      await expect.poll(() => canvasHasOn(page)).toBe(false)
+    }
+    await page.waitForTimeout(600)
+    await waitPaperIdle(page)
+    const after = await counts()
+    expect(after.canvases).toBe(before.canvases)
+    expect(after.paperCanvases).toBe(1)
+    expect(after.leaves).toBe(before.leaves)
+    expect(after.images).toBe(before.images)
+    expect(after.textures).toBeLessThanOrEqual(before.textures)
+  })
+})
+
+test('苹果上用复印件翻页，不会去拍图', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  test.skip(browserName !== 'webkit', '只在苹果上确认')
+  await probePaper(page)
+  await prepareUser(page, testInfo, 'categoryUsers', 43)
+  await gotoMonth(page)
+  await waitFullIdleLeaf(page)
+  await expect(page.locator('canvas.hd-paper-flip')).toHaveCount(0)
+  expect(await paperUploads(page)).toBe(0)
+  await startPausedSwipe(page, mainPagesRoot(page), 'left')
+  await auditLeaf(page)
+  await finishPausedFlip(page)
+  await expect(monthHeading(page)).toHaveText('1月', { timeout: 5000 })
+  await waitSettled(page)
+  await expectNoLeafAfterFlip(page)
 })
