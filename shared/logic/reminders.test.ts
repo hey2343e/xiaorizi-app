@@ -1259,8 +1259,8 @@ describe('规则 10：打卡', () => {
   })
 })
 
-describe('规则 11：特殊日子、节日祝福、系统警告这次不做', () => {
-  it('打开这三项也不会多出提醒', () => {
+describe('规则 11：节日祝福、系统警告这次不做', () => {
+  it('打开这两项也不会多出提醒；特殊日子没有记录也不发', () => {
     const notify = makeNotify({
       summary: { enabled: false },
       deadline: { enabled: false },
@@ -1274,6 +1274,316 @@ describe('规则 11：特殊日子、节日祝福、系统警告这次不做', (
     })
     const result = run(bj('2026-12-15', '12:00'), { notify })
     expect(result).toEqual({ due: [], skipped: [], message: null })
+  })
+})
+
+describe('特殊日子提醒（docs/07 P8 与 1d-06）', () => {
+  const cycles = [
+    { startDate: '2026-11-01', endDate: '2026-11-05' },
+    { startDate: '2026-11-29', endDate: '2026-12-03' },
+  ]
+  const quiet = (
+    period: Partial<Notify['period']> = {},
+    tz?: Notify['tz'],
+  ): Notify =>
+    makeNotify({
+      summary: { enabled: false },
+      deadline: { enabled: false },
+      itemReminder: { enabled: false },
+      habit: { enabled: false },
+      backup: { enabled: false },
+      holiday: { enabled: false },
+      wish: { enabled: false },
+      period: { enabled: true, daysBefore: 2, ...period },
+      ...(tz === undefined ? {} : { tz }),
+    })
+
+  it('P8 预测下次 2026-12-27，提前 2 天，2026-12-25 07:30 北京时间发送', () => {
+    const result = run(bj('2026-12-25', '07:30'), {
+      notify: quiet(),
+      periodCycles: cycles,
+    })
+    const item = dueByKey(result, 'period:2026-12-27')
+    expect(item?.kind).toBe('period')
+    expect(item?.text).toBe('【小日子】🌸 特殊日子预计 2 天后到来')
+    expect(result.message).toBe('【小日子】🌸 特殊日子预计 2 天后到来')
+    expect(findBannedWord(result.message ?? '')).toBeNull()
+    expect(result.message).not.toContain('月经')
+    expect(result.message).not.toContain('排卵')
+    expect(result.message).not.toContain('易孕')
+    expect(result.message).not.toContain('2026-12-27')
+  })
+
+  it('提前天数 1、2、3、5、7 都按各自的天数发', () => {
+    for (const days of [1, 2, 3, 5, 7] as const) {
+      const date = addDays('2026-12-27', -days)
+      const result = run(bj(date, '07:30'), {
+        notify: quiet({ daysBefore: days }),
+        periodCycles: cycles,
+      })
+      expect(dueByKey(result, 'period:2026-12-27')?.text, `N=${days}`).toBe(
+        `【小日子】🌸 特殊日子预计 ${days} 天后到来`,
+      )
+    }
+  })
+
+  it('预测用 predictPeriod，带上用户填的多久来一次和一次来几天', () => {
+    const result = run(bj('2026-12-29', '07:30'), {
+      notify: quiet({ daysBefore: 2 }),
+      periodCycles: [{ startDate: '2026-12-01', endDate: '2026-12-05' }],
+      periodPreferences: { cycleDays: 30, periodDays: 6 },
+    })
+    expect(dueByKey(result, 'period:2026-12-31')?.text).toBe(
+      '【小日子】🌸 特殊日子预计 2 天后到来',
+    )
+    // 不带用户填的天数时按默认 28 天，预计日子 2026-12-29 已经过了，不发。
+    const withoutFilled = run(bj('2026-12-29', '07:30'), {
+      notify: quiet({ daysBefore: 2 }),
+      periodCycles: [{ startDate: '2026-12-01', endDate: '2026-12-05' }],
+    })
+    expect(
+      withoutFilled.due.some((due) => due.key.startsWith('period:')),
+    ).toBe(false)
+  })
+
+  it('和每日汇总同一个时间合成一条；汇总关着也照样发', () => {
+    const summaryOn = run(bj('2026-12-25', '07:30'), {
+      notify: makeNotify({ period: { daysBefore: 2 } }),
+      periodCycles: cycles,
+    })
+    expect(summaryOn.due.map((item) => item.key)).toEqual([
+      'summary:2026-12-25',
+      'period:2026-12-27',
+    ])
+    expect(summaryOn.message).toBe(
+      '【小日子】今天没有安排\n🌸 特殊日子预计 2 天后到来',
+    )
+
+    const summaryOff = run(bj('2026-12-25', '07:30'), {
+      notify: quiet(),
+      periodCycles: cycles,
+    })
+    expect(summaryOff.due.map((item) => item.key)).toEqual([
+      'period:2026-12-27',
+    ])
+    expect(summaryOff.message).toBe(
+      '【小日子】🌸 特殊日子预计 2 天后到来',
+    )
+  })
+
+  it('漏发 10 分钟内补发，正好 10 分钟也补，超过不发；过了零点也补', () => {
+    const exactlyTen = run(bj('2026-12-25', '07:40'), {
+      notify: quiet(),
+      periodCycles: cycles,
+    })
+    expect(dueByKey(exactlyTen, 'period:2026-12-27')).toBeDefined()
+
+    const tooLate = run(bj('2026-12-25', '07:41'), {
+      notify: quiet(),
+      periodCycles: cycles,
+    })
+    expect(dueByKey(tooLate, 'period:2026-12-27')).toBeUndefined()
+    expect(tooLate.skipped).toContain('period:2026-12-27')
+
+    const midnight = run(bj('2026-12-26', '00:03'), {
+      notify: makeNotify({
+        summary: { enabled: true, time: '23:55' },
+        deadline: { enabled: false },
+        itemReminder: { enabled: false },
+        habit: { enabled: false },
+        backup: { enabled: false },
+        holiday: { enabled: false },
+        wish: { enabled: false },
+        period: { enabled: true, daysBefore: 2 },
+      }),
+      periodCycles: cycles,
+    })
+    expect(midnight.due.map((item) => item.key)).toEqual([
+      'summary:2026-12-25',
+      'period:2026-12-27',
+    ])
+  })
+
+  it('不发：用花期关着、特殊日子关着、总开关关着、一次没记、已经来了还没走、超过 60 天、预计日子已过', () => {
+    const baseNow = bj('2026-12-25', '07:30')
+    const cases: Array<{
+      name: string
+      now?: number
+      notify?: Notify
+      periodEnabled?: boolean
+      periodCycles?: Array<{
+        startDate: string
+        endDate: string | null
+      }>
+    }> = [
+      {
+        name: '用花期关着',
+        periodEnabled: false,
+      },
+      {
+        name: '特殊日子关着',
+        notify: quiet({ enabled: false }),
+      },
+      {
+        name: '总开关关着',
+        notify: makeNotify({ master: false, period: { daysBefore: 2 } }),
+      },
+      {
+        name: '一次都没记过',
+        periodCycles: [],
+      },
+      {
+        name: '已经来了还没走',
+        periodCycles: [
+          { startDate: '2026-11-01', endDate: '2026-11-05' },
+          { startDate: '2026-11-29', endDate: null },
+        ],
+      },
+      {
+        name: '超过 60 天',
+        periodCycles: [
+          { startDate: '2026-10-01', endDate: '2026-10-05' },
+        ],
+      },
+      {
+        name: '预计日子已经过了',
+        periodCycles: [
+          { startDate: '2026-11-01', endDate: '2026-11-05' },
+        ],
+      },
+    ]
+    for (const item of cases) {
+      const result = run(item.now ?? baseNow, {
+        notify: item.notify ?? quiet(),
+        periodEnabled: item.periodEnabled,
+        ...(item.periodCycles === undefined
+          ? { periodCycles: cycles }
+          : { periodCycles: item.periodCycles }),
+      })
+      expect(
+        result.due.some((due) => due.key.startsWith('period:')),
+        item.name,
+      ).toBe(false)
+    }
+  })
+
+  it('同一个预计日子只发一次；改了记录预计日子变了，新的日子没发过就发，但离上一条不到 3 天不发', () => {
+    const sameSent = run(bj('2026-12-25', '07:30'), {
+      notify: quiet(),
+      periodCycles: cycles,
+      sentKeys: ['period:2026-12-27'],
+    })
+    expect(sameSent.due).toEqual([])
+
+    const changedCycles = [
+      { startDate: '2026-11-04', endDate: '2026-11-08' },
+      { startDate: '2026-12-02', endDate: '2026-12-06' },
+    ]
+    const changedNow = bj('2026-12-28', '07:30')
+    const withinThreeDays = run(changedNow, {
+      notify: quiet(),
+      periodCycles: changedCycles,
+      sentKeys: [
+        { key: 'period:2026-12-27', createdAt: bj('2026-12-26', '07:30') },
+      ],
+    })
+    expect(
+      withinThreeDays.due.some((due) => due.key === 'period:2026-12-30'),
+    ).toBe(false)
+
+    const exactlyThreeDays = run(changedNow, {
+      notify: quiet(),
+      periodCycles: changedCycles,
+      sentKeys: [
+        { key: 'period:2026-12-27', createdAt: bj('2026-12-25', '07:30') },
+      ],
+    })
+    expect(
+      exactlyThreeDays.due.map((due) => due.key),
+    ).toEqual(['period:2026-12-30'])
+    expect(
+      dueByKey(exactlyThreeDays, 'period:2026-12-30')?.text,
+    ).toBe('【小日子】🌸 特殊日子预计 2 天后到来')
+  })
+
+  it('跨年、闰日、两个时区都按当地日期算', () => {
+    const crossYear = run(bj('2026-12-31', '07:30'), {
+      notify: quiet({ daysBefore: 1 }),
+      periodCycles: [
+        { startDate: '2026-11-06', endDate: '2026-11-10' },
+        { startDate: '2026-12-04', endDate: '2026-12-08' },
+      ],
+    })
+    expect(dueByKey(crossYear, 'period:2027-01-01')?.text).toBe(
+      '【小日子】🌸 特殊日子预计 1 天后到来',
+    )
+
+    const leapDay = run(bj('2028-02-27', '07:30'), {
+      notify: quiet({ daysBefore: 2 }),
+      periodCycles: [
+        { startDate: '2028-01-04', endDate: '2028-01-08' },
+        { startDate: '2028-02-01', endDate: '2028-02-05' },
+      ],
+    })
+    expect(dueByKey(leapDay, 'period:2028-02-29')?.text).toBe(
+      '【小日子】🌸 特殊日子预计 2 天后到来',
+    )
+
+    const shanghaiDue = Date.parse('2026-12-24T23:30:00Z')
+    const losAngelesDue = Date.parse('2026-12-25T15:30:00Z')
+    const shanghai = run(shanghaiDue, {
+      notify: quiet({}, 'Asia/Shanghai'),
+      periodCycles: cycles,
+    })
+    const laAtShanghaiTime = run(shanghaiDue, {
+      notify: quiet({}, 'America/Los_Angeles'),
+      periodCycles: cycles,
+    })
+    expect(dueByKey(shanghai, 'period:2026-12-27')).toBeDefined()
+    expect(
+      laAtShanghaiTime.due.some((due) => due.key.startsWith('period:')),
+    ).toBe(false)
+    const la = run(losAngelesDue, {
+      notify: quiet({}, 'America/Los_Angeles'),
+      periodCycles: cycles,
+    })
+    expect(dueByKey(la, 'period:2026-12-27')).toBeDefined()
+    const shanghaiAtLaTime = run(losAngelesDue, {
+      notify: quiet({}, 'Asia/Shanghai'),
+      periodCycles: cycles,
+    })
+    expect(
+      shanghaiAtLaTime.due.some((due) => due.key.startsWith('period:')),
+    ).toBe(false)
+  })
+
+  it('自己写的文字会替换天数；带拦词换成默认那句', () => {
+    const custom = run(bj('2026-12-25', '07:30'), {
+      notify: quiet({ text: '🌸 {几天}后记得准备' }),
+      periodCycles: cycles,
+    })
+    expect(dueByKey(custom, 'period:2026-12-27')?.text).toBe(
+      '【小日子】🌸 2 天后记得准备',
+    )
+
+    const noPrefix = run(bj('2026-12-25', '07:30'), {
+      notify: quiet({ text: '🌸 还有{几天}', full: true }),
+      periodCycles: cycles,
+    })
+    expect(dueByKey(noPrefix, 'period:2026-12-27')?.text).toBe(
+      '🌸 还有2 天',
+    )
+
+    for (const word of NOTIFY_BANNED_WORDS) {
+      const banned = run(bj('2026-12-25', '07:30'), {
+        notify: quiet({ text: `【小日子】${word} {几天}` }),
+        periodCycles: cycles,
+      })
+      const text = dueByKey(banned, 'period:2026-12-27')?.text ?? ''
+      expect(text).toBe('【小日子】🌸 特殊日子预计 2 天后到来')
+      expect(findBannedWord(text), word).toBeNull()
+      expect(findBannedWord(banned.message ?? ''), word).toBeNull()
+    }
   })
 })
 

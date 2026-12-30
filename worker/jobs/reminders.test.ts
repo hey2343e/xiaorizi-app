@@ -10,6 +10,7 @@ import {
   queryAll,
 } from '../platform/test-utils.ts'
 import { DEFAULT_NOTIFY, type Notify } from '../../shared/schemas/notify.ts'
+import { DEFAULT_PERIOD_ITEMS } from '../../shared/schemas/period-items.ts'
 import {
   DEFAULT_TIME_ZONE,
 } from '../../shared/logic/timezone.ts'
@@ -75,6 +76,7 @@ function makeNotify(patch: {
   deadline?: Partial<Notify['deadline']>
   itemReminder?: Partial<Notify['itemReminder']>
   holiday?: Partial<Notify['holiday']>
+  period?: Partial<Notify['period']>
   tz?: string
 }): Notify {
   return {
@@ -87,6 +89,7 @@ function makeNotify(patch: {
       ...patch.itemReminder,
     },
     holiday: { ...DEFAULT_NOTIFY.holiday, ...patch.holiday },
+    period: { ...DEFAULT_NOTIFY.period, ...patch.period },
     tz: patch.tz ?? DEFAULT_TIME_ZONE,
   }
 }
@@ -100,6 +103,60 @@ async function setNotify(
      ON CONFLICT(user_id) DO UPDATE SET notify = excluded.notify`,
     [userId, JSON.stringify(notify)],
   )
+}
+
+async function setPeriodItems(
+  userId: string,
+  patch: Partial<typeof DEFAULT_PERIOD_ITEMS> = {},
+): Promise<void> {
+  await execSql(
+    `INSERT INTO user_prefs (user_id, period_items) VALUES (?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET period_items = excluded.period_items`,
+    [userId, JSON.stringify({ ...DEFAULT_PERIOD_ITEMS, ...patch })],
+  )
+}
+
+async function seedPeriodCycles(
+  userId: string,
+  cycles: ReadonlyArray<{ startDate: string; endDate: string | null }>,
+): Promise<void> {
+  for (const cycle of cycles) {
+    await execSql(
+      `INSERT INTO period_cycles (
+         id, owner_user_id, start_date, end_date, updated_by,
+         created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      [
+        newUuidV7(),
+        userId,
+        cycle.startDate,
+        cycle.endDate,
+        userId,
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-01T00:00:00.000Z',
+      ],
+    )
+  }
+}
+
+function createSqlSpyDb(sqls: string[]): Env['DB'] {
+  const raw = Reflect.get(env, 'DB') as Env['DB']
+  return new Proxy(raw, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      if (prop === 'prepare') {
+        return (sql: string) => {
+          sqls.push(sql)
+          return (
+            value as (query: string) => ReturnType<Env['DB']['prepare']>
+          ).call(target, sql)
+        }
+      }
+      return (...args: unknown[]) =>
+        (value as (...a: unknown[]) => unknown).apply(target, args)
+    },
+  }) as Env['DB']
 }
 
 interface SeedChannelOptions {
@@ -4980,5 +5037,227 @@ describe('新旧对照：默认文字没改过的用户收到的和以前一样'
         desp: '【小日子】今天没有安排',
       },
     ])
+  })
+})
+
+describe('特殊日子提醒：真的走一遍定时', () => {
+  const validCycles = [
+    { startDate: '2026-10-22', endDate: '2026-10-26' },
+    { startDate: '2026-11-19', endDate: '2026-11-23' },
+  ]
+  const otherCycles = [
+    { startDate: '2026-10-23', endDate: '2026-10-27' },
+    { startDate: '2026-11-20', endDate: '2026-11-24' },
+  ]
+  const periodSqls = (sqls: readonly string[]): string[] =>
+    sqls.filter((sql) =>
+      /^\s*(?:WITH|SELECT)\b[\s\S]*\bFROM\s+period_cycles\b/i.test(sql),
+    )
+
+  it('到点发一次，下一分钟不再发；文案不含日期和拦词', async () => {
+    const userId = 'u-special-due'
+    await seedClawbot(userId)
+    await setNotify(
+      userId,
+      makeNotify({ period: { enabled: true, daysBefore: 2 } }),
+    )
+    await setPeriodItems(userId)
+    await seedPeriodCycles(userId, validCycles)
+    const fake = new FakePush()
+    output = []
+    await runScheduled(Date.parse('2026-12-14T23:30:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】今天没有安排\n🌸 特殊日子预计 2 天后到来',
+    ])
+    const logs = await logsFor(userId)
+    expect(logs).toHaveLength(1)
+    expect(logs[0].dedupe_key).toBe('summary:2026-12-15')
+    expect(JSON.parse(logs[0].items).keys).toEqual([
+      'summary:2026-12-15',
+      'period:2026-12-17',
+    ])
+    expect(output.join('\n')).not.toContain('2026-12-17')
+    expect(output.join('\n')).not.toContain('月经')
+
+    const next = new FakePush()
+    await runScheduled(Date.parse('2026-12-14T23:31:00Z'), next)
+    expect(next.sends).toEqual([])
+    expect(await logsFor(userId)).toHaveLength(1)
+  })
+
+  it('没到汇总时间的人没有周期的查询；用花期关着不查也不发', async () => {
+    const notTimeUser = 'u-special-notime'
+    await seedClawbot(notTimeUser)
+    await setNotify(
+      notTimeUser,
+      makeNotify({
+        summary: { enabled: true, time: '08:00' },
+        period: { enabled: true, daysBefore: 2 },
+      }),
+    )
+    await setPeriodItems(notTimeUser)
+    await seedPeriodCycles(notTimeUser, validCycles)
+    const quietSqls: string[] = []
+    const quietFake = new FakePush()
+    await runScheduled(Date.parse('2026-12-14T22:00:00Z'), quietFake, {
+      DB: createSqlSpyDb(quietSqls),
+    })
+    expect(periodSqls(quietSqls)).toEqual([])
+    expect(quietFake.sends).toEqual([])
+
+    const flowerOffUser = 'u-special-floweroff'
+    await seedClawbot(flowerOffUser)
+    await setNotify(
+      flowerOffUser,
+      makeNotify({
+        summary: { enabled: false },
+        period: { enabled: true, daysBefore: 2 },
+      }),
+    )
+    await setPeriodItems(flowerOffUser, { enabled: false })
+    await seedPeriodCycles(flowerOffUser, validCycles)
+    const offSqls: string[] = []
+    const offFake = new FakePush()
+    await runScheduled(Date.parse('2026-12-14T23:30:00Z'), offFake, {
+      DB: createSqlSpyDb(offSqls),
+    })
+    expect(periodSqls(offSqls)).toEqual([])
+    expect(offFake.sends).toEqual([])
+    expect(await logsFor(flowerOffUser)).toEqual([])
+  })
+
+  it('两个人互不串；同点的人合成一次周期查询；没到点的人不查', async () => {
+    const user1 = 'u-special-a'
+    const user2 = 'u-special-b'
+    const user3 = 'u-special-c'
+    await seedClawbot(user1)
+    await setNotify(
+      user1,
+      makeNotify({ period: { enabled: true, daysBefore: 2 } }),
+    )
+    await setPeriodItems(user1)
+    await seedPeriodCycles(user1, validCycles)
+
+    await seedClawbot(user2)
+    await setNotify(
+      user2,
+      makeNotify({ period: { enabled: true, daysBefore: 3 } }),
+    )
+    await setPeriodItems(user2)
+    await seedPeriodCycles(user2, otherCycles)
+
+    await seedClawbot(user3)
+    await setNotify(
+      user3,
+      makeNotify({
+        summary: { enabled: true, time: '08:00' },
+        period: { enabled: true, daysBefore: 2 },
+      }),
+    )
+    await setPeriodItems(user3)
+    await seedPeriodCycles(user3, validCycles)
+
+    const sqls: string[] = []
+    const fake = new FakePush()
+    await runScheduled(Date.parse('2026-12-14T23:30:00Z'), fake, {
+      DB: createSqlSpyDb(sqls),
+    })
+    expect(periodSqls(sqls)).toHaveLength(1)
+    const byUser = new Map(
+      fake.sends.map((send) => [
+        send.kind === 'clawbot' || send.kind === 'serverchan'
+          ? send.userId
+          : '',
+        send.kind === 'clawbot'
+          ? send.text
+          : send.kind === 'serverchan'
+            ? send.title
+            : send.text,
+      ]),
+    )
+    expect(byUser.get(user1)).toBe(
+      '【小日子】今天没有安排\n🌸 特殊日子预计 2 天后到来',
+    )
+    expect(byUser.get(user2)).toBe(
+      '【小日子】今天没有安排\n🌸 特殊日子预计 3 天后到来',
+    )
+    expect(byUser.has(user3)).toBe(false)
+    expect(fake.sends).toHaveLength(2)
+    expect(JSON.parse((await logsFor(user1))[0].items).keys).toContain(
+      'period:2026-12-17',
+    )
+    expect(JSON.parse((await logsFor(user2))[0].items).keys).toContain(
+      'period:2026-12-18',
+    )
+    expect(await logsFor(user3)).toEqual([])
+  })
+
+  it('周期记录坏了不影响别人的提醒；只发特殊日子时 kind 是 period', async () => {
+    const badUser = 'u-special-bad'
+    const goodUser = 'u-special-good'
+    await seedClawbot(badUser)
+    await setNotify(
+      badUser,
+      makeNotify({
+        summary: { enabled: false },
+        period: { enabled: true, daysBefore: 2 },
+      }),
+    )
+    await setPeriodItems(badUser)
+    await seedPeriodCycles(badUser, [
+      { startDate: '2026-13-40', endDate: '2026-14-50' },
+      { startDate: '2026-11-20', endDate: '2026-11-01' },
+    ])
+
+    await seedClawbot(goodUser)
+    await setNotify(
+      goodUser,
+      makeNotify({
+        summary: { enabled: false },
+        period: { enabled: true, daysBefore: 2 },
+      }),
+    )
+    await setPeriodItems(goodUser)
+    await seedPeriodCycles(goodUser, validCycles)
+
+    const fake = new FakePush()
+    await runScheduled(Date.parse('2026-12-14T23:30:00Z'), fake)
+    expect(fake.sends).toEqual([
+      {
+        kind: 'clawbot',
+        userId: goodUser,
+        text: '【小日子】🌸 特殊日子预计 2 天后到来',
+      },
+    ])
+    expect(await logsFor(badUser)).toEqual([])
+    const logs = await logsFor(goodUser)
+    expect(logs).toHaveLength(1)
+    expect(logs[0].kind).toBe('period')
+    expect(logs[0].dedupe_key).toBe('period:2026-12-17')
+  })
+
+  it('定时里也带上用户填的多久来一次', async () => {
+    const userId = 'u-special-filled'
+    await seedClawbot(userId)
+    await setNotify(
+      userId,
+      makeNotify({
+        summary: { enabled: false },
+        period: { enabled: true, daysBefore: 2 },
+      }),
+    )
+    await setPeriodItems(userId, {
+      usualCycleDays: 30,
+      usualPeriodDays: 6,
+    })
+    await seedPeriodCycles(userId, [
+      { startDate: '2026-12-01', endDate: '2026-12-05' },
+    ])
+    const fake = new FakePush()
+    await runScheduled(Date.parse('2026-12-28T23:30:00Z'), fake)
+    expect(fake.texts()).toEqual([
+      '【小日子】🌸 特殊日子预计 2 天后到来',
+    ])
+    expect((await logsFor(userId))[0].dedupe_key).toBe('period:2026-12-31')
   })
 })

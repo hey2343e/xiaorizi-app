@@ -41,6 +41,12 @@ import {
   pickDailyReminderOccurrence,
   renderDailyReminderText,
 } from './dailyReminder.ts'
+import {
+  periodStatus,
+  predictPeriod,
+  type PeriodCycle,
+  type PeriodPreferences,
+} from './period.ts'
 
 export { dailyReminderKey } from './dailyReminder.ts'
 
@@ -49,6 +55,7 @@ export type ReminderKind =
   | 'deadline'
   | 'event'
   | 'habit'
+  | 'period'
   | 'holiday'
   | 'backup'
 
@@ -99,6 +106,24 @@ export interface ReminderInput {
   userId?: string
   /** 单身狗保护计划（effects.festivalSolo）：开着时七夕和情人节当作没有。 */
   festivalSolo?: boolean
+  /** 「用花期」总开关（period_items.enabled）；不传时按开着算。 */
+  periodEnabled?: boolean
+  /** 特殊日子的周期记录；不传或空当作一次都没记过。 */
+  periodCycles?: readonly PeriodCycle[]
+  /** 用户自己填的「多久来一次」「一次来几天」。 */
+  periodPreferences?: PeriodPreferences | null
+  /** 也接受成组传进来的特殊日子数据。 */
+  period?: {
+    enabled?: boolean
+    cycles?: readonly PeriodCycle[]
+    preferences?: PeriodPreferences | null
+  } | null
+  /** 也接受直接传 period_items，用里面的开关和填的天数。 */
+  periodItems?: {
+    enabled?: boolean
+    usualCycleDays?: number | null
+    usualPeriodDays?: number | null
+  } | null
 }
 
 export interface ReminderDateRange {
@@ -123,11 +148,14 @@ const PRIORITY_WISH = 1
 const PRIORITY_EVENT = 2
 const PRIORITY_DEADLINE = 3
 const PRIORITY_HABIT = 4
-const PRIORITY_HOLIDAY = 5
-const PRIORITY_BACKUP = 6
+const PRIORITY_PERIOD = 5
+const PRIORITY_HOLIDAY = 6
+const PRIORITY_BACKUP = 7
 
 const HOLIDAY_TEXT = `${NOTIFY_TEXT_PREFIX}📅 明年的放假安排该更新了`
 const BACKUP_TEXT = `${NOTIFY_TEXT_PREFIX}💾 本月该导出一次备份了`
+/** 特殊日子：上一条发出后不到 3 天，不因为改了记录预计日子变了就再发一条。 */
+const PERIOD_COOLDOWN_MS = 3 * 24 * HOUR_MS
 
 const MAX_CACHE_SIZE = 20000
 const dateToDayCache = new Map<string, number | null>()
@@ -891,6 +919,103 @@ function renderSummaryText(
   return text
 }
 
+function renderPeriodText(
+  daysBefore: number,
+  customText: string | undefined,
+): string {
+  const template = customText ?? NOTIFY_TEXT_META.period.defaultText
+  const vars = { 几天: `${daysBefore} 天` }
+  let text = renderNotifyText(template, vars)
+  if (text.trim() === '') {
+    text = renderNotifyText(NOTIFY_TEXT_META.period.defaultText, vars)
+  }
+  if (findBannedWord(text) !== null) {
+    return prefixIfTemplateHas(
+      template,
+      `🌸 特殊日子预计 ${daysBefore} 天后到来`,
+    )
+  }
+  return text
+}
+
+interface PeriodInput {
+  enabled: boolean
+  cycles: readonly PeriodCycle[]
+  preferences: PeriodPreferences | null
+}
+
+/** 兼容分开传和成组传的写法，统一成一条特殊日子数据。 */
+function readPeriodInput(input: ReminderInput): PeriodInput {
+  const grouped =
+    input.period !== null && typeof input.period === 'object'
+      ? input.period
+      : null
+  const items =
+    input.periodItems !== null && typeof input.periodItems === 'object'
+      ? input.periodItems
+      : null
+  const enabled =
+    typeof input.periodEnabled === 'boolean'
+      ? input.periodEnabled
+      : typeof grouped?.enabled === 'boolean'
+        ? grouped.enabled
+        : typeof items?.enabled === 'boolean'
+          ? items.enabled
+          : true
+  const cycles = Array.isArray(input.periodCycles)
+    ? input.periodCycles
+    : Array.isArray(grouped?.cycles)
+      ? grouped.cycles
+      : []
+  let preferences: PeriodPreferences | null = null
+  if (input.periodPreferences !== undefined) {
+    preferences = input.periodPreferences
+  } else if (grouped?.preferences !== undefined) {
+    preferences = grouped.preferences
+  } else if (items !== null) {
+    preferences = {
+      cycleDays:
+        typeof items.usualCycleDays === 'number'
+          ? items.usualCycleDays
+          : null,
+      periodDays:
+        typeof items.usualPeriodDays === 'number'
+          ? items.usualPeriodDays
+          : null,
+    }
+  }
+  return { enabled, cycles, preferences }
+}
+
+/** 最近一条真的发出去（不是可重试失败）的特殊日子是什么时候发的。 */
+function latestPeriodSentAt(
+  raw: Iterable<ReminderSentKey> | undefined,
+): number | null {
+  if (
+    raw === undefined ||
+    raw === null ||
+    typeof raw !== 'object' ||
+    typeof (raw as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+      'function'
+  ) {
+    return null
+  }
+  let latest: number | null = null
+  for (const item of raw as Iterable<unknown>) {
+    if (typeof item !== 'object' || item === null) continue
+    const record = item as Record<string, unknown>
+    if (typeof record.key !== 'string') continue
+    if (!record.key.startsWith('period:')) continue
+    if (record.retryable === true) continue
+    if (typeof record.createdAt !== 'number') continue
+    if (!Number.isFinite(record.createdAt)) continue
+    if (latest === null || record.createdAt > latest) {
+      latest = record.createdAt
+    }
+  }
+  return latest
+}
+
 function sortDueBucket(bucket: ReminderDueItem[]): void {
   if (bucket.length <= 1) return
   bucket.sort((first, second) => {
@@ -956,12 +1081,14 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   const yesterdayDay = todayDay - 1
   const todayDate = formatDay(todayDay)
   const yesterdayDate = formatDay(yesterdayDay)
+  const lastPeriodSentAt = latestPeriodSentAt(input.sentKeys)
 
   const summaryDue: ReminderDueItem[] = []
   const wishDue: ReminderDueItem[] = []
   const eventDue: ReminderDueItem[] = []
   const deadlineDue: ReminderDueItem[] = []
   const habitDue: ReminderDueItem[] = []
+  const periodDue: ReminderDueItem[] = []
   const holidayDue: ReminderDueItem[] = []
   const backupDue: ReminderDueItem[] = []
   const skippedEntries: SkippedEntry[] = []
@@ -972,6 +1099,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   const habitSection = notifyRecord.habit
   const holidaySection = notifyRecord.holiday
   const backupSection = notifyRecord.backup
+  const periodSection = notifyRecord.period
   const wishSection = notifyRecord.wish
   const sharedSummaryMinutes = readTimeMinutes(
     summarySection,
@@ -1389,6 +1517,75 @@ export function computeReminders(input: ReminderInput): ReminderResult {
     }
   }
 
+  // 特殊日子：预计下次来的日子前 N 天，和每日汇总同一时间发；汇总关着也照样发。
+  // 预测只走 predictPeriod（带上用户填的天数），今天按这个人的时区算。
+  if (isSectionEnabled(periodSection)) {
+    try {
+      const periodInput = readPeriodInput(input)
+      if (periodInput.enabled && periodInput.cycles.length > 0) {
+        const status = periodStatus(
+          periodInput.cycles,
+          todayDate,
+          periodInput.preferences,
+        )
+        const prediction = predictPeriod(
+          periodInput.cycles,
+          todayDate,
+          periodInput.preferences,
+        )
+        // 已经来了还没走、一次都没记过、超过 60 天先不预测、预计日子已经过了都不发。
+        if (
+          status.kind !== 'during' &&
+          prediction !== null &&
+          prediction.nextStart >= todayDate
+        ) {
+          const daysBefore = readDaysBefore(periodSection, 2)
+          const key = `period:${prediction.nextStart}`
+          const targetDay = parseDayNumber(prediction.nextStart)
+          if (
+            targetDay !== null &&
+            !(sent !== null && sent.exact.has(key)) &&
+            !(emitted !== null && emitted.has(key))
+          ) {
+            const dueAt = epochAt(
+              targetDay - daysBefore,
+              sharedSummaryMinutes,
+              timeZone,
+            )
+            const lag = now - dueAt
+            if (lag >= 0 && lag < LOOKBACK_MS) {
+              // 改了记录、预计日子变了：离上一条真的发出去的特殊日子不到 3 天先不再发。
+              const coolingDown =
+                lastPeriodSentAt !== null &&
+                now - lastPeriodSentAt < PERIOD_COOLDOWN_MS
+              if (!coolingDown) {
+                if (lag <= GRACE_MS) {
+                  const text = renderPeriodText(
+                    daysBefore,
+                    readText('period', periodSection),
+                  )
+                  periodDue.push({ key, kind: 'period', dueAt, text })
+                  if (emitted === null) emitted = new Set<string>()
+                  emitted.add(key)
+                } else {
+                  skippedEntries.push({
+                    key,
+                    priority: PRIORITY_PERIOD,
+                    dueAt,
+                  })
+                  if (emitted === null) emitted = new Set<string>()
+                  emitted.add(key)
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // 坏的一条周期记录只影响它自己。
+    }
+  }
+
   // 更新放假安排：每年 12 月 1 日，时间跟每日汇总一样；汇总关着也照样发。
   if (isSectionEnabled(holidaySection)) {
     for (let offset = -1; offset <= 0; offset += 1) {
@@ -1460,6 +1657,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
   sortDueBucket(eventDue)
   sortDueBucket(deadlineDue)
   sortDueBucket(habitDue)
+  sortDueBucket(periodDue)
   sortDueBucket(holidayDue)
   sortDueBucket(backupDue)
   const due: ReminderDueItem[] = [
@@ -1468,6 +1666,7 @@ export function computeReminders(input: ReminderInput): ReminderResult {
     ...eventDue,
     ...deadlineDue,
     ...habitDue,
+    ...periodDue,
     ...holidayDue,
     ...backupDue,
   ]

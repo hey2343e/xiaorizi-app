@@ -10,7 +10,7 @@
  * - 不抛错：不合法的记录整条忽略。
  */
 
-import { addDays, isValidDateString, parseDateParts } from './dateTime'
+import { addDays, isValidDateString, parseDateParts } from './dateTime.ts'
 
 // docs/07 第 1 节 P1、docs/01「1d 月经」的「预测与估算」：只有 1 条记录时按 28 天。
 export const DEFAULT_CYCLE_LENGTH = 28
