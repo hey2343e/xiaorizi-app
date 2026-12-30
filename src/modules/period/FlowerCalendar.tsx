@@ -267,6 +267,8 @@ export function FlowerCalendar({
   const pagerRef = useRef<MonthPager | null>(null)
   const dayRef = useRef<DayOpen | null>(null)
   const roomRef = useRef<DayRoom | null>(null)
+  // 点开一天前整页滚到的位置；dayRoom 展开时会把页面滚回最上面，收回后要还回去。
+  const scrollBeforeOpenRef = useRef<number | null>(null)
   const openRef = useRef(open)
   const selectedRef = useRef(selected)
   const moveDayRef = useRef<(delta: 1 | -1) => void>(() => undefined)
@@ -496,8 +498,22 @@ export function FlowerCalendar({
     )
     if (!days) return
     const day = attachDayOpen(days, (nextOpen) => {
-      roomRef.current?.set(nextOpen)
+      if (nextOpen) {
+        if (!openRef.current && scrollBeforeOpenRef.current === null) {
+          scrollBeforeOpenRef.current = window.scrollY
+        }
+        roomRef.current?.set(true)
+      } else {
+        roomRef.current?.set(false)
+      }
       handleDayChange(nextOpen)
+      if (!nextOpen && scrollBeforeOpenRef.current !== null) {
+        const restore = scrollBeforeOpenRef.current
+        scrollBeforeOpenRef.current = null
+        requestAnimationFrame(() => {
+          window.scrollTo(0, restore)
+        })
+      }
     })
     dayRef.current = day
     if (openRef.current) {

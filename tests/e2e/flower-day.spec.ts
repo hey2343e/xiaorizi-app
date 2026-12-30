@@ -1217,3 +1217,36 @@ test('普通日历翻到别的月，进花期先看同一个月，切回来还�
   )
   expect(origin.length).toBeGreaterThan(0)
 })
+
+test('花期往下滚一段再点开一天收回：回到点开前的滚动位置', async ({
+  page,
+}, testInfo) => {
+  const serverToday = shanghaiToday()
+  const { origin } = await prepare(page, testInfo, 84, {
+    browserToday: serverToday,
+    cycles: [[addDays(serverToday, -12), addDays(serverToday, -8)]],
+  })
+  expect(origin.length).toBeGreaterThan(0)
+  await gotoCalendar(page)
+  await enterFlower(page)
+  const target = sameMonthDate(serverToday, 1)
+  const cell = cellIn(nowPage(page), target)
+  await cell.evaluate((element) => {
+    const top = element.getBoundingClientRect().top + window.scrollY
+    window.scrollTo(0, Math.max(120, top - 120))
+  })
+  const scrollBefore = await page.evaluate(() => Math.round(window.scrollY))
+  expect(scrollBefore).toBeGreaterThan(80)
+  await cell.click()
+  await expect(page.locator('.hd-flowerpage')).toHaveAttribute('data-day', '')
+  await expect(page.locator('.hd-dayview')).toBeVisible()
+  // 展开时月历回到最上面，收起后回到原来滚到的位置
+  await cell.click()
+  await expect(page.locator('.hd-flowerpage')).not.toHaveAttribute(
+    'data-day',
+    '',
+  )
+  await expect
+    .poll(() => page.evaluate(() => Math.round(window.scrollY)))
+    .toBe(scrollBefore)
+})

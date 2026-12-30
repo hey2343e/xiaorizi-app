@@ -489,6 +489,7 @@ export const ACCOUNT_ALLOCATIONS = {
   'categoryUsers:81': { spec: 'flower-day.spec.ts', title: '相邻两个月每日记录趁空闲先取好，不挡翻页，断网不取' },
   'categoryUsers:82': { spec: 'flower-day.spec.ts', title: '普通日历翻到别的月，进花期先看同一个月，切回来还在那个月' },
   'categoryUsers:83': { spec: 'flower-day.spec.ts', title: '没存上的备注：同一天两处看到同一份草稿；换账号后草稿清掉' },
+  'categoryUsers:84': { spec: 'flower-day.spec.ts', title: '花期往下滚一段再点开一天收回：回到点开前的滚动位置' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();
