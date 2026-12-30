@@ -3752,16 +3752,21 @@ describe('微信助理代发', () => {
   }
 
   it('返回表：超时', async () => {
-    await addAdmin()
+    // deliverForAdmin 直接调业务层，不需要登录会话；只准备管理员的用户行。
+    await insertUser('admin1', 'admin1', 'admin')
     // 超时：同样算分不清、出错。
     vi.useFakeTimers()
+    const started = deferred()
     const hanging = async (input: string, init?: RequestInit) => {
       if (String(input) === ASSISTANT_URL) {
+        started.resolve()
         return new Promise<Response>(() => {})
       }
       return fake.fetch(input, init)
     }
     const pending = deliverForAdmin('k-timeout', 'assistant', hanging)
+    // 等前面的数据库准备走完、真的发到助理那一下，再推进假时钟。
+    await started.promise
     await vi.advanceTimersByTimeAsync(15_000)
     const timeoutResult = await pending
     vi.useRealTimers()
