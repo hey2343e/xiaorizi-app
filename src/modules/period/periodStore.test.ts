@@ -843,4 +843,60 @@ describe('备注草稿：按日期留在内存里，没存上联网后存回原�
     ).toHaveLength(0)
     expect(api.logs.get('2026-12-16')?.note).toBeUndefined()
   })
+
+  it('全局同步：没草稿时联网、回前台一个请求也不发', async () => {
+    const { api, store } = await createLoaded()
+    store.setNoteDraft('2026-12-16', '还在等计时')
+    const before = api.calls.length
+    store.syncOnline(false)
+    store.syncOnline(true)
+    store.retryFailedNotes()
+    await store.whenIdle()
+    expect(api.calls.length).toBe(before)
+    expect(store.getSnapshot().noteDrafts['2026-12-16']).toBe('还在等计时')
+  })
+
+  it('全局同步：没存上的草稿联网时先看服务器再存；回前台只重存失败的', async () => {
+    const { api, store } = await createLoaded({
+      logs: [log({ date: '2026-12-16', note: '原来' })],
+    })
+    store.setNoteDraft('2026-12-16', '断网写的')
+    store.syncOnline(false)
+    await store.updateLog('2026-12-16', { note: '断网写的' })
+    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+    expect(api.logs.get('2026-12-16')?.note).toBe('原来')
+
+    // 断网时回前台不发请求。
+    const beforeOffline = api.calls.length
+    store.retryFailedNotes()
+    await flush()
+    expect(api.calls.length).toBe(beforeOffline)
+
+    // 联网：先取服务器那份，还是打草稿前那份才存。
+    store.syncOnline(true)
+    await store.whenIdle()
+    expect(
+      api.calls.some(
+        (call) =>
+          call.method === 'listLogs' &&
+          call.args[0] === '2026-12-16' &&
+          call.args[1] === '2026-12-16',
+      ),
+    ).toBe(true)
+    expect(api.logs.get('2026-12-16')?.note).toBe('断网写的')
+    expect(store.getSnapshot().noteDrafts).toEqual({})
+    expect(store.getSnapshot().noteFailed).toEqual([])
+
+    // 服务器出错没存上后，再回前台（不重新联网）也会自己重存。
+    store.setNoteDraft('2026-12-16', '前台再存')
+    api.failNext(new NetworkError())
+    expect(
+      await store.updateLog('2026-12-16', { note: '前台再存' }),
+    ).toBe(false)
+    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+    store.retryFailedNotes()
+    await store.whenIdle()
+    expect(api.logs.get('2026-12-16')?.note).toBe('前台再存')
+    expect(store.getSnapshot().noteFailed).toEqual([])
+  })
 })

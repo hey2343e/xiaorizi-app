@@ -69,6 +69,10 @@ export interface PeriodStore {
   setAuth(username: string | null): void
   setToday(today: string): void
   setOnline(online: boolean): void
+  /** 全局壳子同步在线状态：只更新状态和重存没存上的备注，不刷新列表。 */
+  syncOnline(online: boolean): void
+  /** 回到前台时重存没存上的备注；没有失败草稿时不发请求。 */
+  retryFailedNotes(): void
   ensureLoaded(): void
   load(): Promise<void>
   retry(): void
@@ -1292,6 +1296,12 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     }
   }
 
+  function retryFailedNotes(): void {
+    if (currentUser === null || !online) return
+    if (noteFailed.size === 0) return
+    retryNoteDrafts()
+  }
+
   function retryNote(date: string): void {
     if (currentUser === null || !online) return
     if (!noteFailed.has(date)) return
@@ -1599,6 +1609,13 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
         void refresh()
       }
     },
+    syncOnline(nextOnline) {
+      if (nextOnline === online) return
+      online = nextOnline
+      emit()
+      if (nextOnline) retryFailedNotes()
+    },
+    retryFailedNotes,
     ensureLoaded() {
       if (currentUser === null) return
       if (listInFlight) return

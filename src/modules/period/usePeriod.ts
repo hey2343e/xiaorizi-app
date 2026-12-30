@@ -1,5 +1,5 @@
 // 月经记录取数的 React 入口：只有用到月经数据的页面才会调用它，才会请求 /api/period。
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { currentTimeZone, localToday } from '../../../shared/logic/dateTime.ts'
 import { useAuth } from '../account/auth-context'
 import { useLocalToday } from '../../lib/useLocalToday'
@@ -37,12 +37,17 @@ export function usePeriod() {
     periodStore.subscribe,
     periodStore.getSnapshot,
   )
+  const wasOnline = useRef(online)
 
   useEffect(() => {
     periodStore.setAuth(username)
     periodStore.setToday(today)
-    periodStore.setOnline(online)
+    periodStore.syncOnline(online)
     if (username !== null) periodStore.ensureLoaded()
+    const cameOnline = online && !wasOnline.current
+    wasOnline.current = online
+    // 正在用花期页面时恢复联网，照旧刷新一次；没草稿时重存不会多发。
+    if (cameOnline && username !== null) void periodStore.refresh()
   }, [username, today, online])
 
   // 切回前台时悄悄刷新一次；已经有内容时失败不打扰。

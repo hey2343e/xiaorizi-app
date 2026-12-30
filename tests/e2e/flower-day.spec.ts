@@ -1465,3 +1465,116 @@ test('自动重存前先看服务器：另一台设备改过，不盖掉；自�
     await contextB.close()
   }
 })
+
+test('退出花期后备注自己存：回普通日历或去我的页联网都存回原来那天', async ({
+  page,
+}, testInfo) => {
+  const serverToday = shanghaiToday()
+  const { origin } = await prepare(page, testInfo, 88, {
+    browserToday: serverToday,
+    cycles: [[addDays(serverToday, -12), addDays(serverToday, -8)]],
+  })
+  const notePatches: Array<{ date: string; note: string }> = []
+  page.on('request', (request) => {
+    if (
+      request.method() !== 'PATCH' ||
+      !request.url().includes('/api/period/logs/')
+    ) {
+      return
+    }
+    const body = (request.postDataJSON() ?? {}) as { note?: string }
+    if (typeof body.note === 'string') {
+      const date = decodeURIComponent(
+        new URL(request.url()).pathname.split('/').pop() ?? '',
+      )
+      notePatches.push({ date, note: body.note })
+    }
+  })
+
+  await gotoCalendar(page)
+  await enterFlower(page)
+  const now = nowPage(page)
+  const card = page.locator('.hd-dayview')
+  await cellIn(now, serverToday).click()
+  await expect(card).toHaveAttribute('data-date', serverToday)
+
+  // 1. 断网打字，退出花期回到普通日历，再联网：自己存回原来那天。
+  await card.locator('textarea').fill('退出花期后自己存')
+  await page.context().setOffline(true)
+  await expect(card.getByText('没存上')).toBeVisible({ timeout: 5000 })
+  await page
+    .getByRole('button', { name: '回到普通日历', exact: true })
+    .dispatchEvent('click')
+  await expect(page.locator('.hd-flowerpage')).toHaveCount(0)
+  expect(await serverNote(page, origin, serverToday)).toBeNull()
+  const beforeFirstOnline = notePatches.length
+  await page.context().setOffline(false)
+  await expectServerNote(page, origin, serverToday, '退出花期后自己存')
+  await expect
+    .poll(() => notePatches.length)
+    .toBe(beforeFirstOnline + 1)
+
+  // 2. 再断网打字，离开日历去「我的」页，再联网：也自己存。
+  await enterFlower(page)
+  await cellIn(now, serverToday).click()
+  await expect(card).toHaveAttribute('data-date', serverToday)
+  await card.locator('textarea').fill('去我的页后自己存')
+  await page.context().setOffline(true)
+  await expect(card.getByText('没存上')).toBeVisible({ timeout: 5000 })
+  await page
+    .getByRole('navigation', { name: '主导航' })
+    .getByRole('link', { name: '我的' })
+    .click()
+  await expect(page).toHaveURL(/\/me$/)
+  await expect(
+    page.getByRole('heading', { name: '我的', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+  expect(await serverNote(page, origin, serverToday)).toBe('退出花期后自己存')
+  const beforeSecondOnline = notePatches.length
+  await page.context().setOffline(false)
+  await expectServerNote(page, origin, serverToday, '去我的页后自己存')
+  await expect
+    .poll(() => notePatches.length)
+    .toBe(beforeSecondOnline + 1)
+  expect(notePatches.at(-1)).toEqual({
+    date: serverToday,
+    note: '去我的页后自己存',
+  })
+})
+
+test('没有没存上的备注时联网和回前台不发任何月经请求', async ({
+  page,
+}, testInfo) => {
+  const serverToday = shanghaiToday()
+  await prepare(page, testInfo, 89, {
+    browserToday: serverToday,
+    cycles: [[addDays(serverToday, -12), addDays(serverToday, -8)]],
+  })
+  await gotoCalendar(page)
+  await enterFlower(page)
+  await page
+    .getByRole('button', { name: '回到普通日历', exact: true })
+    .dispatchEvent('click')
+  await expect(page.locator('.hd-flowerpage')).toHaveCount(0)
+  await page
+    .getByRole('navigation', { name: '主导航' })
+    .getByRole('link', { name: '我的' })
+    .click()
+  await expect(page).toHaveURL(/\/me$/)
+  await expect(
+    page.getByRole('heading', { name: '我的', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+
+  const periodRequests: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname.startsWith('/api/period')) periodRequests.push(url.pathname)
+  })
+  await page.context().setOffline(true)
+  await page.context().setOffline(false)
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.waitForTimeout(400)
+  expect(periodRequests).toEqual([])
+})
