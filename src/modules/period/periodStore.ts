@@ -70,6 +70,7 @@ export interface PeriodStore {
   ensureMonth(ym: string): Promise<void>
   refreshMonth(ym: string): Promise<void>
   createCycle(input: {
+    id?: string
     startDate: string
     endDate?: string | null
   }): Promise<boolean>
@@ -1001,11 +1002,12 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
   }
 
   function createCycle(input: {
+    id?: string
     startDate: string
     endDate?: string | null
   }): Promise<boolean> {
     if (currentUser === null || !online) return Promise.resolve(false)
-    const id = newId()
+    const id = input.id ?? newId()
     const cycle: PeriodCycleDto = {
       id,
       startDate: input.startDate,

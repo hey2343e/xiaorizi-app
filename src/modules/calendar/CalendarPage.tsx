@@ -5,11 +5,26 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 import { parseDateParts } from '../../../shared/logic/dateTime'
 import { useBrowserOnline } from '../../lib/useBrowserOnline'
 import { useLocalToday } from '../../lib/useLocalToday'
+import {
+  cancelFlowerTransition,
+  playFlowerTransition,
+  preloadFlowers,
+} from '../../design/assets/flowers/flowerTransition'
+import flowersPink from '../../design/assets/flowers/flowers-pink.webp'
+import flowersYellow from '../../design/assets/flowers/flowers-yellow.webp'
 import { useAuth } from '../account/auth-context'
+import { FlowerCalendar } from '../period/FlowerCalendar'
+import {
+  setFlowerModeState,
+  stopFlowerRouteWatch,
+  useFlowerMode,
+  watchFlowerRoute,
+} from '../period/flowerSession'
 import { usePrefs } from '../prefs/prefs-context'
 import { isAgendaListDate } from './agenda'
 import { NO_CALENDAR_ITEMS } from './calendarView'
@@ -42,12 +57,15 @@ function readNavigationFocus(state: unknown): CalendarFocusRequest | null {
 
 /** 日历页：从设置和浏览器拿换月效果、打卡横线、联网状态，日程来自仓库。 */
 export function CalendarPage() {
-  const { effects } = usePrefs()
+  const { effects, periodItems } = usePrefs()
   const { state: authState } = useAuth()
   const online = useBrowserOnline()
   const { today } = useLocalToday()
   const location = useLocation()
   const navigate = useNavigate()
+  const flower = useFlowerMode()
+  const activeFlower = flower && periodItems.enabled
+  const [announcement, setAnnouncement] = useState('')
   const snapshot = useSyncExternalStore(
     calendarStore.subscribe,
     calendarStore.getSnapshot,
@@ -64,6 +82,31 @@ export function CalendarPage() {
   const showLocationToastRef = useRef<
     (date: string, moved: boolean) => void
   >(() => undefined)
+
+  useEffect(() => {
+    preloadFlowers({ pink: flowersPink, yellow: flowersYellow })
+    stopFlowerRouteWatch()
+    return () => {
+      cancelFlowerTransition()
+      watchFlowerRoute()
+    }
+  }, [])
+
+  useEffect(() => {
+    const onVisibility = (): void => {
+      if (document.visibilityState !== 'hidden') return
+      cancelFlowerTransition()
+      setFlowerModeState(false)
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [])
+
+  useEffect(() => {
+    if (!flower || periodItems.enabled) return
+    cancelFlowerTransition()
+    setFlowerModeState(false)
+  }, [flower, periodItems.enabled])
 
   useEffect(() => {
     if (!clearNavigationStateRef.current) return
@@ -159,40 +202,82 @@ export function CalendarPage() {
   })
   showLocationToastRef.current = showLocationToast
 
+  const changeFlower = useCallback(
+    (next: boolean, animate: boolean) => {
+      if (next && !periodItems.enabled) return
+      const apply = (): void => {
+        flushSync(() => {
+          setFlowerModeState(next)
+          setAnnouncement(
+            next ? '已切换到花期模式' : '已回到普通日历',
+          )
+        })
+      }
+      if (!animate) {
+        cancelFlowerTransition()
+        apply()
+        return
+      }
+      const paper = document.querySelector<HTMLElement>('.hd-paper')
+      const nav = document.querySelector<HTMLElement>('nav.hd-nav')
+      const layers = [paper, nav].filter(
+        (layer): layer is HTMLElement => layer !== null,
+      )
+      void playFlowerTransition({
+        toFlower: next,
+        layers,
+        onSwitch: apply,
+      }).catch(() => undefined)
+    },
+    [periodItems.enabled],
+  )
+
   return (
     <>
-      <MonthCalendar
-        items={NO_CALENDAR_ITEMS}
-        monthItems={calendarStore.getMonthItems}
-        status={snapshot.status}
-        loadFailed={snapshot.loadFailed}
-        dataVersion={snapshot.version}
-        rangeLoad={snapshot.rangeLoad}
-        onViewChange={handleViewChange}
-        onRetry={handleRetry}
-        onRangesChange={handleRangesChange}
-        onToggle={handleToggle}
-        onMove={handleMove}
-        onEdit={requestEdit}
-        onDelete={requestDelete}
-        onAdd={requestAdd}
-        focusRequest={focusRequest}
-        online={online}
-        today={today}
-        monthTurn={effects.monthTurn}
-        dayTurn={effects.dayTurn}
-        holidayPen={effects.holidayPen}
-        holidayInk={effects.holidayInk}
-        strike={effects.strike}
-        categories={snapshot.categories}
-        listStyle={effects.listStyle}
-        sessionKey={
-          authState.status === 'authenticated'
-            ? authState.user.username
-            : undefined
-        }
-      />
+      {activeFlower ? (
+        <FlowerCalendar
+          onToggleFlower={() => changeFlower(false, true)}
+          onBackToPlain={() => changeFlower(false, false)}
+        />
+      ) : (
+        <MonthCalendar
+          items={NO_CALENDAR_ITEMS}
+          monthItems={calendarStore.getMonthItems}
+          status={snapshot.status}
+          loadFailed={snapshot.loadFailed}
+          dataVersion={snapshot.version}
+          rangeLoad={snapshot.rangeLoad}
+          onViewChange={handleViewChange}
+          onRetry={handleRetry}
+          onRangesChange={handleRangesChange}
+          onToggle={handleToggle}
+          onMove={handleMove}
+          onEdit={requestEdit}
+          onDelete={requestDelete}
+          onAdd={requestAdd}
+          flowerEnabled={periodItems.enabled}
+          onToggleFlower={() => changeFlower(true, true)}
+          focusRequest={focusRequest}
+          online={online}
+          today={today}
+          monthTurn={effects.monthTurn}
+          dayTurn={effects.dayTurn}
+          holidayPen={effects.holidayPen}
+          holidayInk={effects.holidayInk}
+          strike={effects.strike}
+          categories={snapshot.categories}
+          listStyle={effects.listStyle}
+          sessionKey={
+            authState.status === 'authenticated'
+              ? authState.user.username
+              : undefined
+          }
+        />
+      )}
       {overlays}
+      <span className="sr-only" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </span>
     </>
   )
 }
