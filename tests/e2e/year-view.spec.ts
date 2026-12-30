@@ -29,6 +29,13 @@ async function mockCalendarAccount(
   })
   await mockPrefsApi(page, fake)
   await mockCalendarApi(page, options)
+  await page.route('**/api/period', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"cycles":[],"symptoms":[]}',
+    }),
+  )
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
       status: 200,
@@ -693,6 +700,14 @@ async function installIdleStepper(page: Page): Promise<void> {
       window as unknown as { __idleQueue?: IdleQueueState }
     ).__idleQueue = state
     window.requestIdleCallback = ((callback: IdleRequestCallback): number => {
+      // 提前准备小花图集的空闲任务不算年历自己的任务；测试里跳过它。
+      if (
+        Function.prototype.toString
+          .call(callback)
+          .includes('cutOne')
+      ) {
+        return -1
+      }
       const id = state.next
       state.next += 1
       state.items.set(id, callback)
@@ -1319,6 +1334,10 @@ test.describe('年视图（日历页）', () => {
     await page
       .getByRole('button', { name: '今天', exact: true })
       .focus()
+    await page.keyboard.press('Tab')
+    await expect(
+      page.getByRole('button', { name: '切换到花期', exact: true }),
+    ).toBeFocused()
     await page.keyboard.press('Tab')
     await expect(
       page.getByRole('button', { name: '添加日程', exact: true }),

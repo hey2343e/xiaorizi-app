@@ -242,4 +242,12 @@ describe('备注字数', () => {
       NOTE_MAX_CHARS,
     )
   })
+
+  it('备注按码点数，200 个 ❤️ 共 400 个码点，最多打进去 100 个', () => {
+    const hearts = '❤️'.repeat(200)
+    expect(Array.from(hearts)).toHaveLength(400)
+    const normalized = normalizeNote(hearts) ?? ''
+    expect(Array.from(normalized)).toHaveLength(NOTE_MAX_CHARS)
+    expect(Array.from(normalized)).toEqual(Array.from('❤️'.repeat(100)))
+  })
 })

@@ -4,7 +4,7 @@
 // - 没存上时草稿留在框里，等联网后再存，外面的旧值不能盖掉它；
 // - 卸载时把没交出去的字交出去。
 
-import { clampChars, normalizeNote } from './logLogic'
+import { clampNoteChars, normalizeNote } from './logLogic'
 import { NOTE_MAX_CHARS } from './logTypes'
 
 export type NoteChangeResult =
@@ -145,7 +145,7 @@ export function createNoteController(
       commit()
     },
     input: (raw) => {
-      const next = clampChars(raw, NOTE_MAX_CHARS)
+      const next = clampNoteChars(raw, NOTE_MAX_CHARS)
       if (next === draft) return
       draft = next
       const text = draftText()

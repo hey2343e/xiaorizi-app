@@ -600,3 +600,46 @@ describe('登录、换人、断网、刷新', () => {
     ])
   })
 })
+
+describe('备注草稿：按日期留在内存里，没存上联网后存回原来那天', () => {
+  it('断网没存上的草稿按日期留着，联网后自己存回；别的日期不受影响', async () => {
+    const { api, store } = await createLoaded()
+    store.setNoteDraft('2026-12-16', '断网写的')
+    store.setNoteDraft('2026-12-15', '另一天的')
+    store.setOnline(false)
+    expect(
+      await store.updateLog('2026-12-16', { note: '断网写的' }),
+    ).toBe(false)
+    expect(store.getSnapshot().noteDrafts).toMatchObject({
+      '2026-12-16': '断网写的',
+      '2026-12-15': '另一天的',
+    })
+    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+    await store.whenIdle()
+
+    store.setOnline(true)
+    await store.whenIdle()
+    expect(api.logs.get('2026-12-16')?.note).toBe('断网写的')
+    expect(api.logs.get('2026-12-15')?.note).toBe('另一天的')
+    expect(store.getSnapshot().noteDrafts).toEqual({})
+    expect(store.getSnapshot().noteFailed).toEqual([])
+  })
+
+  it('塞进服务器的备注没存上时草稿留着；换账号清掉草稿和失败标记', async () => {
+    const { api, store } = await createLoaded()
+    api.manual = true
+    store.setNoteDraft('2026-12-16', '没存上')
+    const pending = store.updateLog('2026-12-16', { note: '没存上' })
+    await flush()
+    api.rejectNext(new NetworkError())
+    expect(await pending).toBe(false)
+    await store.whenIdle()
+    expect(store.getSnapshot().logs['2026-12-16']?.note ?? null).toBeNull()
+    expect(store.getSnapshot().noteDrafts['2026-12-16']).toBe('没存上')
+    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+
+    store.setAuth('bob')
+    expect(store.getSnapshot().noteDrafts).toEqual({})
+    expect(store.getSnapshot().noteFailed).toEqual([])
+  })
+})

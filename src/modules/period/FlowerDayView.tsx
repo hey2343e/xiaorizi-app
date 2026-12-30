@@ -9,6 +9,7 @@ import type {
   FlowHandle,
   LogItems,
 } from './logTypes'
+import type { NoteChangeResult } from './noteController'
 
 export interface FlowerDayViewProps {
   date: string
@@ -20,10 +21,13 @@ export interface FlowerDayViewProps {
   customSymptoms: readonly CustomSymptom[]
   disabled: boolean
   askCame: boolean
-  onChange: (patch: Partial<DayLog>) => void
+  onChange: (patch: Partial<DayLog>) => NoteChangeResult
   onCame: () => void
   onAddSymptom: (name: string) => CustomSymptom
   onRemoveSymptom: (id: string) => void
+  noteDraft?: string
+  noteFailed?: boolean
+  onNoteDraftChange?: (raw: string) => void
 }
 
 export function FlowerDayView({
@@ -40,6 +44,9 @@ export function FlowerDayView({
   onCame,
   onAddSymptom,
   onRemoveSymptom,
+  noteDraft,
+  noteFailed,
+  onNoteDraftChange,
 }: FlowerDayViewProps) {
   const sectionRef = useRef<HTMLElement>(null)
   const [listMounted, setListMounted] = useState(open)
@@ -100,7 +107,11 @@ export function FlowerDayView({
             onCame={onCame}
             onAddSymptom={onAddSymptom}
             onRemoveSymptom={onRemoveSymptom}
-            label={`${monthDayLabel(date, today)}的今日记录`}
+            date={date}
+            label="点开的这天"
+            noteDraft={noteDraft}
+            noteFailed={noteFailed}
+            onNoteDraftChange={onNoteDraftChange}
           />
         )}
       </div>

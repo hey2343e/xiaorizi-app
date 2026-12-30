@@ -21,6 +21,8 @@ const EMPTY_SNAPSHOT: PeriodSnapshot = {
   cycles: [],
   symptoms: [],
   logs: {},
+  noteDrafts: {},
+  noteFailed: [],
   loadedMonths: [],
   toast: null,
 }

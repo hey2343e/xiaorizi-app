@@ -166,6 +166,10 @@ export interface DayLogFormProps {
   label?: string
   /** 可选：这一份记的是哪一天（YYYY-MM-DD）；不传 label 时用它区分同页的表单。 */
   date?: string
+  /** 花期真正的页面里由 periodStore 管的备注草稿和失败标记。 */
+  noteDraft?: string
+  noteFailed?: boolean
+  onNoteDraftChange?: (raw: string) => void
 }
 
 export function DayLogForm({
@@ -182,12 +186,19 @@ export function DayLogForm({
   id,
   label,
   date,
+  noteDraft,
+  noteFailed,
+  onNoteDraftChange,
 }: DayLogFormProps) {
   const autoId = useId()
   const scopeId = id ?? autoId
   const dayLabel = date ? monthDayLabel(date, date) : ''
   const groupLabel = label ?? (dayLabel ? `${dayLabel}的今日记录` : '今日记录')
-  const prefixSource = label ?? dayLabel
+  const prefixSource = label
+    ? dayLabel
+      ? `${label}，${dayLabel}`
+      : label
+    : dayLabel
   const prefix = prefixSource ? `${prefixSource}，` : ''
 
   if (!LOG_ITEM_KEYS.some((key) => items[key])) {
@@ -344,6 +355,9 @@ export function DayLogForm({
             }}
             disabled={disabled}
             prefix={prefix}
+            draft={noteDraft}
+            failed={noteFailed}
+            onDraftChange={onNoteDraftChange}
           />
         </div>
       ) : null}

@@ -517,14 +517,20 @@ test.describe('加减数字：按住连着变', () => {
     await page.mouse.down()
     await expect.poll(async () => Number(await value.textContent())).toBeGreaterThan(29)
     await page.waitForTimeout(520)
-    const beforeBlur = await value.textContent()
-    await page.evaluate(() => {
+    // 先失焦再读，读数必须在失焦之后，不能两次操作之间又跳一下。
+    const afterBlur = await page.evaluate(async () => {
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur()
       }
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      })
+      const group = [...document.querySelectorAll<HTMLElement>('[role="group"]')]
+        .find((element) => element.getAttribute('aria-label') === '一般多久来一次')
+      return group?.querySelector('.hd-num b')?.textContent ?? ''
     })
     await page.waitForTimeout(500)
-    expect(await value.textContent()).toBe(beforeBlur)
+    expect(await value.textContent()).toBe(afterBlur)
     await page.mouse.up()
   })
 })

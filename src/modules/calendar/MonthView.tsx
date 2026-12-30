@@ -136,15 +136,34 @@ export function MonthCalendar({
   const savedSession = useRef(
     sessionKey ? loadCalendarSession(sessionKey) : null,
   ).current
+  const restoredMonth =
+    savedSession &&
+    !focusRequest?.view &&
+    typeof savedSession.monthSerial === 'number' &&
+    Number.isFinite(savedSession.monthSerial)
+      ? clampMonthSerial(savedSession.monthSerial)
+      : null
+  const restoredSelectedDate =
+    restoredMonth !== null &&
+    typeof savedSession?.selectedDate === 'string' &&
+    dateMonthSerial(savedSession.selectedDate) === restoredMonth
+      ? savedSession.selectedDate
+      : null
   const initialSelected =
     savedSession && !focusRequest?.view
       ? savedSession.view === 'day'
         ? sessionDayDate(savedSession, today)
         : savedSession.view === 'week'
           ? sessionWeekDate(savedSession, today)
-          : today
+          : restoredSelectedDate ??
+            (restoredMonth !== null
+              ? restoredMonth === dateMonthSerial(today)
+                ? today
+                : firstDateOfMonth(restoredMonth)
+              : today)
       : today
-  const initialYm = clampMonthSerial(dateMonthSerial(initialSelected))
+  const initialYm =
+    restoredMonth ?? clampMonthSerial(dateMonthSerial(initialSelected))
   const [ym, setYm] = useState(initialYm)
   const [topYear, setTopYear] = useState(() => yearMonthOf(initialYm).year)
   const [side, setSide] = useState<Partial<Record<'prev' | 'next', number>>>(
@@ -1103,6 +1122,8 @@ export function MonthCalendar({
       lateExpanded: lateExpandedRef.current,
       dayDate: sessionDayDateRef.current,
       weekDate: sessionWeekDateRef.current,
+      monthSerial: ym,
+      selectedDate: selected,
     })
   }
   const handleAgendaMonth = useCallback((date: string): void => {
@@ -1112,7 +1133,7 @@ export function MonthCalendar({
   }, [])
   useEffect(() => {
     saveSessionRef.current()
-  }, [sessionKey, view, agendaDays, lateExpanded, selected])
+  }, [sessionKey, view, agendaDays, lateExpanded, selected, ym])
 
   const shown = status === 'error' ? NO_CALENDAR_ITEMS : items
   const { year, month } = yearMonthOf(ym)

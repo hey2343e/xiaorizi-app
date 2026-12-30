@@ -16,6 +16,10 @@ export interface CalendarSessionState {
   dayDate?: string | null
   /** 周视图正在看的那一周，回来时回到原来那一周 */
   weekDate?: string | null
+  /** 月视图正在看的那一个月（从花期回来也还停在这个月） */
+  monthSerial?: number | null
+  /** 月视图当时选中的那一天 */
+  selectedDate?: string | null
 }
 
 let current: { key: string; state: CalendarSessionState } | null = null

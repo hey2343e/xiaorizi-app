@@ -10,9 +10,11 @@ import { daysInMonth, formatDate } from '../../../shared/logic/dateTime.ts'
 import { ApiError, RequestAbortedError } from '../../lib/api'
 import {
   createEmptyDayLog,
+  NOTE_MAX_CHARS,
   type CustomSymptom,
   type DayLog,
 } from './logTypes'
+import { clampNoteChars, normalizeNote } from './logLogic'
 import type {
   PeriodApi,
   PeriodLogPatchInput,
@@ -36,6 +38,10 @@ export interface PeriodSnapshot {
   symptoms: readonly CustomSymptom[]
   /** 已经取到的月份的每日记录，加上还没存上的改动 */
   logs: Readonly<Record<string, DayLog>>
+  /** 还没存上的备注草稿，按日期记，只在内存里 */
+  noteDrafts: Readonly<Record<string, string>>
+  /** 备注上次没存上的日子 */
+  noteFailed: readonly string[]
   loadedMonths: readonly string[]
   toast: PeriodToastState | null
 }
@@ -82,6 +88,7 @@ export interface PeriodStore {
   resumeCycle(id: string): Promise<boolean>
   deleteCycle(id: string): Promise<boolean>
   updateLog(date: string, patch: PeriodLogPatch): Promise<boolean>
+  setNoteDraft(date: string, raw: string): void
   addSymptom(name: string, date?: string): CustomSymptomDto | null
   removeSymptom(id: string): void
   toastAction(): void
@@ -256,6 +263,10 @@ function isNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404
 }
 
+function noteDraftMatches(draft: string, confirmed: string | null): boolean {
+  return draft.trim() === (confirmed ?? '')
+}
+
 export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
   const { api } = options
   const isOnline = options.isOnline ?? (() => true)
@@ -292,6 +303,8 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
   const logDateVersion = new Map<string, number>()
   let logSeq = 0
   const logFieldWaiters = new Map<number, Array<(ok: boolean) => void>>()
+  const noteDrafts = new Map<string, string>()
+  const noteFailed = new Set<string>()
 
   let listInFlight = false
   let refreshInFlight = false
@@ -307,6 +320,8 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     cycles: [],
     symptoms: [],
     logs: {},
+    noteDrafts: {},
+    noteFailed: [],
     loadedMonths: [],
     toast: null,
   }
@@ -320,6 +335,8 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
       cycles: displayedCycles(),
       symptoms: displayedSymptoms(),
       logs: displayedLogs(),
+      noteDrafts: snapshotNoteDrafts(),
+      noteFailed: [...noteFailed].sort(),
       loadedMonths: [...loadedMonths].sort(),
       toast,
     }
@@ -380,6 +397,10 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
       result[date] = base
     }
     return result
+  }
+
+  function snapshotNoteDrafts(): Record<string, string> {
+    return Object.fromEntries(noteDrafts)
   }
 
   function currentDisplayedLog(date: string): DayLog {
@@ -823,6 +844,16 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
           if (overlay && overlay.seq === seq) current?.delete(field)
           settleLogField(seq, true)
         }
+        if (sent.some((item) => item.field === 'note')) {
+          const draft = noteDrafts.get(date)
+          const confirmedNote = confirmedLogs.get(date)?.note ?? null
+          if (draft === undefined) {
+            noteFailed.delete(date)
+          } else if (noteDraftMatches(draft, confirmedNote)) {
+            noteDrafts.delete(date)
+            noteFailed.delete(date)
+          }
+        }
       } else if (failed) {
         const reverted: LogField[] = []
         for (const { field, seq } of sent) {
@@ -832,6 +863,22 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
             reverted.push(field)
           }
           settleLogField(seq, false)
+        }
+        if (sent.some((item) => item.field === 'note')) {
+          if (!noteDrafts.has(date)) {
+            const sentNote = (patch as Record<string, unknown>).note
+            noteDrafts.set(
+              date,
+              typeof sentNote === 'string' ? sentNote : '',
+            )
+          }
+          const confirmedNote = confirmedLogs.get(date)?.note ?? null
+          if (!noteDraftMatches(noteDrafts.get(date) ?? '', confirmedNote)) {
+            noteFailed.add(date)
+          } else {
+            noteDrafts.delete(date)
+            noteFailed.delete(date)
+          }
         }
         // 备注没存上时框里会留着草稿、自己写「没存上」，不弹已经改回来的提示。
         if (reverted.some((field) => field !== 'note')) {
@@ -960,6 +1007,7 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
   async function refresh(): Promise<void> {
     if (currentUser === null) return
     if (!online) return
+    retryNoteDrafts()
     if (status !== 'ready') {
       await load()
       return
@@ -1000,6 +1048,8 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     logInFlight.clear()
     logPumpScheduled.clear()
     logDateVersion.clear()
+    noteDrafts.clear()
+    noteFailed.clear()
     settleAllLogFields(false)
     listInFlight = false
     refreshInFlight = false
@@ -1099,7 +1149,26 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
   }
 
   function updateLog(date: string, patch: PeriodLogPatch): Promise<boolean> {
-    if (currentUser === null || !online) return Promise.resolve(false)
+    if (currentUser === null) return Promise.resolve(false)
+    const hasNote = 'note' in patch && patch.note !== undefined
+    if (hasNote) {
+      const noteText = clampNoteChars(patch.note ?? '', NOTE_MAX_CHARS)
+      if (!noteDrafts.has(date)) noteDrafts.set(date, noteText)
+      const confirmedNote = confirmedLogs.get(date)?.note ?? null
+      if (noteDraftMatches(noteText, confirmedNote)) {
+        noteDrafts.delete(date)
+        noteFailed.delete(date)
+      }
+    }
+    if (!online) {
+      if (hasNote) {
+        const draft = noteDrafts.get(date) ?? ''
+        const confirmedNote = confirmedLogs.get(date)?.note ?? null
+        if (!noteDraftMatches(draft, confirmedNote)) noteFailed.add(date)
+        emit()
+      }
+      return Promise.resolve(false)
+    }
     const current = currentDisplayedLog(date)
     let changed = false
     const waits: Array<Promise<boolean>> = []
@@ -1121,6 +1190,46 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     return Promise.all(waits).then((results) =>
       results.every((ok) => ok),
     )
+  }
+
+  function setNoteDraft(date: string, raw: string): void {
+    if (currentUser === null) return
+    const next = clampNoteChars(raw, NOTE_MAX_CHARS)
+    const confirmedNote = confirmedLogs.get(date)?.note ?? null
+    if (noteDraftMatches(next, confirmedNote)) {
+      const hadDraft = noteDrafts.delete(date)
+      const hadFailed = noteFailed.delete(date)
+      if (hadDraft || hadFailed) emit()
+      return
+    }
+    if (noteDrafts.get(date) === next) return
+    noteDrafts.set(date, next)
+    emit()
+  }
+
+  function retryNoteDrafts(): void {
+    if (currentUser === null || !online) return
+    for (const [date, raw] of [...noteDrafts]) {
+      const confirmedNote = confirmedLogs.get(date)?.note ?? null
+      const value = normalizeNote(raw)
+      if (noteDraftMatches(raw, confirmedNote)) {
+        noteDrafts.delete(date)
+        noteFailed.delete(date)
+        emit()
+        continue
+      }
+      const overlay = logOverlays.get(date)?.get('note')
+      if (overlay && sameValue('note', overlay.value, value)) {
+        if (!logInFlight.has(date)) scheduleLogPump(date)
+        continue
+      }
+      if (
+        logInFlight.get(date)?.fields.some((item) => item.field === 'note')
+      ) {
+        continue
+      }
+      void updateLog(date, { note: value })
+    }
   }
 
   function addSymptom(name: string, date?: string): CustomSymptomDto | null {
@@ -1336,7 +1445,10 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
       if (nextOnline === online) return
       online = nextOnline
       emit()
-      if (nextOnline && currentUser !== null) void refresh()
+      if (nextOnline && currentUser !== null) {
+        retryNoteDrafts()
+        void refresh()
+      }
     },
     ensureLoaded() {
       if (currentUser === null) return
@@ -1365,6 +1477,7 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     resumeCycle,
     deleteCycle,
     updateLog,
+    setNoteDraft,
     addSymptom,
     removeSymptom,
     toastAction,

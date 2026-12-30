@@ -38,6 +38,17 @@ export function clampChars(text: string, max: number): string {
   return chars.length <= max ? text : chars.slice(0, max).join('')
 }
 
+/** 备注和服务器一样按码点数：一个组合表情里的每个码点都算一个。 */
+export function countNoteChars(text: string): number {
+  return Array.from(text).length
+}
+
+/** 备注按服务器同样的码点数截断，超过 200 打不进去。 */
+export function clampNoteChars(text: string, max: number): string {
+  const chars = Array.from(text)
+  return chars.length <= max ? text : chars.slice(0, max).join('')
+}
+
 export type SubmitSymptomResult =
   | { kind: 'empty' }
   | { kind: 'select'; key: string; name: string }
@@ -147,7 +158,9 @@ export function intimacyPatch(
 
 /** 备注：空字符串按没记（null）存，其余保留原样。 */
 export function normalizeNote(text: string | null): string | null {
-  return text === null || text === '' ? null : clampChars(text, NOTE_MAX_CHARS)
+  return text === null || text === ''
+    ? null
+    : clampNoteChars(text, NOTE_MAX_CHARS)
 }
 
 export interface EnterKeyLike {

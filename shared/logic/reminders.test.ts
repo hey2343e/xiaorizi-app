@@ -2144,17 +2144,17 @@ function failRandom(message: string): never {
 }
 
 describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
-  it('同一个 key 不出现两次；10 分钟内补发；超过进 skipped；不凭空多出', () => {
-    const rng = mulberry32(0x1a09c0de)
-    const GROUP_COUNT = 1000
-    const MINUTES_PER_DAY = 1440
-    const TOTAL_MINUTES = 3 * MINUTES_PER_DAY
-    let dueCount = 0
-    let skippedCount = 0
-    let shortMissDueCount = 0
-    let zeroEndCount = 0
+  const rng = mulberry32(0x1a09c0de)
+  const GROUP_COUNT = 1000
+  const MINUTES_PER_DAY = 1440
+  const TOTAL_MINUTES = 3 * MINUTES_PER_DAY
+  let dueCount = 0
+  let skippedCount = 0
+  let shortMissDueCount = 0
+  let zeroEndCount = 0
 
-    for (let group = 0; group < GROUP_COUNT; group += 1) {
+  const runGroups = (fromGroup: number, toGroup: number): void => {
+    for (let group = fromGroup; group < toGroup; group += 1) {
       const startDate = pick(rng, [
         '2026-11-30',
         '2026-12-23',
@@ -2507,11 +2507,21 @@ describe('随机对照：固定种子 1000 组，每分钟走完 3 天', () => {
       }
     }
 
-    expect(dueCount).toBeGreaterThan(1000)
-    expect(skippedCount).toBeGreaterThan(200)
-    expect(shortMissDueCount).toBeGreaterThan(500)
-    expect(zeroEndCount).toBeGreaterThan(0)
-  }, 20_000)
+  }
+
+  const CHUNK = 200
+  for (let start = 0; start < GROUP_COUNT; start += CHUNK) {
+    const end = Math.min(start + CHUNK, GROUP_COUNT)
+    it(`同一个 key 不出现两次；10 分钟内补发；超过进 skipped；不凭空多出（第 ${start + 1}–${end} 组）`, () => {
+      runGroups(start, end)
+      if (end === GROUP_COUNT) {
+        expect(dueCount).toBeGreaterThan(1000)
+        expect(skippedCount).toBeGreaterThan(200)
+        expect(shortMissDueCount).toBeGreaterThan(500)
+        expect(zeroEndCount).toBeGreaterThan(0)
+      }
+    }, 20_000)
+  }
 })
 
 describe('改了时间按新时间再提醒：新 key 与比较', () => {

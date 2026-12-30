@@ -1,9 +1,17 @@
 // 备注输入框：自动变高；停下来 600 毫秒、离开、切后台或关页面时告诉外面；
 // 没存上时留下草稿并写「没存上」，联网后再存；卸载时交出去。
+// 花期真正的页面里，草稿由 periodStore 按日期管，这里只负责把输入同步过去。
 
-import { useEffect, useId, useRef, useSyncExternalStore } from 'react'
+import {
+  useEffect,
+  useId,
+  useRef,
+  useSyncExternalStore,
+} from 'react'
 import { bindNoteFlush, createNoteController } from './noteController'
 import type { NoteChangeResult, NoteController } from './noteController'
+import { clampNoteChars, normalizeNote } from './logLogic'
+import { NOTE_MAX_CHARS } from './logTypes'
 
 export interface NoteFieldProps {
   value: string | null
@@ -11,14 +19,21 @@ export interface NoteFieldProps {
   disabled?: boolean
   /** 读屏名字的前缀，区分同页两份表单。 */
   prefix?: string
+  /** 由 periodStore 管的草稿；不传时由输入框自己留草稿。 */
+  draft?: string
+  /** periodStore 里这一天上次没存上。 */
+  failed?: boolean
+  /** 每次输入马上把草稿交给 periodStore。 */
+  onDraftChange?: (raw: string) => void
 }
 
-export function NoteField({
+function LocalNoteField({
   value,
   onChange,
-  disabled = false,
-  prefix = '',
-}: NoteFieldProps) {
+  disabled,
+  prefix,
+}: Required<Pick<NoteFieldProps, 'onChange' | 'disabled'>> &
+  Pick<NoteFieldProps, 'value' | 'prefix'>) {
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
   const controllerRef = useRef<NoteController | null>(null)
@@ -115,5 +130,140 @@ export function NoteField({
         </p>
       ) : null}
     </div>
+  )
+}
+
+function StoreNoteField({
+  value,
+  onChange,
+  disabled,
+  prefix,
+  draft,
+  failed,
+  onDraftChange,
+}: Required<Pick<NoteFieldProps, 'onChange' | 'disabled' | 'onDraftChange'>> &
+  Pick<NoteFieldProps, 'value' | 'prefix' | 'draft' | 'failed'>) {
+  const autoId = useId()
+  const display = draft ?? value ?? ''
+  const onChangeRef = useRef(onChange)
+  const onDraftChangeRef = useRef(onDraftChange)
+  const valueRef = useRef(value)
+  const displayRef = useRef(display)
+  const disabledRef = useRef(disabled)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastSentRef = useRef<string | null>(value)
+  onChangeRef.current = onChange
+  onDraftChangeRef.current = onDraftChange
+  valueRef.current = value
+  displayRef.current = display
+  disabledRef.current = disabled
+
+  const clearTimer = (): void => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }
+  const commit = (): void => {
+    clearTimer()
+    const text = normalizeNote(displayRef.current)
+    if (text === (valueRef.current ?? null)) return
+    if (text === lastSentRef.current) return
+    lastSentRef.current = text
+    onChangeRef.current(text)
+  }
+  const commitRef = useRef(commit)
+  commitRef.current = commit
+
+  useEffect(() => {
+    return () => {
+      commitRef.current()
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const doc =
+      document as unknown as { visibilityState: string; addEventListener: EventTarget['addEventListener']; removeEventListener: EventTarget['removeEventListener'] }
+    const win = window
+    const onVisibility = (): void => {
+      if (doc.visibilityState === 'hidden') commitRef.current()
+    }
+    const onPageHide = (): void => commitRef.current()
+    doc.addEventListener('visibilitychange', onVisibility)
+    win.addEventListener('pagehide', onPageHide)
+    return () => {
+      doc.removeEventListener('visibilitychange', onVisibility)
+      win.removeEventListener('pagehide', onPageHide)
+    }
+  }, [])
+
+  const input = (raw: string): void => {
+    const next = clampNoteChars(raw, NOTE_MAX_CHARS)
+    displayRef.current = next
+    onDraftChangeRef.current(next)
+    clearTimer()
+    if (disabledRef.current) return
+    if (normalizeNote(next) === (valueRef.current ?? null)) {
+      lastSentRef.current = normalizeNote(next)
+      return
+    }
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null
+      commitRef.current()
+    }, 600)
+  }
+
+  return (
+    <div className="min-w-0">
+      <div className="hd-grow" data-v={display}>
+        <textarea
+          id={autoId}
+          className="hd-input"
+          rows={1}
+          aria-label={prefix ? `${prefix}备注` : '备注'}
+          placeholder="想写就写一句"
+          disabled={disabled}
+          value={display}
+          onBlur={() => {
+            if (!disabled) commit()
+          }}
+          onChange={(event) => {
+            if (!disabled) input(event.target.value)
+          }}
+        />
+      </div>
+      {failed ? (
+        <p className="hd-text-sub hd-log__tip" role="status">
+          没存上
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+export function NoteField(props: NoteFieldProps) {
+  const { onChange, disabled = false, prefix } = props
+  if (props.onDraftChange !== undefined) {
+    return (
+      <StoreNoteField
+        {...props}
+        onChange={onChange}
+        disabled={disabled}
+        prefix={prefix}
+        onDraftChange={props.onDraftChange}
+      />
+    )
+  }
+  return (
+    <LocalNoteField
+      value={props.value}
+      onChange={onChange}
+      disabled={disabled}
+      prefix={prefix}
+    />
   )
 }
