@@ -4,6 +4,7 @@ import {
   DEFAULT_CALENDAR,
   DEFAULT_EFFECTS,
   DEFAULT_NOTIFY,
+  DEFAULT_PERIOD_ITEMS,
   DEFAULT_THEME,
   effectsSchema,
 } from '../shared/schemas/index.ts'
@@ -99,7 +100,8 @@ const DEFAULT_CLIENT_PREFS = {
   theme: DEFAULT_THEME,
   effects: DEFAULT_EFFECTS,
   notify: DEFAULT_NOTIFY,
-  calendar: { customTimes: [], customDates: [] },
+  period_items: DEFAULT_PERIOD_ITEMS,
+  calendar: { customTimes: [], customDates: [], showPeriodDots: true },
 }
 
 beforeEach(async () => {
@@ -307,6 +309,7 @@ describe('只改带了的内容', () => {
     expect(body.calendar).toEqual({
       customTimes: ['07:00', '09:30'],
       customDates: [{ n: 3, unit: 'week' }],
+      showPeriodDots: false,
     })
     expect(body.notify.master).toBe(false)
     expect(body.notify.summary).toEqual({ enabled: true, time: '08:15' })
@@ -408,6 +411,7 @@ describe('只改带了的内容', () => {
     expect(body.calendar).toEqual({
       customTimes: ['08:25'],
       customDates: [],
+      showPeriodDots: true,
     })
     expect(body.theme).toEqual(DEFAULT_THEME)
 
@@ -433,6 +437,7 @@ describe('customDates 偏好', () => {
     expect((await json<typeof DEFAULT_CLIENT_PREFS>(first)).calendar).toEqual({
       customTimes: ['08:25'],
       customDates: [],
+      showPeriodDots: true,
     })
     const second = await request(
       'PATCH',
@@ -444,6 +449,7 @@ describe('customDates 偏好', () => {
     expect((await json<typeof DEFAULT_CLIENT_PREFS>(second)).calendar).toEqual({
       customTimes: ['08:25'],
       customDates: [{ n: 2, unit: 'week' }],
+      showPeriodDots: true,
     })
     const third = await request(
       'PATCH',
@@ -455,6 +461,7 @@ describe('customDates 偏好', () => {
     expect((await json<typeof DEFAULT_CLIENT_PREFS>(third)).calendar).toEqual({
       customTimes: ['09:30'],
       customDates: [{ n: 2, unit: 'week' }],
+      showPeriodDots: true,
     })
     expect(
       (await request('PATCH', '/api/prefs', { calendar: {} }, ck)).status,
