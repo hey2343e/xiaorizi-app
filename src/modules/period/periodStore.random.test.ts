@@ -239,14 +239,17 @@ describe('随机对比：多组种子操作以后页面和服务器一样，请�
           if (field === 'today') continue
           const asked = askedValues.get(date)?.get(field) ?? []
           if (field === 'symptoms') {
-            // 自定义症状失败时会从勾里去掉失败的那个，只核对剩下的都是合法键
+            // 自定义症状失败时会从勾里去掉失败的那个，请求里的勾应当是点过的某一组去掉若干项
             const list = value as string[]
-            for (const key of list) {
-              expect(
-                key.startsWith('custom:') ||
-                  SYMPTOM_SETS.some((set) => set.includes(key as never)),
-              ).toBe(true)
-            }
+            const askedLists = asked.filter(Array.isArray) as string[][]
+            expect(
+              askedLists.some(
+                (one) =>
+                  list.length <= one.length &&
+                  list.every((key) => one.includes(key)),
+              ),
+              `${date} symptoms 收到 ${JSON.stringify(list)}，点过 ${JSON.stringify(askedLists)}`,
+            ).toBe(true)
           } else {
             expect(
               asked.some(
@@ -355,10 +358,13 @@ describe('随机对比：多组种子操作以后页面和服务器一样，请�
               store.getSnapshot().logs[date]?.symptoms ??
               snapshot.logs[date]?.symptoms ??
               []
-            rememberAsked(date, 'symptoms', [
-              ...symptoms,
-              `custom:${added.id}`,
-            ])
+            rememberAsked(date, 'symptoms', [...symptoms])
+            if (!symptoms.includes(`custom:${added.id}`)) {
+              rememberAsked(date, 'symptoms', [
+                ...symptoms,
+                `custom:${added.id}`,
+              ])
+            }
           }
           return `addSymptom ${name} ${String(date)}`
         }
