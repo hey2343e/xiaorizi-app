@@ -1,66 +1,113 @@
-// 今日记录的字段、取值和中英文名字都只写在这个文件里。
-// 以后换成后台 shared 里的那份时，主要改这里，组件只引用这里导出的类型和文案。
+// 今日记录的字段、取值和中文名字。
+// 取值和类型以 shared/schemas/period.ts 为准，这里只保留界面用的中文名和辅助函数。
+import {
+  BUILTIN_SYMPTOMS as SHARED_BUILTIN_SYMPTOMS,
+  CUSTOM_SYMPTOM_NAME_MAX_LENGTH,
+  DISCHARGE_VALUES,
+  FLOW_VALUES,
+  INTIMACY_VALUES,
+  MOOD_VALUES,
+  PERIOD_NOTE_MAX_LENGTH,
+  PROTECTION_VALUES,
+  type BuiltinSymptomKey,
+  type PeriodDischarge,
+  type PeriodFlow,
+  type PeriodIntimacy,
+  type PeriodLogDto,
+  type PeriodMood,
+  type PeriodProtection,
+} from '../../../shared/schemas/index.ts'
+import {
+  FLOW_HANDLES,
+  type FlowHandle,
+} from '../../../shared/schemas/period-items.ts'
 
 export const NOT_RECORDED_LABEL = '没记'
 export const MOOD_UNSET_PROMPT = '心情怎么样'
 
 /** 流量：没记是 null，「无」是 none，两者不能混在一起。 */
-export const FLOW_OPTIONS = [
-  { value: 'none', label: '无' },
-  { value: 'light', label: '少' },
-  { value: 'medium', label: '中' },
-  { value: 'heavy', label: '多' },
-] as const
-export type FlowChoice = (typeof FLOW_OPTIONS)[number]['value']
+export const FLOW_OPTIONS = FLOW_VALUES.map((value) => ({
+  value,
+  label:
+    value === 'none'
+      ? '无'
+      : value === 'light'
+        ? '少'
+        : value === 'medium'
+          ? '中'
+          : '多',
+}))
+export type FlowChoice = PeriodFlow
 export type FlowValue = FlowChoice | null
 
 /** 心情：从正上方顺时针排。 */
-export const MOOD_OPTIONS = [
-  { value: 'happy', label: '开心' },
-  { value: 'calm', label: '平静' },
-  { value: 'sensitive', label: '敏感' },
-  { value: 'low', label: '失落' },
-  { value: 'anxious', label: '焦虑' },
-  { value: 'annoyed', label: '烦躁' },
-  { value: 'angry', label: '愤怒' },
-] as const
-export type MoodChoice = (typeof MOOD_OPTIONS)[number]['value']
+const MOOD_LABELS: Record<PeriodMood, string> = {
+  happy: '开心',
+  calm: '平静',
+  sensitive: '敏感',
+  low: '失落',
+  anxious: '焦虑',
+  annoyed: '烦躁',
+  angry: '愤怒',
+}
+export const MOOD_OPTIONS = MOOD_VALUES.map((value) => ({
+  value,
+  label: MOOD_LABELS[value],
+}))
+export type MoodChoice = PeriodMood
 export type MoodValue = MoodChoice | null
 
 /** 内分泌物：没记是 null，「无」是 none。 */
-export const DISCHARGE_OPTIONS = [
-  { value: 'none', label: '无' },
-  { value: 'sticky', label: '黏稠' },
-  { value: 'milky', label: '乳白' },
-  { value: 'stretchy', label: '透明拉丝' },
-  { value: 'other', label: '其他' },
-] as const
-export type DischargeChoice = (typeof DISCHARGE_OPTIONS)[number]['value']
+const DISCHARGE_LABELS: Record<PeriodDischarge, string> = {
+  none: '无',
+  sticky: '黏稠',
+  milky: '乳白',
+  stretchy: '透明拉丝',
+  other: '其他',
+}
+export const DISCHARGE_OPTIONS = DISCHARGE_VALUES.map((value) => ({
+  value,
+  label: DISCHARGE_LABELS[value],
+}))
+export type DischargeChoice = PeriodDischarge
 export type DischargeValue = DischargeChoice | null
 
 /** 房事：没记是 null，「无」是 none。 */
-export const INTIMACY_OPTIONS = [
-  { value: 'none', label: '无' },
-  { value: 'had', label: '有' },
-] as const
-export type IntimacyChoice = (typeof INTIMACY_OPTIONS)[number]['value']
+export const INTIMACY_OPTIONS = INTIMACY_VALUES.map((value) => ({
+  value,
+  label: value === 'none' ? '无' : '有',
+}))
+export type IntimacyChoice = PeriodIntimacy
 export type IntimacyValue = IntimacyChoice | null
 
 /** 保护措施：前三个可多选，「没有」和它们互斥，也可以都不填。 */
-export const PROTECTION_OPTIONS = [
-  { value: 'condom', label: '避孕套' },
-  { value: 'pill', label: '避孕药' },
-  { value: 'other', label: '其他' },
-  { value: 'none', label: '没有' },
-] as const
-export type ProtectionChoice = (typeof PROTECTION_OPTIONS)[number]['value']
+const PROTECTION_LABELS: Record<PeriodProtection, string> = {
+  condom: '避孕套',
+  pill: '避孕药',
+  other: '其他',
+  none: '没有',
+}
+/** 界面顺序：避孕套、避孕药、其他、没有（和原型、docs/02 一致）。 */
+const PROTECTION_ORDER: readonly PeriodProtection[] = [
+  'condom',
+  'pill',
+  'other',
+  'none',
+]
+export const PROTECTION_OPTIONS = PROTECTION_ORDER.filter((value) =>
+  PROTECTION_VALUES.includes(value),
+).map((value) => ({
+  value,
+  label: PROTECTION_LABELS[value],
+}))
+export type ProtectionChoice = PeriodProtection
 export const PROTECTION_LABEL = '保护措施'
-export const PROTECTION_NONE = PROTECTION_OPTIONS[3].value
+export const PROTECTION_NONE = 'none' as const
 
-export const FLOW_NONE = FLOW_OPTIONS[0].value
-export const DISCHARGE_NONE = DISCHARGE_OPTIONS[0].value
-export const INTIMACY_NONE = INTIMACY_OPTIONS[0].value
-export const INTIMACY_HAD = INTIMACY_OPTIONS[1].value
+export const FLOW_NONE = 'none' as const
+export const DISCHARGE_NONE = 'none' as const
+export const INTIMACY_NONE = 'none' as const
+export const INTIMACY_HAD = 'had' as const
 
 export function isIntimacyHad(value: IntimacyValue): boolean {
   return value === INTIMACY_HAD
@@ -71,24 +118,17 @@ export function isFlowRecorded(value: FlowValue): boolean {
   return value !== null && value !== FLOW_NONE
 }
 
-/** 内置症状：英文名固定，中文名只在这里。 */
-export const BUILTIN_SYMPTOMS = [
-  { key: 'cramps', label: '痛经' },
-  { key: 'headache', label: '头痛' },
-  { key: 'backache', label: '腰酸' },
-  { key: 'breast', label: '乳房胀痛' },
-  { key: 'acne', label: '长痘' },
-  { key: 'bloating', label: '腹胀' },
-  { key: 'fatigue', label: '疲劳' },
-  { key: 'diarrhea', label: '腹泻' },
-  { key: 'insomnia', label: '失眠' },
-] as const
-export type BuiltinSymptomKey = (typeof BUILTIN_SYMPTOMS)[number]['key']
+/** 内置症状：英文名和中文名都来自后台那一份。 */
+export const BUILTIN_SYMPTOMS = SHARED_BUILTIN_SYMPTOMS.map((item) => ({
+  key: item.key,
+  label: item.name,
+}))
+export type { BuiltinSymptomKey }
 
 /** 自己加的症状写 custom:<id>，名字由外面传进来。 */
 export const CUSTOM_SYMPTOM_PREFIX = 'custom:'
-export const SYMPTOM_MAX_CHARS = 8
-export const NOTE_MAX_CHARS = 200
+export const SYMPTOM_MAX_CHARS = CUSTOM_SYMPTOM_NAME_MAX_LENGTH
+export const NOTE_MAX_CHARS = PERIOD_NOTE_MAX_LENGTH
 
 export interface CustomSymptom {
   id: string
@@ -108,11 +148,11 @@ export function customSymptomId(key: string): string | null {
 }
 
 /** 流量的把手：花苞（默认）/ 小云。 */
-export const FLOW_HANDLE_OPTIONS = [
-  { value: 'bud', label: '花苞' },
-  { value: 'cloud', label: '小云' },
-] as const
-export type FlowHandle = (typeof FLOW_HANDLE_OPTIONS)[number]['value']
+export const FLOW_HANDLE_OPTIONS = FLOW_HANDLES.map((value) => ({
+  value,
+  label: value === 'bud' ? '花苞' : '小云',
+}))
+export type { FlowHandle }
 
 /** 六项开关的英文名和中文名。 */
 export const LOG_ITEM_KEYS = [
@@ -134,15 +174,8 @@ export const LOG_ITEM_LABELS: Record<LogItemKey, string> = {
   note: '备注',
 }
 
-export interface DayLog {
-  flow: FlowValue
-  mood: MoodValue
-  symptoms: string[]
-  discharge: DischargeValue
-  intimacy: IntimacyValue
-  protection: ProtectionChoice[]
-  note: string | null
-}
+/** 和后台每日记录 DTO 的字段一致，只是没有 date。 */
+export type DayLog = Omit<PeriodLogDto, 'date'>
 
 /** 新建一份「什么都没记」的记录，避免几份表单共用同一个数组。 */
 export function createEmptyDayLog(): DayLog {
