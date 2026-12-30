@@ -1155,7 +1155,17 @@ test('8. 还在存的时候点撤销：等存完再撤，按顺序来', async ({
   await undoToast(page).getByRole('button', { name: '撤销' }).click()
   await expect.poll(() => patches(requests).length).toBe(1)
   await expect(bar(page, '2026-12-19', '等存完')).toBeVisible()
+  // 等撤销那一次 PATCH 的回应回来再查服务器，机器慢时不会查早。
+  const secondPatch = page.waitForResponse((response) => {
+    if (response.request().method() !== 'PATCH') return false
+    const body = (response.request().postDataJSON() ?? {}) as {
+      input?: { date?: string }
+    }
+    return body.input?.date === '2026-12-24'
+  })
   release()
+  const secondResponse = await secondPatch
+  expect(secondResponse.ok()).toBe(true)
   await expect.poll(() => patches(requests).length).toBe(2)
   expect(bodyInput(patches(requests)[0]!).date).toBe('2026-12-19')
   expect(bodyInput(patches(requests)[1]!).date).toBe('2026-12-24')
