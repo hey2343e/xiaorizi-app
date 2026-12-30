@@ -156,15 +156,22 @@ export function usePlainFlowerDates(
   username: string | null,
   today: string,
 ): ReadonlySet<string> {
-  const [cycles, setCycles] = useState<readonly PeriodCycleDto[]>(EMPTY)
+  // 连账号一起记：换账号后的第一帧还没进 effect，也不能画出上一个人的小花。
+  const [cached, setCached] = useState<{
+    username: string
+    cycles: readonly PeriodCycleDto[]
+  }>({ username: '', cycles: EMPTY })
 
   useEffect(() => {
     if (!enabled || username === null || username === '') {
-      setCycles(EMPTY)
+      setCached({ username: username ?? '', cycles: EMPTY })
       return
     }
     const update = (): void =>
-      setCycles(currentPlainFlowerCycles(username) ?? EMPTY)
+      setCached({
+        username,
+        cycles: currentPlainFlowerCycles(username) ?? EMPTY,
+      })
     const unsubscribe = subscribePlainFlowerCycles(username, update)
     update()
     void refreshPlainFlowerCycles(username)
@@ -185,8 +192,16 @@ export function usePlainFlowerDates(
     }
   }, [enabled, username])
 
+  const cycles =
+    enabled && username !== null && cached.username === username
+      ? cached.cycles
+      : EMPTY
+
   return useMemo(
-    () => (enabled ? recordedFlowerDates(cycles, today) : new Set<string>()),
-    [enabled, cycles, today],
+    () =>
+      enabled && username !== null
+        ? recordedFlowerDates(cycles, today)
+        : new Set<string>(),
+    [enabled, username, cycles, today],
   )
 }

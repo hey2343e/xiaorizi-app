@@ -610,11 +610,17 @@ describe('备注草稿：按日期留在内存里，没存上联网后存回原�
     expect(
       await store.updateLog('2026-12-16', { note: '断网写的' }),
     ).toBe(false)
+    expect(
+      await store.updateLog('2026-12-15', { note: '另一天的' }),
+    ).toBe(false)
     expect(store.getSnapshot().noteDrafts).toMatchObject({
       '2026-12-16': '断网写的',
       '2026-12-15': '另一天的',
     })
-    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+    expect(store.getSnapshot().noteFailed).toEqual([
+      '2026-12-15',
+      '2026-12-16',
+    ])
     await store.whenIdle()
 
     store.setOnline(true)
@@ -641,5 +647,200 @@ describe('备注草稿：按日期留在内存里，没存上联网后存回原�
     store.setAuth('bob')
     expect(store.getSnapshot().noteDrafts).toEqual({})
     expect(store.getSnapshot().noteFailed).toEqual([])
+  })
+
+  it('自动重存前先取服务器：服务器就是草稿，清掉草稿和没存上，不再存', async () => {
+    const { api, store } = await createLoaded({
+      logs: [log({ date: '2026-12-16', note: '原来' })],
+    })
+    api.manual = true
+    store.setNoteDraft('2026-12-16', '已经存上但回应丢了')
+    const pending = store.updateLog('2026-12-16', {
+      note: '已经存上但回应丢了',
+    })
+    await flush()
+    expect(api.pending.map((item) => item.method)).toEqual(['updateLog'])
+    // 假服务器在收到请求时已经写好，回应丢了。
+    api.rejectNext(new NetworkError())
+    expect(await pending).toBe(false)
+    await store.whenIdle()
+    expect(api.logs.get('2026-12-16')?.note).toBe('已经存上但回应丢了')
+    expect(store.getSnapshot().noteDrafts['2026-12-16']).toBe(
+      '已经存上但回应丢了',
+    )
+    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+
+    api.manual = false
+    const before = api.calls.filter((call) => call.method === 'updateLog').length
+    store.retryNote('2026-12-16')
+    await store.whenIdle()
+    expect(store.getSnapshot().noteDrafts).toEqual({})
+    expect(store.getSnapshot().noteFailed).toEqual([])
+    expect(store.getSnapshot().logs['2026-12-16']?.note).toBe(
+      '已经存上但回应丢了',
+    )
+    expect(
+      api.calls.filter((call) => call.method === 'updateLog'),
+    ).toHaveLength(before)
+  })
+
+  it('自动重存前先取服务器：还是打草稿之前那份，照常存', async () => {
+    const { api, store } = await createLoaded({
+      logs: [log({ date: '2026-12-16', note: '原来' })],
+    })
+    store.setNoteDraft('2026-12-16', '新写的')
+    store.setOnline(false)
+    expect(
+      await store.updateLog('2026-12-16', { note: '新写的' }),
+    ).toBe(false)
+    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+
+    store.setOnline(true)
+    await store.whenIdle()
+    expect(api.logs.get('2026-12-16')?.note).toBe('新写的')
+    expect(store.getSnapshot().noteDrafts).toEqual({})
+    expect(store.getSnapshot().noteFailed).toEqual([])
+    expect(
+      api.calls.some(
+        (call) =>
+          call.method === 'listLogs' &&
+          call.args[0] === '2026-12-16' &&
+          call.args[1] === '2026-12-16',
+      ),
+    ).toBe(true)
+  })
+
+  it('自动重存前先取服务器：别的设备改过，不自动存，留着草稿和没存上；自己改字才存', async () => {
+    const { api, store } = await createLoaded({
+      logs: [log({ date: '2026-12-16', note: '原来' })],
+    })
+    store.setNoteDraft('2026-12-16', '我断网写的')
+    store.setOnline(false)
+    await store.updateLog('2026-12-16', { note: '我断网写的' })
+    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+
+    // 另一台设备把同一天改成新的。
+    api.logs.set(
+      '2026-12-16',
+      log({ date: '2026-12-16', note: '别人写的' }),
+    )
+    store.setOnline(true)
+    await store.whenIdle()
+    expect(api.logs.get('2026-12-16')?.note).toBe('别人写的')
+    expect(store.getSnapshot().noteDrafts['2026-12-16']).toBe('我断网写的')
+    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+    expect(
+      api.calls.filter((call) => call.method === 'updateLog'),
+    ).toHaveLength(0)
+
+    // 用户自己再动手改字：按他最后写的存。
+    store.setNoteDraft('2026-12-16', '我最后写的')
+    expect(
+      await store.updateLog('2026-12-16', { note: '我最后写的' }),
+    ).toBe(true)
+    await store.whenIdle()
+    expect(api.logs.get('2026-12-16')?.note).toBe('我最后写的')
+    expect(store.getSnapshot().noteDrafts).toEqual({})
+    expect(store.getSnapshot().noteFailed).toEqual([])
+  })
+
+  it('自动重存前先取服务器：取失败什么都不变，等下一次机会再存', async () => {
+    const { api, store } = await createLoaded({
+      logs: [log({ date: '2026-12-16', note: '原来' })],
+    })
+    store.setNoteDraft('2026-12-16', '断网写的')
+    store.setOnline(false)
+    await store.updateLog('2026-12-16', { note: '断网写的' })
+    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+
+    api.failNext(new NetworkError())
+    store.setOnline(true)
+    await store.whenIdle()
+    expect(store.getSnapshot().noteDrafts['2026-12-16']).toBe('断网写的')
+    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+    expect(api.logs.get('2026-12-16')?.note).toBe('原来')
+    expect(
+      api.calls.filter((call) => call.method === 'updateLog'),
+    ).toHaveLength(0)
+    const exactChecks = api.calls.filter(
+      (call) =>
+        call.method === 'listLogs' &&
+        call.args[0] === '2026-12-16' &&
+        call.args[1] === '2026-12-16',
+    )
+    expect(exactChecks).toHaveLength(1)
+    await flush()
+    expect(
+      api.calls.filter(
+        (call) =>
+          call.method === 'listLogs' &&
+          call.args[0] === '2026-12-16' &&
+          call.args[1] === '2026-12-16',
+      ),
+    ).toHaveLength(1)
+
+    // 下一次机会再取一次，这次取到了就照常存。
+    await store.refresh()
+    await store.whenIdle()
+    expect(api.logs.get('2026-12-16')?.note).toBe('断网写的')
+    expect(store.getSnapshot().noteDrafts).toEqual({})
+    expect(store.getSnapshot().noteFailed).toEqual([])
+  })
+
+  it('取和存之间用户又打字，存的是最新的字；同一天两处只取一次、只存一次', async () => {
+    const { api, store } = await createLoaded({
+      logs: [log({ date: '2026-12-16', note: '原来' })],
+    })
+    store.setNoteDraft('2026-12-16', '第一版')
+    api.failNext(new NetworkError())
+    expect(await store.updateLog('2026-12-16', { note: '第一版' })).toBe(false)
+    expect(store.getSnapshot().noteFailed).toEqual(['2026-12-16'])
+    const failedCalls = api.calls.filter(
+      (call) => call.method === 'updateLog',
+    ).length
+
+    api.manual = true
+    store.retryNote('2026-12-16')
+    store.retryNote('2026-12-16')
+    await flush()
+    expect(api.pending.map((item) => item.method)).toEqual(['listLogs'])
+
+    // 取还没回来时用户又打了一个字。
+    store.setNoteDraft('2026-12-16', '第二版')
+    api.resolveNext()
+    await flush()
+    expect(api.pending.map((item) => item.method)).toEqual(['updateLog'])
+    expect(api.calls.at(-1)?.args[1]).toEqual({
+      note: '第二版',
+      today: TODAY,
+    })
+    api.resolveNext()
+    await store.whenIdle()
+    expect(api.logs.get('2026-12-16')?.note).toBe('第二版')
+    expect(store.getSnapshot().noteDrafts).toEqual({})
+    expect(
+      api.calls.filter(
+        (call) =>
+          call.method === 'listLogs' &&
+          call.args[0] === '2026-12-16' &&
+          call.args[1] === '2026-12-16',
+      ),
+    ).toHaveLength(1)
+    expect(
+      api.calls.filter((call) => call.method === 'updateLog'),
+    ).toHaveLength(failedCalls + 1)
+  })
+
+  it('刷新数据不重发没失败过、还在等 0.6 秒的正常草稿', async () => {
+    const { api, store } = await createLoaded()
+    store.setNoteDraft('2026-12-16', '正在等计时')
+    await store.refresh()
+    await store.whenIdle()
+    expect(store.getSnapshot().noteDrafts['2026-12-16']).toBe('正在等计时')
+    expect(store.getSnapshot().noteFailed).toEqual([])
+    expect(
+      api.calls.filter((call) => call.method === 'updateLog'),
+    ).toHaveLength(0)
+    expect(api.logs.get('2026-12-16')?.note).toBeUndefined()
   })
 })

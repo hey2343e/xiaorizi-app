@@ -170,6 +170,7 @@ export interface DayLogFormProps {
   noteDraft?: string
   noteFailed?: boolean
   onNoteDraftChange?: (raw: string) => void
+  onNoteRetry?: () => void
 }
 
 export function DayLogForm({
@@ -189,6 +190,7 @@ export function DayLogForm({
   noteDraft,
   noteFailed,
   onNoteDraftChange,
+  onNoteRetry,
 }: DayLogFormProps) {
   const autoId = useId()
   const scopeId = id ?? autoId
@@ -358,6 +360,7 @@ export function DayLogForm({
             draft={noteDraft}
             failed={noteFailed}
             onDraftChange={onNoteDraftChange}
+            onRetryNote={onNoteRetry}
           />
         </div>
       ) : null}

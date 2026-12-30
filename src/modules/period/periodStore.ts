@@ -89,6 +89,8 @@ export interface PeriodStore {
   deleteCycle(id: string): Promise<boolean>
   updateLog(date: string, patch: PeriodLogPatch): Promise<boolean>
   setNoteDraft(date: string, raw: string): void
+  /** 自动重存前先看一眼服务器；只处理上次没存上的草稿。 */
+  retryNote(date: string): void
   addSymptom(name: string, date?: string): CustomSymptomDto | null
   removeSymptom(id: string): void
   toastAction(): void
@@ -304,7 +306,13 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
   let logSeq = 0
   const logFieldWaiters = new Map<number, Array<(ok: boolean) => void>>()
   const noteDrafts = new Map<string, string>()
+  /** 第一次开始打字前，本机知道的那份服务器备注；存在就跟着草稿。 */
+  const noteBaselines = new Map<string, string | null>()
+  /** 发现别的设备改过时的服务器备注，等用户自己动手改字再用。 */
+  const noteConflictServers = new Map<string, string | null>()
   const noteFailed = new Set<string>()
+  /** 同一天正在取服务器备注，两处同时触发也只取一次。 */
+  const noteCheckInFlight = new Map<string, Promise<void>>()
 
   let listInFlight = false
   let refreshInFlight = false
@@ -401,6 +409,27 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
 
   function snapshotNoteDrafts(): Record<string, string> {
     return Object.fromEntries(noteDrafts)
+  }
+
+  /** 只更新本机已知的备注那一格，不动其他还在路上的改动。 */
+  function updateConfirmedNote(date: string, note: string | null): boolean {
+    const existing = confirmedLogs.get(date)
+    if (!existing) {
+      if (note === null) return false
+      confirmedLogs.set(date, {
+        date,
+        ...emptyLog(),
+        note,
+      })
+      logDateVersion.set(date, (logDateVersion.get(date) ?? 0) + 1)
+      return true
+    }
+    if (existing.note === note) return false
+    const next: PeriodLogDto = { ...existing, note }
+    if (isEmptyLogDto(next)) confirmedLogs.delete(date)
+    else confirmedLogs.set(date, next)
+    logDateVersion.set(date, (logDateVersion.get(date) ?? 0) + 1)
+    return true
   }
 
   function currentDisplayedLog(date: string): DayLog {
@@ -847,11 +876,18 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
         if (sent.some((item) => item.field === 'note')) {
           const draft = noteDrafts.get(date)
           const confirmedNote = confirmedLogs.get(date)?.note ?? null
+          noteConflictServers.delete(date)
           if (draft === undefined) {
             noteFailed.delete(date)
+            noteBaselines.delete(date)
           } else if (noteDraftMatches(draft, confirmedNote)) {
             noteDrafts.delete(date)
             noteFailed.delete(date)
+            noteBaselines.delete(date)
+          } else {
+            // 存的是上一版，框里已经有了更新的字：服务器已知的是刚存好的这份。
+            noteFailed.delete(date)
+            noteBaselines.set(date, confirmedNote)
           }
         }
       } else if (failed) {
@@ -865,19 +901,24 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
           settleLogField(seq, false)
         }
         if (sent.some((item) => item.field === 'note')) {
+          const confirmedNote = confirmedLogs.get(date)?.note ?? null
           if (!noteDrafts.has(date)) {
             const sentNote = (patch as Record<string, unknown>).note
             noteDrafts.set(
               date,
               typeof sentNote === 'string' ? sentNote : '',
             )
+            if (!noteBaselines.has(date)) {
+              noteBaselines.set(date, confirmedNote)
+            }
           }
-          const confirmedNote = confirmedLogs.get(date)?.note ?? null
           if (!noteDraftMatches(noteDrafts.get(date) ?? '', confirmedNote)) {
             noteFailed.add(date)
           } else {
             noteDrafts.delete(date)
             noteFailed.delete(date)
+            noteBaselines.delete(date)
+            noteConflictServers.delete(date)
           }
         }
         // 备注没存上时框里会留着草稿、自己写「没存上」，不弹已经改回来的提示。
@@ -1049,7 +1090,10 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     logPumpScheduled.clear()
     logDateVersion.clear()
     noteDrafts.clear()
+    noteBaselines.clear()
+    noteConflictServers.clear()
     noteFailed.clear()
+    noteCheckInFlight.clear()
     settleAllLogFields(false)
     listInFlight = false
     refreshInFlight = false
@@ -1153,11 +1197,27 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     const hasNote = 'note' in patch && patch.note !== undefined
     if (hasNote) {
       const noteText = clampNoteChars(patch.note ?? '', NOTE_MAX_CHARS)
-      if (!noteDrafts.has(date)) noteDrafts.set(date, noteText)
       const confirmedNote = confirmedLogs.get(date)?.note ?? null
+      const previousDraft = noteDrafts.get(date)
+      if (previousDraft === undefined) {
+        if (!noteDraftMatches(noteText, confirmedNote)) {
+          noteDrafts.set(date, noteText)
+          noteBaselines.set(date, confirmedNote)
+          noteConflictServers.delete(date)
+        }
+      } else if (previousDraft !== noteText) {
+        if (noteConflictServers.has(date)) {
+          // 别的设备改过之后，用户又亲手改了字：按他最后写的存。
+          noteBaselines.set(date, noteConflictServers.get(date) ?? null)
+          noteConflictServers.delete(date)
+        }
+        noteDrafts.set(date, noteText)
+      }
       if (noteDraftMatches(noteText, confirmedNote)) {
         noteDrafts.delete(date)
         noteFailed.delete(date)
+        noteBaselines.delete(date)
+        noteConflictServers.delete(date)
       }
     }
     if (!online) {
@@ -1199,37 +1259,125 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     if (noteDraftMatches(next, confirmedNote)) {
       const hadDraft = noteDrafts.delete(date)
       const hadFailed = noteFailed.delete(date)
+      noteBaselines.delete(date)
+      noteConflictServers.delete(date)
       if (hadDraft || hadFailed) emit()
       return
     }
-    if (noteDrafts.get(date) === next) return
+    const previous = noteDrafts.get(date)
+    if (previous === next) return
+    if (previous === undefined) {
+      // 第一次开始打字：记下打草稿之前本机知道的那份。
+      noteBaselines.set(date, confirmedNote)
+      noteConflictServers.delete(date)
+    } else if (noteConflictServers.has(date)) {
+      // 冲突之后用户自己又动手改了字：从他知道的服务器那份重新算。
+      noteBaselines.set(date, noteConflictServers.get(date) ?? null)
+      noteConflictServers.delete(date)
+    }
     noteDrafts.set(date, next)
     emit()
   }
 
   function retryNoteDrafts(): void {
     if (currentUser === null || !online) return
-    for (const [date, raw] of [...noteDrafts]) {
-      const confirmedNote = confirmedLogs.get(date)?.note ?? null
-      const value = normalizeNote(raw)
-      if (noteDraftMatches(raw, confirmedNote)) {
+    for (const date of [...noteFailed]) {
+      if (!noteDrafts.has(date)) {
+        noteFailed.delete(date)
+        noteBaselines.delete(date)
+        noteConflictServers.delete(date)
+        continue
+      }
+      retryNote(date)
+    }
+  }
+
+  function retryNote(date: string): void {
+    if (currentUser === null || !online) return
+    if (!noteFailed.has(date)) return
+    if (noteDrafts.get(date) === undefined) {
+      noteFailed.delete(date)
+      noteBaselines.delete(date)
+      noteConflictServers.delete(date)
+      return
+    }
+    if (noteCheckInFlight.has(date)) return
+    const confirmedNote = confirmedLogs.get(date)?.note ?? null
+    const raw = noteDrafts.get(date) ?? ''
+    if (noteDraftMatches(raw, confirmedNote)) {
+      noteDrafts.delete(date)
+      noteFailed.delete(date)
+      noteBaselines.delete(date)
+      noteConflictServers.delete(date)
+      emit()
+      return
+    }
+    const value = normalizeNote(raw)
+    const overlay = logOverlays.get(date)?.get('note')
+    if (overlay && sameValue('note', overlay.value, value)) {
+      if (!logInFlight.has(date)) scheduleLogPump(date)
+      return
+    }
+    if (logInFlight.get(date)?.fields.some((item) => item.field === 'note')) {
+      return
+    }
+    const epoch = sessionEpoch
+    const task = (async () => {
+      let serverNote: string | null
+      try {
+        const result = await api.listLogs(date, date)
+        if (epoch !== sessionEpoch) return
+        const found = result.logs.find((log) => log.date === date)
+        serverNote = found?.note ?? null
+      } catch (error) {
+        if (epoch !== sessionEpoch) return
+        if (isAbort(error)) return
+        // 取失败什么都不变，等下一次机会；不自己转圈重试。
+        return
+      }
+      if (epoch !== sessionEpoch) return
+      const currentDraft = noteDrafts.get(date)
+      if (currentDraft === undefined) return
+      if (noteDraftMatches(currentDraft, serverNote)) {
+        // 服务器上就是这份草稿：其实已经存上了。
         noteDrafts.delete(date)
         noteFailed.delete(date)
+        noteBaselines.delete(date)
+        noteConflictServers.delete(date)
+        updateConfirmedNote(date, serverNote)
         emit()
-        continue
+        return
       }
-      const overlay = logOverlays.get(date)?.get('note')
-      if (overlay && sameValue('note', overlay.value, value)) {
-        if (!logInFlight.has(date)) scheduleLogPump(date)
-        continue
+      const baseline = noteBaselines.has(date)
+        ? noteBaselines.get(date) ?? null
+        : confirmedNote
+      if (noteDraftMatches(baseline ?? '', serverNote)) {
+        // 打草稿之前那份没变：没有别人动过，照常存最新的字。
+        noteConflictServers.delete(date)
+        const latest = noteDrafts.get(date)
+        if (latest === undefined) return
+        const latestValue = normalizeNote(latest)
+        if (noteDraftMatches(latest, serverNote)) {
+          noteDrafts.delete(date)
+          noteFailed.delete(date)
+          noteBaselines.delete(date)
+          updateConfirmedNote(date, serverNote)
+          emit()
+          return
+        }
+        void updateLog(date, { note: latestValue })
+        return
       }
-      if (
-        logInFlight.get(date)?.fields.some((item) => item.field === 'note')
-      ) {
-        continue
-      }
-      void updateLog(date, { note: value })
+      // 服务器和草稿、打草稿之前那份都不一样：别的设备改过，不自动存。
+      // 留着草稿和没存上；本机也记住服务器这份，用户自己再改字时按他的来。
+      noteConflictServers.set(date, serverNote)
+      if (updateConfirmedNote(date, serverNote)) emit()
+    })()
+    noteCheckInFlight.set(date, task)
+    const cleanup = (): void => {
+      if (noteCheckInFlight.get(date) === task) noteCheckInFlight.delete(date)
     }
+    void task.then(cleanup, cleanup)
   }
 
   function addSymptom(name: string, date?: string): CustomSymptomDto | null {
@@ -1409,7 +1557,8 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
       !symptomSending &&
       logInFlight.size === 0 &&
       logPumpScheduled.size === 0 &&
-      logOverlays.size === 0
+      logOverlays.size === 0 &&
+      noteCheckInFlight.size === 0
     )
   }
 
@@ -1478,6 +1627,7 @@ export function createPeriodStore(options: PeriodStoreOptions): PeriodStore {
     deleteCycle,
     updateLog,
     setNoteDraft,
+    retryNote,
     addSymptom,
     removeSymptom,
     toastAction,

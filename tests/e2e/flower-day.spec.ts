@@ -31,6 +31,18 @@ function shanghaiToday(): string {
   return `${pick('year')}-${pick('month')}-${pick('day')}`
 }
 
+/** 和后台一样：手机传来的 today 必须正好是此刻地球上某个地方的今天。 */
+function isEarthDay(date: string): boolean {
+  const now = Date.now()
+  const earliest = new Date(now - 12 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10)
+  const latest = new Date(now + 14 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10)
+  return date >= earliest && date <= latest
+}
+
 async function apiOrigin(page: Page): Promise<string> {
   const res = await page.request.get('/api/setup/status')
   expect(res.ok()).toBe(true)
@@ -572,8 +584,13 @@ test('展开时换月备注存到原来那天；没到的日子只写提示', as
   page,
 }, testInfo) => {
   const serverToday = shanghaiToday()
-  const today = addDays(serverToday, -1)
+  const serverParts = parseDateParts(serverToday)!
+  const yesterday = addDays(serverToday, -1)
+  // 昨天在地球上某个地方是今天时用它；否则用服务器今天，免得手机日期被后台当成不对。
+  const today = isEarthDay(yesterday) ? yesterday : serverToday
   const nowParts = parseDateParts(today)!
+  const futureDate = addDays(today, 1)
+  const futureParts = parseDateParts(futureDate)!
   const prevYear = nowParts.month === 1 ? nowParts.year - 1 : nowParts.year
   const prevMonth = nowParts.month === 1 ? 12 : nowParts.month - 1
   const prevDate = dateInMonth(prevYear, prevMonth, 18)
@@ -602,16 +619,35 @@ test('展开时换月备注存到原来那天；没到的日子只写提示', as
     .getByRole('button', { name: '今天', exact: true })
     .dispatchEvent('click')
   await expect(page.locator('.hd-topbar__titles h1')).toContainText(
-    `${nowParts.month}月`,
+    `${serverParts.month}月`,
     { timeout: 5000 },
   )
   await expectServerNote(page, origin, prevDate, '换月保存')
   expect(await serverNote(page, origin, today)).toBeNull()
 
-  // 没到的日子：明天（服务器今天）
-  await expect(cellIn(nowPage(page), serverToday)).toBeVisible()
-  await cellIn(nowPage(page), serverToday).click()
-  await expect(card).toHaveAttribute('data-date', serverToday)
+  // 没到的日子：明天
+  await expect(page.locator('.hd-flowerpage')).not.toHaveAttribute(
+    'data-day',
+    '',
+  )
+  if (
+    futureParts.year !== serverParts.year ||
+    futureParts.month !== serverParts.month
+  ) {
+    await page
+      .getByRole('button', { name: `看 ${serverParts.year} 年的年历`, exact: true })
+      .click()
+    const futureKey = `${futureParts.year}-${futureParts.month}`
+    await expect(page.locator(`.hd-mini[data-ym="${futureKey}"]`)).toBeVisible()
+    await page.locator(`.hd-mini[data-ym="${futureKey}"]`).click()
+    await expect(page.locator('.hd-topbar__titles h1')).toContainText(
+      `${futureParts.month}月`,
+      { timeout: 5000 },
+    )
+  }
+  await expect(cellIn(nowPage(page), futureDate)).toBeVisible()
+  await cellIn(nowPage(page), futureDate).click()
+  await expect(card).toHaveAttribute('data-date', futureDate)
   await expect(card).toContainText('还没到这一天，到了再记。')
   await expect(card.locator('.hd-log')).toHaveCount(0)
 })
@@ -899,7 +935,9 @@ test('没存上的备注：断网换天切回草稿还在，联网存回原来�
   page,
 }, testInfo) => {
   const serverToday = shanghaiToday()
-  const baseToday = addDays(serverToday, -1)
+  const yesterday = addDays(serverToday, -1)
+  // 昨天在地球上某个地方是今天时用它；否则用服务器今天。
+  const baseToday = isEarthDay(yesterday) ? yesterday : serverToday
   const nextDay = addDays(baseToday, 1)
   const otherDay = addDays(baseToday, -1)
   const otherParts = parseDateParts(otherDay)!
@@ -1320,5 +1358,110 @@ test('备注回应丢了写没存上：焦点、切回这一天、回前台各�
   })
   await expect(card.getByText('没存上')).toHaveCount(0, { timeout: 5000 })
   expect(await serverNote(page, origin, serverToday)).toBe('前台重存')
-  expect(noteRequests).toBeGreaterThanOrEqual(4)
+  // 服务器上已经是这份草稿：只看一眼就消掉，不再重存一次。
+  expect(noteRequests).toBe(3)
+})
+
+test('自动重存前先看服务器：另一台设备改过，不盖掉；自己改字才存', async ({
+  page,
+  browser,
+}, testInfo) => {
+  const serverToday = shanghaiToday()
+  const { origin } = await prepare(page, testInfo, 87, {
+    browserToday: serverToday,
+    cycles: [[addDays(serverToday, -12), addDays(serverToday, -8)]],
+  })
+  const user = accountAt(testInfo, 'categoryUsers', 87)
+  const contextB = await browser.newContext({
+    baseURL: origin,
+    timezoneId: 'Asia/Shanghai',
+    viewport: { width: 390, height: 844 },
+  })
+  try {
+    const pageB = await contextB.newPage()
+    await loginApi(pageB, origin, user)
+
+    await gotoCalendar(page)
+    await enterFlower(page)
+    const now = nowPage(page)
+    const card = page.locator('.hd-dayview')
+    await cellIn(now, serverToday).click()
+    await expect(card).toHaveAttribute('data-date', serverToday)
+    const note = card.locator('textarea')
+
+    // 甲断网打字：没存上，草稿留在框里。
+    await note.fill('甲断网写的')
+    await page.context().setOffline(true)
+    await expect(card.getByText('没存上')).toBeVisible({ timeout: 5000 })
+    await expect(note).toHaveValue('甲断网写的')
+
+    // 乙用同一个账号登录（另一个浏览器上下文），把同一天的备注改成新的。
+    const patched = await pageB.request.patch(
+      `${origin}/api/period/logs/${serverToday}`,
+      {
+        headers: { origin },
+        data: { note: '乙改的', today: serverToday },
+      },
+    )
+    expect(patched.ok(), await patched.text()).toBe(true)
+    expect(await serverNote(page, origin, serverToday)).toBe('乙改的')
+
+    const exactNoteGet = () =>
+      page.waitForResponse((response) => {
+        const url = new URL(response.url())
+        return (
+          response.request().method() === 'GET' &&
+          url.pathname === '/api/period/logs' &&
+          url.searchParams.get('from') === serverToday &&
+          url.searchParams.get('to') === serverToday
+        )
+      })
+    const expectStillB = async (): Promise<void> => {
+      await expect(note).toHaveValue('甲断网写的')
+      await expect(card.getByText('没存上')).toBeVisible()
+      expect(await serverNote(page, origin, serverToday)).toBe('乙改的')
+    }
+
+    // 甲联网：先取服务器，发现是乙写的，不自动存。
+    const onlineGet = exactNoteGet()
+    await page.context().setOffline(false)
+    expect((await onlineGet).ok()).toBe(true)
+    await expectStillB()
+
+    // 点进框：先取服务器，还是不自动存。
+    const focusGet = exactNoteGet()
+    await note.focus()
+    expect((await focusGet).ok()).toBe(true)
+    await expectStillB()
+
+    // 切后台再回前台：先取服务器，还是不自动存。
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    const visibleGet = exactNoteGet()
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect((await visibleGet).ok()).toBe(true)
+    await expectStillB()
+
+    // 甲自己再动手改字：按他最后写的存。
+    await note.fill('甲最后写的')
+    await note.blur()
+    await expect
+      .poll(() => serverNote(page, origin, serverToday), { timeout: 5000 })
+      .toBe('甲最后写的')
+    await expect(card.getByText('没存上')).toHaveCount(0, { timeout: 5000 })
+    await expect(note).toHaveValue('甲最后写的')
+  } finally {
+    await contextB.close()
+  }
 })

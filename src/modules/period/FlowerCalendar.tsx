@@ -974,6 +974,7 @@ export function FlowerCalendar({
                       onNoteDraftChange={(raw) =>
                         store.setNoteDraft(selected, raw)
                       }
+                      onNoteRetry={() => store.retryNote(selected)}
                     />
                   ) : null}
                 </FlowerMonthPage>
@@ -1037,6 +1038,7 @@ export function FlowerCalendar({
                     onNoteDraftChange={(raw) =>
                       store.setNoteDraft(today, raw)
                     }
+                    onNoteRetry={() => store.retryNote(today)}
                   />
                 </div>
               </section>

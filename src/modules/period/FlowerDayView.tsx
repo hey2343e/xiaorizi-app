@@ -28,6 +28,7 @@ export interface FlowerDayViewProps {
   noteDraft?: string
   noteFailed?: boolean
   onNoteDraftChange?: (raw: string) => void
+  onNoteRetry?: () => void
 }
 
 export function FlowerDayView({
@@ -47,6 +48,7 @@ export function FlowerDayView({
   noteDraft,
   noteFailed,
   onNoteDraftChange,
+  onNoteRetry,
 }: FlowerDayViewProps) {
   const sectionRef = useRef<HTMLElement>(null)
   const [listMounted, setListMounted] = useState(open)
@@ -112,6 +114,7 @@ export function FlowerDayView({
             noteDraft={noteDraft}
             noteFailed={noteFailed}
             onNoteDraftChange={onNoteDraftChange}
+            onNoteRetry={onNoteRetry}
           />
         )}
       </div>

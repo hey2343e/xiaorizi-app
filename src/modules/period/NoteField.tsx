@@ -25,6 +25,8 @@ export interface NoteFieldProps {
   failed?: boolean
   /** 每次输入马上把草稿交给 periodStore。 */
   onDraftChange?: (raw: string) => void
+  /** 自动重存前由 periodStore 先看一眼服务器。 */
+  onRetryNote?: () => void
 }
 
 function LocalNoteField({
@@ -141,24 +143,33 @@ function StoreNoteField({
   draft,
   failed,
   onDraftChange,
+  onRetryNote,
 }: Required<Pick<NoteFieldProps, 'onChange' | 'disabled' | 'onDraftChange'>> &
-  Pick<NoteFieldProps, 'value' | 'prefix' | 'draft' | 'failed'>) {
+  Pick<NoteFieldProps, 'value' | 'prefix' | 'draft' | 'failed' | 'onRetryNote'>) {
   const autoId = useId()
   const display = draft ?? value ?? ''
   const onChangeRef = useRef(onChange)
   const onDraftChangeRef = useRef(onDraftChange)
+  const onRetryNoteRef = useRef(onRetryNote)
   const valueRef = useRef(value)
   const displayRef = useRef(display)
   const disabledRef = useRef(disabled)
   const failedRef = useRef(failed)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastSentRef = useRef<string | null>(value)
+  /** 本框里最后一次亲手打的字；别处传来的草稿不算。 */
+  const localEditRef = useRef<string | null>(null)
   onChangeRef.current = onChange
   onDraftChangeRef.current = onDraftChange
+  onRetryNoteRef.current = onRetryNote
   valueRef.current = value
   displayRef.current = display
   disabledRef.current = disabled
   failedRef.current = failed
+  // 同一天两处显示同一份没存上的草稿：没亲手改过的那一处不能在切后台或卸载时重发。
+  if (failed && draft !== undefined && localEditRef.current !== display) {
+    lastSentRef.current = normalizeNote(display)
+  }
 
   const clearTimer = (): void => {
     if (timerRef.current !== null) {
@@ -182,6 +193,10 @@ function StoreNoteField({
     const text = normalizeNote(displayRef.current)
     if (text === (valueRef.current ?? null)) return
     lastSentRef.current = text
+    if (onRetryNoteRef.current) {
+      onRetryNoteRef.current()
+      return
+    }
     onChangeRef.current(text)
   }
   const retryRef = useRef(retry)
@@ -219,6 +234,7 @@ function StoreNoteField({
   const input = (raw: string): void => {
     const next = clampNoteChars(raw, NOTE_MAX_CHARS)
     displayRef.current = next
+    localEditRef.current = next
     onDraftChangeRef.current(next)
     clearTimer()
     if (disabledRef.current) return

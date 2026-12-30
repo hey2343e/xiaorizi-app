@@ -494,6 +494,7 @@ export const ACCOUNT_ALLOCATIONS = {
   'categoryUsers:84': { spec: 'flower-day.spec.ts', title: '花期往下滚一段再点开一天收回：回到点开前的滚动位置' },
   'categoryUsers:85': { spec: 'flower-day.spec.ts', title: '备注回应丢了写没存上：焦点、切回这一天、回前台各重存一次后消掉' },
   'categoryUsers:86': { spec: 'flower-calendar.spec.ts', title: '第一次填三样的日期框：今天能选、明天以后不能选且读屏说得出' },
+  'categoryUsers:87': { spec: 'flower-day.spec.ts', title: '自动重存前先看服务器：另一台设备改过，不盖掉；自己改字才存' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();

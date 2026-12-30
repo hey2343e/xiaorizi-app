@@ -1738,13 +1738,48 @@ test.describe('选日期补充修复', () => {
     await gotoDesign(page)
     const { dialog } = await openDatePicker(page)
 
+    // 点箭头、聚焦日期、按方向键放在同一个任务里：
+    // 动画结束时会把原来那页的日期卸载，分开做时偶尔会在聚焦和按键之间动画结束，
+    // 焦点掉回 body、方向键没人接，标题已经换月但日期没拿到焦点。
+    const turnThenArrow = async (
+      arrow: '下个月' | '上个月',
+      fromDate: string,
+      key: 'ArrowRight' | 'ArrowLeft',
+    ): Promise<void> => {
+      const state = await dialog.evaluate(
+        (element, options) => {
+          const pages = element.querySelector<HTMLElement>('.hd-pages')
+          const arrowButton = [
+            ...element.querySelectorAll<HTMLButtonElement>('button'),
+          ].find(
+            (button) => button.getAttribute('aria-label') === options.arrow,
+          )
+          const day = pages?.querySelector<HTMLButtonElement>(
+            `.hd-page[data-at="now"] button.hd-day[data-date="${options.fromDate}"]`,
+          )
+          if (!arrowButton || !day) {
+            return { clicked: false, moving: false, focused: false }
+          }
+          arrowButton.click()
+          const moving = pages?.hasAttribute('data-moving') ?? false
+          day.focus()
+          const focused = document.activeElement === day
+          day.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: options.key,
+              bubbles: true,
+              cancelable: true,
+            }),
+          )
+          return { clicked: true, moving, focused }
+        },
+        { arrow, fromDate, key },
+      )
+      expect(state).toEqual({ clicked: true, moving: true, focused: true })
+    }
+
     // 向后翻页途中 ArrowRight 跨到 1 月。
-    await dialog.getByRole('button', { name: '下个月' }).click()
-    await expect(dialog.locator('.hd-pages')).toHaveAttribute('data-moving')
-    await nowPage(dialog)
-      .locator('button.hd-day[data-date="2026-12-31"]')
-      .focus()
-    await page.keyboard.press('ArrowRight')
+    await turnThenArrow('下个月', '2026-12-31', 'ArrowRight')
     await expect(nowTitle(dialog)).toHaveText('2027年1月')
     await expect(
       nowPage(dialog).locator('button.hd-day[data-date="2027-01-01"]'),
@@ -1752,12 +1787,7 @@ test.describe('选日期补充修复', () => {
     await expectPagerClean(dialog)
 
     // 向前翻页途中 ArrowLeft 跨回 12 月。
-    await dialog.getByRole('button', { name: '上个月' }).click()
-    await expect(dialog.locator('.hd-pages')).toHaveAttribute('data-moving')
-    await nowPage(dialog)
-      .locator('button.hd-day[data-date="2027-01-01"]')
-      .focus()
-    await page.keyboard.press('ArrowLeft')
+    await turnThenArrow('上个月', '2027-01-01', 'ArrowLeft')
     await expect(nowTitle(dialog)).toHaveText('2026年12月')
     await expect(
       nowPage(dialog).locator('button.hd-day[data-date="2026-12-31"]'),
