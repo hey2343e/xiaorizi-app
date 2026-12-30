@@ -27,6 +27,7 @@ import { FlowerSection } from './showcase/FlowerSection'
 import { ExamplesSection } from './showcase/ExamplesSection'
 import { FeedbackSection } from './showcase/FeedbackSection'
 import { IconSection } from './showcase/IconSection'
+import { PeriodLogSection } from './showcase/PeriodLogSection'
 import { ThemeSamples } from './showcase/ThemeSamples'
 import { ThemeSwitcher } from './showcase/ThemeSwitcher'
 import { TypographySection } from './showcase/TypographySection'
@@ -243,6 +244,7 @@ export function DesignPage() {
             flowerMode={flowerMode}
             onFlowerModeChange={handleFlowerModeChange}
           />
+          <PeriodLogSection />
         </div>
       </div>
       <BottomSheet
