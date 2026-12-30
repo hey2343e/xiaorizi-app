@@ -34,6 +34,11 @@ describe('Icon 清单与素材目录一致', () => {
   it('「添加到桌面」图标已登记', () => {
     expect(ICON_NAMES).toContain('to-desktop')
   })
+
+  it('统计和减少图标已登记', () => {
+    expect(ICON_NAMES).toContain('chart')
+    expect(ICON_NAMES).toContain('minus')
+  })
 })
 
 
