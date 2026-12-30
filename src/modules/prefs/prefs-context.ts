@@ -1,20 +1,27 @@
 import { createContext, useContext } from 'react'
-import type { Effects, Notify, Theme } from '../../../shared/schemas/index.ts'
+import type { Effects, Notify, PeriodItems, Theme } from '../../../shared/schemas/index.ts'
 import type { CustomDate } from '../../../shared/logic/dateTime.ts'
-import type { AuthPrefs, ClientPrefs } from '../../lib/api.ts'
-import type { CustomTimesUpdateOptions } from './prefsStore.ts'
+import type { AuthPrefs } from '../../lib/api.ts'
+import type {
+  CustomTimesUpdateOptions,
+  PrefsResponse,
+} from './prefsStore.ts'
 
 export interface PrefsContextValue {
   theme: Theme
   effects: Effects
   notify: Notify | null
+  periodItems: PeriodItems
+  showPeriodDots: boolean
   customTimes: string[] | null
   customDates: CustomDate[] | null
   setTheme: (theme: Theme) => void
   updateEffects: (patch: Partial<Effects>) => void
-  loadRemote: () => Promise<ClientPrefs>
-  setLoadedPrefs: (response: ClientPrefs) => void
+  loadRemote: () => Promise<PrefsResponse>
+  setLoadedPrefs: (response: PrefsResponse) => void
   updateNotify: <K extends keyof Notify>(key: K, value: Notify[K]) => void
+  updatePeriodItems: (patch: Partial<PeriodItems>) => void
+  updateShowPeriodDots: (value: boolean) => void
   updateCustomTimes: (
     times: string[],
     options?: CustomTimesUpdateOptions,

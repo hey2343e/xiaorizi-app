@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_EFFECTS,
   DEFAULT_NOTIFY,
+  DEFAULT_PERIOD_ITEMS,
   DEFAULT_THEME,
   type Notify,
   type Theme,
@@ -33,11 +34,19 @@ function mergeResponse(base: PrefsResponse, patch: PrefsPatch): PrefsResponse {
     theme: patch.theme ?? base.theme,
     effects: { ...base.effects, ...patch.effects },
     notify: { ...base.notify, ...patch.notify },
+    period_items: {
+      ...(base.period_items ?? DEFAULT_PERIOD_ITEMS),
+      ...patch.period_items,
+    },
     calendar: {
       customTimes:
         patch.calendar?.customTimes ?? base.calendar.customTimes,
       customDates:
         patch.calendar?.customDates ?? base.calendar.customDates,
+      showPeriodDots:
+        patch.calendar?.showPeriodDots ??
+        base.calendar.showPeriodDots ??
+        true,
     },
   }
 }
@@ -1163,5 +1172,123 @@ describe('悄悄存时区', () => {
     await flushAsync()
     expect(gets).toBe(2)
     expect(h.backend.calls).toEqual([{ notify: { tz: 'UTC' } }])
+  })
+})
+
+
+describe('花期设置：period_items 整组和 calendar.showPeriodDots', () => {
+  it('改一样存一样：只带这一项；加载和保存后快照与服务器一致', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    h.store.setLoadedPrefs({
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+      notify: DEFAULT_NOTIFY,
+      period_items: {
+        ...DEFAULT_PERIOD_ITEMS,
+        usualCycleDays: 31,
+        usualPeriodDays: 4,
+        intimacy: true,
+        flowHandle: 'cloud',
+      },
+      calendar: { customTimes: [], customDates: [], showPeriodDots: false },
+    })
+    expect(h.store.getSnapshot().periodItems).toMatchObject({
+      usualCycleDays: 31,
+      usualPeriodDays: 4,
+      intimacy: true,
+      flowHandle: 'cloud',
+    })
+    expect(h.store.getSnapshot().showPeriodDots).toBe(false)
+
+    h.store.updatePeriodItems({ flow: false })
+    expect(h.store.getSnapshot().periodItems.flow).toBe(false)
+    expect(h.backend.calls.at(-1)).toEqual({ period_items: { flow: false } })
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().periodItems.flow).toBe(false)
+
+    h.store.updatePeriodItems({ usualCycleDays: 30 })
+    expect(h.store.getSnapshot().periodItems.usualCycleDays).toBe(30)
+    expect(h.backend.calls.at(-1)).toEqual({
+      period_items: { usualCycleDays: 30 },
+    })
+    h.backend.resolveNext()
+    await flushAsync()
+
+    h.store.updateShowPeriodDots(true)
+    expect(h.store.getSnapshot().showPeriodDots).toBe(true)
+    expect(h.backend.calls.at(-1)).toEqual({
+      calendar: { showPeriodDots: true },
+    })
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().showPeriodDots).toBe(true)
+  })
+
+  it('没存上只退回这一项并提示；别的设置不受影响', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    h.store.setLoadedPrefs({
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+      notify: DEFAULT_NOTIFY,
+      period_items: { ...DEFAULT_PERIOD_ITEMS, flow: true },
+      calendar: { customTimes: [], customDates: [], showPeriodDots: true },
+    })
+    h.store.updatePeriodItems({ flow: false, mood: false })
+    expect(h.store.getSnapshot().periodItems.flow).toBe(false)
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().periodItems.flow).toBe(true)
+    expect(h.store.getSnapshot().periodItems.mood).toBe(true)
+    expect(h.store.getSnapshot().toast).not.toBeNull()
+
+    h.store.dismissToast()
+    h.store.updateShowPeriodDots(false)
+    h.backend.rejectNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().showPeriodDots).toBe(true)
+    expect(h.store.getSnapshot().toast).not.toBeNull()
+  })
+
+  it('同一项连着改只留最新的；换人退出回到默认值', async () => {
+    const h = createHarness()
+    h.setSynced(true)
+    h.store.setAuth('alice', {
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+    })
+    h.store.setLoadedPrefs({
+      theme: DEFAULT_THEME,
+      effects: DEFAULT_EFFECTS,
+      notify: DEFAULT_NOTIFY,
+      period_items: { ...DEFAULT_PERIOD_ITEMS },
+      calendar: { customTimes: [], customDates: [], showPeriodDots: true },
+    })
+    h.store.updatePeriodItems({ usualPeriodDays: 6 })
+    h.store.updatePeriodItems({ usualPeriodDays: 7 })
+    expect(h.backend.calls).toHaveLength(1)
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.backend.calls).toHaveLength(2)
+    expect(h.backend.calls[1]).toEqual({
+      period_items: { usualPeriodDays: 7 },
+    })
+    h.backend.resolveNext()
+    await flushAsync()
+    expect(h.store.getSnapshot().periodItems.usualPeriodDays).toBe(7)
+
+    h.store.signOut()
+    expect(h.store.getSnapshot().periodItems).toEqual(DEFAULT_PERIOD_ITEMS)
+    expect(h.store.getSnapshot().showPeriodDots).toBe(true)
   })
 })

@@ -7,12 +7,16 @@
  * - 退出登录或换人登录后，旧请求的结果不能再影响新登录的人。
  */
 import {
+  DEFAULT_CALENDAR,
   DEFAULT_EFFECTS,
   DEFAULT_NOTIFY,
+  DEFAULT_PERIOD_ITEMS,
   DEFAULT_THEME,
   parseEffects,
+  parsePeriodItems,
   type Effects,
   type Notify,
+  type PeriodItems,
   type Theme,
 } from '../../../shared/schemas/index.ts'
 import {
@@ -24,7 +28,7 @@ import {
   DEFAULT_TIME_ZONE,
   isValidTimeZone,
 } from '../../../shared/logic/timezone.ts'
-import { ApiError, api, apiFetch } from '../../lib/api.ts'
+import { ApiError, apiFetch } from '../../lib/api.ts'
 import { applyUserTheme, loadTheme, saveTheme } from '../../design/themes.ts'
 import {
   STICKY_NOTE_FLAT_KEY,
@@ -44,14 +48,24 @@ export interface PrefsResponse {
   theme: Theme
   effects: Effects
   notify: Notify
-  calendar: { customTimes: string[]; customDates: CustomDate[] }
+  period_items?: PeriodItems
+  calendar: {
+    customTimes: string[]
+    customDates: CustomDate[]
+    showPeriodDots?: boolean
+  }
 }
 
 export interface PrefsPatch {
   theme?: Theme
   effects?: Partial<Effects>
   notify?: Partial<Notify>
-  calendar?: { customTimes?: string[]; customDates?: CustomDate[] }
+  period_items?: Partial<PeriodItems>
+  calendar?: {
+    customTimes?: string[]
+    customDates?: CustomDate[]
+    showPeriodDots?: boolean
+  }
 }
 
 export interface PrefsToast {
@@ -62,6 +76,8 @@ export interface PrefsSnapshot {
   theme: Theme
   effects: Effects
   notify: Notify | null
+  periodItems: PeriodItems
+  showPeriodDots: boolean
   customTimes: string[] | null
   customDates: CustomDate[] | null
   toast: PrefsToast | null
@@ -119,8 +135,13 @@ const defaultDeps: PrefsStoreDeps = {
   hasSynced: () => safeGetItem(PREFS_SYNCED_KEY) !== null,
   markSynced: () => safeSetItem(PREFS_SYNCED_KEY, '1'),
   applyTheme: (theme) => applyUserTheme(theme),
-  getPrefs: () => api.prefs(),
-  patchPrefs: (patch) => api.patchPrefs(patch),
+  getPrefs: () => apiFetch<PrefsResponse>('/api/prefs'),
+  patchPrefs: (patch) =>
+    apiFetch<PrefsResponse>('/api/prefs', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
   getPrefsSilent: () =>
     apiFetch<PrefsResponse>('/api/prefs', undefined, {
       handleUnauthorized: false,
@@ -161,6 +182,8 @@ export interface PrefsStore {
   loadRemote: () => Promise<PrefsResponse>
   setLoadedPrefs: (response: PrefsResponse) => void
   updateNotify: <K extends keyof Notify>(key: K, value: Notify[K]) => void
+  updatePeriodItems: (patch: Partial<PeriodItems>) => void
+  updateShowPeriodDots: (value: boolean) => void
   /** 登录后、切回来时：手机时区和存着的不一样就悄悄改一次；失败不打扰。 */
   syncTimezone: (timeZone: string) => Promise<void>
   updateCustomTimes: (
@@ -206,6 +229,8 @@ export function createPrefsStore(
     theme: cachedTheme,
     effects: { ...DEFAULT_EFFECTS, noteFlat: cachedFlat },
     notify: null,
+    periodItems: { ...DEFAULT_PERIOD_ITEMS },
+    showPeriodDots: DEFAULT_CALENDAR.showPeriodDots,
     customTimes: null,
     customDates: null,
     toast: null,
@@ -214,6 +239,8 @@ export function createPrefsStore(
   let confirmedTheme: Theme = snapshot.theme
   let confirmedEffects: Effects = snapshot.effects
   let confirmedNotify: Notify | null = null
+  let confirmedPeriodItems: PeriodItems = { ...DEFAULT_PERIOD_ITEMS }
+  let confirmedShowPeriodDots: boolean = DEFAULT_CALENDAR.showPeriodDots
   let confirmedCustomTimes: string[] | null = null
   let confirmedCustomDates: CustomDate[] | null = null
   let generation = 0
@@ -312,10 +339,22 @@ export function createPrefsStore(
     })
   }
 
+  const periodItemsFromResponse = (response: PrefsResponse): PeriodItems =>
+    response.period_items === undefined
+      ? { ...DEFAULT_PERIOD_ITEMS }
+      : parsePeriodItems(response.period_items)
+
+  const showPeriodDotsFromResponse = (response: PrefsResponse): boolean =>
+    typeof response.calendar?.showPeriodDots === 'boolean'
+      ? response.calendar.showPeriodDots
+      : DEFAULT_CALENDAR.showPeriodDots
+
   const syncConfirmedFromResponse = (response: PrefsResponse): void => {
     confirmedTheme = response.theme
     confirmedEffects = response.effects
     confirmedNotify = response.notify
+    confirmedPeriodItems = periodItemsFromResponse(response)
+    confirmedShowPeriodDots = showPeriodDotsFromResponse(response)
     confirmedCustomTimes = response.calendar.customTimes
     confirmedCustomDates = response.calendar.customDates ?? []
   }
@@ -374,6 +413,30 @@ export function createPrefsStore(
       }
       return
     }
+    if (item.key === 'period_items' || item.key.startsWith('period_items.')) {
+      const fields =
+        item.key === 'period_items'
+          ? (Object.keys(item.patch.period_items ?? {}) as Array<keyof PeriodItems>)
+          : [item.key.slice('period_items.'.length) as keyof PeriodItems]
+      const fromResponse = periodItemsFromResponse(response)
+      const next = { ...snapshot.periodItems }
+      let changed = false
+      for (const field of fields) {
+        if (hasPending(`period_items.${field}`)) continue
+        next[field] = fromResponse[field] as never
+        changed = true
+      }
+      if (changed) snapshot = { ...snapshot, periodItems: next }
+      return
+    }
+    if (item.key === 'calendar.showPeriodDots') {
+      if (hasPending(item.key)) return
+      snapshot = {
+        ...snapshot,
+        showPeriodDots: showPeriodDotsFromResponse(response),
+      }
+      return
+    }
     if (item.key === 'calendar.customTimes') {
       if (hasPending(item.key)) return
       snapshot = {
@@ -417,6 +480,23 @@ export function createPrefsStore(
           [key]: confirmed[key],
         },
       }
+      return
+    }
+    if (item.key === 'period_items' || item.key.startsWith('period_items.')) {
+      const fields =
+        item.key === 'period_items'
+          ? (Object.keys(item.patch.period_items ?? {}) as Array<keyof PeriodItems>)
+          : [item.key.slice('period_items.'.length) as keyof PeriodItems]
+      const next = { ...snapshot.periodItems }
+      for (const field of fields) {
+        if (hasPending(`period_items.${field}`)) continue
+        next[field] = confirmedPeriodItems[field] as never
+      }
+      snapshot = { ...snapshot, periodItems: next }
+      return
+    }
+    if (item.key === 'calendar.showPeriodDots') {
+      snapshot = { ...snapshot, showPeriodDots: confirmedShowPeriodDots }
       return
     }
     if (item.key === 'calendar.customTimes') {
@@ -564,6 +644,8 @@ export function createPrefsStore(
       confirmedTheme = theme
       confirmedEffects = effects
       confirmedNotify = null
+      confirmedPeriodItems = { ...DEFAULT_PERIOD_ITEMS }
+      confirmedShowPeriodDots = DEFAULT_CALENDAR.showPeriodDots
       confirmedCustomTimes = null
       confirmedCustomDates = null
       snapshot = {
@@ -571,6 +653,8 @@ export function createPrefsStore(
         theme,
         effects,
         notify: null,
+        periodItems: { ...DEFAULT_PERIOD_ITEMS },
+        showPeriodDots: DEFAULT_CALENDAR.showPeriodDots,
         customTimes: null,
         customDates: null,
         toast: null,
@@ -628,6 +712,8 @@ export function createPrefsStore(
     confirmedTheme = theme
     confirmedEffects = effects
     confirmedNotify = null
+    confirmedPeriodItems = { ...DEFAULT_PERIOD_ITEMS }
+    confirmedShowPeriodDots = DEFAULT_CALENDAR.showPeriodDots
     confirmedCustomTimes = null
     confirmedCustomDates = null
     snapshot = {
@@ -635,6 +721,8 @@ export function createPrefsStore(
       theme,
       effects,
       notify: null,
+      periodItems: { ...DEFAULT_PERIOD_ITEMS },
+      showPeriodDots: DEFAULT_CALENDAR.showPeriodDots,
       customTimes: null,
       customDates: null,
       toast: null,
@@ -668,11 +756,15 @@ export function createPrefsStore(
     toastSeq = 0
     toastBlocked = false
     confirmedNotify = null
+    confirmedPeriodItems = { ...DEFAULT_PERIOD_ITEMS }
+    confirmedShowPeriodDots = DEFAULT_CALENDAR.showPeriodDots
     confirmedCustomTimes = null
     confirmedCustomDates = null
     snapshot = {
       ...snapshot,
       notify: null,
+      periodItems: { ...DEFAULT_PERIOD_ITEMS },
+      showPeriodDots: DEFAULT_CALENDAR.showPeriodDots,
       customTimes: null,
       customDates: null,
       toast: null,
@@ -711,11 +803,25 @@ export function createPrefsStore(
 
   const setLoadedPrefs = (response: PrefsResponse): void => {
     confirmedNotify = response.notify
+    confirmedPeriodItems = periodItemsFromResponse(response)
+    confirmedShowPeriodDots = showPeriodDotsFromResponse(response)
     confirmedCustomTimes = response.calendar.customTimes
     confirmedCustomDates = response.calendar.customDates ?? []
+    const periodItems = { ...snapshot.periodItems }
+    for (const field of Object.keys(confirmedPeriodItems) as Array<
+      keyof PeriodItems
+    >) {
+      if (hasPending(`period_items.${field}`)) continue
+      periodItems[field] = confirmedPeriodItems[field] as never
+    }
+    const showPeriodDots = hasPending('calendar.showPeriodDots')
+      ? snapshot.showPeriodDots
+      : confirmedShowPeriodDots
     snapshot = {
       ...snapshot,
       notify: response.notify,
+      periodItems,
+      showPeriodDots,
       customTimes: response.calendar.customTimes,
       customDates: response.calendar.customDates ?? [],
     }
@@ -733,6 +839,39 @@ export function createPrefsStore(
     }
     emit()
     enqueue(`notify.${key}`, notifyPatch(key, value))
+  }
+
+  const updatePeriodItems = (patch: Partial<PeriodItems>): void => {
+    const next = { ...snapshot.periodItems }
+    const changed: Partial<PeriodItems> = {}
+    for (const key of Object.keys(patch) as Array<keyof PeriodItems>) {
+      const value = patch[key]
+      if (value === undefined) continue
+      if (next[key] === value) continue
+      ;(next as Record<string, unknown>)[key] = value
+      ;(changed as Record<string, unknown>)[key] = value
+    }
+    const keys = Object.keys(changed) as Array<keyof PeriodItems>
+    if (keys.length === 0) return
+    snapshot = { ...snapshot, periodItems: next }
+    emit()
+    if (keys.length === 1) {
+      const field = keys[0]!
+      enqueue(`period_items.${field}`, {
+        period_items: { [field]: changed[field] } as Partial<PeriodItems>,
+      })
+      return
+    }
+    enqueue('period_items', { period_items: changed })
+  }
+
+  const updateShowPeriodDots = (value: boolean): void => {
+    if (snapshot.showPeriodDots === value) return
+    snapshot = { ...snapshot, showPeriodDots: value }
+    emit()
+    enqueue('calendar.showPeriodDots', {
+      calendar: { showPeriodDots: value },
+    })
   }
 
   const syncTimezone = async (timeZone: string): Promise<void> => {
@@ -831,6 +970,8 @@ export function createPrefsStore(
     loadRemote,
     setLoadedPrefs,
     updateNotify,
+    updatePeriodItems,
+    updateShowPeriodDots,
     syncTimezone,
     updateCustomTimes,
     updateCustomDates,
