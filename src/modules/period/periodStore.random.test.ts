@@ -320,6 +320,7 @@ describe('随机对比：300 组操作以后页面和服务器一样', () => {
       } catch (error) {
         throw new Error(
           `第 ${group + 1} 组不一致：${ops.join('；')}\n${String(error)}`,
+          { cause: error },
         )
       }
     }

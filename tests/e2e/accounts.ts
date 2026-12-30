@@ -440,6 +440,19 @@ export const ACCOUNT_ALLOCATIONS = {
   'installUsers:4': { spec: 'install.spec.ts', title: '4. 卡片：首屏立刻出现不被顶开，有警告条时排在它后面，装好后不再出现' },
   'installUsers:5': { spec: 'install.spec.ts', title: '5. 外观最后一行、返回键、断网照样能打开、今天页不下载步骤那一页的代码' },
   'installUsers:6': { spec: 'install.spec.ts', title: '6. 320 宽、125% 字号、浅色和夜间没有横向滚动，字不被切' },
+
+  'categoryUsers:38': { spec: 'period-settings.spec.ts', title: '花期设置：每一样改了刷新还在，没碰过的天数不存 28、5' },
+  'categoryUsers:39': { spec: 'period-settings.spec.ts', title: '花期设置：关掉再打开，记录还在' },
+  'categoryUsers:40': { spec: 'period-settings.spec.ts', title: '统计 P9：平均 28、最短 28、最长 29' },
+  'categoryUsers:41': { spec: 'period-settings.spec.ts', title: '统计 P13：没有平均每次几天' },
+  'categoryUsers:42': { spec: 'period-settings.spec.ts', title: '统计 P16：用实际的 28、5' },
+  'categoryUsers:43': { spec: 'period-settings.spec.ts', title: '统计：补记、改、重叠被拦、删除再撤销' },
+  'categoryUsers:44': { spec: 'period-settings.spec.ts', title: '统计：一次都没有时的样子' },
+  'categoryUsers:45': { spec: 'period-settings.spec.ts', title: '统计：不规律提示' },
+  'categoryUsers:46': { spec: 'period-settings.spec.ts', title: '断网时花期设置不能改' },
+  'categoryUsers:47': { spec: 'period-settings.spec.ts', title: '花期设置和统计：320、412 宽和 125% 字号不横向滚动' },
+  'categoryUsers:48': { spec: 'period-settings.spec.ts', title: '没点进花期页面时没有 /api/period 请求' },
+  'categoryUsers:49': { spec: 'period-settings.spec.ts', title: '断网时统计只能看不能点' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();

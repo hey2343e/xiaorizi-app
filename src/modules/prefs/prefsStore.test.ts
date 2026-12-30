@@ -1197,6 +1197,17 @@ describe('花期设置：period_items 整组和 calendar.showPeriodDots', () => 
       },
       calendar: { customTimes: [], customDates: [], showPeriodDots: false },
     })
+    h.backend.response = {
+      ...h.backend.response,
+      period_items: {
+        ...DEFAULT_PERIOD_ITEMS,
+        usualCycleDays: 31,
+        usualPeriodDays: 4,
+        intimacy: true,
+        flowHandle: 'cloud',
+      },
+      calendar: { ...h.backend.response.calendar, showPeriodDots: false },
+    }
     expect(h.store.getSnapshot().periodItems).toMatchObject({
       usualCycleDays: 31,
       usualPeriodDays: 4,
@@ -1215,7 +1226,7 @@ describe('花期设置：period_items 整组和 calendar.showPeriodDots', () => 
     h.store.updatePeriodItems({ usualCycleDays: 30 })
     expect(h.store.getSnapshot().periodItems.usualCycleDays).toBe(30)
     expect(h.backend.calls.at(-1)).toEqual({
-      period_items: { usualCycleDays: 30 },
+      period_items: { usualCycleDays: 30, usualPeriodDays: 4 },
     })
     h.backend.resolveNext()
     await flushAsync()

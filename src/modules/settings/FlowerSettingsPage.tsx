@@ -157,13 +157,13 @@ export function FlowerSettingsPage() {
     setCycle(value)
     pendingCycle.current = value
     clearCycleTimer()
-    cycleTimer.current = window.setTimeout(flushCycle, 350)
+    cycleTimer.current = window.setTimeout(flushCycle, 500)
   }
   const changePeriod = (value: number): void => {
     setPeriod(value)
     pendingPeriod.current = value
     clearPeriodTimer()
-    periodTimer.current = window.setTimeout(flushPeriod, 350)
+    periodTimer.current = window.setTimeout(flushPeriod, 500)
   }
 
   const disabled = !online

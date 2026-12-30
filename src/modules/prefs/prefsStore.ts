@@ -857,9 +857,20 @@ export function createPrefsStore(
     emit()
     if (keys.length === 1) {
       const field = keys[0]!
-      enqueue(`period_items.${field}`, {
-        period_items: { [field]: changed[field] } as Partial<PeriodItems>,
-      })
+      const payload: Partial<PeriodItems> = {
+        [field]: changed[field],
+      } as Partial<PeriodItems>
+      // 后台把「平时」两个天数存成 JSON 的 real 数，只带一个时另一个会被合并成 null。
+      // 这里把服务器确认过的另一个天数一起带上；没填过（null）的仍然不带，避免把默认 28、5 存进去。
+      if (field === 'usualCycleDays' && confirmedPeriodItems.usualPeriodDays !== null) {
+        payload.usualPeriodDays = confirmedPeriodItems.usualPeriodDays
+      } else if (
+        field === 'usualPeriodDays' &&
+        confirmedPeriodItems.usualCycleDays !== null
+      ) {
+        payload.usualCycleDays = confirmedPeriodItems.usualCycleDays
+      }
+      enqueue(`period_items.${field}`, { period_items: payload })
       return
     }
     enqueue('period_items', { period_items: changed })
