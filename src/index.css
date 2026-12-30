@@ -8,3 +8,10 @@ body {
   color: var(--ink);
   font-family: var(--font-sans);
 }
+
+/* 日期框里不能选的未来日子：照全站现成的禁用样子 */
+.hd-day:is(:disabled, [aria-disabled="true"]) {
+  border: 2px dashed var(--ink-2);
+  color: var(--ink-2);
+  cursor: not-allowed;
+}

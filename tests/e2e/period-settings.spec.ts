@@ -161,6 +161,13 @@ async function openFlowerSettings(page: Page): Promise<void> {
   await expect(flowerSwitch(page, '用花期')).toBeVisible()
 }
 
+async function enterFlower(page: Page): Promise<void> {
+  await page
+    .getByRole('button', { name: '切换到花期', exact: true })
+    .click()
+  await expect(page.locator('.hd-flowerpage')).toBeVisible({ timeout: 15000 })
+}
+
 test('花期设置：每一样改了刷新还在，没碰过的天数不存 28、5', async ({
   page,
 }, testInfo) => {
@@ -486,6 +493,65 @@ test('统计：补记、改、重叠被拦、删除再撤销', async ({ page }, 
   await expect(
     page.locator('.hd-cycle').filter({ hasText: '12月1日' }),
   ).toBeVisible()
+})
+
+test('补记和别的日子的日期框：今天能选、明天以后不能选且读屏说得出', async ({
+  page,
+}, testInfo) => {
+  const browserToday = '2026-12-16'
+  await prepare(page, testInfo, 12, {
+    browserToday,
+    cycles: [['2026-12-14', null]],
+  })
+  await page.goto('/calendar/flower-stats')
+  await expect(
+    page.getByRole('heading', { name: '统计', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+  await page.getByRole('button', { name: '补记一次', exact: true }).click()
+  const add = page.getByRole('dialog', { name: '补记一次' })
+  await expect(add).toBeVisible()
+
+  // 补记一次的开始和最后一天都不能选明天以后
+  for (const label of ['哪天来的', '最后一天']) {
+    await add.getByRole('button', { name: new RegExp(`^${label}：`) }).click()
+    const panel = page.getByRole('dialog', { name: '选日期' })
+    await expect(panel).toBeVisible()
+    await panel.getByRole('button', { name: '下个月' }).click()
+    const now = panel.locator('.hd-page[data-at="now"]')
+    await expect(
+      now.locator(`.hd-day[data-date="${browserToday}"]`),
+    ).toBeEnabled()
+    const tomorrow = now.locator('.hd-day[data-date="2026-12-17"]')
+    await expect(tomorrow).toBeDisabled()
+    await expect(tomorrow).toHaveAttribute('aria-label', /不能选/)
+    await panel.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(panel).toHaveCount(0)
+  }
+  await add.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(add).toHaveCount(0)
+
+  // 「别的日子」：今天能选、明天以后不能选
+  await page.goto('/calendar')
+  await expect(
+    page.getByRole('button', { name: '切换到花期', exact: true }),
+  ).toBeVisible({ timeout: 15000 })
+  await enterFlower(page)
+  await page.getByRole('button', { name: '月经走了', exact: true }).click()
+  const gone = page.getByRole('dialog', { name: '最后一天是哪天？' })
+  await expect(gone).toBeVisible()
+  await gone.getByRole('radio', { name: '别的日子' }).click()
+  await gone.getByRole('button', { name: /^日期：/ }).click()
+  const panel = page.getByRole('dialog', { name: '选日期' })
+  await expect(panel).toBeVisible()
+  const now = panel.locator('.hd-page[data-at="now"]')
+  await expect(
+    now.locator(`.hd-day[data-date="${browserToday}"]`),
+  ).toBeEnabled()
+  const tomorrow = now.locator('.hd-day[data-date="2026-12-17"]')
+  await expect(tomorrow).toBeDisabled()
+  await expect(tomorrow).toHaveAttribute('aria-label', /不能选/)
+  await panel.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(panel).toHaveCount(0)
 })
 
 test('统计：一次都没有时的样子', async ({ page }, testInfo) => {

@@ -466,6 +466,7 @@ export const ACCOUNT_ALLOCATIONS = {
   'backKeyBrowserUsers:9': { spec: 'period-settings.spec.ts', title: '花期设置和统计：320、412 宽和 125% 字号不横向滚动' },
   'backKeyBrowserUsers:10': { spec: 'period-settings.spec.ts', title: '没点进花期页面时没有 /api/period 请求' },
   'backKeyBrowserUsers:11': { spec: 'period-settings.spec.ts', title: '断网时统计只能看不能点' },
+  'backKeyBrowserUsers:12': { spec: 'period-settings.spec.ts', title: '补记和别的日子的日期框：今天能选、明天以后不能选且读屏说得出' },
   'categoryUsers:51': { spec: 'flower-calendar.spec.ts', title: '第一次填三样：失败保留、再点不存两条、成功后预测出来' },
   'categoryUsers:52': { spec: 'flower-calendar.spec.ts', title: '先不填、经期外记流量问是来了吗、来了撤销走了' },
   'categoryUsers:53': { spec: 'flower-calendar.spec.ts', title: '第 11 天起三个按钮、还没走当天不再问、过零点再问和备注存回原来那天' },
@@ -491,6 +492,7 @@ export const ACCOUNT_ALLOCATIONS = {
   'categoryUsers:83': { spec: 'flower-day.spec.ts', title: '没存上的备注：同一天两处看到同一份草稿；换账号后草稿清掉' },
   'categoryUsers:84': { spec: 'flower-day.spec.ts', title: '花期往下滚一段再点开一天收回：回到点开前的滚动位置' },
   'categoryUsers:85': { spec: 'flower-day.spec.ts', title: '备注回应丢了写没存上：焦点、切回这一天、回前台各重存一次后消掉' },
+  'categoryUsers:86': { spec: 'flower-calendar.spec.ts', title: '第一次填三样的日期框：今天能选、明天以后不能选且读屏说得出' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();

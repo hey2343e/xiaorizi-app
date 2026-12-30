@@ -79,6 +79,7 @@ export function PeriodWhen({
           onCustomDatesChange={updateCustomDates}
           theme={SHEET_THEME}
           disabled={disabled}
+          maxDate={today}
           error={error}
         />
       ) : error ? (

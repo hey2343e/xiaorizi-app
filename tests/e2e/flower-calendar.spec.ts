@@ -1044,3 +1044,40 @@ test('加载中不显示先填三样、没加载出来重试、断网能看不�
     await expectNoOverflow(page)
   }
 })
+
+test('第一次填三样的日期框：今天能选、明天以后不能选且读屏说得出', async ({
+  page,
+}, testInfo) => {
+  const browserToday = '2026-12-16'
+  const { origin } = await prepare(page, testInfo, 86, {
+    browserToday,
+  })
+  expect(origin.length).toBeGreaterThan(0)
+  await gotoCalendar(page)
+  await enterFlower(page)
+  const setup = page.locator('.hd-status[data-setup]')
+  await expect(setup).toBeVisible()
+  await setup
+    .getByRole('button', { name: '最近一次哪天来的：未选' })
+    .click()
+  const panel = page.getByRole('dialog', { name: '选日期' })
+  await expect(panel).toBeVisible()
+  const now = panel.locator('.hd-page[data-at="now"]')
+  const todayCell = now.locator(`.hd-day[data-date="${browserToday}"]`)
+  const tomorrowCell = now.locator('.hd-day[data-date="2026-12-17"]')
+  await expect(todayCell).toBeEnabled()
+  await expect(tomorrowCell).toBeDisabled()
+  await expect(tomorrowCell).toHaveAttribute('aria-disabled', 'true')
+  await expect(tomorrowCell).toHaveAttribute('aria-label', /不能选/)
+  const tomorrowChip = panel.getByRole('button', { name: '明天', exact: true })
+  await expect(tomorrowChip).toBeDisabled()
+  await expect(tomorrowChip).toHaveAttribute('data-disabled', '')
+  // 点不能选的日子不会选中
+  await tomorrowCell.evaluate((element) => {
+    ;(element as HTMLButtonElement).click()
+  })
+  await expect(tomorrowCell).toHaveAttribute('aria-pressed', 'false')
+  await expect(todayCell).toHaveAttribute('aria-pressed', 'true')
+  await panel.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(panel).toHaveCount(0)
+})

@@ -86,6 +86,7 @@ interface MonthPageProps {
   draft: string
   today: string
   tabbableDate: string
+  maxDate?: string
   onPick: (date: string) => void
   onDayKeyDown: (event: KeyboardEvent<HTMLButtonElement>, date: string) => void
 }
@@ -103,6 +104,7 @@ function MonthPage({
   draft,
   today,
   tabbableDate,
+  maxDate,
   onPick,
   onDayKeyDown,
 }: MonthPageProps) {
@@ -136,6 +138,7 @@ function MonthPage({
           }
           const selected = cell.date === draft
           const isToday = cell.date === today
+          const tooLate = maxDate !== undefined && cell.date > maxDate
           return (
             <button
               key={cell.date}
@@ -143,15 +146,21 @@ function MonthPage({
               className="hd-day"
               data-date={cell.date}
               data-weekend={cell.weekend ? '' : undefined}
+              disabled={tooLate}
+              aria-disabled={tooLate ? true : undefined}
               aria-pressed={selected}
               aria-current={isToday ? 'date' : undefined}
               aria-label={`${formatDateLabel(cell.date, today)}${
                 isToday ? '，今天' : ''
-              }`}
-              tabIndex={interactive && cell.date === tabbableDate ? 0 : -1}
-              onClick={interactive ? () => onPick(cell.date) : undefined}
+              }${tooLate ? '，不能选' : ''}`}
+              tabIndex={
+                interactive && !tooLate && cell.date === tabbableDate ? 0 : -1
+              }
+              onClick={
+                interactive && !tooLate ? () => onPick(cell.date) : undefined
+              }
               onKeyDown={
-                interactive
+                interactive && !tooLate
                   ? (event) => onDayKeyDown(event, cell.date)
                   : undefined
               }
@@ -179,6 +188,8 @@ export interface DateFieldProps {
   error?: string
   note?: string
   disabled?: boolean
+  /** 最晚到哪天（YYYY-MM-DD）；以后的日子点不动、读屏会说不能选。 */
+  maxDate?: string
   className?: string
   theme?: BottomSheetTheme
 }
@@ -194,6 +205,7 @@ export function DateField({
   error,
   note,
   disabled = false,
+  maxDate,
   className,
   theme,
 }: DateFieldProps) {
@@ -208,6 +220,8 @@ export function DateField({
     ? formatDateLabel(value, today)
     : ''
   const ariaLabel = `${label}：${display || '未选'}`
+  const tooLate = (date: string): boolean =>
+    maxDate !== undefined && date > maxDate
 
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState(value)
@@ -357,10 +371,12 @@ export function DateField({
   }
 
   const pickDate = (date: string): void => {
+    if (tooLate(date)) return
     setDraft(date)
   }
 
   const chooseDateFromQuick = (date: string): void => {
+    if (tooLate(date)) return
     setFreshDate('')
     setDraft(date)
     const target = monthOf(date)
@@ -401,6 +417,7 @@ export function DateField({
     if (step === undefined) return
     event.preventDefault()
     const target = addDays(date, step)
+    if (tooLate(target)) return
     const parts = parseDateParts(target)
     if (!parts) return
     pagerRef.current?.settle()
@@ -453,6 +470,7 @@ export function DateField({
     const next = flushRule()
     applyRule(next)
     const currentOwn = normalizeCustomDates(customDates, today)
+    if (tooLate(customDateToDate(next, today))) return
     if (!canAddCustomDate(currentOwn, next, today)) return
     onCustomDatesChange(addCustomDate(currentOwn, next, today))
     setFreshDate(customDateLabel(next))
@@ -470,6 +488,7 @@ export function DateField({
     const next = flushRule()
     applyRule(next)
     const computed = customDateToDate(next, today)
+    if (tooLate(computed)) return
     stopPager()
     setFar(null)
     setDraft(computed)
@@ -518,9 +537,16 @@ export function DateField({
     { month: nextMonth, at: 'next' },
   ]
   const monthPrefix = `${view.year}-${String(view.month).padStart(2, '0')}`
-  const tabbableDate = draft.startsWith(monthPrefix)
+  const rawTabbableDate = draft.startsWith(monthPrefix)
     ? draft
     : formatDate(view.year, view.month, 1)
+  const tabbableDate =
+    maxDate !== undefined && rawTabbableDate > maxDate
+      ? maxDate.startsWith(monthPrefix)
+        ? maxDate
+        : formatDate(view.year, view.month, 1)
+      : rawTabbableDate
+  const ruleDateTooLate = tooLate(ruleDate)
 
   const inputClass = ['hd-input', 'hd-input--pick', className]
     .filter(Boolean)
@@ -613,6 +639,7 @@ export function DateField({
               )
             }
             const selected = option.date === draft
+            const optionTooLate = tooLate(option.date)
             return (
               <button
                 key={option.label}
@@ -620,6 +647,9 @@ export function DateField({
                 className={`hd-chip${
                   option.label === freshDate ? ' hd-chip--new' : ''
                 }`}
+                disabled={optionTooLate}
+                data-disabled={optionTooLate ? '' : undefined}
+                aria-disabled={optionTooLate ? true : undefined}
                 data-state={selected ? 'on' : 'off'}
                 aria-pressed={selected}
                 onClick={() => chooseDateFromQuick(option.date)}
@@ -649,6 +679,7 @@ export function DateField({
                 <Button
                   ref={finishRef}
                   variant="text"
+                  disabled={ruleDateTooLate}
                   onClick={finishEditing}
                 >
                   完成
@@ -656,7 +687,7 @@ export function DateField({
                 <Button
                   ref={saveRef}
                   variant="secondary"
-                  disabled={hasCurrent || isFull}
+                  disabled={hasCurrent || isFull || ruleDateTooLate}
                   onClick={saveCustomDate}
                 >
                   {hasCurrent ? '已经有了' : `存 ${ruleLabel}`}
@@ -706,6 +737,7 @@ export function DateField({
                   draft={draft}
                   today={today}
                   tabbableDate={tabbableDate}
+                  maxDate={maxDate}
                   onPick={pickDate}
                   onDayKeyDown={handleDayKeyDown}
                 />

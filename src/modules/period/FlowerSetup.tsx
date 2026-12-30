@@ -97,6 +97,7 @@ export function FlowerSetup({
         onCustomDatesChange={updateCustomDates}
         theme={SHEET_THEME}
         disabled={off}
+        maxDate={today}
         error={(tried || d) && bad ? bad : undefined}
       />
       <div className="hd-steprow">

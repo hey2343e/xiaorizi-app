@@ -206,6 +206,7 @@ export function CycleSheet({
             onCustomDatesChange={updateCustomDates}
             theme={SHEET_THEME}
             disabled={disabled}
+            maxDate={today}
             error={tried ? e1 || undefined : undefined}
           />
           {b === null ? null : (
@@ -220,6 +221,7 @@ export function CycleSheet({
               onCustomDatesChange={updateCustomDates}
               theme={SHEET_THEME}
               disabled={disabled}
+              maxDate={today}
               error={tried ? e2 || undefined : undefined}
             />
           )}
