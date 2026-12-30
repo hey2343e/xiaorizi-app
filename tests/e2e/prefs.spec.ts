@@ -1733,6 +1733,67 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     .click()
 })
 
+test('自己写：只改提醒开关保留文字；用回原来的能清掉已存的文字', async ({
+  page,
+}, testInfo) => {
+  await resetPrefs(page, accountAt(testInfo, 'backKeyBrowserUsers', 13))
+  await page.goto('/settings/notifications')
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+
+  const dialog = await openNotificationRow(page, '每日汇总')
+  await dialog.getByRole('button', { name: '自己写', exact: true }).click()
+  const write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('只写这句{今天的安排}')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expectServerPrefs(page, {
+    notify: {
+      summary: {
+        enabled: true,
+        time: '07:30',
+        text: '只写这句{今天的安排}',
+      },
+    },
+  })
+
+  // 只改开关，不清掉自己写的文字
+  const again = await openNotificationRow(page, '每日汇总')
+  await again.getByRole('switch', { name: '提醒我' }).click()
+  await again.getByRole('button', { name: '确定', exact: true }).click()
+  await expectServerPrefs(page, {
+    notify: {
+      summary: {
+        enabled: false,
+        time: '07:30',
+        text: '只写这句{今天的安排}',
+      },
+    },
+  })
+
+  // 用回原来的，明确清掉已存的文字
+  const reset = await openNotificationRow(page, '每日汇总')
+  await reset.getByRole('switch', { name: '提醒我' }).click()
+  await reset.getByRole('button', { name: '自己写', exact: true }).click()
+  const resetWrite = page.getByRole('dialog', { name: '自己写' })
+  await resetWrite.getByRole('button', { name: '用回原来的' }).click()
+  await resetWrite.getByRole('button', { name: '写好了', exact: true }).click()
+  await reset.getByRole('button', { name: '确定', exact: true }).click()
+  await expect
+    .poll(async () => {
+      const prefs = await readServerPrefs(page)
+      const summary = (
+        prefs.notify as { summary: Record<string, unknown> }
+      ).summary
+      return {
+        enabled: summary.enabled,
+        hasText: 'text' in summary,
+      }
+    })
+    .toEqual({ enabled: true, hasText: false })
+})
+
 test('存失败：颜色、开关、文字都弹回来并提示；断网时禁用、箭头收起', async ({
   page,
 }, testInfo) => {

@@ -598,7 +598,7 @@ describe('提醒文字', () => {
     ).toMatchObject({ text: `【小日子】${'a'.repeat(40)}\n\n{备注}` })
   })
 
-  it('刚好 40 字可以；空、空白和默认文字都当作没写过；不带 text 就是清掉', async () => {
+  it('刚好 40 字可以；空、空白和默认文字都当作没写过；不带 text 保留旧文字，带空文字才清掉', async () => {
     const token = await createSession('u1')
     const ck = { cookie: cookieHeader(token) }
     const forty = await request(
@@ -640,6 +640,17 @@ describe('提醒文字', () => {
     expect((await json<typeof DEFAULT_CLIENT_PREFS>(cleared)).notify.habit).toEqual({
       enabled: false,
       time: '21:00',
+      text: '【小日子】新文字',
+    })
+    const reset = await request(
+      'PATCH',
+      '/api/prefs',
+      { notify: { habit: { enabled: false, time: '21:00', text: '' } } },
+      ck,
+    )
+    expect((await json<typeof DEFAULT_CLIENT_PREFS>(reset)).notify.habit).toEqual({
+      enabled: false,
+      time: '21:00',
     })
   })
 
@@ -668,15 +679,22 @@ describe('提醒文字', () => {
       ck,
     )
     const body = await json<typeof DEFAULT_CLIENT_PREFS>(res)
-    expect(body.notify.summary).toEqual({ enabled: false, time: '08:00' })
+    expect(body.notify.summary).toEqual({
+      enabled: false,
+      time: '08:00',
+      text: '【小日子】早',
+    })
     expect(body.notify.wish).toEqual({ enabled: true, kinds: ['modern'] })
     expect(body.notify.deadline).toEqual(DEFAULT_NOTIFY.deadline)
   })
 
-  it('五条提醒不带 text 时都清掉旧文字', async () => {
+  it('六条提醒不带 text 时保留旧文字，明确带空文字才清掉', async () => {
     const token = await createSession('u1')
     const ck = { cookie: cookieHeader(token) }
-    for (const [key, value] of keys) {
+    for (const [key, value] of [
+      ...keys,
+      ['course', { enabled: true }],
+    ] as const) {
       const saved = await request(
         'PATCH',
         '/api/prefs',
@@ -692,10 +710,22 @@ describe('提醒文字', () => {
         (await json<typeof DEFAULT_CLIENT_PREFS>(saved)).notify[key],
       ).toEqual({ ...value, text: expectedText })
 
-      const cleared = await request(
+      const kept = await request(
         'PATCH',
         '/api/prefs',
         { notify: { [key]: value } },
+        ck,
+      )
+      expect(kept.status, key).toBe(200)
+      expect(
+        (await json<typeof DEFAULT_CLIENT_PREFS>(kept)).notify[key],
+        key,
+      ).toEqual({ ...value, text: expectedText })
+
+      const cleared = await request(
+        'PATCH',
+        '/api/prefs',
+        { notify: { [key]: { ...value, text: '' } } },
         ck,
       )
       expect(cleared.status, key).toBe(200)

@@ -53,6 +53,8 @@ function textFromDraft(def: EditDef, draft: NotifyDraft): {
 } {
   const key = def.textKey
   if (!key || draft.text === undefined) return {}
+  // 点过「用回原来的」或把框清空：明确带一个空文字，告诉服务器清掉旧文字。
+  if (draft.text === '') return { text: '' }
   return resolveNotifyTextEntry(key, draft.text, {
     writeNoNote: supportsNotifyNote(key),
     writeFull: true,
@@ -198,7 +200,7 @@ export function NotifyEditSheet({
     const error = validateNotifyText(write)
     if (error) return
     const cleaned = resolveNotifyText(textKey, write)
-    setDraft((previous) => ({ ...previous, text: cleaned }))
+    setDraft((previous) => ({ ...previous, text: cleaned ?? '' }))
     setWrite(null)
   }
 

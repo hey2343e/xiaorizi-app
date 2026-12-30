@@ -467,6 +467,7 @@ export const ACCOUNT_ALLOCATIONS = {
   'backKeyBrowserUsers:10': { spec: 'period-settings.spec.ts', title: '没点进花期页面时没有 /api/period 请求' },
   'backKeyBrowserUsers:11': { spec: 'period-settings.spec.ts', title: '断网时统计只能看不能点' },
   'backKeyBrowserUsers:12': { spec: 'period-settings.spec.ts', title: '补记和别的日子的日期框：今天能选、明天以后不能选且读屏说得出' },
+  'backKeyBrowserUsers:13': { spec: 'prefs.spec.ts', title: '自己写：只改提醒开关保留文字；用回原来的能清掉已存的文字' },
   'categoryUsers:51': { spec: 'flower-calendar.spec.ts', title: '第一次填三样：失败保留、再点不存两条、成功后预测出来' },
   'categoryUsers:52': { spec: 'flower-calendar.spec.ts', title: '先不填、经期外记流量问是来了吗、来了撤销走了' },
   'categoryUsers:53': { spec: 'flower-calendar.spec.ts', title: '第 11 天起三个按钮、还没走当天不再问、过零点再问和备注存回原来那天' },

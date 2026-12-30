@@ -332,26 +332,47 @@ function cleanTextItem<
   }
 }
 
-function cleanNotifyPatch(patch: NotifyPatch): Partial<Notify> {
+type NotifyTextPatchKey =
+  | 'summary'
+  | 'deadline'
+  | 'itemReminder'
+  | 'course'
+  | 'habit'
+  | 'period'
+
+interface CleanNotifyPatch {
+  values: Partial<Notify>
+  /** 请求里没带 text 的条目：合并时保留库里原来存的文字。 */
+  keepText: Set<NotifyTextPatchKey>
+}
+
+function cleanNotifyPatch(patch: NotifyPatch): CleanNotifyPatch {
   const result: Partial<Notify> = {}
+  const keepText = new Set<NotifyTextPatchKey>()
   if (patch.master !== undefined) result.master = patch.master
   if (patch.summary !== undefined) {
     result.summary = cleanTextItem('summary', patch.summary)
+    if (patch.summary.text === undefined) keepText.add('summary')
   }
   if (patch.deadline !== undefined) {
     result.deadline = cleanTextItem('deadline', patch.deadline)
+    if (patch.deadline.text === undefined) keepText.add('deadline')
   }
   if (patch.itemReminder !== undefined) {
     result.itemReminder = cleanTextItem('itemReminder', patch.itemReminder)
+    if (patch.itemReminder.text === undefined) keepText.add('itemReminder')
   }
   if (patch.course !== undefined) {
     result.course = cleanTextItem('course', patch.course)
+    if (patch.course.text === undefined) keepText.add('course')
   }
   if (patch.habit !== undefined) {
     result.habit = cleanTextItem('habit', patch.habit)
+    if (patch.habit.text === undefined) keepText.add('habit')
   }
   if (patch.period !== undefined) {
     result.period = cleanTextItem('period', patch.period)
+    if (patch.period.text === undefined) keepText.add('period')
   }
   if (patch.backup !== undefined) result.backup = patch.backup
   if (patch.holiday !== undefined) result.holiday = patch.holiday
@@ -364,7 +385,7 @@ function cleanNotifyPatch(patch: NotifyPatch): Partial<Notify> {
     result.clawbot = normalized
   }
   if (patch.tz !== undefined) result.tz = patch.tz
-  return result
+  return { values: result, keepText }
 }
 
 function mergeEffects(base: Effects, patch: EffectsPatch): Effects {
@@ -411,7 +432,10 @@ function notifyInsertValue(patch: Partial<Notify>): string {
  * 在一条 SQL 里只改 notify 里本次带来的那几项，没带来的原样留着。
  * 省的/时区的并发写入互不覆盖；空列、坏 JSON、不是对象时从默认值开始改。
  */
-function mergeNotifySql(patch: Partial<Notify>): SQL {
+function mergeNotifySql(
+  patch: Partial<Notify>,
+  keepText: ReadonlySet<NotifyTextPatchKey>,
+): SQL {
   const defaults = JSON.stringify(DEFAULT_NOTIFY)
   const existing = sql`(CASE
     WHEN json_valid(notify) THEN
@@ -430,7 +454,24 @@ function mergeNotifySql(patch: Partial<Notify>): SQL {
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue
     const path = sql.raw(`'$.${key.replace(/[^a-zA-Z0-9_]/g, '')}'`)
-    merged = sql`json_set(${merged}, ${path}, json(${JSON.stringify(value)}))`
+    if (
+      keepText.has(key as NotifyTextPatchKey) &&
+      typeof value === 'object' &&
+      value !== null
+    ) {
+      const oldExtras = sql`CASE
+        WHEN json_type(${existing}, ${path}) = 'object'
+        THEN json_remove(
+          json_extract(${existing}, ${path}),
+          '$.enabled', '$.time', '$.daysBefore'
+        )
+        ELSE json('{}')
+      END`
+      const item = sql`json_patch(${oldExtras}, json(${JSON.stringify(value)}))`
+      merged = sql`json_set(${merged}, ${path}, ${item})`
+    } else {
+      merged = sql`json_set(${merged}, ${path}, json(${JSON.stringify(value)}))`
+    }
   }
   return merged
 }
@@ -708,7 +749,7 @@ async function upsertUserPrefs(
   userId: string,
   changes: Partial<typeof userPrefs.$inferInsert>,
   effectsPatch: EffectsPatch | undefined,
-  notifyPatch: Partial<Notify> | undefined,
+  notifyPatch: CleanNotifyPatch | undefined,
   periodItemsPatch: PeriodItemsPatch | undefined,
   calendarPatch: ClientCalendarPatch | undefined,
   updatedAt: string,
@@ -719,7 +760,7 @@ async function upsertUserPrefs(
       ? { effects: mergeEffectsSql(effectsPatch) }
       : {}),
     ...(notifyPatch !== undefined
-      ? { notify: mergeNotifySql(notifyPatch) }
+      ? { notify: mergeNotifySql(notifyPatch.values, notifyPatch.keepText) }
       : {}),
     ...(periodItemsPatch !== undefined
       ? { periodItems: mergePeriodItemsSql(periodItemsPatch) }
@@ -742,7 +783,8 @@ async function upsertUserPrefs(
  * PATCH /api/prefs：
  * - 只更新带了的列和 updated_at，没带的列原样不动；
  * - effects 只带几项时和已有合并；
- * - notify 带了的条目整条替换，没带的不动；text 没带就是清掉；
+ * - notify 带了的条目整条替换，没带的不动；text 没带就保留原来存的，
+ *   明确带了空文字或默认文字才算用回默认、清掉旧文字；
  * - period_items 只带几项时和已有合并；
  * - calendar 收 customTimes / customDates / showPeriodDots，只改带了的那个；
  * - 没有这一行时新建；库里内容坏了就在默认值上合并。
@@ -760,7 +802,7 @@ export async function patchClientPrefs(
   }
 
   const changes: Partial<typeof userPrefs.$inferInsert> = {}
-  let notifyPatch: Partial<Notify> | undefined
+  let notifyPatch: CleanNotifyPatch | undefined
   let calendarPatch: ClientCalendarPatch | undefined
   if (parsed.theme !== undefined) {
     changes.theme = JSON.stringify(parsed.theme)
@@ -770,7 +812,7 @@ export async function patchClientPrefs(
   }
   if (parsed.notify !== undefined) {
     notifyPatch = cleanNotifyPatch(parsed.notify)
-    changes.notify = notifyInsertValue(notifyPatch)
+    changes.notify = notifyInsertValue(notifyPatch.values)
   }
   if (parsed.period_items !== undefined) {
     changes.periodItems = JSON.stringify({
