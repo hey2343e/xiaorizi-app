@@ -130,7 +130,7 @@ button.mk:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .main{padding-top:calc(var(--sat,0px) + 12px)}
 .top{position:relative}
 .hint{position:absolute;top:-6px;right:96px;display:flex;align-items:flex-start;gap:2px;color:var(--ink-2);white-space:nowrap}.hint svg{width:26px;height:22px}
-.ttl{white-space:nowrap}.ttl small{margin-left:6px;font-size:var(--text-title);color:var(--period-text)}
+.ttl small{display:inline-block;white-space:nowrap;margin-left:6px;font-size:var(--text-title);color:var(--period-text)}
 .hd-cal[data-short]{flex:none;min-height:0;height:var(--hd-short)}
 /* 展开一天：月历变高，状态卡和下面的让开。收回的那一会儿月历还是高的，用负边距让下面的先回到原位 */
 .hd-cal[data-room]{height:var(--hd-room);margin-bottom:calc(var(--hd-short) - var(--hd-room))}
@@ -167,3 +167,9 @@ button.mk:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .cyc__bar[data-now]::after{content:none}.cyc__bar[data-now] i,.cyc__bar[data-far] i{border-top-style:dashed}
 .cyc__bar svg{position:absolute;left:0;top:0;width:max(10px,calc(var(--d)*100%));height:12px;--hd-hl:var(--period-band);overflow:visible}
 .st p{word-break:keep-all;overflow-wrap:anywhere}
+
+/* 设置里关掉花期：下面的收起来 */
+.fold{display:grid;grid-template-rows:0fr;grid-template-columns:minmax(0,1fr);margin:-20px -20px 0;opacity:0;transition:grid-template-rows .28s cubic-bezier(.3,.9,.4,1),opacity .18s}
+.fold[data-open]{grid-template-rows:1fr;opacity:1}
+.fold>div{min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:20px;padding:0 20px}.fold>div::before{content:""}.fold>div::after{content:"";height:4px;flex:none;margin-top:-20px}
+@media (prefers-reduced-motion:reduce){.fold{transition:none}}

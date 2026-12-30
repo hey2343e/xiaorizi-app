@@ -303,14 +303,16 @@ function Stats({ c, off, edit, add, back }: { c: Calc; off: boolean; edit: (x: C
 }
 
 /* ===== 设置：我的 → 花期 ===== */
-type Set2 = { items: Items; handle: string; dots: boolean; button: boolean }
+type Set2 = { items: Items; handle: string; dots: boolean; on: boolean }
 function Setting({ v, set, off, back }: { v: Set2; set: (x: Partial<Set2>) => void; off: boolean; back: () => void }) {
   const [try1, setTry] = useState(2)
   return <main className="main"><PageHeader title="花期" actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回" onClick={back} />]} />
+    <List><ListRow setting title="用花期" subtitle={v.on ? '关掉就不显示小花，记过的都还在' : '打开后，日历右上角有朵小花，点它来记'} control={<Switch aria-label="用花期" disabled={off} checked={v.on} onCheckedChange={(on) => set({ on })} />} /></List>
+    <div className="fold" data-open={v.on || undefined} inert={!v.on}><div>
     <List title="记哪些">{ITEMS.map(([k, t]) => <ListRow key={k} setting title={t} subtitle={k === 'sex' ? '打开才会出现' : undefined} control={<Switch aria-label={t} disabled={off} checked={v.items[k]} onCheckedChange={(on) => set({ items: { ...v.items, [k]: on } })} />} />)}</List>
     <List title="流量的把手"><div className="hd-row hd-row--pick"><RadioOptions label="流量的把手" value={v.handle} disabled={off} onValueChange={(handle) => set({ handle })} options={[{ value: 'bud', label: '花苞' }, { value: 'cloud', label: '小云' }]} /><Lever value={try1} set={setTry} kind={v.handle} /></div></List>
-    <List title="日历上"><ListRow setting title="经期那几天放小花" subtitle="平常的日历上，只有小花，不写字" control={<Switch aria-label="经期那几天放小花" disabled={off} checked={v.dots} onCheckedChange={(dots) => set({ dots })} />} />
-      <ListRow setting title="右上角的小花按钮" subtitle="用不到花期可以关掉，记过的都还在" control={<Switch aria-label="右上角的小花按钮" disabled={off} checked={v.button} onCheckedChange={(button) => set({ button })} />} /></List></main>
+    <List title="日历上"><ListRow setting title="经期那几天放小花" subtitle="平常的日历上，只有小花，不写字" control={<Switch aria-label="经期那几天放小花" disabled={off} checked={v.dots} onCheckedChange={(dots) => set({ dots })} />} /></List>
+    </div></div></main>
 }
 function Me({ open }: { open: () => void }) {
   return <main className="main" data-nav=""><PageHeader title="我的" /><div className="flex min-w-0 items-center gap-4"><Icon name="avatar-default" className="size-15 flex-none" /><p className="hd-text-title">小满</p></div>
@@ -347,15 +349,15 @@ function Calendar({ o, flower, c, logs, put, v, own, act, came, flip, hint, go }
     const rec = logs[d] ?? NOTHING, ask = rec.flow > 0 && !c.recorded(d) ? <div className="ask"><p className="hd-text-sub">这天不在经期里，是来了吗？</p><Button variant="secondary" onClick={() => came(d)}>月经来了</Button></div> : null
     return <Form key={d} rec={rec} put={(x) => put(d, x)} items={v.items} handle={v.handle} own={own} off={off} ask={ask} /> }
   const status = failed ? null : <Status c={c} off={off} act={act} />
-  const links = <List><ListRow setting icon="study" title="统计" subtitle={c.cycle ? `平均 ${c.cycle} 天来一次${c.days ? `，每次 ${c.days} 天` : ''}` : '以前的每一次都在这里'} arrow onClick={() => go('stats')} /><ListRow setting icon="calendar-flower" title="记哪些" subtitle="不想记的可以关掉" arrow onClick={() => go('setting')} /></List>
+  const links = <List><ListRow setting icon="chart" title="统计" subtitle={c.cycle ? `平均 ${c.cycle} 天来一次${c.days ? `，每次 ${c.days} 天` : ''}` : '以前的每一次都在这里'} arrow onClick={() => go('stats')} /><ListRow setting icon="calendar-flower" title="记哪些" subtitle="不想记的可以关掉" arrow onClick={() => go('setting')} /></List>
   return <main className="main" data-nav="" data-fixed={fixed || undefined} data-day={open || undefined}>
-    <div className="top">{hint && !flower ? <span className="hint hd-text-small" aria-hidden="true">点点小花<Icon name="hint-arrow" /></span> : null}
-      <PageHeader title={flower ? <span className="ttl">{m}月<small>· 花期</small></span> : `${m}月`} subtitle={<span className="hd-num">{y}年</span>} actions={[<Button key="t" variant="text" onClick={toToday}>今天</Button>, v.button || flower ? <FlowerModeButton key="f" active={flower} onToggle={flip} /> : null, flower ? null : <IconButton key="a" icon="plus" variant="ink" aria-label="添加日程" disabled={off} />].filter(Boolean)} /></div>
+    <div className="top">{hint && !flower && v.on ? <span className="hint hd-text-small" aria-hidden="true">点点小花<Icon name="hint-arrow" /></span> : null}
+      <PageHeader title={flower ? <span className="ttl">{m}月<small>· 花期</small></span> : `${m}月`} subtitle={<span className="hd-num">{y}年</span>} actions={[<Button key="t" variant="text" onClick={toToday}>今天</Button>, v.on ? <FlowerModeButton key="f" active={flower} onToggle={flip} /> : null, flower ? <IconButton key="s" icon="chart" variant="sketch" aria-label="统计" onClick={() => go('stats')} /> : <IconButton key="a" icon="plus" variant="ink" aria-label="添加日程" disabled={off} />].filter(Boolean)} /></div>
     {flower ? null : <RadioOptions label="看哪种" value="month" options={[['month', '月'], ['week', '周'], ['day', '日'], ['list', '列表'], ['class', '课表']].map(([value, label]) => ({ value: value!, label }))} />}
     {failed ? <AlertBar tone="warning" dismissLabel="重试" onDismiss={() => setFailed(false)}>记录没加载出来</AlertBar> : null}
     {flower && o.at === 'top' && status ? <div className="now" inert={open}>{status}</div> : null}
     <div className="hd-cal" ref={cal} data-short={!fixed || undefined} data-room={room ? '' : undefined} style={{ '--hd-short': `${SHORT}rem`, '--hd-room': `${room}px` } as CSSProperties}><div className="hd-pages" ref={pages}>
-      {([[prev, 'prev'], [ym, 'now'], [next, 'next']] as const).map(([n, at]) => <MonthPage key={n} ym={n} at={at} height={flower ? 3.4 * 6 * rem() : height} sel={sel} open={open && at === 'now'} c={failed ? calc([]) : c} logs={failed ? {} : logs} flower={flower} dots={v.dots} pick={pick} root={at === 'now' ? root : undefined}>
+      {([[prev, 'prev'], [ym, 'now'], [next, 'next']] as const).map(([n, at]) => <MonthPage key={n} ym={n} at={at} height={flower ? 3.4 * 6 * rem() : height} sel={sel} open={open && at === 'now'} c={failed ? calc([]) : c} logs={failed ? {} : logs} flower={flower} dots={v.dots && v.on} pick={pick} root={at === 'now' ? root : undefined}>
         {at === 'now' && days ? <section className="hd-card hd-dayview" aria-label={`${md(sel)}的记录`}><div className="hd-dayview__head"><div><b className="hd-text-headline hd-num">{md(sel)} {wd(sel)}</b><span className="hd-text-sub hd-num">{[sel === TODAY ? '今天' : '', about(sel)].filter(Boolean).join(' · ')}</span></div></div><div className="hd-dayview__list" key={sel}><div className="pt-2">{form(sel)}</div></div></section> : null}
       </MonthPage>)}
       <span className="sr-only" aria-live="polite">{`${y}年${m}月`}</span></div></div>
@@ -373,9 +375,10 @@ function Calendar({ o, flower, c, logs, put, v, own, act, came, flip, hint, go }
 const seedOf = (s: string) => SEEDS[s] ?? SEEDS.before!
 type Old = { list: Cycle[]; key: number; msg: string }
 function Pages({ o, setO, flip }: { o: Opt; setO: SetO; flip: () => void }) {
-  const [list, setList] = useState(() => seedOf(o.state)), [logs, setLogs] = useState(() => seedLogs(seedOf(o.state))), [v, setV] = useState<Set2>(() => ({ items: { flow: true, mood: true, sym: true, dis: true, sex: q.has('sex'), note: true }, handle: 'bud', dots: true, button: true })), [ownList, setOwn] = useState<string[]>([])
+  const [list, setList] = useState(() => seedOf(o.state)), [logs, setLogs] = useState(() => seedLogs(seedOf(o.state))), [v, setV] = useState<Set2>(() => ({ items: { flow: true, mood: true, sym: true, dis: true, sex: q.has('sex'), note: true }, handle: 'bud', dots: true, on: true })), [ownList, setOwn] = useState<string[]>([])
   const [sheet, setSheet] = useState<{ k: string; x?: Cycle | null; d?: string } | null>(() => q.has('sheet') ? { k: q.get('sheet')!, x: q.has('new') ? null : seedOf(o.state).at(-1)! } : null), [undo, setUndo] = useState<Old | null>(null), [bad, setBad] = useState(0), [calm, setCalm] = useState(false), [hint, setHint] = useState(true), [dates, setDates] = useState<CustomDate[]>([])
   const c = useMemo(() => calc(list), [list]), s: Shared = { dates, setDates }, off = o.state === 'off', go = setO('page'), fail = o.state === 'fail', flower = o.mode === 'flower'
+  useEffect(() => { if (!v.on && o.mode === 'flower') setO('mode')('plain') }, [v.on, o.mode])
   const change = (next: Cycle[], msg: string) => { setSheet(null); const old = list; setList(next); if (fail) setTimeout(() => { setList(old); setUndo(null); setBad(Date.now()) }, 900); else { setBad(0); setUndo({ list: old, key: Date.now(), msg }) } }
   const put = (d: string, x: Partial<Rec>) => { const old = logs[d] ?? NOTHING; setLogs((l) => ({ ...l, [d]: { ...(l[d] ?? NOTHING), ...x } })); if (fail) setTimeout(() => { setLogs((l) => ({ ...l, [d]: old })); setBad(Date.now()) }, 900) }
   const act: Do = { came: () => setSheet({ k: 'came', d: TODAY }), gone: () => setSheet({ k: 'gone' }), add: () => setSheet({ k: 'edit', x: null }), calm, still: () => setCalm(true) }
