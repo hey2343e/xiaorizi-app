@@ -21,6 +21,14 @@ async function mockCalendarAccount(
   const fake = createFakePrefs(initial)
   await mockPrefsApi(page, fake)
   await mockCalendarApi(page)
+  // 普通日历会取经期小花数据；假账号给一份空的 PeriodListResult，免得打到真服务器拿 401。
+  await page.route('**/api/period', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ cycles: [], symptoms: [] }),
+    }),
+  )
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
       status: 200,

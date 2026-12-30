@@ -171,6 +171,14 @@ async function preparePage(
   await mockPrefsApi(page, fakePrefs)
   await mockCalendarApi(page)
   await mockPushApi(page)
+  // 普通日历会取经期小花数据；假账号给一份空的 PeriodListResult，免得打到真服务器拿 404。
+  await page.route('**/api/period', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ cycles: [], symptoms: [] }),
+    }),
+  )
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
       status: 200,
