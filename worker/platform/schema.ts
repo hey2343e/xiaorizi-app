@@ -437,3 +437,75 @@ export const makeupCards = sqliteTable(
       .where(sql`used_date is not null`),
   ],
 )
+
+export const periodCycles = sqliteTable(
+  'period_cycles',
+  {
+    id: text('id').primaryKey(),
+    ownerUserId: text('owner_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    startDate: text('start_date').notNull(),
+    endDate: text('end_date'),
+    updatedBy: text('updated_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: text('created_at').notNull().default(timestampDefault()),
+    updatedAt: text('updated_at').notNull().default(timestampDefault()),
+    deletedAt: text('deleted_at'),
+  },
+  (table) => [
+    index('period_cycles_owner_user_start_date_idx').on(
+      table.ownerUserId,
+      table.startDate,
+    ),
+  ],
+)
+
+export const dailyLogs = sqliteTable(
+  'daily_logs',
+  {
+    id: text('id').primaryKey(),
+    ownerUserId: text('owner_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    date: text('date').notNull(),
+    flow: text('flow'),
+    mood: text('mood'),
+    symptoms: text('symptoms').notNull().default('[]'),
+    discharge: text('discharge'),
+    intimacy: text('intimacy'),
+    protection: text('protection').notNull().default('[]'),
+    note: text('note'),
+    updatedBy: text('updated_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: text('created_at').notNull().default(timestampDefault()),
+    updatedAt: text('updated_at').notNull().default(timestampDefault()),
+  },
+  (table) => [
+    uniqueIndex('daily_logs_owner_user_date_unique').on(
+      table.ownerUserId,
+      table.date,
+    ),
+  ],
+)
+
+export const customSymptoms = sqliteTable(
+  'custom_symptoms',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    createdAt: text('created_at').notNull().default(timestampDefault()),
+    deletedAt: text('deleted_at'),
+  },
+  (table) => [
+    index('custom_symptoms_user_id_idx').on(table.userId),
+    uniqueIndex('custom_symptoms_user_name_unique')
+      .on(table.userId, table.name)
+      .where(sql`deleted_at is null`),
+  ],
+)

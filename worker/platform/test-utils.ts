@@ -10,6 +10,9 @@ export async function applyMigrations(): Promise<void> {
 /** 在已迁移的数据库里清空业务数据，保证测试互不影响。 */
 export async function clearData(): Promise<void> {
   const tables = [
+    'daily_logs',
+    'period_cycles',
+    'custom_symptoms',
     'makeup_cards',
     'habit_checkins',
     'habits',

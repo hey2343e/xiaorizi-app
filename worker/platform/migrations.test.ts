@@ -23,6 +23,9 @@ const EXPECTED_TABLES = [
   'habits',
   'habit_checkins',
   'makeup_cards',
+  'period_cycles',
+  'daily_logs',
+  'custom_symptoms',
 ]
 
 const EXPECTED_INDEXES = [
@@ -54,10 +57,14 @@ const EXPECTED_INDEXES = [
   'makeup_cards_task_once_unique',
   'makeup_cards_streak_once_unique',
   'makeup_cards_used_once_unique',
+  'period_cycles_owner_user_start_date_idx',
+  'daily_logs_owner_user_date_unique',
+  'custom_symptoms_user_id_idx',
+  'custom_symptoms_user_name_unique',
 ]
 
 describe('D1 迁移', () => {
-  it('能在空数据库执行，16 张表都在', async () => {
+  it('能在空数据库执行，19 张表都在', async () => {
     expect(testMigrations.length).toBeGreaterThanOrEqual(1)
     await applyMigrations()
     const tables = await queryAll<{ name: string }>(

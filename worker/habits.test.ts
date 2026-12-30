@@ -121,6 +121,9 @@ async function errorMessage(res: Response): Promise<string> {
 
 async function dropAllTables(): Promise<void> {
   const order = [
+    'daily_logs',
+    'period_cycles',
+    'custom_symptoms',
     'makeup_cards',
     'habit_checkins',
     'habits',
