@@ -556,7 +556,8 @@ test.describe('反馈组件', () => {
     expect(todayListeners.offline).toBeGreaterThanOrEqual(1)
 
     await gotoDesign(page)
-    expect(await read()).toEqual({ online: 1, offline: 1 })
+    // 今日记录的两份输入框各自听联网重试，所以展示页上比今天页多两个 online 监听。
+    expect(await read()).toEqual({ online: 3, offline: 1 })
     await page.evaluate(() => {
       window.history.pushState({}, '', '/left-design')
       window.dispatchEvent(new PopStateEvent('popstate'))

@@ -49,6 +49,8 @@ import { YearView } from '../calendar/YearView'
 import { useYearZoom } from '../calendar/useYearZoom'
 import { usePrefs } from '../prefs/prefs-context'
 import { useCalendarDayHistory } from '../calendar/useCalendarDayHistory'
+import { loadCalendarSession } from '../calendar/calendarSession'
+import { useAuth } from '../account/auth-context'
 import { CameSheet } from './CameSheet'
 import { GoneSheet } from './GoneSheet'
 import { DayLogForm } from './DayLogForm'
@@ -170,6 +172,7 @@ export function FlowerCalendar({
     effects,
     periodItems,
     loadRemote,
+    setLoadedPrefs,
     updatePeriodItems,
   } = usePrefs()
   const {
@@ -177,11 +180,17 @@ export function FlowerCalendar({
     cycles,
     symptoms,
     logs,
+    noteDrafts,
+    noteFailed,
+    loadedMonths,
     toast,
     today,
     online,
     store,
   } = usePeriod()
+  const { state: authState } = useAuth()
+  const username =
+    authState.status === 'authenticated' ? authState.user.username : null
   const periodPrefs = useMemo(
     () => ({
       cycleDays: periodItems.usualCycleDays,
@@ -211,7 +220,31 @@ export function FlowerCalendar({
     [statusData, prediction, stats, today, calmToday],
   )
 
-  const initialSerial = dateMonthSerial(today)
+  const restoredSession =
+    username !== null ? loadCalendarSession(username) : null
+  const restoredSerial =
+    restoredSession !== null &&
+    typeof restoredSession.monthSerial === 'number' &&
+    Number.isFinite(restoredSession.monthSerial)
+      ? Math.min(
+          Math.max(
+            restoredSession.monthSerial,
+            dateMonthSerial('1970-01-01'),
+          ),
+          dateMonthSerial('9999-12-31'),
+        )
+      : null
+  const initialSerial = restoredSerial ?? dateMonthSerial(today)
+  const restoredDate =
+    restoredSerial !== null &&
+    restoredSerial !== dateMonthSerial(today) &&
+    restoredSession?.selectedDate &&
+    dateMonthSerial(restoredSession.selectedDate) === restoredSerial
+      ? restoredSession.selectedDate
+      : restoredSerial !== null &&
+          restoredSerial !== dateMonthSerial(today)
+        ? firstDateOfMonth(restoredSerial)
+        : today
   const [ym, setYm] = useState(initialSerial)
   const [topYear, setTopYear] = useState(() => yearMonthOf(initialSerial).year)
   const [skipSetup, setSkipSetup] = useState(false)
@@ -220,7 +253,7 @@ export function FlowerCalendar({
   )
   const [setupError, setSetupError] = useState<string | null>(null)
   const [sheet, setSheet] = useState<SheetState>(null)
-  const [selected, setSelected] = useState(today)
+  const [selected, setSelected] = useState(restoredDate)
   const [open, setOpen] = useState(false)
 
   const [yearBuilt, setYearBuilt] = useState(false)
@@ -414,11 +447,35 @@ export function FlowerCalendar({
   }, [])
 
   // 换到哪个月，才取那个月的每日记录；没取到前先靠周期记录画经期。
+  // 这个月取到以后，趁空闲把左右邻月也取好，翻过去圆点不会晚到。
   const ymKey = ymKeyOf(ym)
   useEffect(() => {
     if (status !== 'ready') return
-    void store.ensureMonth(ymKey)
-  }, [status, ymKey, store])
+    if (!online) return
+    if (!loadedMonths.includes(ymKey)) {
+      void store.ensureMonth(ymKey)
+      return
+    }
+    let cancelled = false
+    const prefetch = (): void => {
+      if (cancelled || !online) return
+      for (const key of [ymKeyOf(ym - 1), ymKeyOf(ym + 1)]) {
+        if (key !== ymKey) void store.ensureMonth(key)
+      }
+    }
+    let idleId: number | undefined
+    let timerId: number | undefined
+    if (typeof window.requestIdleCallback === 'function') {
+      idleId = window.requestIdleCallback(prefetch, { timeout: 2000 })
+    } else {
+      timerId = window.setTimeout(prefetch, 0)
+    }
+    return () => {
+      cancelled = true
+      if (idleId !== undefined) window.cancelIdleCallback(idleId)
+      if (timerId !== undefined) window.clearTimeout(timerId)
+    }
+  }, [status, ymKey, ym, online, loadedMonths, store])
 
   // 过零点：如果原来停在「今天所在的月」，跟着新月翻过去。
   const previousTodayRef = useRef(today)
@@ -608,6 +665,10 @@ export function FlowerCalendar({
 
   const todayLog: DayLog = logs[today] ?? createEmptyDayLog()
   const selectedLog: DayLog = logs[selected] ?? createEmptyDayLog()
+  const noteDraftOf = (date: string): string | undefined =>
+    Object.prototype.hasOwnProperty.call(noteDrafts, date)
+      ? noteDrafts[date]
+      : undefined
   const todayKind = kinds.get(today) ?? null
   const selectedKind = kinds.get(selected) ?? null
   const askCame =
@@ -690,6 +751,7 @@ export function FlowerCalendar({
         })
       }
       let prefsOk = false
+      let confirmedPrefs: Awaited<ReturnType<typeof loadRemote>> | null = null
       for (let attempt = 0; attempt < 5; attempt += 1) {
         try {
           const response = await loadRemote()
@@ -698,6 +760,7 @@ export function FlowerCalendar({
             response.period_items?.usualPeriodDays === periodDays
           ) {
             prefsOk = true
+            confirmedPrefs = response
             break
           }
         } catch {
@@ -714,6 +777,7 @@ export function FlowerCalendar({
         setSetupError('没存上，请再试一次')
         return
       }
+      if (confirmedPrefs !== null) setLoadedPrefs(confirmedPrefs)
       setSetupState('idle')
       setSetupError(null)
     } finally {
@@ -877,9 +941,9 @@ export function FlowerCalendar({
                       customSymptoms={symptoms}
                       disabled={disabled}
                       askCame={askCameSelected}
-                      onChange={(patch) => {
-                        void store.updateLog(selected, patch)
-                      }}
+                      onChange={(patch) =>
+                        store.updateLog(selected, patch)
+                      }
                       onCame={() => openCame(selected)}
                       onAddSymptom={(name) =>
                         store.addSymptom(name, selected) ?? {
@@ -889,6 +953,11 @@ export function FlowerCalendar({
                         }
                       }
                       onRemoveSymptom={(id) => store.removeSymptom(id)}
+                      noteDraft={noteDraftOf(selected)}
+                      noteFailed={noteFailed.includes(selected)}
+                      onNoteDraftChange={(raw) =>
+                        store.setNoteDraft(selected, raw)
+                      }
                     />
                   ) : null}
                 </FlowerMonthPage>
@@ -930,15 +999,14 @@ export function FlowerCalendar({
                 <div className="hd-card">
                   <DayLogForm
                     key={today}
+                    date={today}
                     log={todayLog}
                     items={items}
                     handle={periodItems.flowHandle}
                     customSymptoms={symptoms}
                     disabled={disabled}
                     askCame={askCame}
-                    onChange={(patch) => {
-                      void store.updateLog(today, patch)
-                    }}
+                    onChange={(patch) => store.updateLog(today, patch)}
                     onCame={() => openCame(today)}
                     onAddSymptom={(name) =>
                       store.addSymptom(name, today) ?? {
@@ -948,6 +1016,11 @@ export function FlowerCalendar({
                       }
                     }
                     onRemoveSymptom={(id) => store.removeSymptom(id)}
+                    noteDraft={noteDraftOf(today)}
+                    noteFailed={noteFailed.includes(today)}
+                    onNoteDraftChange={(raw) =>
+                      store.setNoteDraft(today, raw)
+                    }
                   />
                 </div>
               </section>

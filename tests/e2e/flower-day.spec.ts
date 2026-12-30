@@ -17,6 +17,7 @@ import {
 } from '../../shared/logic/dateTime.ts'
 import { predictPeriod } from '../../shared/logic/period.ts'
 import { accountAt, type E2eUser } from './accounts.ts'
+import { setDateField } from './calendar-edit-helpers.ts'
 
 function shanghaiToday(): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -412,13 +413,21 @@ test('今天卡片和下面两边同步；从展开的那天点月经来了日�
   const cardTextarea = card.locator('textarea')
   const bottomTextarea = page.locator('.hd-below .hd-log textarea')
   await expect(cardTextarea).toHaveValue('')
+  // 同一天两处的读屏名字要分得开；花期里的备注带日期，不只是光秃秃的「备注」。
+  await expect(card.getByRole('group', { name: '点开的这天' })).toBeVisible()
+  await expect(
+    card.getByRole('textbox', { name: /^点开的这天，.+，备注$/ }),
+  ).toHaveCount(1)
+  await expect(
+    page.locator('.hd-below').getByRole('textbox', { name: /，备注$/ }),
+  ).toHaveCount(1)
 
   // 在卡片里点症状，下面今天那张也同步（在 DOM 里同时变）
   await cardForm.getByRole('button', { name: /痛经/ }).click()
   await expect(
     page
       .locator('.hd-below')
-      .getByRole('button', { name: '痛经', exact: true }),
+      .getByRole('button', { name: /痛经$/ }),
   ).toHaveAttribute('aria-pressed', 'true')
   // 在卡片里打备注，下面那张也变成同一句
   await cardTextarea.fill('同步一句')
@@ -436,7 +445,7 @@ test('今天卡片和下面两边同步；从展开的那天点月经来了日�
     box.y + box.height / 2,
   )
   await expect(
-    page.locator('.hd-below').getByRole('slider', { name: '流量' }),
+    page.locator('.hd-below').getByRole('slider', { name: /流量$/ }),
   ).toHaveAttribute('aria-valuetext', '中')
   // 收起今天，改展开昨天来试「从展开的那天点月经来了」
   await cellIn(nowPage(page), serverToday).click()
@@ -869,4 +878,342 @@ test('点点小花只出现一次、换账号重新算；320 和 412 宽、字�
   await gotoCalendar(page)
   await expect(hint).toBeVisible()
   await expect(hint).toContainText('点点小花')
+})
+
+function ymKeyOfDate(date: string): string {
+  return date.slice(0, 7)
+}
+
+function shiftYm(ym: string, delta: number): string {
+  const year = Number(ym.slice(0, 4))
+  const month = Number(ym.slice(5, 7))
+  const total = year * 12 + (month - 1) + delta
+  return `${Math.floor(total / 12)}-${String((total % 12) + 1).padStart(2, '0')}`
+}
+
+function yearMonthPairKey(ym: string): string {
+  return `${Number(ym.slice(0, 4))}-${Number(ym.slice(5, 7))}`
+}
+
+test('没存上的备注：断网换天切回草稿还在，联网存回原来那天；跨零点也存回原来那天', async ({
+  page,
+}, testInfo) => {
+  const serverToday = shanghaiToday()
+  const baseToday = addDays(serverToday, -1)
+  const nextDay = addDays(baseToday, 1)
+  const otherDay = addDays(baseToday, -1)
+  const otherParts = parseDateParts(otherDay)!
+  const baseParts = parseDateParts(baseToday)!
+  const otherKey = `${otherParts.year}-${otherParts.month}`
+  const { origin } = await prepare(page, testInfo, 78, {
+    browserToday: baseToday,
+    time: `${baseToday}T23:58:00+08:00`,
+    cycles: [[addDays(baseToday, -12), addDays(baseToday, -8)]],
+  })
+  await gotoCalendar(page)
+  await enterFlower(page)
+  const now = nowPage(page)
+  const card = page.locator('.hd-dayview')
+  await cellIn(now, baseToday).click()
+  await expect(card).toHaveAttribute('data-date', baseToday)
+  const note = card.locator('textarea')
+  await expect(note).toHaveValue('')
+
+  // 断网时打了字：写着没存上，换到另一天再切回来框里还是草稿。
+  await note.fill('断网换天的草稿')
+  await page.context().setOffline(true)
+  await expect(card.getByText('没存上')).toBeVisible({ timeout: 5000 })
+  await cellIn(now, baseToday).click()
+  await expect(page.locator('.hd-flowerpage')).not.toHaveAttribute(
+    'data-day',
+    '',
+  )
+  if (otherParts.month === baseParts.month) {
+    await cellIn(now, otherDay).click()
+    await expect(card).toHaveAttribute('data-date', otherDay)
+    await expect(card.locator('textarea')).toHaveValue('')
+    await cellIn(now, otherDay).click()
+    await expect(page.locator('.hd-flowerpage')).not.toHaveAttribute(
+      'data-day',
+      '',
+    )
+  } else {
+    // 今天是 1 号：上一天在上个月，用年历翻过去。
+    await page
+      .getByRole('button', { name: /^看 \d{4} 年的年历$/ })
+      .click()
+    await page.locator(`.hd-mini[data-ym="${otherKey}"]`).click()
+    await cellIn(now, otherDay).click()
+    await expect(card).toHaveAttribute('data-date', otherDay)
+    await expect(card.locator('textarea')).toHaveValue('')
+    await page.getByRole('button', { name: '今天', exact: true }).click()
+    await expect(card).toHaveAttribute('data-date', baseToday)
+  }
+  await cellIn(now, baseToday).click()
+  await expect(card).toHaveAttribute('data-date', baseToday)
+  await expect(card.locator('textarea')).toHaveValue('断网换天的草稿')
+  await expect(card.getByText('没存上')).toBeVisible()
+
+  // 联网后自己存回原来那天，另一天没有。
+  await page.context().setOffline(false)
+  await expectServerNote(page, origin, baseToday, '断网换天的草稿')
+  expect(await serverNote(page, origin, otherDay)).toBeNull()
+  await expect(card.getByText('没存上')).toHaveCount(0)
+
+  // 23:59:40 再打一段，断网跨过零点再联网：还是存回旧的一天。
+  await card.locator('textarea').fill('跨零点的草稿')
+  await page.context().setOffline(true)
+  await expect(card.getByText('没存上')).toBeVisible({ timeout: 5000 })
+  await page.clock.fastForward('00:03:00')
+  await expect(page.locator('.hd-dayview')).toHaveAttribute(
+    'data-date',
+    nextDay,
+  )
+  await page.context().setOffline(false)
+  await expectServerNote(page, origin, baseToday, '跨零点的草稿')
+  expect(await serverNote(page, origin, nextDay)).toBeNull()
+})
+
+test('没存上的备注：同一天两处看到同一份草稿；换账号后草稿清掉', async ({
+  page,
+}, testInfo) => {
+  const serverToday = shanghaiToday()
+  const { origin } = await prepare(page, testInfo, 79, {
+    browserToday: serverToday,
+    cycles: [[addDays(serverToday, -12), addDays(serverToday, -8)]],
+  })
+  await gotoCalendar(page)
+  await enterFlower(page)
+  const now = nowPage(page)
+  await cellIn(now, serverToday).click()
+  const card = page.locator('.hd-dayview')
+  await expect(card).toHaveAttribute('data-date', serverToday)
+  const cardNote = card.locator('textarea')
+  const bottomNote = page.locator('.hd-below .hd-log textarea')
+
+  // 同一天两处：一边打字另一边马上也是同一份草稿。
+  await cardNote.fill('两处同一份')
+  await expect(bottomNote).toHaveValue('两处同一份')
+  // 收起卡片，在下面那份接着改；再点开同一天，卡片里也是同一份。
+  await cellIn(now, serverToday).click()
+  await expect(page.locator('.hd-flowerpage')).not.toHaveAttribute(
+    'data-day',
+    '',
+  )
+  await bottomNote.fill('两处改另一份')
+  await cellIn(now, serverToday).click()
+  await expect(card).toHaveAttribute('data-date', serverToday)
+  await expect(card.locator('textarea')).toHaveValue('两处改另一份')
+
+  // 备注没存上（服务器出错），草稿留着。
+  await page.route('**/api/period/logs/**', async (route) => {
+    const body =
+      route.request().method() === 'PATCH'
+        ? ((route.request().postDataJSON() ?? {}) as { note?: string })
+        : {}
+    if (
+      route.request().method() === 'PATCH' &&
+      body.note === '换账号前的草稿'
+    ) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: '{"error":{"code":"ERROR","message":"服务器开小差了"}}',
+      })
+      return
+    }
+    await route.continue()
+  })
+  await card.locator('textarea').fill('换账号前的草稿')
+  await card.locator('textarea').blur()
+  await expect(card.getByText('没存上')).toBeVisible({ timeout: 5000 })
+  await expect(bottomNote).toHaveValue('换账号前的草稿')
+
+  // 不刷新页面：退出甲，登录乙，乙看不到甲的草稿，也没有把草的稿存到乙名下。
+  const userB = accountAt(testInfo, 'categoryUsers', 83)
+  await page.route('**/api/setup/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"needed":false}',
+    }),
+  )
+  await page
+    .getByRole('navigation', { name: '主导航' })
+    .getByRole('link', { name: '我的' })
+    .click()
+  await expect(page).toHaveURL(/\/me$/)
+  await page.getByRole('link', { name: '账号和数据' }).click()
+  await page.getByRole('link', { name: '账号与安全' }).click()
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  await page.getByLabel('用户名').fill(userB.username)
+  await page.getByLabel('密码', { exact: true }).fill(userB.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: '今天', level: 1 }),
+  ).toBeVisible({ timeout: 15000 })
+  await page
+    .getByRole('navigation', { name: '主导航' })
+    .getByRole('link', { name: '日历' })
+    .click()
+  await expect(
+    page.getByRole('button', { name: '切换到花期', exact: true }),
+  ).toBeVisible({ timeout: 15000 })
+  await enterFlower(page)
+  await cellIn(nowPage(page), serverToday).click()
+  const cardB = page.locator('.hd-dayview')
+  await expect(cardB.locator('textarea')).toHaveValue('')
+  await expect(page.locator('.hd-below .hd-log textarea')).toHaveValue('')
+  await page.waitForTimeout(300)
+  expect(await serverNote(page, origin, serverToday)).toBeNull()
+})
+
+test('第一次填三样：两个天数存上了但回应丢了，表单关掉后马上按填的天数预测', async ({
+  page,
+}, testInfo) => {
+  const serverToday = shanghaiToday()
+  const start = addDays(serverToday, -10)
+  const { origin } = await prepare(page, testInfo, 80, {
+    browserToday: serverToday,
+  })
+  let dropPrefs = 1
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() === 'PATCH' && dropPrefs > 0) {
+      dropPrefs -= 1
+      const response = await route.fetch()
+      expect(response.ok()).toBe(true)
+      await route.abort('failed')
+      return
+    }
+    await route.continue()
+  })
+  await gotoCalendar(page)
+  await enterFlower(page)
+  const setup = page.locator('.hd-status[data-setup]')
+  await expect(setup).toBeVisible()
+  await setDateField(
+    page,
+    page.locator('.hd-flowerpage'),
+    '最近一次哪天来的',
+    start,
+  )
+  await page.getByRole('button', { name: '一般多久来一次，多一天' }).click()
+  await page.getByRole('button', { name: '一般多久来一次，多一天' }).click()
+  await page.getByRole('button', { name: '一次来几天，多一天' }).click()
+  await page.getByRole('button', { name: '填好了', exact: true }).click()
+  await expect(setup).toHaveCount(0, { timeout: 8000 })
+  await expect(page.locator('.hd-status')).toContainText('距下次约 20 天')
+  await expect(
+    page.getByText('先按你填的 30 天估，下次来了会更准'),
+  ).toBeVisible()
+  const res = await page.request.get(`${origin}/api/prefs`)
+  expect(res.ok()).toBe(true)
+  const prefs = (await res.json()) as {
+    period_items?: { usualCycleDays?: number; usualPeriodDays?: number }
+  }
+  expect(prefs.period_items).toMatchObject({
+    usualCycleDays: 30,
+    usualPeriodDays: 6,
+  })
+})
+
+test('相邻两个月每日记录趁空闲先取好，不挡翻页，断网不取', async ({
+  page,
+}, testInfo) => {
+  const serverToday = shanghaiToday()
+  const browserToday = addDays(serverToday, -40)
+  const currentYm = ymKeyOfDate(browserToday)
+  const prevYm = shiftYm(currentYm, -1)
+  const nextYm = shiftYm(currentYm, 1)
+  const { origin } = await prepare(page, testInfo, 81, {
+    browserToday,
+    cycles: [[addDays(browserToday, -12), addDays(browserToday, -8)]],
+  })
+  const nextDate = `${nextYm}-15`
+  await seedLog(page, origin, nextDate, 'heavy', serverToday)
+
+  const requestedMonths: string[] = []
+  let releaseNext!: () => void
+  const nextGate = new Promise<void>((resolve) => {
+    releaseNext = resolve
+  })
+  await page.route('**/api/period/logs**', async (route) => {
+    const url = new URL(route.request().url())
+    const month = (url.searchParams.get('from') ?? '').slice(0, 7)
+    requestedMonths.push(month)
+    if (month === nextYm) await nextGate
+    await route.continue()
+  })
+  await gotoCalendar(page)
+  await enterFlower(page)
+  await expect
+    .poll(() => requestedMonths.includes(prevYm), { timeout: 8000 })
+    .toBe(true)
+  await expect
+    .poll(() => requestedMonths.includes(nextYm), { timeout: 8000 })
+    .toBe(true)
+
+  // 邻月取数卡着也照样能翻过去；取回来以后圆点补上。
+  await dragHorizontal(page, page.locator('.hd-cal .hd-pages'), 'left')
+  const nextMonth = Number(nextYm.slice(5, 7))
+  await expect(page.locator('.hd-topbar__titles h1')).toContainText(
+    `${nextMonth}月`,
+    { timeout: 5000 },
+  )
+  releaseNext()
+  await expect(
+    cellIn(nowPage(page), nextDate).locator('.hd-cell__marks i'),
+  ).toHaveCount(3)
+
+  // 断网不取：切到隔三个月的月份，不发这一页的日志请求。
+  const targetYm = shiftYm(nextYm, 3)
+  await page.context().setOffline(true)
+  await expect(page.locator('.hd-offline')).toBeVisible()
+  requestedMonths.length = 0
+  await page.locator('.hd-back').click()
+  const targetPair = yearMonthPairKey(targetYm)
+  await page.locator(`.hd-mini[data-ym="${targetPair}"]`).click()
+  const targetMonth = Number(targetYm.slice(5, 7))
+  await expect(page.locator('.hd-topbar__titles h1')).toContainText(
+    `${targetMonth}月`,
+    { timeout: 5000 },
+  )
+  await page.waitForTimeout(300)
+  expect(requestedMonths.includes(targetYm)).toBe(false)
+})
+
+test('普通日历翻到别的月，进花期先看同一个月，切回来还在那个月', async ({
+  page,
+}, testInfo) => {
+  const serverToday = shanghaiToday()
+  const { origin } = await prepare(page, testInfo, 82, {
+    browserToday: serverToday,
+    cycles: [[addDays(serverToday, -12), addDays(serverToday, -8)]],
+  })
+  const currentYm = ymKeyOfDate(serverToday)
+  const prevYm = shiftYm(currentYm, -1)
+  const prevPair = yearMonthPairKey(prevYm)
+  const prevMonth = Number(prevYm.slice(5, 7))
+  await gotoCalendar(page)
+  await page.getByRole('button', { name: /^看 \d{4} 年的年历$/ }).click()
+  await page.locator(`.hd-mini[data-ym="${prevPair}"]`).click()
+  await expect(
+    page.getByRole('heading', { name: `${prevMonth}月`, level: 1 }),
+  ).toBeVisible({ timeout: 5000 })
+  await enterFlower(page)
+  await expect(page.locator('.hd-topbar__titles h1')).toContainText(
+    `${prevMonth}月`,
+  )
+  await page
+    .getByRole('button', { name: '回到普通日历', exact: true })
+    .click()
+  await expect(
+    page.getByRole('heading', { name: `${prevMonth}月`, level: 1 }),
+  ).toBeVisible({ timeout: 5000 })
+  await enterFlower(page)
+  await expect(page.locator('.hd-topbar__titles h1')).toContainText(
+    `${prevMonth}月`,
+  )
+  expect(origin.length).toBeGreaterThan(0)
 })

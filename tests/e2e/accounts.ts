@@ -483,6 +483,12 @@ export const ACCOUNT_ALLOCATIONS = {
   'categoryUsers:75': { spec: 'flower-day.spec.ts', title: '翻页的图拍过以后小花才到，翻过去也要有' },
   'categoryUsers:76': { spec: 'flower-day.spec.ts', title: '点点小花只出现一次、换账号重新算；320 和 412 宽、字最大不出屏也不挡今天和加号' },
   'categoryUsers:77': { spec: 'flower-day.spec.ts', title: '点点小花只出现一次、换账号重新算；320 和 412 宽、字最大不出屏也不挡今天和加号' },
+  'categoryUsers:78': { spec: 'flower-day.spec.ts', title: '没存上的备注：断网换天切回草稿还在，联网存回原来那天；跨零点也存回原来那天' },
+  'categoryUsers:79': { spec: 'flower-day.spec.ts', title: '没存上的备注：同一天两处看到同一份草稿；换账号后草稿清掉' },
+  'categoryUsers:80': { spec: 'flower-day.spec.ts', title: '第一次填三样：两个天数存上了但回应丢了，表单关掉后马上按填的天数预测' },
+  'categoryUsers:81': { spec: 'flower-day.spec.ts', title: '相邻两个月每日记录趁空闲先取好，不挡翻页，断网不取' },
+  'categoryUsers:82': { spec: 'flower-day.spec.ts', title: '普通日历翻到别的月，进花期先看同一个月，切回来还在那个月' },
+  'categoryUsers:83': { spec: 'flower-day.spec.ts', title: '没存上的备注：同一天两处看到同一份草稿；换账号后草稿清掉' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();

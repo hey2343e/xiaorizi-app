@@ -104,6 +104,8 @@ describe('备注：停下来才交，正在打字时外面变了不盖掉', () =
     expect(controller.getDraft().length).toBe(NOTE_MAX_CHARS)
     controller.input('😀'.repeat(NOTE_MAX_CHARS + 3))
     expect(Array.from(controller.getDraft())).toHaveLength(NOTE_MAX_CHARS)
+    controller.input('❤️'.repeat(NOTE_MAX_CHARS + 3))
+    expect(Array.from(controller.getDraft())).toHaveLength(NOTE_MAX_CHARS)
   })
 
   it('切到后台和关页面时马上交出去，只交一次；前台变化不交', () => {

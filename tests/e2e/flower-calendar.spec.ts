@@ -218,7 +218,7 @@ function cellIn(root: Locator, date: string): Locator {
 }
 
 async function clickLeverAt(page: Page, ratio: number): Promise<void> {
-  const slider = page.getByRole('slider', { name: '流量' })
+  const slider = page.getByRole('slider', { name: /流量$/ })
   await slider.scrollIntoViewIfNeeded()
   const box = await slider.boundingBox()
   if (!box) throw new Error('找不到流量拨杆')
@@ -435,14 +435,18 @@ test('第 11 天起三个按钮、还没走当天不再问、过零点再问和�
   await expect(status.getByRole('button', { name: '还没走' })).toHaveCount(0)
 
   // 过零点：备注存到原来那天，换成新的一天再问
-  const note = page.getByRole('textbox', { name: '备注' })
+  const note = page.locator('.hd-below').getByRole('textbox', {
+    name: /备注$/,
+  })
   await note.fill('旧的一天')
   await expect(note).toHaveValue('旧的一天')
   await page.clock.fastForward('00:02:00')
   await expect(page.locator('.hd-rechead')).toContainText(
     monthDay(addDays(baseToday, 1), baseToday),
   )
-  await expect(page.getByRole('textbox', { name: '备注' })).toHaveValue('')
+  await expect(
+    page.locator('.hd-below').getByRole('textbox', { name: /备注$/ }),
+  ).toHaveValue('')
   await expect(page.locator('.hd-status')).toContainText('第 12 天了，走了吗？')
   await expect
     .poll(async () => {
@@ -997,7 +1001,9 @@ test('加载中不显示先填三样、没加载出来重试、断网能看不�
     page.locator('.hd-status').getByRole('button', { name: '月经来了' }),
   ).toBeDisabled()
   await expect(page.locator('.hd-lever')).toHaveAttribute('inert', '')
-  await expect(page.getByRole('textbox', { name: '备注' })).toBeDisabled()
+  await expect(
+    page.locator('.hd-below').getByRole('textbox', { name: /备注$/ }),
+  ).toBeDisabled()
   await page.context().setOffline(false)
   await expect(page.locator('.hd-offline')).toHaveCount(0)
   await expect(
@@ -1021,7 +1027,7 @@ test('加载中不显示先填三样、没加载出来重试、断网能看不�
   await clickLeverAt(page, 2 / 3)
   const toast = page.locator('.hd-toast')
   await expect(toast).toContainText('没存上，已经改回来了')
-  await expect(page.getByRole('slider', { name: '流量' })).toHaveAttribute(
+  await expect(page.getByRole('slider', { name: /流量$/ })).toHaveAttribute(
     'aria-valuetext',
     '没记',
   )
