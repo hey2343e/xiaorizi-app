@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom'
 import { addDays, parseDateParts } from '../../../shared/logic/dateTime'
 import { AlertBar } from '../../components/ui/AlertBar'
 import { Button } from '../../components/ui/Button'
+import { FlowerModeButton } from '../../components/ui/FlowerModeButton'
 import { Icon } from '../../components/ui/Icon'
 import { IconButton } from '../../components/ui/IconButton'
 import { PageHeader } from '../../components/ui/PageHeader'
@@ -108,6 +109,8 @@ export function MonthCalendar({
   onEdit,
   onDelete,
   onAdd,
+  flowerEnabled = false,
+  onToggleFlower,
   focusRequest,
   dataVersion,
   rangeLoad,
@@ -122,7 +125,10 @@ export function MonthCalendar({
   categories = [],
   listStyle = 'card',
   sessionKey,
-}: MonthCalendarProps) {
+}: MonthCalendarProps & {
+  flowerEnabled?: boolean
+  onToggleFlower?: () => void
+}) {
   const savedSession = useRef(
     sessionKey ? loadCalendarSession(sessionKey) : null,
   ).current
@@ -1202,6 +1208,15 @@ export function MonthCalendar({
       今天
     </Button>,
   ]
+  if (flowerEnabled && onToggleFlower) {
+    actions.push(
+      <FlowerModeButton
+        key="flower"
+        active={false}
+        onToggle={onToggleFlower}
+      />,
+    )
+  }
   if (onAdd) {
     actions.push(
       <IconButton
