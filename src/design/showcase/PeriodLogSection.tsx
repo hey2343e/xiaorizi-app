@@ -1,8 +1,13 @@
 // /design 里的「今日记录」：能真的操作，状态只存在页面里；另有两种把手、断网和加减数字。
 
 import { useState } from 'react'
+import type { PeriodCycleDto } from '../../../shared/schemas/index.ts'
+import { Button } from '../../components/ui/Button'
+import { CameSheet } from '../../modules/period/CameSheet'
+import { CycleSheet } from '../../modules/period/CycleSheet'
 import { DayLogForm } from '../../modules/period/DayLogForm'
 import { FlowLever } from '../../modules/period/FlowLever'
+import { GoneSheet } from '../../modules/period/GoneSheet'
 import { Stepper } from '../../modules/period/Stepper'
 import { nextCustomSymptomId } from '../../modules/period/logLogic'
 import {
@@ -41,6 +46,25 @@ export function PeriodLogSection() {
   const [cycle, setCycle] = useState(28)
   const [days, setDays] = useState(5)
   const [cameNote, setCameNote] = useState('')
+  const [demoSheet, setDemoSheet] = useState<
+    'came' | 'gone' | 'add' | 'edit' | null
+  >(null)
+  const [demoResult, setDemoResult] = useState('')
+  const [cameCycles, setCameCycles] = useState<PeriodCycleDto[]>([
+    { id: 'demo-came-1', startDate: '2026-11-20', endDate: '2026-11-24' },
+    { id: 'demo-came-2', startDate: '2026-12-08', endDate: '2026-12-10' },
+  ])
+  const [goneCycle, setGoneCycle] = useState<PeriodCycleDto>({
+    id: 'demo-gone-1',
+    startDate: '2026-12-14',
+    endDate: null,
+  })
+  const [editCycles, setEditCycles] = useState<PeriodCycleDto[]>([
+    { id: 'demo-edit-1', startDate: '2026-11-20', endDate: '2026-11-24' },
+    { id: 'demo-edit-2', startDate: '2026-12-08', endDate: '2026-12-10' },
+  ])
+  const DEMO_TODAY = '2026-12-16'
+  const [editIndex, setEditIndex] = useState<number | null>(null)
 
   const addSymptom = (name: string): CustomSymptom => {
     const item: CustomSymptom = {
@@ -153,6 +177,57 @@ export function PeriodLogSection() {
 
       <section className="flex min-w-0 flex-col gap-3">
         <div role="heading" aria-level={3} className="hd-text-headline">
+          三个弹窗
+        </div>
+        <div className="hd-card flex min-w-0 flex-wrap gap-2">
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setDemoResult('')
+              setDemoSheet('came')
+            }}
+          >
+            打开月经来了
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setDemoResult('')
+              setDemoSheet('gone')
+            }}
+          >
+            打开月经走了
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setDemoResult('')
+              setEditIndex(null)
+              setDemoSheet('add')
+            }}
+          >
+            打开补记一次
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setDemoResult('')
+              setEditIndex(1)
+              setDemoSheet('edit')
+            }}
+          >
+            打开改一次
+          </Button>
+        </div>
+        {demoResult ? (
+          <p className="hd-text-sub hd-num" role="status">
+            {demoResult}
+          </p>
+        ) : null}
+      </section>
+
+      <section className="flex min-w-0 flex-col gap-3">
+        <div role="heading" aria-level={3} className="hd-text-headline">
           加减数字
         </div>
         <div className="hd-card flex min-w-0 flex-col gap-4">
@@ -178,6 +253,89 @@ export function PeriodLogSection() {
           </div>
         </div>
       </section>
+      {demoSheet === 'came' ? (
+        <CameSheet
+          open
+          onOpenChange={(open) => {
+            if (!open) setDemoSheet(null)
+          }}
+          today={DEMO_TODAY}
+          cycles={cameCycles}
+          onCreate={(startDate) => {
+            setCameCycles((previous) => [
+              ...previous,
+              {
+                id: `demo-came-new-${previous.length + 1}`,
+                startDate,
+                endDate: null,
+              },
+            ])
+            setDemoResult(`记下来了 ${startDate}`)
+          }}
+          onResume={(cycle) => {
+            setCameCycles((previous) =>
+              previous.map((item) =>
+                item.id === cycle.id ? { ...item, endDate: null } : item,
+              ),
+            )
+            setDemoResult(`接着上次记了 ${cycle.startDate}`)
+          }}
+        />
+      ) : null}
+      {demoSheet === 'gone' ? (
+        <GoneSheet
+          open
+          onOpenChange={(open) => {
+            if (!open) setDemoSheet(null)
+          }}
+          today={DEMO_TODAY}
+          cycle={goneCycle}
+          onSave={(endDate) => {
+            setGoneCycle((previous) => ({ ...previous, endDate }))
+            setDemoResult(`走了 ${endDate}`)
+          }}
+        />
+      ) : null}
+      {demoSheet === 'add' || demoSheet === 'edit' ? (
+        <CycleSheet
+          open
+          onOpenChange={(open) => {
+            if (!open) setDemoSheet(null)
+          }}
+          today={DEMO_TODAY}
+          cycles={editCycles}
+          editingIndex={demoSheet === 'edit' ? editIndex : null}
+          onSave={(input) => {
+            if (demoSheet === 'edit' && editIndex !== null) {
+              setEditCycles((previous) =>
+                previous.map((item, index) =>
+                  index === editIndex
+                    ? { ...item, ...input }
+                    : item,
+                ),
+              )
+              setDemoResult(`改好了 ${input.startDate}`)
+            } else {
+              setEditCycles((previous) => [
+                ...previous,
+                {
+                  id: `demo-edit-new-${previous.length + 1}`,
+                  ...input,
+                },
+              ])
+              setDemoResult(`记下来了 ${input.startDate}`)
+            }
+          }}
+          onDelete={() => {
+            if (editIndex !== null) {
+              setEditCycles((previous) =>
+                previous.filter((_, index) => index !== editIndex),
+              )
+              setDemoResult('已删除')
+            }
+          }}
+        />
+      ) : null}
     </section>
   )
 }

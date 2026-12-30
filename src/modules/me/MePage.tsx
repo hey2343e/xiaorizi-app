@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { Link, useLocation } from 'react-router'
 import { DEFAULT_NAV } from '../../../shared/schemas/nav'
 import { computeNavigation, PAGES, SETTINGS_CATEGORIES } from '../../app/nav'
@@ -62,15 +63,26 @@ export function MePage() {
 
       <StickyNote flat={flat} behind={<Egg />}>
         {categories.map((category) => (
-          <ListRow
-            key={category.id}
-            setting
-            icon={category.icon}
-            title={category.title}
-            arrow
-            href={PAGES[category.id].path}
-            state={from}
-          />
+          <Fragment key={category.id}>
+            <ListRow
+              setting
+              icon={category.icon}
+              title={category.title}
+              arrow
+              href={PAGES[category.id].path}
+              state={from}
+            />
+            {category.id === 'schedule' ? (
+              <ListRow
+                setting
+                icon={PAGES.flower.icon}
+                title={PAGES.flower.title}
+                arrow
+                href={PAGES.flower.path}
+                state={from}
+              />
+            ) : null}
+          </Fragment>
         ))}
       </StickyNote>
     </>

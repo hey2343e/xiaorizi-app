@@ -5,6 +5,7 @@ import type { IconName } from '../components/ui/Icon'
 export type PageId =
   | 'today'
   | 'calendar'
+  | 'flowerStats'
   | 'study'
   | 'social'
   | 'me'
@@ -22,6 +23,7 @@ export type PageId =
   | 'festival'
   | 'reminders'
   | 'schedule'
+  | 'flower'
   | 'accountData'
   | 'admin'
   | 'navigation'
@@ -68,6 +70,13 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '日历',
     module: 'calendar',
     icon: 'calendar',
+  },
+  flowerStats: {
+    id: 'flowerStats',
+    path: '/calendar/flower-stats',
+    title: '统计',
+    parent: 'calendar',
+    icon: 'chart',
   },
   study: {
     id: 'study',
@@ -192,6 +201,13 @@ export const PAGES: Record<PageId, PageDef> = {
     title: '日历和课表',
     parent: 'me',
     icon: 'calendar',
+  },
+  flower: {
+    id: 'flower',
+    path: '/settings/flower',
+    title: '花期',
+    parent: 'me',
+    icon: 'calendar-flower',
   },
   accountData: {
     id: 'accountData',

@@ -27,6 +27,7 @@ import { RecoveryCodesView } from './modules/account/RecoveryCodesView'
 import { SetupPage } from './modules/account/SetupPage'
 import { CategoriesPage } from './modules/categories/CategoriesPage'
 import { habitsStore } from './modules/habits/useHabits'
+import { PeriodSessionSync } from './modules/period/PeriodSessionSync'
 import { MePage } from './modules/me/MePage'
 import { NotifySettingsPage } from './modules/settings/NotifySettingsPage'
 import { SettingsCategoryPage } from './modules/settings/SettingsCategoryPage'
@@ -63,6 +64,18 @@ const HolidayMarkPage = createLazyPage(() =>
 const InstallPage = createLazyPage(() =>
   import('./modules/settings/InstallPage').then((module) => ({
     default: module.InstallPage,
+  })),
+)
+
+const FlowerSettingsPage = createLazyPage(() =>
+  import('./modules/settings/FlowerSettingsPage').then((module) => ({
+    default: module.FlowerSettingsPage,
+  })),
+)
+
+const StatsPage = createLazyPage(() =>
+  import('./modules/period/StatsPage').then((module) => ({
+    default: module.StatsPage,
   })),
 )
 
@@ -328,6 +341,14 @@ function AppRoutes() {
               element={<HolidayMarkPage fallback={<PushLoading />} />}
             />
             <Route
+              path={PAGES.flower.path}
+              element={<FlowerSettingsPage fallback={<PushLoading />} />}
+            />
+            <Route
+              path={PAGES.flowerStats.path}
+              element={<StatsPage fallback={<PushLoading />} />}
+            />
+            <Route
               path={PAGES.install.path}
               element={<InstallPage fallback={<PushLoading />} />}
             />
@@ -380,6 +401,7 @@ function App() {
           <RecoveryCodesProvider>
             <PushPendingCleanup />
             <HabitsSessionSync />
+            <PeriodSessionSync />
             <AppRoutes />
           </RecoveryCodesProvider>
         </FestivalProvider>
