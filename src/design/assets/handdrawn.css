@@ -1671,6 +1671,157 @@
     transform: rotate(-2deg);
   }
 
+  /* ========== 月经记录：花期的月历（docs/02 §10） ==========
+     .hd-flowerpage 是花期里整页的内容，直接的子元素依次是标题、.hd-above（状态卡）、.hd-cal、.hd-below（图例往下全部）。
+     data-day、data-room、--hd-room 由 dayRoom.ts 写 */
+  .hd-flowerpage { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .hd-flowerpage > .hd-cal { --hd-short: calc(3.4rem * 6 + 1.5rem); flex: none; min-height: 0; height: var(--hd-short); }
+  .hd-flowerpage > .hd-cal[data-room] { height: max(var(--hd-short), var(--hd-room, 0px)); margin-bottom: min(0px, var(--hd-short) - var(--hd-room, 0px)); }
+  .hd-flowerpage[data-day] { overflow: clip; }
+  .hd-flowerpage[data-day] > .hd-cal { margin-bottom: 0; }
+  .hd-above { transition: opacity 220ms 100ms; }
+  .hd-below { position: relative; display: flex; flex-direction: column; gap: 16px; min-width: 0; transition: opacity 200ms 280ms; }
+  .hd-flowerpage[data-day] > :is(.hd-above, .hd-below) { height: 0; opacity: 0; pointer-events: none; transition: opacity 140ms; }
+  .hd-flowerpage[data-day] > .hd-above { margin-bottom: -16px; }
+  .hd-flowerpage[data-day] > .hd-below { margin-top: -16px; }
+
+  /* 「12月 · 花期」。放不下时「· 花期」整个换到下一行 */
+  .hd-flowertitle { display: inline-block; margin-left: 6px; font-size: var(--text-title); color: var(--period-text); white-space: nowrap; }
+  .hd-flowerhint { position: absolute; top: -6px; right: 96px; display: flex; align-items: flex-start; gap: 2px; color: var(--ink-2); white-space: nowrap; pointer-events: none; }
+  .hd-flowerhint svg { width: 26px; height: 22px; }
+
+  .hd-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--ink-2); }
+  .hd-legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .hd-legend i { display: block; flex: none; box-sizing: border-box; }
+  .hd-legend i[data-kind="recorded"] { width: 18px; height: 11px; border-radius: 3px 5px 3px 4px; background: var(--period-band); }
+  .hd-legend i[data-kind="predicted"] { width: 18px; height: 12px; border: 2px dashed var(--period-predict); border-radius: 4px; }
+  .hd-legend i[data-kind="fertile"] { width: 18px; border-top: 2px dotted var(--fertile); }
+  .hd-legend i[data-kind="ovulation"] { width: 6px; height: 6px; border-radius: 50%; background: var(--fertile); }
+
+  /* 状态卡，和第一次用的「先填三样」 */
+  .hd-status { display: grid; gap: 10px; padding-block: 14px; }
+  .hd-status p { word-break: keep-all; overflow-wrap: anywhere; }
+  .hd-status p + p { margin-top: 2px; }
+  .hd-status__row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .hd-status__row > .hd-btn { flex: none; }
+  .hd-status__big { font-size: calc(var(--text-display) * .7); font-weight: 700; line-height: 1.3; }
+  .hd-status__more { display: flex; flex-wrap: wrap; gap: 8px; }
+  .hd-status__more > .hd-btn--text:first-child { margin-left: -14px; }
+  .hd-warnline { display: flex; align-items: center; gap: 6px; }
+  .hd-warnline svg { flex: none; width: 16px; height: 16px; }
+  .hd-status[data-setup] { gap: 14px; padding-block: 16px; }
+  .hd-status[data-setup] h2 + p { margin-top: 4px; }
+  .hd-status__end { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .hd-status__end > .hd-btn--text { margin-left: -14px; }
+
+  /* 加减数字：一行里左边是名字，右边是它。放不下时整个换到下一行靠右 */
+  .hd-steprow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+  .hd-steprow > .hd-stepper { margin-left: auto; }
+  .hd-stepper { display: inline-flex; flex: none; align-items: center; gap: 2px; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+  .hd-stepper output { min-width: 3.4em; font-size: var(--text-body); text-align: center; white-space: nowrap; }
+  .hd-stepper b { font-size: var(--text-title); font-weight: 700; }
+
+  /* ========== 月经记录：今日记录（docs/02 §10.1） ========== */
+  .hd-rechead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 0; }
+  .hd-log { display: grid; gap: 18px; }
+  .hd-log__row { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 8px; align-items: center; }
+  .hd-log__row[data-top] { align-items: start; }
+  .hd-log__name { font-weight: 600; color: var(--ink-2); }
+  .hd-log__row[data-top] > .hd-log__name { padding-top: 12px; }
+  .hd-log__name em { display: block; min-height: 1.3em; font-size: var(--text-small); font-style: normal; color: var(--period-text); }
+  .hd-log__name em[data-none] { font-weight: 400; color: var(--ink-2); }
+  .hd-log__ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-top: 8px; }
+  .hd-log__tip { margin: 10px 0 0; }
+
+  /* 流量拨杆。--p（0 到 1）、data-none、data-zero 由 flowLever.ts 写 */
+  .hd-lever { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 7px; align-items: center; font: 600 var(--text-label)/1 var(--font-sans); color: var(--ink-2); }
+  .hd-lever[inert] { opacity: .55; }
+  .hd-lever__track { position: relative; height: 60px; border-radius: 12px; cursor: grab; touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  .hd-lever__track:active { cursor: grabbing; }
+  .hd-lever__track:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .hd-lever__rail { position: absolute; top: 17px; left: 14px; width: calc(100% - 28px); height: 30px; overflow: visible; pointer-events: none; }
+  .hd-lever__rail path { fill: var(--card); stroke: var(--ink); stroke-width: 2.2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .hd-lever__rail[data-fill] { clip-path: inset(-4px calc(100% - 6px - var(--p, 0) * (100% - 12px)) -4px -4px); }
+  .hd-lever__rail[data-fill] path { fill: var(--period-band); }
+  .hd-lever__track:is([data-none], [data-zero]) .hd-lever__rail[data-fill] { opacity: 0; }
+  .hd-lever__tick { position: absolute; bottom: 1px; left: calc(20px + var(--i) * (100% - 40px)); width: 2.5px; height: 7px; margin-left: -1px; border-radius: 2px; background: var(--ink-2); opacity: .6; }
+  .hd-lever__knob { position: absolute; top: 32px; left: calc(20px + var(--p, 0) * (100% - 40px)); width: 46px; height: 46px; margin: -23px 0 0 -23px; pointer-events: none; }
+  .hd-lever__knob svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .hd-lever__track[data-none] .hd-lever__knob > * { opacity: 0; }
+  .hd-lever__track[data-none] .hd-lever__knob::before { content: ""; position: absolute; inset: 6px; border: 2px dashed var(--ink-2); border-radius: 50% 46% 52% 48%; background: var(--card); }
+  .hd-lever__tip { position: absolute; bottom: calc(100% + 2px); left: calc(20px + var(--p, 0) * (100% - 40px)); z-index: 5; padding: 5px 11px; border-radius: 9px 12px 8px 11px; background: var(--ink); color: var(--on-ink); font: 600 var(--text-label)/1.2 var(--font-sans); white-space: nowrap; transform: translateX(-50%); pointer-events: none; }
+  .hd-lever__tip[hidden] { display: none; }
+  /* 把手：花苞越往右开得越大，小云越往右雨越大。像贴纸，夜间不变色，描边一直是深的 */
+  .hd-knob :is(path, circle) { fill: #fff; stroke: #2B2A28; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; transform-box: fill-box; transform-origin: 50% 50%; }
+  .hd-knob__bud { transform-box: view-box; transform-origin: 24px 26px; transform: translateY(calc((1 - var(--p, 0)) * 9px - 2px)) scale(calc(1.32 + var(--p, 0) * .03)); }
+  .hd-knob .hd-knob__petal { fill: #F7B9CB; transform-box: view-box; transform-origin: 24px 26px; transform: rotate(calc(var(--t) * (.09 + var(--p, 0) * .91))) scale(calc(.9 + var(--p, 0) * .02)); }
+  .hd-knob .hd-knob__sepal { fill: #A9D9BE; opacity: calc(1.7 - var(--p, 0) * 3); }
+  .hd-knob .hd-knob__heart { fill: #FBD65D; opacity: calc(var(--p, 0) * 5 - 1.4); transform: scale(calc(.4 + var(--p, 0) * .6)); }
+  .hd-knob__cloud { transform-box: fill-box; transform-origin: 50% 50%; transform: translateY(calc((1 - var(--p, 0)) * 4px - 2px)) scale(calc(1.02 + var(--p, 0) * .12)); }
+  .hd-knob .hd-knob__drop { fill: #8DBCE6; stroke-width: 1.8; opacity: calc((var(--p, 0) * 3 - var(--k) - .5) * 4); transform: scale(calc(.8 + var(--p, 0) * .25)); }
+
+  /* 心情：一行按钮，和点开以后的花盘 */
+  .hd-mood { position: relative; display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 58px; padding: 0; color: var(--ink); font: 600 var(--text-body)/1.2 var(--font-sans); cursor: pointer; touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  .hd-mood:disabled { border-style: dashed; border-color: var(--ink-2); cursor: default; }
+  .hd-mood > i { flex: none; width: 44px; height: 44px; }
+  .hd-mood > i[data-pop] { animation: hd-face-pop 300ms cubic-bezier(.3, 1.6, .5, 1); }
+  .hd-mood > span { font-weight: 400; color: var(--ink-2); }
+  .hd-face { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; -webkit-user-drag: none; }
+  .hd-face--none { box-sizing: border-box; border: 2px dashed var(--ink-2); border-radius: 50% 46% 52% 48%; opacity: .7; }
+  .hd-bloom { position: fixed; inset: 0; z-index: 40; background: var(--hd-scrim); touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; animation: hd-fade-in 160ms; }
+  .hd-bloom__at { position: absolute; width: 0; height: 0; }
+  /* --a 转多少度，--n 第几片，--hd-petal 一片多宽 */
+  .hd-petal { position: absolute; top: -142px; left: calc(var(--hd-petal, 84px) / -2); width: var(--hd-petal, 84px); height: 118px; padding: 0; border: 0; background: none; cursor: pointer; transform: rotate(var(--a)); transform-origin: 50% 142px; transition: transform 160ms cubic-bezier(.3, 1.5, .5, 1); animation: hd-petal-in 340ms calc(var(--n) * 22ms) cubic-bezier(.3, 1.35, .5, 1) backwards; }
+  .hd-petal > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .hd-petal > svg path { fill: var(--card); stroke: var(--ink); stroke-width: 2.2; vector-effect: non-scaling-stroke; transition: fill 120ms; }
+  .hd-petal > span { position: absolute; top: 50%; left: 50%; width: 60px; margin: -36.5px 0 0 -30px; color: var(--ink); font: 600 var(--text-small)/1.3 var(--font-sans); text-align: center; transform: rotate(calc(var(--a) * -1)); }
+  .hd-petal > span > i { display: block; width: 43px; height: 43px; margin: 0 auto; }
+  /* 正指着的那片；没指着哪片时，是已经选的那片 */
+  .hd-bloom:not([data-picking]) .hd-petal[aria-pressed="true"], .hd-petal[data-hot] { z-index: 2; transform: rotate(var(--a)) scale(1.12); }
+  :is(.hd-bloom:not([data-picking]) .hd-petal[aria-pressed="true"], .hd-petal[data-hot]) > svg path { fill: var(--marker); }
+  :is(.hd-bloom:not([data-picking]) .hd-petal[aria-pressed="true"], .hd-petal[data-hot]) > span { color: var(--hd-on-marker, var(--ink)); }
+  .hd-petal:focus-visible { z-index: 2; outline: none; }
+  .hd-petal:focus-visible > svg path { stroke-width: 4.5; }
+  .hd-bloom__core { position: absolute; top: -29px; left: -29px; z-index: 3; width: 58px; height: 58px; padding: 0; border: 2.2px solid var(--ink); border-radius: 52% 48% 50% 50% / 48% 52% 48% 52%; background: var(--ink); color: var(--on-ink); font: 600 var(--text-small)/1 var(--font-sans); cursor: pointer; animation: hd-fade-in 200ms; }
+  .hd-bloom__core:focus-visible { outline: 2px solid var(--card); outline-offset: 2px; }
+
+  /* 自己加的症状：「＋ 自定义」、输入框、能删的 */
+  .hd-addchip { position: relative; box-sizing: border-box; min-height: 36px; padding: 0 12px; border: 2px dashed var(--ink-2); border-radius: 9px 12px 8px 11px; background: none; color: var(--ink-2); font: 600 var(--text-label)/1 var(--font-sans); cursor: pointer; }
+  button.hd-addchip::after { content: ""; position: absolute; inset: -6px; }
+  button.hd-addchip:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  input.hd-addchip { width: 124px; border-style: solid; border-color: var(--ink); background: var(--card); color: var(--ink); font-size: var(--text-body); font-weight: 400; cursor: text; outline: 0; }
+  input.hd-addchip::placeholder { color: var(--placeholder); }
+  .hd-chip.hd-chip--own { display: inline-flex; align-items: center; gap: 4px; padding-inline: 10px 6px; }
+  .hd-chip--own > svg { flex: none; width: 16px; height: 16px; color: var(--danger); }
+
+  /* 往下展开一块：保护措施、设置里关掉花期。里面只放一个 div */
+  .hd-unfold { display: grid; grid-template-rows: 0fr; grid-template-columns: minmax(0, 1fr); margin-inline: -8px; opacity: 0; transition: grid-template-rows 240ms cubic-bezier(.3, .9, .4, 1), opacity 180ms; }
+  .hd-unfold[data-open] { grid-template-rows: 1fr; opacity: 1; }
+  .hd-unfold > div { min-height: 0; overflow: hidden; padding-inline: 8px; }
+
+  /* 备注：跟着内容变高。data-v 里放同样的文字 */
+  .hd-grow { display: grid; }
+  .hd-grow::after { content: attr(data-v) " "; padding: 9px 14px; font: 400 var(--text-body)/1.5 var(--font-sans); white-space: pre-wrap; overflow-wrap: anywhere; visibility: hidden; }
+  .hd-grow::after, .hd-grow > textarea { grid-area: 1 / 1; min-height: 46px; }
+  .hd-grow > textarea { overflow: hidden; line-height: 1.5; resize: none; }
+
+  /* ========== 月经记录：统计 ========== */
+  .hd-nums { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .hd-nums p { display: grid; gap: 2px; }
+  .hd-nums b { font-size: var(--text-display); font-weight: 700; line-height: 1.15; }
+  .hd-nums b small { margin-left: 3px; font-size: var(--text-body); }
+  .hd-nums__say { grid-column: 1 / -1; }
+  /* 一次一行：粉的是来的那几天，细线到下一次来。--l 这一段占最长那段的几分之几，--d 粉的占这一段的几分之几 */
+  .hd-cycle { width: 100%; text-align: left; cursor: pointer; }
+  .hd-cycle .hd-row__main { display: grid; flex: 1; gap: 5px; min-width: 0; }
+  .hd-cycle__top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .hd-cycle__bar { position: relative; display: block; width: calc(var(--l) * 100%); height: 12px; }
+  .hd-cycle__bar i { position: absolute; inset: 5px 0 auto; border-top: 2px solid var(--ink-2); opacity: .5; }
+  .hd-cycle__bar::after { content: ""; position: absolute; top: 2px; right: 0; height: 8px; border-right: 2px solid var(--ink-2); opacity: .5; }
+  .hd-cycle__bar[data-now]::after { content: none; } /* 还没等到下一次 */
+  .hd-cycle__bar:is([data-now], [data-far]) i { border-top-style: dashed; }
+  .hd-cycle__bar svg { position: absolute; top: 0; left: 0; width: max(10px, calc(var(--d) * 100%)); height: 12px; overflow: visible; --hd-hl: var(--period-band); }
+
   /* ========== 减少动态效果 ========== */
   @media (prefers-reduced-motion: reduce) {
     .hd-hl[data-draw] { animation: none; }
@@ -1680,6 +1831,8 @@
     :is(.hd-press, .hd-btn, .hd-icon-btn, .hd-chip):active:not(:disabled, [aria-disabled="true"], [data-loading]) { transform: none; }
     .hd-streak :is(.hd-flame, .hd-ticket), [data-sorting] > .hd-row { transition: none; }
     .hd-streak[data-lit] > svg { animation: none; }
+    .hd-above, .hd-below, .hd-flowerpage[data-day] > :is(.hd-above, .hd-below), .hd-unfold, .hd-petal, .hd-petal > svg path { transition: none; }
+    .hd-mood > i[data-pop], .hd-bloom, .hd-petal, .hd-bloom__core { animation: none; }
     .hd-cover[data-busy] .hd-brand .hd-flower, .hd-form[data-wrong],
     .hd-note[data-again], .hd-stick[data-off] .hd-behind,
     .hd-dots i, .hd-scrim, .hd-sheet, .hd-toast, .hd-chip--new, .hd-slot, .hd-dayview__list > *, .hd-bar[data-placed], .hd-day::before, .hd-day[aria-pressed="true"]::before,
@@ -1692,6 +1845,8 @@
 @keyframes hd-dot { 0%, 60%, 100% { transform: none; } 30% { transform: translateY(-4px); } }
 @keyframes hd-stick { from { opacity: 0; transform: translateY(-34px) rotate(-5deg) scale(1.05); } 60% { opacity: 1; } }
 @keyframes hd-pop { from { opacity: 0; transform: scale(.5); } }
+@keyframes hd-face-pop { 0% { transform: scale(.6); } }
+@keyframes hd-petal-in { from { opacity: 0; transform: rotate(calc(var(--a) - 50deg)) scale(.1); } }
 @keyframes hd-fade-in { from { opacity: 0; } }
 @keyframes hd-fade-out { to { opacity: 0; } }
 @keyframes hd-rise { from { opacity: 0; transform: translateY(10px); } }

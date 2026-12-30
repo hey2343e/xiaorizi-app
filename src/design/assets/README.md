@@ -599,6 +599,86 @@ useLayoutEffect(() => attachRowSort(card.current!, { onSort: (from, to) => flush
 - 开关和设置（做什么、多久、几天送、能补几天）放进 `effects`，关掉再开都还在。
 - 开了以后「只能补前一天」要放宽到设的天数；没开还是只能补前一天，不用卡。能不能补由服务器再查一遍。
 
+## 月经记录
+
+花期的月历、今日记录、来了和走了、统计、「花期」设置。样子、文字和规则见 02 第 10 节，可以照 `docs/原型/月经记录/period.tsx.txt` 搬（`Bloom`、`Lever`、`Symptoms`、`Form`、`Status`、`Num`、`Setup`、`CameSheet`、`GoneSheet`、`CycleSheet`、`Stats`、`Setting`、`Calendar`）。原型里 `.ctl`、`.phone`、`.stat`、`.home`、`.scroll`、`.main`、`.top` 是预览外壳，`Me` 只是示意，都不要搬。选项里的「放月历下面」（`at` 是 `low`）没有选用。原型里的 `calc` 只是示意，正式的用 `shared/logic/period.ts`。
+
+新图标两个：`chart`（统计）、`minus`（减），都在 `icons/`，请加进 `Icon.tsx` 的名单。加之前图标清单的测试会失败，是正常的。
+
+**整页**：
+
+```
+div.hd-flowerpage（data-mode="flower" 写在它外面的页面容器上）
+  标题（PageHeader）
+  div.hd-above   > section.hd-card.hd-status
+  div.hd-cal     > .hd-pages（和普通月历一样，attachMonthPager 照用）
+  div.hd-below   > .hd-legend、今日记录、List、免责声明
+```
+
+- `.hd-above`、`.hd-cal`、`.hd-below` 必须是 `.hd-flowerpage` 直接的子元素。整页滚动，不要像普通月历那样定高。
+- 每行固定 3.4rem：`--hd-row` 不要按 `.hd-days` 的高度算，不然展开时行高会变。
+- 标题：`{月}月` + `span.hd-flowertitle`「· 花期」。提示「点点小花」用 `span.hd-flowerhint`，外面的标题栏要 `position: relative`。
+- 图例的图形是 `i[data-kind]`：`recorded`、`predicted`、`fertile`、`ovulation`。
+
+**点开一天**：`dayOpen.ts` 照用，再加 `dayRoom.ts` 腾地方。
+
+```tsx
+import { attachDayRoom } from './assets/dayRoom'
+
+useLayoutEffect(() => { const r = attachDayRoom(page.current!); room.current = r; return () => { r.destroy(); room.current = null } }, [flower])
+attachDayOpen(days, (open) => { room.current?.set(open); setOpen(open) })
+```
+
+- `data-day`、`data-room`、`--hd-room` 和 `.hd-above`、`.hd-below` 的 `inert` 都由它写，React 里不要写。先调 `set`，再改 React 的状态。
+- 卡片里放的是和下面同一个今日记录组件，读写同一份数据。备注输入框自己留了一份正在打的字，外面的值变了要跟着换。
+
+**流量拨杆**：`flowLever.ts`。
+
+```tsx
+const lever = attachFlowLever(track, { words: ['无', '少', '中', '多'], value, onChange })
+lever.set(value)   // 外面的值变了
+lever.destroy()    // 卸载时
+```
+
+```
+div.hd-lever[inert 断网时] > span「无」 + div.hd-lever__track[role=slider][tabindex=0][aria-label=流量] + span「多」
+.hd-lever__track > svg.hd-lever__rail + svg.hd-lever__rail[data-fill] + i.hd-lever__tick[style=--i:0/⅓/⅔/1] ×4
+                 + span.hd-lever__knob > svg.hd-knob + span.hd-lever__tip[hidden][aria-hidden]
+```
+
+- `-1` 是没记。`aria-value*`、`--p`、`data-none`、`data-zero` 和气泡都由它写，React 里不要写。
+- 不要给它写 React 的 `onPointerDown`：点开的那一天会把按下拦住，React 收不到。它自己用的是原生事件，并且不往外传，拖花时卡片不会跟着掉下来。
+- 两种把手的 svg 从原型的 `HANDLE` 抄。换把手只换 svg，不用重新接。
+
+**心情花盘**：`moodBloom.ts`。
+
+```tsx
+attachMoodButton(button, (x, y, held) => setAt({ ...placeBloom(x, y, { left: 0, top: 0, right: innerWidth, bottom: innerHeight }), held }))
+attachMoodBloom(bloom, { onPick, onClose }, at.held)   // 花盘出现以后，用 useLayoutEffect 接
+```
+
+- 结构照原型的 `Bloom`，放到 `body` 下面，`.hd-bloom` 自己写 `data-mode="flower"`。花瓣按顺序放，`--a` 是 `i * 360 / 片数`，`--hd-petal` 用 `petalWidth(片数)`。
+- 选中的写 `aria-pressed`；正指着的由它写 `data-hot`。选了已经选的那片，当作变回没记。关掉以后焦点回到按钮。手机的返回键也要能关。
+- 心情的表情换了才写 `data-pop`（弹一下），刚打开时不写。
+- **7 张心情图不能进这个公开仓库**（用户没同意公开）。图不在时界面要照常能用，只显示名字，自动检查才能过；打包时由「规划执行」放进去。
+
+**别的类名**
+
+| 类名 | 写法 |
+|---|---|
+| `.hd-status` | 状态卡：`section.hd-card.hd-status` > `.hd-status__row`（文字 + 按钮）、`.hd-warnline`（图标 + 一行小字）、`.hd-status__more`（多几个按钮）。大字用 `.hd-status__big` |
+| `.hd-status[data-setup]` | 先填三样：标题 + `DateField` + 两行 `.hd-steprow` + 预计 + `.hd-status__end`（左「先不填」，右「填好了」） |
+| `.hd-stepper` | 加减数字：两个 `IconButton`（`minus`、`plus`，描边）中间夹 `output > b`。按住连着变的写法看原型的 `Num` |
+| `.hd-steprow` | 左边名字右边加减，放不下自动换行。设置里和 `.hd-row` 一起用 |
+| `.hd-log` | 今日记录：`.hd-log__row`（内容会换行的加 `data-top`）> `b.hd-log__name` + 操作。流量的档位写在名字里的 `em`，没记加 `data-none` |
+| `.hd-rechead`、`.hd-log__ask`、`.hd-log__tip` | 「今日记录 12月16日」那一行、「是来了吗？」那一行、症状下面的小字 |
+| `.hd-addchip`、`.hd-chip--own` | 「＋ 自定义」（`button`）和输入框（`input`）、能删的自己加的症状 |
+| `.hd-unfold` | 往下展开：里面只放一个 `div`，打开写 `data-open`，关着写 `inert`。保护措施和关掉花期都用它 |
+| `.hd-grow` | 跟着内容变高的输入框：`.hd-grow[data-v=文字] > textarea.hd-input` |
+| `.hd-nums`、`.hd-cycle` | 统计的大数字、每一次那一行。线用 `highlight(…, 'thin')`，`--l`、`--d` 的算法看原型的 `Stats` |
+
+**要存的**：三张新表（用户 2026-12-29 同意加），见 docs/04 第 5 节。`end_date` 可以不止一条是空的：最近一次是「还没走」，更早的是「没记哪天走的」。设置都放进已有的偏好，不加列：「用花期」、填的「多久来一次、一次来几天」、「经期那几天放小花」、记哪些、把手。
+
 ## 每天提醒，直到截止
 
 样子、文字和怎么发见 02 第 9.4、8.2 节，可以照 `docs/原型/每天提醒/daily.tsx.txt` 搬（`DailySheet`、`plan`、`dailyText`、`RepeatSheet` 里 `dead` 那几处、`Today` 里的 `soon`）。全部用现有组件，没有新图标、新样式。
