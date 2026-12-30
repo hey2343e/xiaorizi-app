@@ -433,6 +433,56 @@ test('3. 日视图换天：翻页模式没到头不换天，到头才换', async
   await waitHeading(page, '12月25日')
 })
 
+test('日视图：拍好后翻一天，翻完能点开安排', async ({ page }, testInfo) => {
+  const user = accountAt(testInfo, 'categoryUsers', 44)
+  await installClock(page)
+  await loginWith(page, user)
+  await resetCalendarData(page)
+  await createEvent(page, {
+    title: '翻过来的安排',
+    date: '2026-12-25',
+    startTime: '10:00',
+    endTime: '11:00',
+  })
+  await patchEffects(page, { dayTurn: 'turn' })
+  await page.goto('/calendar')
+  await expect(viewGroup(page)).toBeVisible({ timeout: 15000 })
+  await viewGroup(page)
+    .getByRole('radio', { name: '日', exact: true })
+    .click()
+  await expect(nowScroll(page)).toBeVisible()
+  await expect(title(page)).toHaveText('12月24日')
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Boolean(
+          document.querySelector(
+            'canvas.hd-paper-flip, .hd-leaf[data-idle]',
+          ),
+        ),
+      ),
+    )
+    .toBe(true)
+  await nowCols(page).evaluate((element) => {
+    element.scrollLeft = element.scrollWidth
+  })
+  await dragHorizontal(page, nowScroll(page), 'left', async (pages) => {
+    await expect(pages).toHaveAttribute('data-moving', 'turn')
+  })
+  await waitMainSettled(page)
+  await waitHeading(page, '12月25日')
+  const block = page
+    .locator('.hd-page[data-at="now"] .hd-col > .hd-block')
+    .filter({ hasText: '翻过来的安排' })
+    .first()
+  await block.locator('.hd-block__main').click()
+  const sheet = dialog(page, '改日程')
+  await waitSheetIn(sheet)
+  await expect(sheet.getByLabel('标题', { exact: true })).toHaveValue(
+    '翻过来的安排',
+  )
+})
+
 test('4. 日视图换天：平移模式；日期条点一天、左右滑换一周', async ({
   page,
 }, testInfo) => {

@@ -338,6 +338,49 @@ test.describe('选日期', () => {
     await expect(trigger).toHaveAccessibleName('日期输入框：2027年1月1日 周五')
   })
 
+  test('选日期：拍好后滑动翻月，翻完能点选日期', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-22T09:00:00-08:00') })
+    await gotoDesign(page)
+    const trigger = triggerFor(page, '日期输入框')
+    await trigger.scrollIntoViewIfNeeded()
+    await trigger.click()
+    const panel = page.getByRole('dialog', { name: '选日期' })
+    await waitSheetIn(panel)
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          Boolean(
+            document.querySelector(
+              'canvas.hd-paper-flip, .hd-leaf[data-idle]',
+            ),
+          ),
+        ),
+      )
+      .toBe(true)
+    await page.waitForTimeout(500)
+    const book = panel.locator('.hd-book .hd-pages')
+    const box = await book.boundingBox()
+    if (!box) throw new Error('找不到选日期的月历')
+    const y = box.y + box.height / 2
+    const startX = box.x + box.width * 0.82
+    const endX = box.x + box.width * 0.18
+    await page.mouse.move(startX, y)
+    await page.mouse.down()
+    for (let step = 1; step <= 8; step += 1) {
+      await page.mouse.move(startX + ((endX - startX) * step) / 8, y)
+      await page.waitForTimeout(6)
+    }
+    await page.mouse.up()
+    await expect(
+      panel.locator('.hd-page[data-at="now"] .hd-page__title'),
+    ).toHaveText('2027年1月', { timeout: 5000 })
+    const day = panel.locator(
+      '.hd-page[data-at="now"] button.hd-day[data-date="2027-01-05"]',
+    )
+    await day.click()
+    await expect(day).toHaveAttribute('aria-pressed', 'true')
+  })
+
   test('空日期显示占位文字，星期天开始的月份也固定 6 行', async ({
     page,
   }) => {
