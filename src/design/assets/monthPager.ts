@@ -7,6 +7,8 @@
  * 并且三页用月份做 key，这样翻过来的那一页还是同一个元素，不会闪。
  */
 
+import { attachPaper, type Bent, type Paper } from './pagePaper';
+
 /** 用户在设置里选的翻页效果：turn 翻页（默认）、slide 平移 */
 export type PagerKind = 'turn' | 'slide';
 
@@ -37,7 +39,8 @@ const FAR = 24; // 慢慢拖，挪过这么多 px 松手就翻过去
 const FLICK = 0.08; // px/毫秒，轻轻一甩也算翻
 const FLICK_BACK = 0.35; // 往回甩要这么快才算反悔：松手时手指常会往回带一点点
 const STILL = 100; // 停住这么久（毫秒）再松手，就不算甩。手机一忙，松手会晚一点报上来，不能太短
-const STRIPS = 12; // 一张纸切成几条来弯
+const STRIPS = 12; // 一张纸切成几条来弯（拍不出图、要用复印件时）
+const FOLDS = 48; // 用拍好的图翻时，纸分成几段来弯
 const SLANT = (24 * Math.PI) / 180; // 捏着最上面或最下面翻时，纸斜多少
 const LAG = 0.5; // 靠书脊的地方比右边慢多少，越大纸越软
 const FLAT = 0.07; // 弯得比这还少（约 4°）看不出来，当作平的，先不用拿复印件
@@ -76,7 +79,10 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     ready?: (p: number) => void;
     more?: () => boolean;
     all?: () => void;
+    /** 用拍好的图翻：直接画这一帧，不用 look */
+    draw?: (p: number) => void;
   }
+  interface Cut { from: number; each: number }
   interface Strip { strip: HTMLElement; sheet: HTMLElement; back: HTMLElement; dim: HTMLElement; tones: HTMLElement[]; edge: HTMLElement | null; on: boolean; at: string }
   /** 一页的复印件，切成几条。闲着的时候先做好藏着，手指一动就能用。往后翻用这一页的，往前翻用上一页的 */
   interface Book {
@@ -103,6 +109,8 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     heat: (dir: 1 | -1 | 0) => void;
   }
   let set: Scene | null = null; // 现在正摆着的
+  let paper: Paper | null | undefined; // 拍好的图；null = 这台手机不能用，照旧用复印件
+  let landing = false; // 刚翻到，底下的页面还没画好
   const books = new Map<Element, Book>(); // 前一页、这一页、后一页各一叠，接着翻才不用现做
   let spare = 0; // 等着多拿一条的那一帧
 
@@ -126,6 +134,110 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
   const bend = (along: number, turned: number): number => {
     const t = Math.min(1, Math.max(0, turned * (1 + LAG) - LAG * (1 - along)));
     return Math.PI * t * t * (3 - 2 * t);
+  };
+  /** 把纸切成 count 段，右边弯得厉害，切细一点；靠书脊的切宽一点。spill：斜着切时两头多出来的 */
+  const cutUp = (width: number, spill: number, count: number): Cut[] => {
+    let from = -spill;
+    return Array.from({ length: count }, (_, i) => {
+      const each = ((width + spill * 2) / count) * (1.5 - i / (count - 1));
+      from += each;
+      return { from: from - each, each };
+    });
+  };
+  /** 往 dir 那边翻到 p 时，纸有多弯、斜多少 */
+  const poseOf = (dir: 1 | -1, p: number): { turned: number; slant: number } => {
+    const gone = Math.min(1, Math.max(0, dir > 0 ? p : 1 + p));
+    return {
+      // 纸刚抬起来时宽度几乎不变，过了书脊又看不见了：换算一下，让纸边差不多跟着手指走
+      turned: 0.6 * gone ** 0.45 + 0.06 * gone ** 6,
+      // 越翻越直：到书脊跟着动的时候，已经和书脊平行了
+      slant: SLANT * grip * Math.max(0, 1 - gone / 0.75),
+    };
+  };
+  /** 翻到这里时，手指那么高的地方，纸最右边在哪（px，从书脊算起）。纸拱起来时，拱的那里比纸边还靠右 */
+  const edgeOf = (dir: 1 | -1, p: number, cuts: Cut[], width: number, height: number): number => {
+    const { turned, slant } = poseOf(dir, p);
+    const [sin, cos] = [Math.sin(slant), Math.cos(slant)];
+    const y = (held * height) / 2;
+    let x = cuts[0]!.from;
+    let z = 0;
+    let most = -Infinity;
+    for (const { from, each } of cuts) {
+      const angle = bend((from + each / 2) / width, turned);
+      // 这一行纸在哪里到头：到头了就不用再往右算
+      const over = (u: number, at: number): number => u * cos - ((y - at * sin) / cos) * sin - width;
+      const [a, b] = [over(from, x), over(from + each, x + each * Math.cos(angle))];
+      if (a > 0) break;
+      const part = b > 0 ? a / (a - b) : 1;
+      x += each * part * Math.cos(angle);
+      z += each * part * Math.sin(angle);
+      const flat = (x - y * sin) / cos;
+      most = Math.max(most, width / 2 + ((flat - width / 2) * SEEN_FROM) / (SEEN_FROM - z));
+      if (part < 1) break;
+    }
+    return most;
+  };
+  /** 手指和纸对上：纸最右边要正好挪这么多。越翻越靠左，对半找 */
+  const fingers = (dir: 1 | -1, cuts: Cut[], width: number, height: number): Pick<Scene, 'follow' | 'moved'> => ({
+    follow: (far) => {
+      const want = dir > 0 ? width + far : far;
+      let [low, high] = [0, 0.99];
+      for (let i = 0; i < 16; i++) {
+        const mid = (low + high) / 2;
+        if (edgeOf(dir, dir > 0 ? mid : mid - 1, cuts, width, height) > want) low = mid;
+        else high = mid;
+      }
+      return dir > 0 ? high : high - 1;
+    },
+    moved: (p) => edgeOf(dir, p, cuts, width, height) - (dir > 0 ? width : 0),
+  });
+  /** 越立起来越暗 */
+  const shade = (angle: number): number => Math.sin(Math.min(Math.PI, Math.max(0, angle))) ** 1.5;
+  /** 用拍好的图翻书：页面不动，画布盖在上面 */
+  const sheet = (dir: 1 | -1, now: HTMLElement, other: HTMLElement, paper: Paper): Scene => {
+    const [top, under] = dir > 0 ? [now, other] : [other, now];
+    const width = root.clientWidth;
+    const height = top.offsetHeight;
+    const cuts = cutUp(width, (height / 2) * Math.sin(SLANT), FOLDS);
+    const whole = paper.has(under, true);
+    now.dataset.under = '';
+    if (!whole) {
+      // 刚翻过来的新一页还没拍好：底下露出真的那一页
+      now.dataset.flip = other.dataset.flip = 'turn';
+      other.dataset.shown = '';
+      top.dataset.leaf = '';
+    }
+    return {
+      key: `turn${dir}`,
+      ...fingers(dir, cuts, width, height),
+      look: () => [],
+      draw: (p) => {
+        const { turned, slant } = poseOf(dir, p);
+        let x = cuts[0]!.from;
+        let z = 0;
+        const bent: Bent[] = [];
+        const add = (from: number): void => void bent.push({ from, x, z, dark: shade(bend(from / width, turned)), angle: bend(from / width, turned) });
+        for (const { from, each } of cuts) {
+          add(from);
+          const angle = bend((from + each / 2) / width, turned);
+          x += each * Math.cos(angle);
+          z += each * Math.sin(angle);
+        }
+        add(cuts.at(-1)!.from + cuts.at(-1)!.each);
+        // 纸快立起来时，边上那条线会细得断开，按看过去有多窄来加宽，看着一直一样粗
+        const edge = [-0.5, 0, 0.5].map((row) => {
+          const along = width * Math.cos(slant) + row * height * Math.sin(slant);
+          const { x, z, angle } = bent.findLast((one) => one.from <= along) ?? bent[0]!;
+          return 2 / Math.max(0.05, Math.abs(Math.cos(angle) + ((x - width / 2) * Math.sin(angle)) / (SEEN_FROM - z)));
+        });
+        paper.draw(top, whole ? under : null, bent, slant, edge);
+      },
+      clean: () => {
+        paper.hide(landing);
+        delete now.dataset.under;
+        delete top.dataset.leaf;
+      },
+    };
   };
   const isOpen = (el: HTMLElement): boolean => el.querySelector('.hd-days[data-shown]') !== null;
   /** 给这一页做一叠复印件（先是空的，用到哪条做哪条） */
@@ -156,14 +268,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     leaf.style.cssText = `top:${offset}px;height:${height}px`;
     const twins: Book['twins'] = new Map();
     const open = isOpen(top);
-    const cuts: Book['cuts'] = [];
-    let cut = -spill;
-    for (let i = 0; i < STRIPS; i++) {
-      // 右边弯得厉害，切细一点；靠书脊的切宽一点
-      const each = ((width + spill * 2) / STRIPS) * (1.5 - i / (STRIPS - 1));
-      cuts.push({ from: cut, each, made: null });
-      cut += each;
-    }
+    const cuts: Book['cuts'] = cutUp(width, spill, STRIPS).map((one) => ({ ...one, made: null }));
     const make = (i: number): void => {
       const { from, each, made } = cuts[i]!;
       if (made) return;
@@ -316,40 +421,6 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     cool(book);
     book.start();
     top.dataset.leaf = '';
-    const shade = (angle: number): string => (Math.sin(Math.min(Math.PI, Math.max(0, angle))) ** 1.5).toFixed(3);
-    /** 翻到这里时纸有多弯、斜多少 */
-    const pose = (p: number): { turned: number; slant: number } => {
-      const gone = Math.min(1, Math.max(0, dir > 0 ? p : 1 + p));
-      return {
-        // 纸刚抬起来时宽度几乎不变，过了书脊又看不见了：换算一下，让纸边差不多跟着手指走
-        turned: 0.6 * gone ** 0.45 + 0.06 * gone ** 6,
-        // 越翻越直：到书脊跟着动的时候，已经和书脊平行了
-        slant: SLANT * grip * Math.max(0, 1 - gone / 0.75),
-      };
-    };
-    /** 翻到这里时，手指那么高的地方，纸最右边在哪（px，从书脊算起）。纸拱起来时，拱的那里比纸边还靠右 */
-    const reachOf = (p: number): number => {
-      const { turned, slant } = pose(p);
-      const [sin, cos] = [Math.sin(slant), Math.cos(slant)];
-      const y = (held * height) / 2;
-      let x = cuts[0]!.from;
-      let z = 0;
-      let most = -Infinity;
-      for (const { from, each } of cuts) {
-        const angle = bend((from + each / 2) / width, turned);
-        // 这一行纸在哪里到头：到头了就不用再往右算
-        const over = (u: number, at: number): number => u * cos - ((y - at * sin) / cos) * sin - width;
-        const [a, b] = [over(from, x), over(from + each, x + each * Math.cos(angle))];
-        if (a > 0) break;
-        const part = b > 0 ? a / (a - b) : 1;
-        x += each * part * Math.cos(angle);
-        z += each * part * Math.sin(angle);
-        const flat = (x - y * sin) / cos;
-        most = Math.max(most, width / 2 + ((flat - width / 2) * SEEN_FROM) / (SEEN_FROM - z));
-        if (part < 1) break;
-      }
-      return most;
-    };
     let covered = false;
     const left = (): number[] => cuts.flatMap((one, i) => (one.made?.on ? [] : [i]));
     /** 都复印好了，也没有平的地方了，原来那页就不用露出来了 */
@@ -362,21 +433,10 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     };
     return {
       key: `turn${dir}`,
-      follow: (far) => {
-        // 纸最右边要正好挪这么多：越翻越靠左，对半找
-        const want = dir > 0 ? width + far : far;
-        let [low, high] = [0, 0.99];
-        for (let i = 0; i < 16; i++) {
-          const mid = (low + high) / 2;
-          if (reachOf(dir > 0 ? mid : mid - 1) > want) low = mid;
-          else high = mid;
-        }
-        return dir > 0 ? high : high - 1;
-      },
-      moved: (p) => reachOf(p) - (dir > 0 ? width : 0),
+      ...fingers(dir, cuts, width, height),
       ready: (p) => {
         if (covered) return;
-        const { turned, slant } = pose(p);
+        const { turned, slant } = poseOf(dir, p);
         const flat = cuts.findIndex(({ from, each }) => bend((from + each) / width, turned) > FLAT);
         // 弯了的都要；往前翻刚开始时，大半张还在书脊左边、屏幕外面，先不做
         const lean = Math.abs(Math.sin(slant)) * (height / 2 + tall);
@@ -412,7 +472,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
         cover();
       },
       look: (p) => {
-        const { turned, slant } = pose(p);
+        const { turned, slant } = poseOf(dir, p);
         const deg = (slant * 180) / Math.PI;
         let x = cuts[0]!.from;
         let z = 0;
@@ -428,8 +488,8 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
             out.push([dim, { transform: `rotate(${deg.toFixed(3)}deg) translateX(${from.toFixed(2)}px)` }]);
             out.push([back, { opacity: angle > Math.PI * 0.48 ? '1' : '0' }]);
             // 越立起来越暗。左右两头各管一半，和隔壁接上，看不出一条一条的
-            out.push([tones[0]!, { opacity: shade(bend(from / width, turned)) }]);
-            out.push([tones[1]!, { opacity: shade(bend((from + each) / width, turned)) }]);
+            out.push([tones[0]!, { opacity: shade(bend(from / width, turned)).toFixed(3) }]);
+            out.push([tones[1]!, { opacity: shade(bend((from + each) / width, turned)).toFixed(3) }]);
             if (edge) {
               // 纸快立起来时，边上那条线会细得断开，按看过去有多窄来加宽，看着一直一样粗
               const deep = SEEN_FROM - z;
@@ -482,19 +542,23 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
         real ||= [...addedNodes, ...removedNodes].some((one) => one instanceof Element && one.matches('.hd-page'));
         continue;
       }
-      if (!el || el.closest('.hd-leaf, .hd-fest, .hd-dayview')) continue;
+      if (!el || el.closest('.hd-leaf, .hd-fest, .hd-dayview, .hd-paper-flip')) continue;
       if (type === 'attributes') {
         const name = attributeName ?? '';
-        if (el.parentElement === root && /^(style|inert|aria-hidden|data-(at|leaf|shown|flip))$/.test(name)) continue;
+        if (el.parentElement === root && /^(style|inert|aria-hidden|data-(at|leaf|shown|flip|under))$/.test(name)) continue;
         if (/^(data-(pointer|pos)|aria-(expanded|label))$/.test(name) || (/^(style|inert)$/.test(name) && el.matches('.hd-weekrow'))) continue;
         if (el.matches('.hd-days') && /^(style|data-(shown|open|fresh|moving|glide|scrolls))$/.test(name)) continue; // 点开一天、关上：开着的时候不用它（fits），关上又是老样子
         if (name === 'data-selected' && el.matches('.hd-cell')) {
+          paper?.stale(el.closest<HTMLElement>('.hd-page')!, true);
+          soon();
           for (const { twins } of books.values()) for (const twin of twins.get(el) ?? []) twin.toggleAttribute(name, el.hasAttribute(name));
           continue;
         }
       } else if (el.matches('.hd-days') && [...addedNodes, ...removedNodes].every((one) => one instanceof Element && one.matches('.hd-dayview'))) continue;
       real = true;
-      const book = books.get(el.closest('.hd-page') ?? el);
+      const changedPage = el.closest<HTMLElement>('.hd-page');
+      if (changedPage) paper?.stale(changedPage);
+      const book = books.get(changedPage ?? el);
       if (book) book.stale = true;
     }
     if (real) soon();
@@ -505,7 +569,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
   let last: 1 | -1 = 1; // 上一次往哪边翻
   let doneAt = -Infinity; // 上一次什么时候翻完
   /** 停下来一会儿以后，趁闲着一条一条做 */
-  const soon = (ms = performance.now() - doneAt < 1000 ? HURRY : QUIET): void => {
+  const soon = (ms = performance.now() - doneAt < 1000 ? (paper?.works() ? 16 : HURRY) : QUIET): void => {
     clearTimeout(wait);
     wait = window.setTimeout(prepare, ms);
   };
@@ -523,6 +587,13 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     }
     const shown = page('now');
     if (shown && isOpen(shown)) return; // 点开着一天，多半不会翻，先不做
+    if (paper === undefined) paper = attachPaper(root, ROLLS, () => soon(30));
+    if (paper?.works()) {
+      if (flight || root.dataset.moving !== undefined) return soon();
+      for (const book of books.values()) book.drop(); // 没拍好时临时用过的复印件，用不着了
+      books.clear();
+      return void paper.shoot(pages.filter((one) => one !== null));
+    }
     for (const el of pages) {
       if (!el || (flight && el.dataset.leaf !== undefined)) continue;
       let book = books.get(el);
@@ -542,8 +613,9 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     const other = page(dir > 0 ? 'next' : 'prev');
     if (!now || !other) return null;
     changed(watch.takeRecords());
-    const scene = how === 'slide' ? slide(dir, now, other) : turn(dir, now, other); // 要量的都在动手改之前量，免得浏览器来回重排
+    const scene = how === 'slide' ? slide(dir, now, other) : paper?.has(dir > 0 ? now : other, true) ? sheet(dir, now, other, paper) : turn(dir, now, other); // 要量的都在动手改之前量，免得浏览器来回重排
     root.dataset.moving = how;
+    if (scene.draw) return (set = scene);
     now.dataset.flip = other.dataset.flip = how; // 样式认这个，不写成「[data-moving] 里面的什么」：那样每次一动，浏览器要把里面几千个元素都查一遍
     other.dataset.shown = '';
     return (set = scene);
@@ -556,6 +628,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
       return;
     }
     const scene = lay(p > 0 ? 1 : -1);
+    if (scene?.draw) return scene.draw(p);
     scene?.ready?.(p);
     for (const [el, style] of scene?.look(p) ?? []) Object.assign(el.style, style);
     if (scene?.more && !spare) spare = requestAnimationFrame(refill);
@@ -585,6 +658,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     while (ms < 900 && Math.abs(where(ms) - to) > near) ms += FRAME;
     const dir = (to || Math.sign(from)) as 1 | -1 | 0;
     const scene = dir === 0 ? null : lay(dir);
+    if (scene?.draw) return glide(to, where, ms, scene.draw);
     scene?.all?.();
     const frames: Look[][] = [];
     const steps = Math.ceil(ms / FRAME);
@@ -608,6 +682,34 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
     if (lead) lead.onfinish = () => end(true);
     else end(true);
     soon(HURRY);
+  };
+  /** 用拍好的图翻：松手后每一帧画一次，手机刷新多快就画多快 */
+  const glide = (to: -1 | 0 | 1, where: (t: number) => number, ms: number, draw: (p: number) => void): void => {
+    const start = performance.now();
+    let next = 0;
+    const gone = (): number => Math.max(0, performance.now() - start);
+    const end = (landed: boolean): void => {
+      cancelAnimationFrame(next);
+      flight = null;
+      if (!landed) return;
+      if (to !== 0) {
+        draw(to);
+        onChange(to);
+        last = to;
+        doneAt = performance.now();
+        landing = true;
+      }
+      rest();
+      landing = false;
+    };
+    const step = (): void => {
+      const t = gone();
+      if (t >= ms) return end(true);
+      draw(where(t));
+      next = requestAnimationFrame(step);
+    };
+    flight = { to, at: () => where(Math.min(ms, gone())), end };
+    step();
   };
   const finish = (): void => flight?.end(true);
 
@@ -804,6 +906,8 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
       rest();
       for (const book of books.values()) book.drop();
       books.clear();
+      paper?.drop();
+      paper = null;
       clearTimeout(wait);
       watch.disconnect();
       root.removeEventListener('pointerdown', down);

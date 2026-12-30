@@ -1,6 +1,6 @@
 # 手绘组件样式 · 接入说明
 
-由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`dayOpen.ts`、`dayDrag.ts`、`yearView.ts`、`dayTimeline.ts`、`topsPull.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`push/`（微信推送的截图）、`app-icon/`（桌面图标）、`flowers/`、`icons/`、`decor/`。
+由设计窗口维护：`handdrawn.css`、`optionMotion.ts`、`highlighter.ts`、`strike.ts`、`monthPager.ts`、`pagePaper.ts`、`dayOpen.ts`、`dayDrag.ts`、`yearView.ts`、`dayTimeline.ts`、`topsPull.ts`、`todayCircle.ts`、`stickyNote.ts`、`holiday/`（节日装扮，接法见它自己的 README）、`push/`（微信推送的截图）、`app-icon/`（桌面图标）、`flowers/`、`icons/`、`decor/`。
 样子不对或接不上，停下来告诉设计窗口，不要自己改数值，也不要在组件里另写颜色和尺寸。
 
 ## 接入
@@ -146,6 +146,7 @@ pager.destroy()  // 组件卸载、换成编辑滚轮时调用，会自己清干
 - 翻页（翻书）时，`monthPager.ts` 把要翻的那一页复印成 12 条，放进 `.hd-pages` 里的 `.hd-leaf`（`inert`、`aria-hidden`），翻完自己拿走。为了一动就跟手，**页面停下来 350ms 后，趁闲着先把前一页、这一页、后一页各做一叠、每叠 12 条藏着**，翻完这叠还能接着用，连着翻也不用现做；刚翻完 1 秒内只等 60ms 就开始补（`.hd-leaf[data-idle]`，里面的条没有 `data-on`，用 `content-visibility: hidden` 藏）。哪一页里有改动、大小变了，就只扔掉那一页的重做；`data-selected` 变了直接改到复印件上。点开着一天时不做。没来得及做好就开始滑，也能现做。**手指一按下，就把多半要翻的那一叠透明地摆好（`opacity: 0.01`，这时没有 `data-idle`，也还没有 `data-moving`），让手机先画出来；按住超过 90ms 再摆另一边**，手指一动不用等。只是点一下的话，松手就收走。没来得及这样备好时，手指拖的时候先拿出看得见的几条，剩下的每一帧补一条，没拿完时原来那页写 `data-leaf="half"`、裁掉弯起来的那半边；拿完后 `data-leaf` 为空、变透明，焦点还在上面。组件和测试数格子时别数到 `.hd-leaf` 里：用 `.hd-page[data-at="now"]` 找。复印件上没有 `data-at`、`id`、`data-date`。停着时 `.hd-leaf[data-idle]` 一直在（最多三叠），翻的时候另外两叠也还带着 `data-idle`，要数「翻完有没有清掉」，松手以后用 `.hd-leaf:not([data-idle])`；按类名找东西都从 `.hd-page[data-at]` 往下找。
 - 复印的是翻起之前最后停稳的样子，翻的过程中页面里变了什么，翻完才看得到。
 - 松手后用浏览器的动画（`element.animate`）放，不是每帧 `requestAnimationFrame`。测试要知道翻没翻，看 `.hd-pages` 上有没有 `data-moving`。
+- **Chrome 内核里换成「一整页一张图」**（`pagePaper.ts`）：趁闲着把三页各拍成一张图交给显卡，翻的时候页面不动，只在上面盖一块画布 `canvas.hd-paper-flip`（用着时有 `data-on`），由显卡把那一张图弯过去；一帧只画两张图，不用拼一百多个小图层。样子和复印件一样。拍不出来、还没拍好、或不是 Chrome 内核，就自动用上面的复印件。这时停着没有 `.hd-leaf`，`data-leaf`、`data-flip` 也多半没有；只差选中哪天的旧图，接着翻时可以先用。测试里要量复印件，先让 `getContext('webgl2')` 返回 `null`。
 - 页里新加了能滚动的一块，要把选择器加进 `monthPager.ts` 的 `ROLLS`，不然翻的时候会跳回最上面。
 - 左右滑归我们管以后，`touchmove` 会 `preventDefault()`（日视图拖画布也一样）。不这样，Chrome 会当成页面还在惯性滑动，约 1 秒里整个页面点哪里都没反应。别处自己写左右滑（例如日程条左滑）也要这样做。
 - 手指挪 2.5px 就写 `data-moving`、纸就动；一共没挪到 6px 就松手算点一下，立刻放平，点击照常送到日期。测试里要试「翻」就挪 24px 以上（或者快快一甩），要试「没滑够放回去」就慢慢挪 20px 以内、停 100ms 以上再松手。
