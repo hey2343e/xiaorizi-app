@@ -176,14 +176,32 @@ describe('补打卡纯逻辑：列哪些天、哪些能点、还差几天送', (
       on: true,
       task: '跑步',
     }
-    expect(canClaimTask(makeup, { left: 0, lastClaimDate: null }, '2026-12-15')).toBe(
-      true,
-    )
     expect(
-      canClaimTask(makeup, { left: 1, lastClaimDate: '2026-12-15' }, '2026-12-15'),
+      canClaimTask(makeup, { left: 0, lastClaimDate: null }, '2026-12-15'),
     ).toBe(false)
     expect(
-      canClaimTask(makeup, { left: 0, lastClaimDate: '2026-12-14' }, '2026-12-15'),
+      canClaimTask(
+        makeup,
+        { left: 0, lastClaimDate: null },
+        '2026-12-15',
+        true,
+      ),
+    ).toBe(true)
+    expect(
+      canClaimTask(
+        makeup,
+        { left: 1, lastClaimDate: '2026-12-15' },
+        '2026-12-15',
+        true,
+      ),
+    ).toBe(false)
+    expect(
+      canClaimTask(
+        makeup,
+        { left: 0, lastClaimDate: '2026-12-14' },
+        '2026-12-15',
+        true,
+      ),
     ).toBe(true)
   })
 })
@@ -363,9 +381,14 @@ describe('和后台 canCheckIn 用同一批随机数据比（400 组）', () => 
         makeup.on &&
         makeup.task.trim() !== '' &&
         cards.lastClaimDate !== today
-      expect(canClaimTask(makeup, cards, today), `${context} 能不能领`).toBe(
-        expectedClaim,
-      )
+      expect(
+        canClaimTask(makeup, cards, today, true),
+        `${context} 能不能领`,
+      ).toBe(expectedClaim)
+      expect(
+        canClaimTask(makeup, cards, today),
+        `${context} 关着时不能领`,
+      ).toBe(false)
     }
   })
 })

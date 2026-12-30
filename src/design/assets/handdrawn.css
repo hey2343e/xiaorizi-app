@@ -715,6 +715,9 @@
   .hd-page[data-leaf] { opacity: 0; } /* 不用 visibility 藏，不然键盘焦点会丢 */
   .hd-page[data-leaf="half"] { z-index: 1; opacity: 1; } /* 复印件还没做完：还平着的那一半先露出原来这页 */
   .hd-leaf { position: absolute; z-index: 2; left: 0; width: 100%; pointer-events: none; perspective: 2200px; perspective-origin: 50% 45%; }
+  .hd-paper-flip { position: absolute; z-index: 2; top: 0; left: 0; pointer-events: none; } /* 拍好的图在这里翻（pagePaper.ts） */
+  .hd-page[data-under] { isolation: isolate; } /* 盖在画布下面的那页自成一层，不然「14:20」这种标签会浮到画布上 */
+  .hd-paper-flip:not([data-on]) { visibility: hidden; }
   .hd-leaf:not([data-idle]) { will-change: opacity; }
   .hd-leaf[data-idle] { overflow: hidden; } /* 每条都比这一页高，闲着时不能把日历撑大，不然有人叫某一格滚到眼前，整个月会在里面滚走 */
   .hd-leaf__strip { position: absolute; left: 0; overflow: hidden; contain: strict; transform-origin: 0 50%; }

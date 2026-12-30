@@ -1,10 +1,17 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_MAKEUP } from '../../../shared/schemas/makeup.ts'
 import type { MakeupCards, MakeupSettings } from '../../../shared/schemas/makeup.ts'
 import type { HabitDto, HabitStatus } from '../../../shared/schemas/habit.ts'
 import { ApiError, NetworkError } from '../../lib/api'
 import type { HabitsApi, HabitCheckinResult, HabitsListResult } from './habitsApi'
 import { createHabitsStore } from './habitsStore'
+
+// 这里测「自己挣」开着时的领卡取数规则；关着时的行为由 makeupLogic 和接口测试覆盖。
+vi.mock('../../../shared/schemas/makeup.ts', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../../shared/schemas/makeup.ts')>()
+  return { ...actual, MAKEUP_TASK_OPEN: true }
+})
 
 const TODAY = '2026-12-28'
 const YDAY = '2026-12-27'

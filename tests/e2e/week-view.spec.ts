@@ -664,6 +664,51 @@ test('5. 周视图：左右滑换一周跟翻页效果不跟日视图换天；�
   )
 })
 
+test('周视图：拍好后翻一周，翻完能点开安排', async ({ page }, testInfo) => {
+  const user = accountAt(testInfo, 'categoryUsers', 67)
+  await installClock(page)
+  await loginWith(page, user)
+  await resetCalendarData(page)
+  await createEvent(page, {
+    title: '下周的安排',
+    date: '2026-12-28',
+    startTime: '10:00',
+    endTime: '11:00',
+  })
+  await patchEffects(page, { monthTurn: 'turn' })
+  await gotoWeek(page)
+  await expect(weekSubtitle(page)).toHaveText('12月21日 – 27日')
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Boolean(
+          document.querySelector(
+            'canvas.hd-paper-flip, .hd-leaf[data-idle]',
+          ),
+        ),
+      ),
+    )
+    .toBe(true)
+  await dragHorizontal(page, mainPages(page), 'left', async (pages) => {
+    await expect(pages).toHaveAttribute('data-moving', 'turn')
+  })
+  await waitMainSettled(page)
+  await expect(weekSubtitle(page)).toHaveText(
+    '2026年12月28日 – 2027年1月3日',
+    { timeout: 5000 },
+  )
+  const block = page
+    .locator('.hd-page[data-at="now"] .hd-col > .hd-block')
+    .filter({ hasText: '下周的安排' })
+    .first()
+  await block.click()
+  const sheet = dialog(page, '改日程')
+  await waitSheetIn(sheet)
+  await expect(sheet.getByLabel('标题', { exact: true })).toHaveValue(
+    '下周的安排',
+  )
+})
+
 test('6. 周视图：今天的线和别的日子的线，每分钟更新，别的周没有线', async ({
   page,
 }, testInfo) => {

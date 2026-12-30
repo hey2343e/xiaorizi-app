@@ -1882,6 +1882,229 @@ describe('设置 period_items 与日历 showPeriodDots', () => {
     expect(afterEffects.period_items.flow).toBe(false)
     expect(afterEffects.period_items.flowHandle).toBe('cloud')
   })
+
+  it('两个天数存成整数：以后逐项改别的设置都不丢，并发改两样也在', async () => {
+    const token = await createSession('u1')
+    const first = await request('PATCH', '/api/prefs', token, {
+      period_items: { usualCycleDays: 28, usualPeriodDays: 5 },
+    })
+    expect(first.status).toBe(200)
+    const others: Array<Record<string, unknown>> = [
+      { flow: false },
+      { mood: false },
+      { symptoms: false },
+      { discharge: false },
+      { intimacy: true },
+      { note: false },
+      { enabled: false },
+      { flowHandle: 'cloud' },
+    ]
+    for (const patch of others) {
+      const res = await request('PATCH', '/api/prefs', token, {
+        period_items: patch,
+      })
+      expect(res.status, JSON.stringify(patch)).toBe(200)
+      const body = await json<{ period_items: typeof DEFAULT_PERIOD_ITEMS }>(res)
+      expect(body.period_items.usualCycleDays, JSON.stringify(patch)).toBe(28)
+      expect(body.period_items.usualPeriodDays, JSON.stringify(patch)).toBe(5)
+    }
+    const rows = await queryAll<{
+      cycleType: string
+      periodType: string
+      raw: string
+    }>(
+      `SELECT json_type(period_items, '$.usualCycleDays') AS cycleType,
+              json_type(period_items, '$.usualPeriodDays') AS periodType,
+              period_items AS raw
+         FROM user_prefs WHERE user_id = 'u1'`,
+    )
+    expect(rows[0]?.cycleType).toBe('integer')
+    expect(rows[0]?.periodType).toBe('integer')
+    expect(rows[0]?.raw).not.toContain('28.0')
+    expect(rows[0]?.raw).not.toContain('5.0')
+
+    for (let round = 0; round < 10; round += 1) {
+      const seeded = await request('PATCH', '/api/prefs', token, {
+        period_items: { usualCycleDays: 29, usualPeriodDays: 6 },
+      })
+      expect(seeded.status, `第 ${round + 1} 轮存天数`).toBe(200)
+      const [a, b] = await Promise.all([
+        request('PATCH', '/api/prefs', token, {
+          period_items: { flow: true },
+        }),
+        request('PATCH', '/api/prefs', token, {
+          period_items: { flowHandle: 'bud' },
+        }),
+      ])
+      expect(a.status, `第 ${round + 1} 轮流量`).toBe(200)
+      expect(b.status, `第 ${round + 1} 轮把手`).toBe(200)
+      const got = await json<{ period_items: typeof DEFAULT_PERIOD_ITEMS }>(
+        await request('GET', '/api/prefs', token),
+      )
+      expect(got.period_items.usualCycleDays, `第 ${round + 1} 轮周期`).toBe(29)
+      expect(got.period_items.usualPeriodDays, `第 ${round + 1} 轮天数`).toBe(6)
+      expect(got.period_items.flow, `第 ${round + 1} 轮流量值`).toBe(true)
+      expect(got.period_items.flowHandle, `第 ${round + 1} 轮把手值`).toBe('bud')
+    }
+  })
+
+  it('库里原来存成 28.0 / 5.0 的也认得，改别的按整数留下，范围照旧', async () => {
+    const token = await createSession('u1')
+    const rawWith = (cycle: string, period: string): string =>
+      `{"flow":true,"mood":true,"symptoms":true,"discharge":true,"intimacy":false,"note":true,"flowHandle":"bud","enabled":true,"usualCycleDays":${cycle},"usualPeriodDays":${period}}`
+    await execSql(
+      `INSERT INTO user_prefs (user_id, period_items) VALUES ('u1', ?)`,
+      [rawWith('28.0', '5.0')],
+    )
+    const before = await json<{ period_items: typeof DEFAULT_PERIOD_ITEMS }>(
+      await request('GET', '/api/prefs', token),
+    )
+    expect(before.period_items.usualCycleDays).toBe(28)
+    expect(before.period_items.usualPeriodDays).toBe(5)
+
+    const patched = await request('PATCH', '/api/prefs', token, {
+      period_items: { note: false },
+    })
+    expect(patched.status).toBe(200)
+    const body = await json<{ period_items: typeof DEFAULT_PERIOD_ITEMS }>(
+      patched,
+    )
+    expect(body.period_items.usualCycleDays).toBe(28)
+    expect(body.period_items.usualPeriodDays).toBe(5)
+    expect(body.period_items.note).toBe(false)
+    const rows = await queryAll<{
+      cycleType: string
+      periodType: string
+      raw: string
+    }>(
+      `SELECT json_type(period_items, '$.usualCycleDays') AS cycleType,
+              json_type(period_items, '$.usualPeriodDays') AS periodType,
+              period_items AS raw
+         FROM user_prefs WHERE user_id = 'u1'`,
+    )
+    expect(rows[0]?.cycleType).toBe('integer')
+    expect(rows[0]?.periodType).toBe('integer')
+    expect(rows[0]?.raw).not.toContain('28.0')
+    expect(rows[0]?.raw).not.toContain('5.0')
+
+    // 带小数的、超出范围的仍旧不认，改别的设置也不会把它们留下。
+    for (const [cycle, period] of [
+      ['28.5', '5.0'],
+      ['14.0', '5.0'],
+      ['61.0', '5.0'],
+      ['28.0', '0.0'],
+    ] as const) {
+      await execSql(
+        `UPDATE user_prefs SET period_items = ? WHERE user_id = 'u1'`,
+        [rawWith(cycle, period)],
+      )
+      const res = await request('PATCH', '/api/prefs', token, {
+        period_items: { flow: false },
+      })
+      expect(res.status, `${cycle} / ${period}`).toBe(200)
+      const got = await json<{ period_items: typeof DEFAULT_PERIOD_ITEMS }>(
+        res,
+      )
+      const badCycle = cycle === '28.5' || cycle === '14.0' || cycle === '61.0'
+      expect(got.period_items.usualCycleDays, `${cycle} 周期`).toBe(
+        badCycle ? null : 28,
+      )
+      expect(got.period_items.usualPeriodDays, `${period} 天数`).toBe(
+        period === '0.0' ? null : 5,
+      )
+    }
+  })
+
+  it('日历那一组每一格都没带就保留：逐格改、并发改都不冲掉 showOffWeekCourses', async () => {
+    const token = await createSession('u1')
+    const base = {
+      showPeriodDots: false,
+      showOffWeekCourses: true,
+      weekNumberMode: 'teaching',
+      customTimes: ['08:25'],
+      customDates: [{ n: 3, unit: 'week' }],
+    } as const
+    const seed = async (): Promise<void> => {
+      await execSql(`DELETE FROM user_prefs WHERE user_id = 'u1'`)
+      await execSql(
+        `INSERT INTO user_prefs (user_id, calendar) VALUES ('u1', ?)`,
+        [JSON.stringify(base)],
+      )
+    }
+    const readRaw = async (): Promise<Record<string, unknown>> => {
+      const rows = await queryAll<{ calendar: string }>(
+        `SELECT calendar FROM user_prefs WHERE user_id = 'u1'`,
+      )
+      return JSON.parse(rows[0]?.calendar ?? '{}') as Record<string, unknown>
+    }
+    const cases: Array<{
+      patch: Record<string, unknown>
+      expected: Record<string, unknown>
+    }> = [
+      {
+        patch: { showPeriodDots: true },
+        expected: { ...base, showPeriodDots: true },
+      },
+      {
+        patch: { customTimes: ['09:30', '07:00'] },
+        expected: { ...base, customTimes: ['07:00', '09:30'] },
+      },
+      {
+        patch: { customDates: [{ n: 2, unit: 'week' }] },
+        expected: { ...base, customDates: [{ n: 2, unit: 'week' }] },
+      },
+    ]
+    for (const item of cases) {
+      await seed()
+      const res = await request('PATCH', '/api/prefs', token, {
+        calendar: item.patch,
+      })
+      expect(res.status, JSON.stringify(item.patch)).toBe(200)
+      expect(await readRaw(), JSON.stringify(item.patch)).toEqual(
+        item.expected,
+      )
+    }
+
+    // 没带 showOffWeekCourses 时，库里是 true 或 false 都原样留着。
+    for (const offWeek of [true, false]) {
+      await seed()
+      await execSql(
+        `UPDATE user_prefs SET calendar = ? WHERE user_id = 'u1'`,
+        [JSON.stringify({ ...base, showOffWeekCourses: offWeek })],
+      )
+      await request('PATCH', '/api/prefs', token, {
+        calendar: { showPeriodDots: true },
+      })
+      const stored = await readRaw()
+      expect(stored.showOffWeekCourses, `showOffWeekCourses=${String(offWeek)}`).toBe(
+        offWeek,
+      )
+      expect(stored.weekNumberMode).toBe('teaching')
+    }
+
+    // 并发改两格，两格都在，别的格不被冲掉。
+    for (let round = 0; round < 10; round += 1) {
+      await seed()
+      const [a, b] = await Promise.all([
+        request('PATCH', '/api/prefs', token, {
+          calendar: { customTimes: ['10:15'] },
+        }),
+        request('PATCH', '/api/prefs', token, {
+          calendar: { customDates: [{ n: 1, unit: 'month' }] },
+        }),
+      ])
+      expect(a.status, `第 ${round + 1} 轮时间`).toBe(200)
+      expect(b.status, `第 ${round + 1} 轮日期`).toBe(200)
+      const stored = await readRaw()
+      expect(stored.customTimes, `第 ${round + 1} 轮时间值`).toEqual(['10:15'])
+      expect(stored.customDates, `第 ${round + 1} 轮日期值`).toEqual([
+        { n: 1, unit: 'month' },
+      ])
+      expect(stored.showOffWeekCourses, `第 ${round + 1} 轮户外课`).toBe(true)
+      expect(stored.weekNumberMode, `第 ${round + 1} 轮周数`).toBe('teaching')
+      expect(stored.showPeriodDots, `第 ${round + 1} 轮小花`).toBe(false)
+    }
+  })
 })
 
 describe('备份与清理', () => {

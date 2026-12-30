@@ -1,6 +1,9 @@
 // 打卡习惯的取数与先显示后保存：学习页、今天页、习惯管理页共用这一份。
 // 所有读写只针对当前登录的人；换人、退出时会把上一个人的习惯、提示和没回来的结果都作废。
-import { DEFAULT_MAKEUP } from '../../../shared/schemas/makeup.ts'
+import {
+  DEFAULT_MAKEUP,
+  MAKEUP_TASK_OPEN,
+} from '../../../shared/schemas/makeup.ts'
 import type {
   HabitDto,
   HabitStatus,
@@ -1886,6 +1889,7 @@ export function createHabitsStore(options: HabitsStoreOptions): HabitsStore {
     const claimToday = today
     if (confirmedCards.lastClaimDate === claimToday) return Promise.resolve(false)
     if (
+      !MAKEUP_TASK_OPEN ||
       !makeupSettings.on ||
       makeupSettings.task.trim() === ''
     ) {

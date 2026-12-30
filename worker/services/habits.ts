@@ -17,6 +17,10 @@ import {
 } from '../../shared/schemas/index.ts'
 import { addDays } from '../../shared/logic/dateTime.ts'
 import { canCheckIn, computeStreak } from '../../shared/logic/streak.ts'
+import {
+  MAKEUP_TASK_OPEN,
+  effectiveMakeupEvery,
+} from '../../shared/schemas/makeup.ts'
 import { ApiError, ERROR_CODES } from '../errors.ts'
 import { nowIso, nowMs } from '../platform/clock.ts'
 import { batchRaw, queryRaw, type Database } from '../platform/db.ts'
@@ -844,10 +848,11 @@ export async function setHabitCheckin(
       restDays: [],
       today: date,
     })
+    const awardEvery = effectiveMakeupEvery(makeup.every, MAKEUP_TASK_OPEN)
     const shouldAward =
-      makeup.every !== 0 &&
+      awardEvery !== 0 &&
       streak.current > 0 &&
-      streak.current % makeup.every === 0
+      streak.current % awardEvery === 0
     const statements: Array<{ sql: string; params: unknown[] }> = [
       {
         sql: `INSERT INTO habit_checkins (

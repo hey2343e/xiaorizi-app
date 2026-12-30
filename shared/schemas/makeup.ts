@@ -13,6 +13,13 @@ export type MakeupReach = (typeof MAKEUP_REACH)[number]
 
 export const MAKEUP_TASK_MAX_LENGTH = 10
 
+/**
+ * 「自己写一件事，点做完了领 1 张」先关着（用户 2026-12-29 定）：
+ * 点一下不算真做完，等「生活记录」做好、能按记录的时间领卡以后再开。
+ * 界面和服务器都看这一处开关，别处不要写死。
+ */
+export const MAKEUP_TASK_OPEN = false
+
 export interface MakeupSettings {
   on: boolean
   task: string
@@ -31,6 +38,18 @@ export const DEFAULT_MAKEUP: MakeupSettings = {
 
 export function normalizeMakeupTask(raw: string): string {
   return raw.trim()
+}
+
+/**
+ * 「不送」也藏起来时，以前存过的 0（不送）读出来当作默认的 7 天。
+ * 界面、学习页提示、打卡送卡都用这个结果，保持一致。
+ */
+export function effectiveMakeupEvery(
+  every: MakeupEvery,
+  taskOpen: boolean = MAKEUP_TASK_OPEN,
+): MakeupEvery {
+  if (taskOpen) return every
+  return every === 0 ? DEFAULT_MAKEUP.every : every
 }
 
 /** 按 Unicode 码点数字数：一个表情（如 😀）算一个字。 */
@@ -114,10 +133,21 @@ function parseMakeupNumber<T extends number>(
     : fallback
 }
 
-/** 读取容错：缺失或坏掉的字段只退回该字段默认值。从来没存过就是没开。 */
-export function parseMakeup(raw: unknown): MakeupSettings {
+/**
+ * 读取容错：缺失或坏掉的字段只退回该字段默认值。从来没存过就是没开。
+ * 关着自己挣时，旧数据里的「不送」（0）按 7 天算；那件事和多久原样留着。
+ */
+export function parseMakeup(
+  raw: unknown,
+  taskOpen: boolean = MAKEUP_TASK_OPEN,
+): MakeupSettings {
   const record = asRecord(raw)
   if (!record) return { ...DEFAULT_MAKEUP }
+  const every = parseMakeupNumber(
+    record.every,
+    MAKEUP_EVERY,
+    DEFAULT_MAKEUP.every,
+  )
   return {
     on:
       typeof record.on === 'boolean' ? record.on : DEFAULT_MAKEUP.on,
@@ -127,11 +157,7 @@ export function parseMakeup(raw: unknown): MakeupSettings {
       MAKEUP_MINUTES,
       DEFAULT_MAKEUP.minutes,
     ),
-    every: parseMakeupNumber(
-      record.every,
-      MAKEUP_EVERY,
-      DEFAULT_MAKEUP.every,
-    ),
+    every: effectiveMakeupEvery(every, taskOpen),
     reach: parseMakeupNumber(
       record.reach,
       MAKEUP_REACH,

@@ -6,6 +6,7 @@ import {
   type MakeupCards,
   type MakeupSettings,
 } from '../../shared/schemas/index.ts'
+import { MAKEUP_TASK_OPEN } from '../../shared/schemas/makeup.ts'
 import { isValidDateString } from '../../shared/logic/dateTime.ts'
 import { ApiError, ERROR_CODES } from '../errors.ts'
 import { nowIso, nowMs } from '../platform/clock.ts'
@@ -15,6 +16,7 @@ import { newUuidV7 } from '../platform/id.ts'
 export const TODAY_ERROR_MESSAGE = '手机的日期不对，看看时间设置'
 export const NO_CARDS_MESSAGE = '没有补打卡了'
 export const MAKEUP_NOT_ON_MESSAGE = '这个没有开'
+export const MAKEUP_TASK_CLOSED_MESSAGE = '现在先靠坚持打卡送卡'
 
 function invalidInput(message: string): ApiError {
   return new ApiError(400, ERROR_CODES.INVALID_INPUT, message)
@@ -79,6 +81,9 @@ export async function claimTaskCard(
   userId: string,
   rawBody: unknown,
 ): Promise<{ cards: MakeupCards }> {
+  if (!MAKEUP_TASK_OPEN) {
+    throw invalidInput(MAKEUP_TASK_CLOSED_MESSAGE)
+  }
   const parsed = makeupClaimSchema.safeParse(rawBody)
   if (!parsed.success) {
     const message = parsed.error.issues[0]?.message ?? ''

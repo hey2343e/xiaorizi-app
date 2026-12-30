@@ -6,6 +6,10 @@ import {
   parseNotify,
   type Notify,
 } from '../../shared/schemas/notify.ts'
+import {
+  parsePeriodItems,
+  type PeriodItems,
+} from '../../shared/schemas/period-items.ts'
 import { parseJsonValue } from '../../shared/schemas/parse.ts'
 import { parseEffects } from '../../shared/schemas/effects.ts'
 import {
@@ -25,8 +29,10 @@ import {
   deadlineReminderKey,
   eventReminderKey,
   reminderDateRange,
+  type ReminderInput,
   type ReminderSentKey,
 } from '../../shared/logic/reminders.ts'
+import type { PeriodCycle } from '../../shared/logic/period.ts'
 import {
   isValidDailyReminderValue,
   parseDailyReminderKey,
@@ -67,11 +73,13 @@ export const MAX_SUMMARY_USERS = 2
 export const MAX_OTHER_USERS = 10
 /** 一个人的提醒最多会用到 4 个对外请求，额度不够就整分钟先不碰他。 */
 export const MAX_REQUESTS_PER_USER = 4
-const LOG_LOOKBACK_MS = 48 * 60 * 60 * 1000
+// 特殊日子要按上一条发出时间判 3 天内不再发；原来的查询一并看 72 小时，不多查一次。
+const LOG_LOOKBACK_MS = 72 * 60 * 60 * 1000
 const MINUTE_MS = 60 * 1000
 const GRACE_MINUTES = 10
 const LATE_SKIP_MINUTES = 60
 const LATE_SKIP_MS = LATE_SKIP_MINUTES * MINUTE_MS
+const PERIOD_RECENT_CYCLES = 13
 const DEFAULT_SUMMARY_MINUTES = 7 * 60 + 30
 const DEFAULT_DEADLINE_MINUTES = 20 * 60
 const DEFAULT_HABIT_MINUTES = 21 * 60
@@ -104,6 +112,7 @@ interface UserRow {
   role: string | null
   notify: string | null
   effects: string | null
+  period_items: string | null
   has_channel: number
 }
 
@@ -184,6 +193,15 @@ function parseStoredNotify(raw: unknown): Notify {
     return parseNotify(JSON.parse(raw))
   } catch {
     return parseNotify(DEFAULT_NOTIFY)
+  }
+}
+
+function parseStoredPeriodItems(raw: unknown): PeriodItems {
+  if (typeof raw !== 'string') return parsePeriodItems(null)
+  try {
+    return parsePeriodItems(JSON.parse(raw))
+  } catch {
+    return parsePeriodItems(null)
   }
 }
 
@@ -341,6 +359,25 @@ function timeFromMinutes(total: number): string {
   ).padStart(2, '0')}`
 }
 
+/** 现在是不是这个人每日汇总的时间（含 10 分钟补发窗口和跨零点）。 */
+function isSummaryWindow(
+  notify: Notify,
+  now: number,
+  clock: LocalClock,
+  timeZone: string,
+): boolean {
+  const minutes =
+    parseMinutes(notify.summary.time) ?? DEFAULT_SUMMARY_MINUTES
+  const time = timeFromMinutes(minutes)
+  for (const date of [clock.date, shiftLocalDate(clock.date, -1)]) {
+    const dueAt = zonedDateTimeToInstant(date, time, timeZone)
+    if (!Number.isFinite(dueAt)) continue
+    const lag = now - dueAt
+    if (lag >= 0 && lag <= GRACE_MINUTES * MINUTE_MS) return true
+  }
+  return false
+}
+
 function dueAtForSkippedKey(
   key: string,
   notify: Notify,
@@ -368,6 +405,25 @@ function dueAtForSkippedKey(
       parseMinutes(notify.summary.time) ?? DEFAULT_SUMMARY_MINUTES
     return zonedDateTimeToInstant(
       `${year}-12-01`,
+      timeFromMinutes(minutes),
+      timeZone,
+    )
+  }
+  if (key.startsWith('period:')) {
+    const date = key.slice('period:'.length)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
+    const rawDays = notify.period.daysBefore
+    const daysBefore =
+      typeof rawDays === 'number' &&
+      Number.isInteger(rawDays) &&
+      rawDays >= 1 &&
+      rawDays <= 30
+        ? rawDays
+        : 2
+    const minutes =
+      parseMinutes(notify.summary.time) ?? DEFAULT_SUMMARY_MINUTES
+    return zonedDateTimeToInstant(
+      shiftLocalDate(date, -daysBefore),
       timeFromMinutes(minutes),
       timeZone,
     )
@@ -831,6 +887,59 @@ async function loadRecentLogs(
   return map
 }
 
+interface PeriodCycleRow {
+  user_id: string
+  id: string
+  start_date: string | null
+  end_date: string | null
+}
+
+/**
+ * 一次查出这些人的周期记录，每人只要算得到的最近 13 次。
+ * 只查没删除的；坏记录由 predictPeriod 忽略，不影响别人。
+ */
+async function loadRecentPeriodCycles(
+  db: Database,
+  userIds: readonly string[],
+): Promise<Map<string, PeriodCycle[]>> {
+  const map = new Map<string, PeriodCycle[]>()
+  if (userIds.length === 0) return map
+  const rows = await queryRaw<PeriodCycleRow>(
+    db,
+    `WITH target AS (
+       SELECT value AS uid FROM json_each(?)
+     ),
+     ranked AS (
+       SELECT c.owner_user_id AS user_id,
+              c.id AS id,
+              c.start_date AS start_date,
+              c.end_date AS end_date,
+              ROW_NUMBER() OVER (
+                PARTITION BY c.owner_user_id
+                ORDER BY c.start_date DESC, c.id DESC
+              ) AS rn
+         FROM period_cycles c
+         JOIN target t ON t.uid = c.owner_user_id
+        WHERE c.deleted_at IS NULL
+     )
+     SELECT user_id, id, start_date, end_date
+       FROM ranked
+      WHERE rn <= ?
+      ORDER BY user_id ASC, start_date ASC, id ASC`,
+    [JSON.stringify([...new Set(userIds)]), PERIOD_RECENT_CYCLES],
+  )
+  for (const row of rows) {
+    if (typeof row.user_id !== 'string') continue
+    if (typeof row.start_date !== 'string') continue
+    const endDate =
+      typeof row.end_date === 'string' ? row.end_date : null
+    const list = map.get(row.user_id) ?? []
+    list.push({ startDate: row.start_date, endDate })
+    map.set(row.user_id, list)
+  }
+  return map
+}
+
 interface HabitTarget {
   userId: string
   today: string
@@ -1001,6 +1110,7 @@ function kindForKey(key: string): PushLogKind {
   if (key.startsWith('daily:')) return 'deadline'
   if (key.startsWith('deadline:')) return 'deadline'
   if (key.startsWith('habit:')) return 'habit'
+  if (key.startsWith('period:')) return 'period'
   if (key.startsWith('holiday-data:')) return 'holiday'
   if (key.startsWith('wish:')) return 'holiday'
   if (key.startsWith('backup:')) return 'backup'
@@ -1203,6 +1313,7 @@ function narrowNotify(
     holiday?: boolean
     wish?: boolean
     habit?: boolean
+    period?: boolean
   },
 ): Notify {
   return {
@@ -1230,6 +1341,10 @@ function narrowNotify(
     habit: {
       ...notify.habit,
       enabled: keep.habit === true && notify.habit.enabled,
+    },
+    period: {
+      ...notify.period,
+      enabled: keep.period === true && notify.period.enabled,
     },
     backup: { ...notify.backup, enabled: false },
   }
@@ -1469,7 +1584,7 @@ export async function runReminderJob(
   const userRows = await queryRaw<UserRow>(
     db,
     `SELECT u.id AS user_id, u.role AS role, up.notify AS notify,
-            up.effects AS effects,
+            up.effects AS effects, up.period_items AS period_items,
             CASE
               WHEN ? = 1 AND u.role = 'admin' THEN 1
               WHEN EXISTS (
@@ -1502,6 +1617,7 @@ export async function runReminderJob(
     wishKeys: string[]
     habitKeys: string[]
     festivalSolo: boolean
+    periodItemsRaw: string | null
     deadlinePossible: boolean
     itemReminderEnabled: boolean
   }> = []
@@ -1544,6 +1660,7 @@ export async function runReminderJob(
       holidayKeys,
       wishKeys,
       festivalSolo,
+      periodItemsRaw: row.period_items ?? null,
       deadlinePossible,
       itemReminderEnabled,
     })
@@ -1552,6 +1669,49 @@ export async function runReminderJob(
     cpuPause()
     deps.onCpu?.(cpuMs)
     return stats
+  }
+
+  // 特殊日子：只有「用花期」和「特殊日子」都开着、现在正好是每日汇总那个时间
+  // （含 10 分钟补发窗口和跨零点）的人才查周期；要查的人合成一次查询，不按一人一次。
+  const periodItemsByUser = new Map<string, PeriodItems>()
+  for (const user of preUsers) {
+    if (!user.notify.period.enabled) continue
+    if (!isSummaryWindow(user.notify, now, user.clock, user.tz)) continue
+    const items = parseStoredPeriodItems(user.periodItemsRaw)
+    if (!items.enabled) continue
+    periodItemsByUser.set(user.userId, items)
+  }
+  let periodCyclesByUser = new Map<string, PeriodCycle[]>()
+  if (periodItemsByUser.size > 0) {
+    cpuPause()
+    try {
+      periodCyclesByUser = await loadRecentPeriodCycles(
+        db,
+        [...periodItemsByUser.keys()],
+      )
+    } catch {
+      // 查询坏了不影响别的提醒；只写通用一句，不写日期、人数或记录内容。
+      console.log('cron special-day error')
+    } finally {
+      cpuResume()
+    }
+  }
+  const periodDataFor = (
+    userId: string,
+  ): Pick<
+    ReminderInput,
+    'periodEnabled' | 'periodCycles' | 'periodPreferences'
+  > => {
+    const items = periodItemsByUser.get(userId)
+    if (items === undefined) return {}
+    return {
+      periodEnabled: items.enabled,
+      periodCycles: periodCyclesByUser.get(userId) ?? [],
+      periodPreferences: {
+        cycleDays: items.usualCycleDays,
+        periodDays: items.usualPeriodDays,
+      },
+    }
   }
 
   // 单独提醒：只查钟点碰得上的那几条日程和它们的单次改动；
@@ -1577,7 +1737,7 @@ export async function runReminderJob(
     candidateRowsByUser.set(row.user_id, list)
   }
 
-  // 查最近 48 小时发过没有：看 dedupe_key 和 items.keys 两处。
+  // 查最近 72 小时发过没有：看 dedupe_key 和 items.keys 两处。
   const logUserIds = preUsers.map((user) => user.userId)
   cpuPause()
   const logsByUser = await loadRecentLogs(db, logUserIds, now)
@@ -1669,12 +1829,18 @@ export async function runReminderJob(
       ...user.wishKeys,
       ...user.habitKeys,
     ]
-    if (roughFixedKeys.some((key) => !settled.has(key))) {
+    const periodData = periodDataFor(user.userId)
+    const hasPeriodCycles = (periodData.periodCycles?.length ?? 0) > 0
+    if (
+      hasPeriodCycles ||
+      roughFixedKeys.some((key) => !settled.has(key))
+    ) {
       const fixedNotify = narrowNotify(user.notify, {
         summary: true,
         holiday: true,
         wish: true,
         habit: true,
+        period: true,
       })
       const result = computeReminders({
         now,
@@ -1684,6 +1850,7 @@ export async function runReminderJob(
         userId: user.userId,
         festivalSolo: user.festivalSolo,
         habitsPending,
+        ...periodData,
       })
       addResult(result, true, fixedNotify, [])
     }
@@ -1924,6 +2091,7 @@ export async function runReminderJob(
         userId: user.userId,
         festivalSolo: user.festivalSolo,
         habitsPending: habitsByUser.get(user.userId) ?? [],
+        ...periodDataFor(user.userId),
       })
       const lateSkipped = keepLateSkippedKeys(
         result.skipped,
