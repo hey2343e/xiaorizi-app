@@ -131,7 +131,14 @@ button.mk:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .top{position:relative}
 .hint{position:absolute;top:-6px;right:96px;display:flex;align-items:flex-start;gap:2px;color:var(--ink-2);white-space:nowrap}.hint svg{width:26px;height:22px}
 .ttl{white-space:nowrap}.ttl small{margin-left:6px;font-size:var(--text-title);color:var(--period-text)}
-.hd-cal[data-short]{flex:none;min-height:0;height:calc(3.4rem*6 + 1.5rem)}
+.hd-cal[data-short]{flex:none;min-height:0;height:var(--hd-short)}
+/* 展开一天：月历变高，状态卡和下面的让开。收回的那一会儿月历还是高的，用负边距让下面的先回到原位 */
+.hd-cal[data-room]{height:var(--hd-room);margin-bottom:calc(var(--hd-short) - var(--hd-room))}
+.main[data-day]{overflow:clip}.main[data-day] .hd-cal{margin-bottom:0}
+.now{transition:opacity .22s .1s}.rest{transition:opacity .2s .28s}.rest{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.main[data-day] :is(.now,.rest){height:0;opacity:0;pointer-events:none;transition:opacity .14s}
+.main[data-day] .now{margin-bottom:-16px}.main[data-day] .rest{margin-top:-16px}
+@media (prefers-reduced-motion:reduce){.now,.rest{transition:none!important}}
 .main:not([data-fixed]){gap:16px}
 /* 状态卡 */
 .st{display:grid;gap:10px;padding-block:14px}

@@ -46,7 +46,7 @@ import angry from './moods/angry.webp'
 import './period.css'
 
 const q = new URLSearchParams(location.search)
-const INIT = { page: 'cal', mode: 'flower', at: 'top', day: 'below', state: 'before', paper: 'light' }
+const INIT = { page: 'cal', mode: 'flower', at: 'top', state: 'before', paper: 'light' }
 type Opt = typeof INIT; type SetO = (k: keyof Opt) => (v: string) => void
 for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
 const TODAY = '2026-12-16', WD = '一二三四五六日', THEME = { mode: 'flower' }
@@ -130,13 +130,15 @@ function Lever({ value, set, kind, off }: { value: number; set: (v: number) => v
   const raw = (x: number) => { const r = box.current!.getBoundingClientRect(); return Math.max(0, Math.min(F, (x - r.x - 20) / (r.width - 40) * F)) }
   const stick = (u: number) => { const n = Math.round(u), d = (u - n) * 2; return n + Math.sign(d) * Math.abs(d) ** 2.6 / 2 } // 靠近一档时被吸住
   useLayoutEffect(() => { draw(); return () => cancelAnimationFrame(s.current.raf) }, [])
+  // 按下要用原生事件，并且不往外传：展开的卡片（dayOpen）会拦下 pointerdown，React 收不到；也免得拖花的时候把卡片一起拉下来
+  useEffect(() => { const el = box.current!, press = (e: PointerEvent) => { if (e.button || !e.isPrimary) return; e.stopPropagation(); el.setPointerCapture(e.pointerId); cancelAnimationFrame(s.current.raf); Object.assign(s.current, { down: true, x: e.clientX, moved: false, v: 0 }) }
+    el.addEventListener('pointerdown', press); return () => el.removeEventListener('pointerdown', press) }, [])
   useEffect(() => { const c = s.current, n = Math.max(0, value); if (!c.down && c.to !== n) { c.to = n; settle() } }, [value])
   const go = (n: number) => { s.current.to = Math.max(0, Math.min(F, n)); set(s.current.to); settle() }
   return <div className="lev" inert={off}><span className="end">无</span>
     <div ref={box} className="track grab" role="slider" tabIndex={0} aria-label="流量" aria-valuemin={0} aria-valuemax={F} aria-valuenow={Math.max(0, value)} aria-valuetext={value < 0 ? '没记' : FLOW[value]!} data-none={(value < 0 && hot < 0) || undefined} data-zero={((hot < 0 ? value : hot) === 0) || undefined}
       onKeyDown={(e) => { const d = /Right|Up/.test(e.key) ? 1 : /Left|Down/.test(e.key) ? -1 : 0; if (d) { e.preventDefault(); go(value < 0 ? (d > 0 ? 1 : 0) : value + d) } else if (/Backspace|Delete/.test(e.key)) set(-1) }}
       onContextMenu={(e) => e.preventDefault()}
-      onPointerDown={(e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); cancelAnimationFrame(s.current.raf); Object.assign(s.current, { down: true, x: e.clientX, moved: false, v: 0 }) }}
       onPointerMove={(e) => { const c = s.current; if (!c.down || (!c.moved && Math.abs(e.clientX - c.x) < 5)) return; c.moved = true; c.pos = stick(raw(e.clientX)); draw() }}
       onPointerUp={(e) => { const c = s.current; if (!c.down) return; c.down = false; setHot(-1); const n = Math.round(raw(e.clientX)); c.to = n; if (!c.moved && n === value) { c.to = 0; set(-1) } else set(n); settle() }}
       onPointerCancel={() => { const c = s.current; c.down = false; setHot(-1); c.to = Math.max(0, value); settle() }}>
@@ -169,6 +171,7 @@ const ITEMS: [keyof Items, string][] = [['flow', '流量'], ['mood', '心情'], 
 function Form({ rec, put, items, handle, own, off, ask }: { rec: Rec; put: (x: Partial<Rec>) => void; items: Items; handle: string; own: Own; off: boolean; ask?: ReactNode }) {
   const care = (v: string[]) => { const n = v.find((x) => !rec.care.includes(x)); put({ care: n === '没有' ? ['没有'] : n ? v.filter((x) => x !== '没有') : v }) }
   const [note, setNote] = useState(rec.note)
+  useEffect(() => setNote(rec.note), [rec.note]) // 今天的记录在月历下面和展开的卡片里都有，两边要一样
   if (!Object.values(items).some(Boolean)) return <p className="hd-text-body">每一样都关了。要记的话，去下面「记哪些」打开。</p>
   return <div className="rows">
     {items.flow ? <div><div className="rw"><b className="hd-text-sub">流量<em aria-live="polite" data-no={rec.flow < 0 || undefined}>{rec.flow < 0 ? '没记' : FLOW[rec.flow]}</em></b><Lever kind={handle} value={rec.flow} set={(flow) => put({ flow })} off={off} /></div>{ask}</div> : null}
@@ -205,7 +208,7 @@ function MonthPage({ ym, at, height, sel, open, c, logs, flower, dots, pick, roo
               const p = highlight(seg, 'wide'); return <svg key={a} className="hd-hl" data-ink="period" viewBox={p.viewBox} preserveAspectRatio="none" aria-hidden="true" style={st}><path className="hd-hl__ink" d={p.ink} /><path className="hd-hl__again" d={p.again} /></svg> })}
             {ds.map((d, k) => { if (!d) return <span key={k} />
               const note = getCalendarCellNote(d), kind = c.kind(d), flow = d <= TODAY ? logs[d]?.flow ?? -1 : -1, bars = BARS[d] ?? []
-              return <button key={k} type="button" className="hd-cell" data-date={d} data-selected={(flower && now && d === sel && (open || d !== TODAY)) || undefined} data-period={flower && /recorded|predicted/.test(kind) ? kind : undefined} data-fertile={(flower && /fertile|ovulation/.test(kind)) || undefined} aria-current={d === TODAY ? 'date' : undefined}
+              return <button key={k} type="button" className="hd-cell" data-date={d} data-selected={(flower && now && d === sel && open) || undefined} data-period={flower && /recorded|predicted/.test(kind) ? kind : undefined} data-fertile={(flower && /fertile|ovulation/.test(kind)) || undefined} aria-current={d === TODAY ? 'date' : undefined}
                 aria-label={[`${m}月${parts(d).day}日 ${wd(d)}`, d === TODAY ? '今天' : '', note.text, flower ? KIND[kind] : '', flower && flow > 0 ? `流量${FLOW[flow]}` : ''].filter(Boolean).join('，')} onClick={() => pick(d, i)}>
                 <span className="hd-cell__top"><span className="hd-cell__num">{parts(d).day}{d === TODAY ? <svg className="hd-cell__circle" data-drawn="" viewBox={CIRCLE_VIEW_BOX} aria-hidden="true"><path d={todayCircle(20261216, 0)} /></svg> : null}</span><span className="hd-cell__lunar" data-special={note.kind !== 'lunar' || undefined}>{note.text}</span>
                   {!flower && dots && kind === 'recorded' ? <span className="hd-flower hd-flower--pink hd-cell__flower" aria-hidden="true" /> : null}</span>
@@ -316,40 +319,53 @@ function Me({ open }: { open: () => void }) {
 
 /* ===== 日历页：普通、花期 ===== */
 type CalProps = { o: Opt; flower: boolean; c: Calc; logs: Record<string, Rec>; put: (d: string, x: Partial<Rec>) => void; v: Set2; own: Own; act: Do; came: (d: string) => void; flip: () => void; hint: boolean; go: (p: string) => void }
+/** 花期里的月历平时多高（rem）：六行，加上星期那一行 */
+const SHORT = 3.4 * 6 + 1.5
 function Calendar({ o, flower, c, logs, put, v, own, act, came, flip, hint, go }: CalProps) {
-  const [ym, setYm] = useState(ymOf(q.get('d') ?? TODAY) + Number(q.get('m') ?? 0)), [sel, setSel] = useState(q.get('d') ?? TODAY), [open, setOpen] = useState(false), [height, setHeight] = useState(330), [side, setSide] = useState<Record<string, number>>({}), [failed, setFailed] = useState(o.state === 'error')
-  const ymRef = useRef(ym), sideRef = useRef(side), want = useRef<string | undefined>(undefined), pages = useRef<HTMLDivElement>(null), pager = useRef<MonthPager | null>(null), day = useRef<DayOpen | null>(null); ymRef.current = ym; sideRef.current = side
-  const off = o.state === 'off' || failed, expand = o.day === 'expand' && flower, fixed = expand || !flower
+  const [ym, setYm] = useState(ymOf(q.get('d') ?? TODAY) + Number(q.get('m') ?? 0)), [sel, setSel] = useState(q.get('d') ?? TODAY), [open, setOpen] = useState(false), [height, setHeight] = useState(330), [side, setSide] = useState<Record<string, number>>({}), [room, setRoom] = useState(0), [failed, setFailed] = useState(o.state === 'error')
+  const ymRef = useRef(ym), sideRef = useRef(side), want = useRef<string | undefined>(undefined), pages = useRef<HTMLDivElement>(null), pager = useRef<MonthPager | null>(null), day = useRef<DayOpen | null>(null), cal = useRef<HTMLDivElement>(null), from = useRef(0); ymRef.current = ym; sideRef.current = side
+  const off = o.state === 'off' || failed, fixed = !flower, days = flower && !failed
   const land = (n: number, d?: string) => { setSide({}); setYm(n); setSel(d ?? (n === ymOf(TODAY) ? TODAY : formatDate(Math.floor(n / 12), (n % 12) + 1, 1))) }
   useLayoutEffect(() => { const p = attachMonthPager(pages.current!, (dir) => { flushSync(() => land(sideRef.current[dir > 0 ? 'next' : 'prev'] ?? ymRef.current + dir, want.current)); want.current = undefined }); pager.current = p; return () => p.destroy() }, [])
   useLayoutEffect(() => { const el = pages.current!, f = () => { setHeight(el.querySelector('.hd-page[data-at="now"] .hd-days')!.clientHeight); const r = el.getBoundingClientRect(), b = el.closest('.hd-paper')!.getBoundingClientRect(); el.style.setProperty('--hd-dot-x', `${b.left - r.left}px`); el.style.setProperty('--hd-dot-y', `${b.top - r.top - 14}px`) }; f(); const ro = new ResizeObserver(f); ro.observe(el); return () => ro.disconnect() }, [fixed])
-  const root = useCallback((el: HTMLDivElement | null) => { day.current?.destroy(); day.current = el && expand ? attachDayOpen(el, setOpen) : null; setOpen(false) }, [expand])
-  useEffect(() => { if (q.has('open') && expand) day.current?.snap(true, grid(Math.floor(ym / 12), (ym % 12) + 1).findIndex((w) => w.includes(sel))) }, [])
+  // 展开一天：状态卡和下面的东西让开，月历滑到标题下面、变高，卡片才够地方放今日记录。收回时反过来
+  const turn = useCallback((to: boolean) => { from.current = cal.current?.getBoundingClientRect().top ?? 0; setOpen(to) }, [])
+  useLayoutEffect(() => { const el = cal.current!, main = el.closest<HTMLElement>('.main')!, sc = el.closest<HTMLElement>('.scroll')!
+    const fit = () => { const head = main.querySelector<HTMLElement>('.top')!, css = getComputedStyle(main); setRoom(Math.max(SHORT * rem(), sc.clientHeight - (head.getBoundingClientRect().bottom - main.getBoundingClientRect().top) - parseFloat(css.rowGap) - parseFloat(css.paddingBottom))) }
+    if (open) { sc.scrollTo(0, 0); fit() }
+    const dy = from.current - el.getBoundingClientRect().top; from.current = 0
+    if (dy && Math.abs(dy) < 900 && !matchMedia('(prefers-reduced-motion: reduce)').matches) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 340, easing: 'cubic-bezier(.2, 0, 0, 1)' })
+    if (open) { const ro = new ResizeObserver(fit); ro.observe(sc); return () => ro.disconnect() }
+    const t = setTimeout(() => setRoom(0), 480); return () => clearTimeout(t) }, [open])
+  const root = useCallback((el: HTMLDivElement | null) => { day.current?.destroy(); day.current = el && days ? attachDayOpen(el, turn) : null; setOpen(false) }, [days])
+  useEffect(() => { if (q.has('open') && days) day.current?.snap(true, grid(Math.floor(ym / 12), (ym % 12) + 1).findIndex((w) => w.includes(sel))) }, [])
   const toToday = () => { pager.current?.settle(); day.current?.snap(false); const n = ymOf(TODAY), cur = ymRef.current; if (n === cur) return setSel(TODAY); want.current = TODAY; const dir = n > cur ? 1 : -1; flushSync(() => setSide({ [dir > 0 ? 'next' : 'prev']: n })); pager.current?.go(dir) }
-  const pick = (d: string, w: number) => { if (!flower) return; if (!expand) return setSel(d); if (open && d === sel) return day.current?.close(); setSel(d); if (!open) day.current?.open(w) }
+  const pick = (d: string, w: number) => { if (!days) return; if (open && d === sel) return day.current?.close(); setSel(d); if (!open) day.current?.open(w) }
   const y = Math.floor(ym / 12), m = (ym % 12) + 1, prev = side.prev ?? ym - 1, next = side.next ?? ym + 1
-  const kind = c.kind(sel), hit = c.recorded(sel), rec = logs[sel] ?? NOTHING, say = [sel === TODAY ? '' : `${md(sel)} ${wd(sel)}`, hit ? `经期第 ${diff(sel, hit.start) + 1} 天` : KIND[kind] ?? ''].filter(Boolean).join(' · ')
-  const ask = rec.flow > 0 && !hit ? <div className="ask"><p className="hd-text-sub">这天不在经期里，是来了吗？</p><Button variant="secondary" onClick={() => came(sel)}>月经来了</Button></div> : null
-  const form = sel > TODAY ? <p className="hd-text-body">还没到这一天，到了再记。</p> : <Form key={sel} rec={rec} put={(x) => put(sel, x)} items={v.items} handle={v.handle} own={own} off={off} ask={ask} />
+  const about = (d: string) => { const hit = c.recorded(d); return hit ? `经期第 ${diff(d, hit.start) + 1} 天` : KIND[c.kind(d)] ?? '' }
+  const form = (d: string) => { if (o.state === 'load') return <Skeleton delay={0} rows={4} />; if (d > TODAY) return <p className="hd-text-body">还没到这一天，到了再记。</p>
+    const rec = logs[d] ?? NOTHING, ask = rec.flow > 0 && !c.recorded(d) ? <div className="ask"><p className="hd-text-sub">这天不在经期里，是来了吗？</p><Button variant="secondary" onClick={() => came(d)}>月经来了</Button></div> : null
+    return <Form key={d} rec={rec} put={(x) => put(d, x)} items={v.items} handle={v.handle} own={own} off={off} ask={ask} /> }
   const status = failed ? null : <Status c={c} off={off} act={act} />
   const links = <List><ListRow setting icon="study" title="统计" subtitle={c.cycle ? `平均 ${c.cycle} 天来一次${c.days ? `，每次 ${c.days} 天` : ''}` : '以前的每一次都在这里'} arrow onClick={() => go('stats')} /><ListRow setting icon="calendar-flower" title="记哪些" subtitle="不想记的可以关掉" arrow onClick={() => go('setting')} /></List>
-  return <main className="main" data-nav="" data-fixed={fixed || undefined}>
+  return <main className="main" data-nav="" data-fixed={fixed || undefined} data-day={open || undefined}>
     <div className="top">{hint && !flower ? <span className="hint hd-text-small" aria-hidden="true">点点小花<Icon name="hint-arrow" /></span> : null}
       <PageHeader title={flower ? <span className="ttl">{m}月<small>· 花期</small></span> : `${m}月`} subtitle={<span className="hd-num">{y}年</span>} actions={[<Button key="t" variant="text" onClick={toToday}>今天</Button>, v.button || flower ? <FlowerModeButton key="f" active={flower} onToggle={flip} /> : null, flower ? null : <IconButton key="a" icon="plus" variant="ink" aria-label="添加日程" disabled={off} />].filter(Boolean)} /></div>
     {flower ? null : <RadioOptions label="看哪种" value="month" options={[['month', '月'], ['week', '周'], ['day', '日'], ['list', '列表'], ['class', '课表']].map(([value, label]) => ({ value: value!, label }))} />}
     {failed ? <AlertBar tone="warning" dismissLabel="重试" onDismiss={() => setFailed(false)}>记录没加载出来</AlertBar> : null}
-    {flower && o.at === 'top' ? status : null}
-    <div className="hd-cal" data-short={!fixed || undefined}><div className="hd-pages" ref={pages}>
-      {([[prev, 'prev'], [ym, 'now'], [next, 'next']] as const).map(([n, at]) => <MonthPage key={n} ym={n} at={at} height={height} sel={sel} open={open && at === 'now'} c={failed ? calc([]) : c} logs={failed ? {} : logs} flower={flower} dots={v.dots} pick={pick} root={at === 'now' ? root : undefined}>
-        {at === 'now' && expand ? <section className="hd-card hd-dayview" aria-label={`${md(sel)}的记录`}><div className="hd-dayview__head"><div><b className="hd-text-headline hd-num">{md(sel)} {wd(sel)}</b><span className="hd-text-sub hd-num">{[sel === TODAY ? '今天' : '', hit ? `经期第 ${diff(sel, hit.start) + 1} 天` : KIND[kind]].filter(Boolean).join(' · ')}</span></div></div><div className="hd-dayview__list" key={sel}><div className="pt-2">{form}</div></div></section> : null}
+    {flower && o.at === 'top' && status ? <div className="now" inert={open}>{status}</div> : null}
+    <div className="hd-cal" ref={cal} data-short={!fixed || undefined} data-room={room ? '' : undefined} style={{ '--hd-short': `${SHORT}rem`, '--hd-room': `${room}px` } as CSSProperties}><div className="hd-pages" ref={pages}>
+      {([[prev, 'prev'], [ym, 'now'], [next, 'next']] as const).map(([n, at]) => <MonthPage key={n} ym={n} at={at} height={flower ? 3.4 * 6 * rem() : height} sel={sel} open={open && at === 'now'} c={failed ? calc([]) : c} logs={failed ? {} : logs} flower={flower} dots={v.dots} pick={pick} root={at === 'now' ? root : undefined}>
+        {at === 'now' && days ? <section className="hd-card hd-dayview" aria-label={`${md(sel)}的记录`}><div className="hd-dayview__head"><div><b className="hd-text-headline hd-num">{md(sel)} {wd(sel)}</b><span className="hd-text-sub hd-num">{[sel === TODAY ? '今天' : '', about(sel)].filter(Boolean).join(' · ')}</span></div></div><div className="hd-dayview__list" key={sel}><div className="pt-2">{form(sel)}</div></div></section> : null}
       </MonthPage>)}
       <span className="sr-only" aria-live="polite">{`${y}年${m}月`}</span></div></div>
-    {flower && !failed ? <Legend c={c} /> : null}
-    {flower && o.at === 'low' ? status : null}
-    {flower && !expand && !failed ? <section className="flex min-w-0 flex-col gap-2" aria-label="记录"><h2 className="rec"><span className="hd-text-headline">{sel === TODAY ? '今日记录' : '这天的记录'}</span>{say ? <span className="hd-text-sub hd-num">{say}</span> : null}</h2><div className="hd-card">{o.state === 'load' ? <Skeleton delay={0} rows={4} /> : form}</div></section> : null}
-    {flower && !expand && !failed ? links : null}
-    {flower && expand ? <div className="two"><Button variant="text" onClick={() => go('stats')}>统计 ›</Button><Button variant="text" onClick={() => go('setting')}>记哪些 ›</Button></div> : null}
-    {flower && !expand && !failed && c.ov ? <p className="hd-text-sub">易孕期和排卵日按历史周期估算，仅供参考，不能用于避孕或备孕判断。</p> : null}
+    {days ? <div className="rest" inert={open}>
+      <Legend c={c} />
+      {o.at === 'low' ? status : null}
+      <section className="flex min-w-0 flex-col gap-2" aria-label="今日记录"><h2 className="rec"><span className="hd-text-headline">今日记录</span><span className="hd-text-sub hd-num">{[md(TODAY), about(TODAY)].filter(Boolean).join(' · ')}</span></h2><p className="hd-text-sub">要记别的日子，点月历上的那一天。</p><div className="hd-card">{form(TODAY)}</div></section>
+      {links}
+      {c.ov ? <p className="hd-text-sub">易孕期和排卵日按历史周期估算，仅供参考，不能用于避孕或备孕判断。</p> : null}
+    </div> : null}
   </main>
 }
 
@@ -366,7 +382,7 @@ function Pages({ o, setO, flip }: { o: Opt; setO: SetO; flip: () => void }) {
   const own: Own = { list: ownList, set: setOwn, gone: (t) => setOwn((l) => l.filter((x) => x !== t)) }, low = o.page === 'stats' || o.page === 'setting' ? 'hd-toast--low' : undefined, close = () => setSheet(null)
   return <>
     {o.page === 'me' ? <Me open={() => go('setting')} /> : o.page === 'setting' ? <Setting v={v} set={(x) => setV({ ...v, ...x })} off={off} back={() => go(q.get('page') === 'me' ? 'me' : 'cal')} /> : o.page === 'stats' ? <Stats c={c} off={off} edit={(x) => setSheet({ k: 'edit', x })} add={act.add} back={() => go('cal')} />
-      : <Calendar key={o.day} o={o} flower={flower} c={c} logs={logs} put={put} v={v} own={own} act={act} came={(d) => setSheet({ k: 'came', d })} flip={() => { setHint(false); flip() }} hint={hint} go={go} />}
+      : <Calendar o={o} flower={flower} c={c} logs={logs} put={put} v={v} own={own} act={act} came={(d) => setSheet({ k: 'came', d })} flip={() => { setHint(false); flip() }} hint={hint} go={go} />}
     {sheet?.k === 'came' ? <CameSheet c={c} first={sheet.d ?? TODAY} s={s} close={close} save={(d) => change([...list, { start: d, end: null }], '记下来了')} resume={() => change(list.map((x) => x === c.last ? { ...x, end: null } : x), '接着上次记了')} />
       : sheet?.k === 'gone' ? <GoneSheet c={c} s={s} close={close} save={(d) => change(list.map((x) => x === c.last ? { ...x, end: d } : x), '记下来了')} />
       : sheet?.k === 'edit' ? <CycleSheet x={sheet.x ?? null} c={c} s={s} close={close} save={(n) => change(sheet.x ? list.map((x) => x === sheet.x ? n : x) : [...list, n], sheet.x ? '改好了' : '记下来了')} del={() => change(list.filter((x) => x !== sheet.x), '已删除')} /> : null}
@@ -383,13 +399,13 @@ function App() {
   useLayoutEffect(() => { scroll.current?.scrollTo(0, Number(q.get('y') ?? 0)) }, [o.page])
   useLayoutEffect(() => { document.documentElement.dataset.paper = o.paper; document.documentElement.dataset.marker = 'yellow' }, [o.paper])
   useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
-  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, ReactNode][] }) => <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => { set(k)(v); if (k !== 'page' && k !== 'paper') set('page')('cal'); if (k === 'state' || k === 'day' || k === 'at') set('mode')('flower') }}>{t}</button>)}</div></div>
+  const G = ({ k, label, items }: { k: keyof Opt; label: string; items: [string, ReactNode][] }) => <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => { set(k)(v); if (k !== 'page' && k !== 'paper') set('page')('cal'); if (k === 'state' || k === 'at') set('mode')('flower') }}>{t}</button>)}</div></div>
   const rec = (t: string) => <>{t}<i>建议</i></>
   return <>
     <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
       <div className="top"><strong>小日子 · 月经记录</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
       <G k="page" label="看哪页" items={[['cal', '日历'], ['stats', '统计'], ['me', '我的（设置）'], ['setting', '花期设置']]} />
-      <G k="day" label="1 点一天" items={[['below', rec('在下面记')], ['expand', '像日历一样展开']]} />
+      <div className="g"><b>1 点一天</b><p>两种都有：今天的直接在月历下面记；别的日子，点月历上那一天，展开来记。</p></div>
       <G k="at" label="2 状态卡" items={[['top', rec('放最上面')], ['low', '放月历下面']]} />
       <G k="state" label="情况" items={[['before', '还没来'], ['during', '正来着'], ['late', '晚了'], ['forgot', '忘点「走了」'], ['soon', '才 8 天又来'], ['one', '只记过一次'], ['odd', '不规律'], ['gap', '隔了很久'], ['none', '没记过'], ['off', '断网'], ['error', '没加载出来'], ['fail', '没存上']]} />
       <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
