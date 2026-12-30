@@ -87,6 +87,7 @@ export function HabitRow({
         ) : undefined
       }
       onClick={interactive ? () => onToggle(habit, day) : undefined}
+      hideMainFromAT
       control={
         <Checkbox
           aria-label={`${dayPrefix(day, today)}${habit.name}`}

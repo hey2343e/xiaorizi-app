@@ -593,6 +593,14 @@ test('1. 学习页：标题日期、火苗、最长、整行可点、震动、�
     'aria-label',
     /.*/,
   )
+  await expect(reading.locator('.hd-row__main').first()).toHaveAttribute(
+    'aria-hidden',
+    'true',
+  )
+  await expect(reading.locator('.hd-row__main').first()).toHaveAttribute(
+    'tabindex',
+    '-1',
+  )
   await expect(checkboxIn(page, card, '阅读')).toHaveAccessibleName('阅读')
   await stubVibrate(page)
   await waitCheckinPut(page, () => reading.locator('.hd-row__main').first().click())

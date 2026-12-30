@@ -54,6 +54,8 @@ export interface ListRowProps {
   onClick?: () => void
   className?: string
   'aria-label'?: string
+  /** 行里已经有自己的控件（比如勾选框）时，把整行按钮从读屏里藏起来，只留那个控件。 */
+  hideMainFromAT?: boolean
 }
 
 export function ListRow({
@@ -75,6 +77,7 @@ export function ListRow({
   onClick,
   className,
   'aria-label': ariaLabel,
+  hideMainFromAT = false,
 }: ListRowProps) {
   const classes = [
     'hd-row',
@@ -196,7 +199,12 @@ export function ListRow({
       <button
         type="button"
         className={mainClasses}
-        aria-label={ariaLabel}
+        aria-label={hideMainFromAT ? undefined : ariaLabel}
+        aria-hidden={hideMainFromAT ? true : undefined}
+        tabIndex={hideMainFromAT ? -1 : undefined}
+        onMouseDown={
+          hideMainFromAT ? (event) => event.preventDefault() : undefined
+        }
         onClick={onClick}
       >
         {content}
