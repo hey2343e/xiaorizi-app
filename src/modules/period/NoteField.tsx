@@ -150,6 +150,7 @@ function StoreNoteField({
   const valueRef = useRef(value)
   const displayRef = useRef(display)
   const disabledRef = useRef(disabled)
+  const failedRef = useRef(failed)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastSentRef = useRef<string | null>(value)
   onChangeRef.current = onChange
@@ -157,6 +158,7 @@ function StoreNoteField({
   valueRef.current = value
   displayRef.current = display
   disabledRef.current = disabled
+  failedRef.current = failed
 
   const clearTimer = (): void => {
     if (timerRef.current !== null) {
@@ -174,8 +176,20 @@ function StoreNoteField({
   }
   const commitRef = useRef(commit)
   commitRef.current = commit
+  // 没存上时同一份字再交一次：文字没变、结果只是服务器已经存着这份字，重存没有副作用。
+  const retry = (): void => {
+    if (disabledRef.current || !failedRef.current) return
+    const text = normalizeNote(displayRef.current)
+    if (text === (valueRef.current ?? null)) return
+    lastSentRef.current = text
+    onChangeRef.current(text)
+  }
+  const retryRef = useRef(retry)
+  retryRef.current = retry
 
   useEffect(() => {
+    // 切到这一天、重新点开这一天时，如果上次没存上，先把草稿再存一次。
+    retryRef.current()
     return () => {
       commitRef.current()
       if (timerRef.current !== null) {
@@ -191,6 +205,7 @@ function StoreNoteField({
     const win = window
     const onVisibility = (): void => {
       if (doc.visibilityState === 'hidden') commitRef.current()
+      else retryRef.current()
     }
     const onPageHide = (): void => commitRef.current()
     doc.addEventListener('visibilitychange', onVisibility)
@@ -228,6 +243,7 @@ function StoreNoteField({
           placeholder="想写就写一句"
           disabled={disabled}
           value={display}
+          onFocus={() => retryRef.current()}
           onBlur={() => {
             if (!disabled) commit()
           }}

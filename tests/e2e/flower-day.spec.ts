@@ -1250,3 +1250,75 @@ test('花期往下滚一段再点开一天收回：回到点开前的滚动位�
     .poll(() => page.evaluate(() => Math.round(window.scrollY)))
     .toBe(scrollBefore)
 })
+
+test('备注回应丢了写没存上：焦点、切回这一天、回前台各重存一次后消掉', async ({
+  page,
+}, testInfo) => {
+  const serverToday = shanghaiToday()
+  const { origin } = await prepare(page, testInfo, 85, {
+    browserToday: serverToday,
+    cycles: [[addDays(serverToday, -12), addDays(serverToday, -8)]],
+  })
+  const drop = new Set<string>()
+  let noteRequests = 0
+  await page.route('**/api/period/logs/**', async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.continue()
+      return
+    }
+    const body = (route.request().postDataJSON() ?? {}) as { note?: string }
+    if (typeof body.note === 'string' && body.note.includes('重存')) {
+      noteRequests += 1
+    }
+    if (typeof body.note === 'string' && drop.has(body.note)) {
+      drop.delete(body.note)
+      const response = await route.fetch()
+      expect(response.ok()).toBe(true)
+      await route.abort('failed')
+      return
+    }
+    await route.continue()
+  })
+  await gotoCalendar(page)
+  await enterFlower(page)
+  const now = nowPage(page)
+  const card = page.locator('.hd-dayview')
+  await cellIn(now, serverToday).click()
+  await expect(card).toHaveAttribute('data-date', serverToday)
+  const note = card.locator('textarea')
+
+  // 1. 回应丢了：服务器其实存上了，框里写「没存上」；重新点进输入框再存一次就消掉。
+  drop.add('焦点重存')
+  await note.fill('焦点重存')
+  await note.blur()
+  await expect(card.getByText('没存上')).toBeVisible({ timeout: 5000 })
+  await note.focus()
+  await expect(card.getByText('没存上')).toHaveCount(0, { timeout: 5000 })
+  expect(await serverNote(page, origin, serverToday)).toBe('焦点重存')
+
+  // 2. 切回这一天：收起再点开同一天，自动再存一次。
+  drop.add('切回重存')
+  await note.fill('切回重存')
+  await note.blur()
+  await expect(card.getByText('没存上')).toBeVisible({ timeout: 5000 })
+  await cellIn(now, serverToday).click()
+  await expect(page.locator('.hd-flowerpage')).not.toHaveAttribute(
+    'data-day',
+    '',
+  )
+  await cellIn(now, serverToday).click()
+  await expect(card.getByText('没存上')).toHaveCount(0, { timeout: 5000 })
+  expect(await serverNote(page, origin, serverToday)).toBe('切回重存')
+
+  // 3. 回到前台：切回可见时再存一次。
+  drop.add('前台重存')
+  await card.locator('textarea').fill('前台重存')
+  await card.locator('textarea').blur()
+  await expect(card.getByText('没存上')).toBeVisible({ timeout: 5000 })
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(card.getByText('没存上')).toHaveCount(0, { timeout: 5000 })
+  expect(await serverNote(page, origin, serverToday)).toBe('前台重存')
+  expect(noteRequests).toBeGreaterThanOrEqual(4)
+})
