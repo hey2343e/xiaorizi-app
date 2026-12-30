@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_MAKEUP,
+  MAKEUP_TASK_OPEN,
+  effectiveMakeupEvery,
   makeupClaimSchema,
   makeupSchema,
   parseMakeup,
@@ -142,11 +144,33 @@ describe('补打卡设置校验', () => {
       on: true,
       task: '跑步 😀',
       minutes: 45,
-      every: 0,
+      every: 7,
       reach: 30,
     })
     expect(parseMakeup('{bad')).toEqual(DEFAULT_MAKEUP)
     expect(parseMakeup({ on: true, task: '第一行\n第二行' }).task).toBe('')
+  })
+
+  it('关着自己挣时以前存的「不送」按 7 天算，那件事和多久原样留着；打开时保留 0', () => {
+    expect(MAKEUP_TASK_OPEN).toBe(false)
+    const stored = {
+      on: true,
+      task: '跑步',
+      minutes: 45,
+      every: 0,
+      reach: 30,
+    }
+    expect(parseMakeup(stored)).toEqual({
+      on: true,
+      task: '跑步',
+      minutes: 45,
+      every: 7,
+      reach: 30,
+    })
+    expect(parseMakeup(stored, true)).toEqual(stored)
+    expect(effectiveMakeupEvery(0)).toBe(7)
+    expect(effectiveMakeupEvery(0, true)).toBe(0)
+    expect(effectiveMakeupEvery(14)).toBe(14)
   })
 
   it('领卡请求只要 today，多余字段拒绝', () => {

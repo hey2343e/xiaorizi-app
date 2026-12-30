@@ -4,7 +4,11 @@ import { expect, test } from '@playwright/test'
 import type { Locator, Page, Route } from '@playwright/test'
 import { addDays, formatDateLabel, localToday } from '../../shared/logic/dateTime.ts'
 import { canCheckIn, computeStreak } from '../../shared/logic/streak.ts'
-import { DEFAULT_MAKEUP } from '../../shared/schemas/makeup.ts'
+import {
+  DEFAULT_MAKEUP,
+  MAKEUP_TASK_OPEN,
+  effectiveMakeupEvery,
+} from '../../shared/schemas/makeup.ts'
 import type { MakeupCards, MakeupSettings } from '../../shared/schemas/makeup.ts'
 import type { Theme } from '../../shared/schemas/index.ts'
 import { createFakePrefs, mockPrefsApi } from './helpers.ts'
@@ -404,6 +408,7 @@ async function setupMakeup(
     cards: MakeupCards
     awarded?: boolean
   } => {
+    const awardEvery = effectiveMakeupEvery(makeup.every, MAKEUP_TASK_OPEN)
     const target = account.habits.find((habit) => habit.id === id)
     if (!target) throw new RouteError(404, 'NOT_FOUND', '找不到这个习惯')
     if (target.status !== 'active') {
@@ -516,9 +521,9 @@ async function setupMakeup(
       })
       addCheckin()
       const shouldAward =
-        makeup.every !== 0 &&
+        awardEvery !== 0 &&
         streak.current > 0 &&
-        streak.current % makeup.every === 0
+        streak.current % awardEvery === 0
       let awarded = false
       if (
         shouldAward &&
@@ -672,6 +677,14 @@ async function setupMakeup(
           status: 500,
           contentType: 'application/json',
           body: errorBody('INTERNAL', '服务器开小差了，请稍后再试'),
+        })
+        return
+      }
+      if (!MAKEUP_TASK_OPEN) {
+        await route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: errorBody('INVALID_INPUT', '现在先靠坚持打卡送卡'),
         })
         return
       }
@@ -928,10 +941,11 @@ test('0. 一个习惯都没有：学习页「添加第一个习惯」直接打�
 })
 
 // ---------------------------------------------------------------- 第一节
-test('1. 设置弹窗：开关、两样、不能存、整个一起存、关掉再开还在、没存上不关', async ({
+test('1. 设置弹窗：只管开关、连着打几天和能补多久；不出现那件事和不送；关掉再开还在、没存上不关', async ({
   page,
 }) => {
   const fixture = await setupMakeup(page, {
+    makeup: { on: false, task: '跑步', minutes: 20, every: 7, reach: 7 },
     habits: [{ name: '背单词' }],
   })
   await page.goto('/study/habits')
@@ -952,37 +966,23 @@ test('1. 设置弹窗：开关、两样、不能存、整个一起存、关掉�
   await expect(
     rowIn(sheet, '补打要用卡').locator('.hd-row__sub'),
   ).toHaveText('补一天用 1 张，更早的也能补')
-  await expect(sheet.getByLabel('什么事', { exact: true })).toBeVisible()
+  // 自己挣那一块和「不送」都不出现，只剩连着打几天和能补多久。
+  await expect(sheet.getByText('做完一件事，领 1 张')).toHaveCount(0)
+  await expect(sheet.getByLabel('什么事', { exact: true })).toHaveCount(0)
   await expect(sheet.getByRole('radiogroup', { name: '做多久' })).toHaveCount(0)
-  await expect(
-    sheet.getByRole('radiogroup', { name: '每连着打几天' }),
-  ).toBeVisible()
-  await expect(
-    sheet.getByRole('radiogroup', { name: '能补多久以前的' }),
-  ).toBeVisible()
+  await expect(sheet.getByText('不送', { exact: true })).toHaveCount(0)
+  await expect(sheet.getByRole('alert')).toHaveCount(0)
+  const everyGroup = sheet.getByRole('radiogroup', { name: '每连着打几天' })
+  await expect(everyGroup).toBeVisible()
+  await expect(everyGroup.getByRole('radio')).toHaveCount(4)
+  await expect(everyGroup.getByRole('radio', { name: '7 天' })).toBeChecked()
+  const reachGroup = sheet.getByRole('radiogroup', { name: '能补多久以前的' })
+  await expect(reachGroup).toBeVisible()
 
-  // 写了那件事才出现「做多久」。
-  const taskInput = sheet.getByLabel('什么事', { exact: true })
-  await taskInput.fill('跑步')
-  const minutes = sheet.getByRole('radiogroup', { name: '做多久' })
-  await expect(minutes).toBeVisible()
-  await expect(minutes.getByRole('radio', { name: '30 分钟' })).toBeChecked()
-
-  // 两样都没有：提示，不能存，不发 PATCH。
-  await taskInput.fill('')
-  await sheet.getByRole('radio', { name: '不送' }).click()
-  await expect(sheet.getByRole('alert')).toContainText(
-    '两样都没有，就领不到补打卡了',
-  )
+  // 改连着打几天和能补多久并保存：整份 effects.makeup 一起存，旧的那件事和多久原样带上。
+  await everyGroup.getByRole('radio', { name: '14 天' }).click()
+  await reachGroup.getByRole('radio', { name: '最近 30 天' }).click()
   const save = sheet.getByRole('button', { name: '保存', exact: true })
-  await expect(save).toBeDisabled()
-  expect(fixture.calls.prefsPatch).toHaveLength(0)
-
-  // 两样都填上，整个 effects.makeup 一起存。
-  await taskInput.fill('跑步')
-  await minutes.getByRole('radio', { name: '20 分钟' }).click()
-  await sheet.getByRole('radio', { name: '14 天' }).click()
-  await sheet.getByRole('radio', { name: '最近 30 天' }).click()
   await save.click()
   await expect(sheet).toHaveCount(0)
   await expect(makeupRow(page).locator('.hd-row__end')).toContainText('0 张')
@@ -999,57 +999,56 @@ test('1. 设置弹窗：开关、两样、不能存、整个一起存、关掉�
     },
   })
 
-  // 关掉再开：设置都还在。
+  // 关掉再开：设置都还在，仍然没有那件事和不送。
   const reopened = await openMakeupSheet(page)
   await expect(reopened.getByRole('switch', { name: '补打要用卡' })).toBeChecked()
-  await expect(reopened.getByLabel('什么事', { exact: true })).toHaveValue(
-    '跑步',
-  )
   await expect(
-    reopened.getByRole('radio', { name: '20 分钟' }),
+    reopened.getByRole('radio', { name: '14 天' }),
   ).toBeChecked()
-  await expect(reopened.getByRole('radio', { name: '14 天' })).toBeChecked()
   await expect(
     reopened.getByRole('radio', { name: '最近 30 天' }),
   ).toBeChecked()
+  await expect(reopened.getByLabel('什么事', { exact: true })).toHaveCount(0)
+  await expect(reopened.getByText('不送', { exact: true })).toHaveCount(0)
 
   // 改了没存就关先问；接着写回来；不要了关掉，再开还是上次存的。
-  await reopened.getByLabel('什么事', { exact: true }).fill('阅读')
+  await reopened.getByRole('radio', { name: '21 天' }).click()
   await reopened.getByRole('button', { name: '取消', exact: true }).click()
   const leave = dialog(page, '改的不要了？')
   await expect(leave).toBeVisible()
   await leave.getByRole('button', { name: '接着写', exact: true }).click()
   await expect(leave).toHaveCount(0)
   await expect(reopened).toBeVisible()
-  await expect(reopened.getByLabel('什么事', { exact: true })).toHaveValue(
-    '阅读',
-  )
+  await expect(
+    reopened.getByRole('radio', { name: '21 天' }),
+  ).toBeChecked()
   await reopened.getByRole('button', { name: '取消', exact: true }).click()
   await dialog(page, '改的不要了？')
     .getByRole('button', { name: '不要了', exact: true })
     .click()
   await expect(reopened).toHaveCount(0)
   const third = await openMakeupSheet(page)
-  await expect(third.getByLabel('什么事', { exact: true })).toHaveValue(
-    '跑步',
-  )
+  await expect(
+    third.getByRole('radio', { name: '14 天' }),
+  ).toBeChecked()
 
-  // 没存上：弹窗不关，写的还在；再点保存成功。
+  // 没存上：弹窗不关，选的还在；再点保存成功。
   fixture.failPrefsPatchRemaining = 1
-  await third.getByLabel('什么事', { exact: true }).fill('阅读')
+  await third.getByRole('radio', { name: '21 天' }).click()
   await third.getByRole('button', { name: '保存', exact: true }).click()
   await expect(third.getByRole('alert')).toContainText(
     '没存上，写的都还在，再点一次「保存」',
   )
   await expect(third).toBeVisible()
-  await expect(third.getByLabel('什么事', { exact: true })).toHaveValue(
-    '阅读',
-  )
+  await expect(
+    third.getByRole('radio', { name: '21 天' }),
+  ).toBeChecked()
   await third.getByRole('button', { name: '保存', exact: true }).click()
   await expect(third).toHaveCount(0)
   await expect(makeupRow(page).locator('.hd-row__end')).toContainText('0 张')
+  expect(fixture.calls.prefsPatch).toHaveLength(3)
 
-  // 关掉开关也存整个对象；再打开时以前填的都还在。
+  // 关掉开关也存整个对象；存过的那件事和多久仍在。
   const fourth = await openMakeupSheet(page)
   await fourth.getByRole('switch', { name: '补打要用卡' }).click()
   await fourth.getByRole('button', { name: '保存', exact: true }).click()
@@ -1059,9 +1058,9 @@ test('1. 设置弹窗：开关、两样、不能存、整个一起存、关掉�
     effects: {
       makeup: {
         on: false,
-        task: '阅读',
+        task: '跑步',
         minutes: 20,
-        every: 14,
+        every: 21,
         reach: 30,
       },
     },
@@ -1229,64 +1228,64 @@ test('2c. 把开关一换：学习页马上换成对应的那一块；刚开时 
 })
 
 // ---------------------------------------------------------------- 第三节
-test('3. 领卡：「做完了」「领过了」「再打 3 天就送」、连点只 1 张、回答丢了再点、过零点', async ({
+test('3. 以前存的「不送」当 7 天：设置、学习页提示、打卡送卡三处一致，真的送到卡', async ({
   page,
 }) => {
   const fixture = await setupMakeup(page, {
-    time: new Date('2026-12-28T23:59:58+08:00'),
-    makeup: { on: true, task: '跑步', minutes: 30, every: 7, reach: 7 },
+    makeup: { on: true, task: '旧事', minutes: 45, every: 0, reach: 7 },
     cards: { left: 0, lastClaimDate: null },
     habits: [
       {
         name: '阅读',
-        dates: ['2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28'],
+        dates: [
+          '2026-12-22',
+          '2026-12-23',
+          '2026-12-24',
+          '2026-12-25',
+          '2026-12-26',
+          '2026-12-27',
+        ],
       },
     ],
   })
   await page.goto('/study')
   await expect(heading(page, '学习')).toBeVisible({ timeout: 15000 })
   const card = makeupCard(page)
+  await expect(card.locator('.hd-streak')).toContainText('0 张')
   await card.getByRole('button', { name: /补打以前的/ }).click()
-  await expect(card).toContainText('没有补打卡了，这样能领')
-  await expect(card).toContainText('「阅读」再打 3 天就送')
-  const taskRow = rowIn(card, '跑步 30 分钟')
-  await expect(taskRow).toContainText('一天领一次')
-  const done = taskRow.getByRole('button', { name: '做完了' })
-  await expect(done).toBeEnabled()
+  await expect(card).toContainText('每连着打卡 7 天')
+  await expect(card).toContainText('「阅读」再打 1 天就送')
+  await expect(card).not.toContainText('旧事')
+  await expect(card.getByText('做完了', { exact: true })).toHaveCount(0)
+  await expect(card.getByText('一天领一次', { exact: true })).toHaveCount(0)
 
-  // 连点只发一次、只领 1 张。
-  const gate = deferred()
-  fixture.claimGate = gate.promise
-  await done.evaluate((element) => {
-    ;(element as HTMLButtonElement).click()
-    ;(element as HTMLButtonElement).click()
-  })
-  await expect.poll(() => fixture.calls.claim.length).toBe(1)
+  // 今天打满 7 天真的送卡。
+  await waitCheckinPut(page, () =>
+    checkboxIn(studyTodayCard(page), '阅读').click(),
+  )
+  await expect(toast(page)).toContainText('打满 7 天，送你 1 张补打卡')
   await expect(card.locator('.hd-streak')).toContainText('1 张')
-  await expect(taskRow.getByRole('button', { name: '领过了' })).toBeDisabled()
-  await expect(card).toContainText('再领一张')
-  gate.release()
-  fixture.claimGate = null
-  await expect(taskRow.getByRole('button', { name: '领过了' })).toBeDisabled()
-  await expect(card.locator('.hd-streak')).toContainText('1 张')
-  await expect(toast(page)).toContainText('领到 1 张补打卡')
-  await expect(toast(page)).toContainText('知道了')
-  expect(fixture.calls.claim).toHaveLength(1)
+  expect(fixture.cardsSummary().left).toBe(1)
 
-  // 过零点：又能领一张。
-  await page.clock.fastForward(3000)
-  await expect(taskRow.getByRole('button', { name: '做完了' })).toBeEnabled()
-  await taskRow.getByRole('button', { name: '做完了' }).click()
-  await expect(card.locator('.hd-streak')).toContainText('2 张')
-  await expect(taskRow.getByRole('button', { name: '领过了' })).toBeDisabled()
-  await expect.poll(() => fixture.calls.claim).toEqual([TODAY, '2026-12-29'])
+  // 设置弹窗里也是 7 天，没有不送和那件事那一块。
+  await page.goto('/study/habits')
+  await expect(heading(page, '习惯')).toBeVisible({ timeout: 15000 })
+  const sheet = await openMakeupSheet(page)
+  await expect(
+    sheet
+      .getByRole('radiogroup', { name: '每连着打几天' })
+      .getByRole('radio', { name: '7 天', exact: true }),
+  ).toBeChecked()
+  await expect(sheet.getByText('不送', { exact: true })).toHaveCount(0)
+  await expect(sheet.getByLabel('什么事', { exact: true })).toHaveCount(0)
+  await expect(sheet.getByText('做完一件事，领 1 张')).toHaveCount(0)
 })
 
-test('3b. 「做完了」回答丢了再点：只领 1 张', async ({
+test('3b. 关着时学习页没有自己挣那一块；领卡接口回 400 那句、不多卡', async ({
   page,
 }) => {
   const fixture = await setupMakeup(page, {
-    makeup: { on: true, task: '跑步', every: 7, reach: 7 },
+    makeup: { on: true, task: '跑步', minutes: 30, every: 7, reach: 7 },
     cards: { left: 0, lastClaimDate: null },
     habits: [{ name: '阅读', dates: ['2026-12-20'] }],
   })
@@ -1294,19 +1293,29 @@ test('3b. 「做完了」回答丢了再点：只领 1 张', async ({
   await expect(heading(page, '学习')).toBeVisible({ timeout: 15000 })
   const card = makeupCard(page)
   await card.getByRole('button', { name: /补打以前的/ }).click()
-  const taskRow = rowIn(card, '跑步 30 分钟')
-  fixture.loseClaimResponseOnce = true
-  fixture.failListRemaining = 1
-  await taskRow.getByRole('button', { name: '做完了' }).click()
-  await expect(toast(page)).toContainText('没存上，已经改回来了')
-  await expect(taskRow.getByRole('button', { name: '做完了' })).toBeEnabled()
+  await expect(card).toContainText('每连着打卡 7 天')
+  await expect(card).not.toContainText('跑步')
+  await expect(card.getByText('做完了', { exact: true })).toHaveCount(0)
+  await expect(card.getByText('一天领一次', { exact: true })).toHaveCount(0)
+
+  // 旧版手机点「做完了」：接口回 400 那句话，没有多出卡。
+  const result = await page.evaluate(async (today) => {
+    const response = await fetch('/api/habits/cards/claim', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ today }),
+    })
+    const body = (await response.json()) as {
+      error?: { message?: string }
+    }
+    return { status: response.status, message: body.error?.message ?? '' }
+  }, TODAY)
+  expect(result).toEqual({
+    status: 400,
+    message: '现在先靠坚持打卡送卡',
+  })
   await expect(card.locator('.hd-streak')).toContainText('0 张')
-  // 再点：服务器已经有一张，仍然只有 1 张，不变成 2 张。
-  await taskRow.getByRole('button', { name: '做完了' }).click()
-  await expect(taskRow.getByRole('button', { name: '领过了' })).toBeDisabled()
-  await expect(card.locator('.hd-streak')).toContainText('1 张')
-  expect(fixture.calls.claim).toHaveLength(2)
-  expect(fixture.cardsSummary().left).toBe(1)
+  expect(fixture.cardsSummary().left).toBe(0)
 })
 
 // ---------------------------------------------------------------- 第四节
@@ -1629,10 +1638,11 @@ test('7. 30 天展开：10 个习惯乘 30 天不卡、不出格；过零点整�
 })
 
 // ---------------------------------------------------------------- 弹窗交互、窄屏和读屏
-test('8. 弹窗系统返回键先后、中文输入法、表情 10 个字、键盘弹出能点到保存', async ({
+test('8. 弹窗系统返回键先后、改完没存先问、窄屏键盘弹出能点到保存；那件事和多久不改', async ({
   page,
 }) => {
   const fixture = await setupMakeup(page, {
+    makeup: { on: false, task: '跑步', minutes: 20, every: 7, reach: 7 },
     habits: [{ name: '背单词' }],
   })
   await page.goto('/study/habits')
@@ -1664,54 +1674,15 @@ test('8. 弹窗系统返回键先后、中文输入法、表情 10 个字、键�
   await expect(clean).toHaveCount(0)
   await expect(page).toHaveURL(/\/study\/habits$/)
 
-  // 中文输入法：组字时回车不保存、不关弹窗。
+  // 窄屏键盘弹出时能点到保存；存的是整份设置，旧的那件事和多久带上。
   const sheet = await openMakeupSheet(page)
   await sheet.getByRole('switch', { name: '补打要用卡' }).click()
-  const input = sheet.getByLabel('什么事', { exact: true })
-  await input.fill('ni')
-  await input.focus()
-  await input.evaluate((element) => {
-    const target = element as HTMLInputElement
-    target.dispatchEvent(
-      new CompositionEvent('compositionstart', { bubbles: true }),
-    )
-    const enter = new KeyboardEvent('keydown', {
-      key: 'Enter',
-      bubbles: true,
-      cancelable: true,
-    })
-    Object.defineProperty(enter, 'isComposing', { value: true })
-    Object.defineProperty(enter, 'keyCode', { value: 229 })
-    target.dispatchEvent(enter)
-    target.dispatchEvent(
-      new CompositionEvent('compositionend', {
-        bubbles: true,
-        data: '你',
-      }),
-    )
-  })
-  await expect(sheet).toBeVisible()
-  await expect(input).toHaveValue('ni')
-  expect(fixture.calls.prefsPatch).toHaveLength(0)
-  await input.press('Enter')
-  await expect(sheet).toBeVisible()
-  expect(fixture.calls.prefsPatch).toHaveLength(0)
-
-  // 一个表情算一个字：10 个能打，第 11 个截掉并提示。
-  await input.fill('😀'.repeat(10))
-  await expect(input).toHaveValue('😀'.repeat(10))
-  await expect(sheet.getByRole('alert')).toHaveCount(0)
-  await input.fill('😀'.repeat(11))
-  await expect(input).toHaveValue('😀'.repeat(10))
-  await expect(sheet.getByText('那件事最多 10 个字', { exact: true })).toBeVisible()
-
-  // 键盘弹出时能点到保存。
+  await sheet.getByRole('radio', { name: '14 天' }).click()
+  await sheet.getByRole('radio', { name: '最近 30 天' }).click()
   await page.setViewportSize({ width: 320, height: 340 })
   await page.evaluate(() => {
     document.documentElement.style.fontSize = '125%'
   })
-  await input.fill('跑步')
-  await input.focus()
   const save = sheet.getByRole('button', { name: '保存', exact: true })
   await save.scrollIntoViewIfNeeded()
   const box = await save.boundingBox()
@@ -1723,6 +1694,17 @@ test('8. 弹窗系统返回键先后、中文输入法、表情 10 个字、键�
   await save.click()
   await expect(sheet).toHaveCount(0)
   expect(fixture.calls.prefsPatch).toHaveLength(1)
+  expect(fixture.calls.prefsPatch[0]).toEqual({
+    effects: {
+      makeup: {
+        on: true,
+        task: '跑步',
+        minutes: 20,
+        every: 14,
+        reach: 30,
+      },
+    },
+  })
 })
 
 test('9. 320 宽、125% 字号、夜间、减少动态效果；无障碍检查', async ({
@@ -1843,7 +1825,8 @@ test('10. 换人登录、退出再登录不留上一个人的张数；日志没�
   const card = makeupCard(page)
   await card.getByRole('button', { name: /补打以前的/ }).click()
   await expect(card.locator('.hd-streak')).toContainText('2 张')
-  await expect(card).toContainText(secretTask)
+  // 关着自己挣时，存过的那件事不再显示在学习页。
+  await expect(card).not.toContainText(secretTask)
 
   await page.goto('/me')
   await expect(heading(page, '我的')).toBeVisible({ timeout: 15000 })
@@ -1870,4 +1853,89 @@ test('10. 换人登录、退出再登录不留上一个人的张数；日志没�
   expect(logs.join('\n')).not.toContain(secretHabit)
   expect(logs.join('\n')).not.toContain(secretTask)
   expect(logs.join('\n')).not.toContain('另一个人的习惯')
+})
+
+test('11. 关着时 320/412 宽、125% 字号：没有那件事、不送和做完了，没有空框和横向滚动', async ({
+  page,
+}) => {
+  await setupMakeup(page, {
+    makeup: { on: true, task: '跑步', minutes: 45, every: 7, reach: 7 },
+    cards: { left: 1, lastClaimDate: null },
+    habits: [{ name: '阅读', dates: ['2026-12-20'] }],
+  })
+  for (const width of [320, 412]) {
+    await page.setViewportSize({ width, height: 760 })
+    await page.goto('/study')
+    await expect(heading(page, '学习')).toBeVisible({ timeout: 15000 })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '125%'
+    })
+    const card = makeupCard(page)
+    await card.getByRole('button', { name: /补打以前的/ }).click()
+    await expect(card).toContainText('每连着打卡 7 天')
+    for (const text of [
+      '做完了',
+      '一天领一次',
+      '跑步 45 分钟',
+      '自己写',
+      '两样都没有',
+      '不送',
+    ]) {
+      await expect(card.getByText(text)).toHaveCount(0)
+    }
+    await expectNoHorizontalOverflow(page)
+    const emptyCardBlocks = await card.evaluate((element) =>
+      [...element.children].filter((child) => {
+        const rect = child.getBoundingClientRect()
+        return (
+          (child.textContent ?? '').trim() !== '' &&
+          (rect.width === 0 || rect.height === 0)
+        )
+      }).length,
+    )
+    expect(emptyCardBlocks).toBe(0)
+
+    await page.goto('/study/habits')
+    await expect(heading(page, '习惯')).toBeVisible({ timeout: 15000 })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '125%'
+    })
+    const sheet = await openMakeupSheet(page)
+    for (const text of [
+      '做完一件事，领 1 张',
+      '什么事',
+      '做多久',
+      '做完了',
+      '不送',
+      '两样都没有，就领不到补打卡了',
+      '自己写',
+    ]) {
+      await expect(sheet.getByText(text, { exact: true })).toHaveCount(0)
+      await expect(sheet.getByLabel(text, { exact: true })).toHaveCount(0)
+    }
+    const everyGroup = sheet.getByRole('radiogroup', {
+      name: '每连着打几天',
+    })
+    await expect(everyGroup).toBeVisible()
+    await expect(everyGroup.getByRole('radio')).toHaveCount(4)
+    await expect(
+      sheet.getByRole('radiogroup', { name: '能补多久以前的' }),
+    ).toBeVisible()
+    await expect(sheet.getByRole('alert')).toHaveCount(0)
+    await expectNoHorizontalOverflow(page)
+    const emptySheetBlocks = await sheet
+      .locator('.hd-sheet__body > div > *')
+      .evaluateAll((children) =>
+        children.filter((child) => {
+          const rect = child.getBoundingClientRect()
+          return (
+            (child.textContent ?? '').trim() !== '' &&
+            (rect.width === 0 || rect.height === 0)
+          )
+        }).length,
+      )
+    expect(emptySheetBlocks).toBe(0)
+    await sheet.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(sheet).toHaveCount(0)
+  }
 })

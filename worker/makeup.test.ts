@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import app from './index.ts'
 import {
   generateSessionToken,
@@ -24,6 +24,13 @@ import {
   type HabitDto,
   type MakeupCards,
 } from '../shared/schemas/index.ts'
+
+// C1–C15 测的是「自己挣开着时」的规则；这里把开关打开跑，关着的规则见 makeupClosed.test.ts。
+vi.mock('../shared/schemas/makeup.ts', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../shared/schemas/makeup.ts')>()
+  return { ...actual, MAKEUP_TASK_OPEN: true }
+})
 
 const PEPPER = 'p'.repeat(43)
 const BASE = 'https://example.com'

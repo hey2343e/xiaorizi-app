@@ -6,6 +6,10 @@ import type {
   MakeupCards,
   MakeupSettings,
 } from '../../../shared/schemas/makeup.ts'
+import {
+  MAKEUP_TASK_OPEN,
+  effectiveMakeupEvery,
+} from '../../../shared/schemas/makeup.ts'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { Icon } from '../../components/ui/Icon'
@@ -65,15 +69,16 @@ export function Makeup({
       }),
     [habits, cards, makeup, today, timeZone, online],
   )
+  const every = effectiveMakeupEvery(makeup.every, MAKEUP_TASK_OPEN)
   const near = useMemo(
-    () => nextMakeupAward(habits, makeup.every, today),
-    [habits, makeup.every, today],
+    () => nextMakeupAward(habits, every, today),
+    [habits, every, today],
   )
   const leftCards = cards?.left ?? 0
   const shown = all ? section.days : section.days.slice(0, 2)
   const task = makeup.task.trim()
   const claimed = cards?.lastClaimDate === today
-  const every = makeup.every
+  const showTask = MAKEUP_TASK_OPEN && task !== ''
 
   return (
     <Card list>
@@ -130,12 +135,12 @@ export function Makeup({
               {all ? '收起' : `再往前 ${section.days.length - 2} 天`}
             </Button>
           ) : null}
-          {every || task ? (
+          {every || showTask ? (
             <div className="pt-3">
               <p className="hd-text-sub">
                 {leftCards > 0 ? '再领一张' : '没有补打卡了，这样能领'}
               </p>
-              {task ? (
+              {showTask ? (
                 <ListRow
                   setting
                   title={

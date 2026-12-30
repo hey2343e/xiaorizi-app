@@ -4,9 +4,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, CompositionEvent, ReactNode } from 'react'
 import type { MakeupSettings } from '../../../shared/schemas/makeup.ts'
 import {
+  MAKEUP_TASK_OPEN,
   MAKEUP_MINUTES,
   MAKEUP_EVERY,
   MAKEUP_REACH,
+  effectiveMakeupEvery,
   normalizeMakeupTask,
 } from '../../../shared/schemas/makeup.ts'
 import { AlertBar } from '../../components/ui/AlertBar'
@@ -83,7 +85,13 @@ export function MakeupSheet({
   onClose,
 }: MakeupSheetProps) {
   const { updateEffects } = usePrefs()
-  const [draft, setDraft] = useState<MakeupSettings>(() => ({ ...initial }))
+  const initialSettings: MakeupSettings = {
+    ...initial,
+    every: effectiveMakeupEvery(initial.every, MAKEUP_TASK_OPEN),
+  }
+  const [draft, setDraft] = useState<MakeupSettings>(() => ({
+    ...initialSettings,
+  }))
   const [composing, setComposing] = useState(false)
   const [overLimit, setOverLimit] = useState(false)
   const [saveError, setSaveError] = useState(false)
@@ -95,7 +103,7 @@ export function MakeupSheet({
   const savingRef = useRef(false)
   const mountedRef = useRef(true)
   const alertRef = useRef<HTMLDivElement>(null)
-  const initialRef = useRef(initial)
+  const initialRef = useRef(initialSettings)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
 
@@ -121,8 +129,8 @@ export function MakeupSheet({
     if (saveError) setSaveError(false)
   }
 
-  const none = makeupHasNothing(draft)
-  const invalid = draft.on && none
+  const none = makeupHasNothing(draft, MAKEUP_TASK_OPEN)
+  const invalid = MAKEUP_TASK_OPEN && draft.on && none
   const dirty = isMakeupDirty(initialRef.current, draft)
   const controlsDisabled = !online || saving
 
@@ -172,7 +180,7 @@ export function MakeupSheet({
 
   const save = async (): Promise<void> => {
     if (savingRef.current || composingRef.current || !online) return
-    if (draft.on && none) return
+    if (invalid) return
     const next: MakeupSettings = {
       ...draft,
       task: normalizeMakeupTask(draft.task),
@@ -220,7 +228,7 @@ export function MakeupSheet({
   const everyOptions = [
     ...MAKEUP_EVERY.filter((value) => value !== 0)
       .map((value) => ({ value: String(value), label: `${value} 天` })),
-    { value: '0', label: '不送' },
+    ...(MAKEUP_TASK_OPEN ? [{ value: '0', label: '不送' }] : []),
   ]
   const reachOptions = MAKEUP_REACH.map((value) => ({
     value: String(value),
@@ -288,36 +296,38 @@ export function MakeupSheet({
           </Card>
           {draft.on ? (
             <>
-              <Part title="做完一件事，领 1 张">
-                <Input
-                  label="什么事"
-                  aria-label="什么事"
-                  placeholder="比如 跑步，空着就不用"
-                  enterKeyHint="done"
-                  autoComplete="off"
-                  value={draft.task}
-                  disabled={controlsDisabled}
-                  onChange={handleTaskChange}
-                  onCompositionStart={handleCompositionStart}
-                  onCompositionEnd={handleCompositionEnd}
-                  error={
-                    !composing && overLimit
-                      ? MAKEUP_TASK_TOO_LONG_MESSAGE
-                      : undefined
-                  }
-                />
-                {draft.task.trim() ? (
-                  <RadioOptions
-                    label="做多久"
-                    value={String(draft.minutes)}
+              {MAKEUP_TASK_OPEN ? (
+                <Part title="做完一件事，领 1 张">
+                  <Input
+                    label="什么事"
+                    aria-label="什么事"
+                    placeholder="比如 跑步，空着就不用"
+                    enterKeyHint="done"
+                    autoComplete="off"
+                    value={draft.task}
                     disabled={controlsDisabled}
-                    onValueChange={(value) =>
-                      put({ minutes: Number(value) as MakeupSettings['minutes'] })
+                    onChange={handleTaskChange}
+                    onCompositionStart={handleCompositionStart}
+                    onCompositionEnd={handleCompositionEnd}
+                    error={
+                      !composing && overLimit
+                        ? MAKEUP_TASK_TOO_LONG_MESSAGE
+                        : undefined
                     }
-                    options={minutesOptions}
                   />
-                ) : null}
-              </Part>
+                  {draft.task.trim() ? (
+                    <RadioOptions
+                      label="做多久"
+                      value={String(draft.minutes)}
+                      disabled={controlsDisabled}
+                      onValueChange={(value) =>
+                        put({ minutes: Number(value) as MakeupSettings['minutes'] })
+                      }
+                      options={minutesOptions}
+                    />
+                  ) : null}
+                </Part>
+              ) : null}
               <Part title="同一个习惯每连着打几天，送 1 张">
                 <RadioOptions
                   label="每连着打几天"
@@ -340,7 +350,7 @@ export function MakeupSheet({
                   options={reachOptions}
                 />
               </Part>
-              {none ? (
+              {MAKEUP_TASK_OPEN && none ? (
                 <div className="hd-field__error" role="alert">
                   <Icon name="alert" />
                   两样都没有，就领不到补打卡了

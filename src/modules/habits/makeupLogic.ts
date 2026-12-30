@@ -3,6 +3,7 @@
 import { addDays, formatDateLabel } from '../../../shared/logic/dateTime.ts'
 import { canCheckIn, computeStreak } from '../../../shared/logic/streak.ts'
 import {
+  MAKEUP_TASK_OPEN,
   MAKEUP_TASK_MAX_LENGTH,
   countMakeupTaskChars,
   makeupSchema,
@@ -185,12 +186,14 @@ export function nextMakeupAward(
   return best
 }
 
-/** 「做完了」现在能不能领：开着、写了那件事、今天还没领过。 */
+/** 「做完了」现在能不能领：开关开着、补打卡开着、写了那件事、今天还没领过。 */
 export function canClaimTask(
   makeup: MakeupSettings,
   cards: MakeupCards | null,
   today: string,
+  taskOpen: boolean = MAKEUP_TASK_OPEN,
 ): boolean {
+  if (!taskOpen) return false
   if (!makeup.on) return false
   if (normalizeMakeupTask(makeup.task) === '') return false
   return cards?.lastClaimDate !== today
@@ -239,7 +242,11 @@ export function isMakeupDirty(
   )
 }
 
-/** 两样都没有（开着又不送、也没写那件事）不能存。 */
-export function makeupHasNothing(draft: MakeupSettings): boolean {
+/** 两样都没有（开着又不送、也没写那件事）不能存；关着自己挣时不适用。 */
+export function makeupHasNothing(
+  draft: MakeupSettings,
+  taskOpen: boolean = MAKEUP_TASK_OPEN,
+): boolean {
+  if (!taskOpen) return false
   return normalizeMakeupTask(draft.task) === '' && draft.every === 0
 }
