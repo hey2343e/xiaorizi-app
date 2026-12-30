@@ -497,6 +497,7 @@ export const ACCOUNT_ALLOCATIONS = {
   'categoryUsers:87': { spec: 'flower-day.spec.ts', title: '自动重存前先看服务器：另一台设备改过，不盖掉；自己改字才存' },
   'categoryUsers:88': { spec: 'flower-day.spec.ts', title: '退出花期后备注自己存：回普通日历或去我的页联网都存回原来那天' },
   'categoryUsers:89': { spec: 'flower-day.spec.ts', title: '没有没存上的备注时联网和回前台不发任何月经请求' },
+  'categoryUsers:90': { spec: 'flower-day.spec.ts', title: '日子固定：跨周换天和月底最后一行、月初第一行，收起再点开三次都能打开' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();

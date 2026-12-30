@@ -273,6 +273,8 @@ export function FlowerCalendar({
   const selectedRef = useRef(selected)
   const moveDayRef = useRef<(delta: 1 | -1) => void>(() => undefined)
   const pendingOpenRef = useRef(false)
+  // 展开时滑到另一周：卡片位置（--hd-at）要跟着选中那天所在的周走，不然会盖住那一周。
+  const openedWeekRef = useRef<number | null>(null)
   const ymRef = useRef(ym)
   const kindRef = useRef(effects.monthTurn)
   const savingRef = useRef(false)
@@ -527,13 +529,27 @@ export function FlowerCalendar({
       const week = buildMonthWeeks(targetYear, targetMonth).findIndex(
         (dates) => dates.includes(target),
       )
-      day.open(week >= 0 ? week : 0)
+      const targetWeek = week >= 0 ? week : 0
+      openedWeekRef.current = targetWeek
+      day.open(targetWeek)
     }
     return () => {
       day.destroy()
       if (dayRef.current === day) dayRef.current = null
     }
   }, [ym, handleDayChange])
+
+  // 展开着时选中那天换了周（跨周横滑、过零点等）：把展开的那一行移到新的一周。
+  useLayoutEffect(() => {
+    if (!openRef.current) return
+    const { year: targetYear, month: targetMonth } = yearMonthOf(ymRef.current)
+    const week = buildMonthWeeks(targetYear, targetMonth).findIndex((dates) =>
+      dates.includes(selected),
+    )
+    if (week < 0 || openedWeekRef.current === week) return
+    openedWeekRef.current = week
+    dayRef.current?.snap(true, week)
+  }, [selected, ym])
 
   // 展开着时左右滑换一天：从卡片上横着滑过去，不收起也不翻月。
   useLayoutEffect(() => {
@@ -633,6 +649,7 @@ export function FlowerCalendar({
       return
     }
     setSelected(date)
+    openedWeekRef.current = week
     dayRef.current?.open(week)
   }, [])
 

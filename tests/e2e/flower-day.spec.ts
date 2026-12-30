@@ -204,14 +204,85 @@ async function expectServerNote(
 }
 
 
-function sameMonthDate(today: string, back: number): string {
-  const parts = parseDateParts(today)!
-  const day = Math.max(1, parts.day - back)
-  return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-}
-
 function dateInMonth(year: number, month: number, day: number): string {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+/** 某天所在那一周（周一到周日）里，和它同月的所有日期。 */
+function weekDatesInMonth(date: string): string[] {
+  const parts = parseDateParts(date)!
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay()
+  const mondayOffset = (weekday + 6) % 7
+  const monday = addDays(date, -mondayOffset)
+  const dates: string[] = []
+  for (let index = 0; index < 7; index += 1) {
+    const candidate = addDays(monday, index)
+    const candidateParts = parseDateParts(candidate)!
+    if (
+      candidateParts.year === parts.year &&
+      candidateParts.month === parts.month
+    ) {
+      dates.push(candidate)
+    }
+  }
+  return dates
+}
+
+/** 选一对同月相邻的日子，而且前一天的同一周里还有别的日子。 */
+function pickOpenedAndNext(today: string): { opened: string; next: string } {
+  for (let back = 0; back < 45; back += 1) {
+    const opened = addDays(today, -back)
+    const next = addDays(opened, 1)
+    const openedParts = parseDateParts(opened)!
+    const nextParts = parseDateParts(next)!
+    if (
+      openedParts.year === nextParts.year &&
+      openedParts.month === nextParts.month &&
+      weekDatesInMonth(opened).length >= 2
+    ) {
+      return { opened, next }
+    }
+  }
+  throw new Error('找不到同一周里还有别的日子的相邻两天')
+}
+
+/** 今天 4 号以后用本月最近四天，1~3 号用上个月最后四天，保证四个不重复、同月、不跨月。 */
+function recentFourDates(today: string): {
+  d1: string
+  d2: string
+  d3: string
+  d4: string
+} {
+  const day = parseDateParts(today)!.day
+  if (day >= 4) {
+    return {
+      d1: addDays(today, -3),
+      d2: addDays(today, -2),
+      d3: addDays(today, -1),
+      d4: today,
+    }
+  }
+  const lastPrev = addDays(today, -day)
+  return {
+    d1: addDays(lastPrev, -3),
+    d2: addDays(lastPrev, -2),
+    d3: addDays(lastPrev, -1),
+    d4: lastPrev,
+  }
+}
+
+/** 花期里如果不在目标那天所在的月，用年历翻过去。 */
+async function showFlowerMonth(page: Page, date: string): Promise<void> {
+  const parts = parseDateParts(date)!
+  const title = page.locator('.hd-topbar__titles h1')
+  const text = (await title.textContent()) ?? ''
+  if (text.includes(`${parts.month}月`)) return
+  await page
+    .getByRole('button', { name: /^看 \d{4} 年的年历$/ })
+    .click()
+  const key = `${parts.year}-${parts.month}`
+  await page.locator(`.hd-mini[data-ym="${key}"]`).click()
+  await expect(title).toContainText(`${parts.month}月`, { timeout: 5000 })
 }
 
 async function dragHorizontal(
@@ -282,12 +353,11 @@ test('花期展开、左右滑换一天、点同周别的日子、返回四步�
   page,
 }, testInfo) => {
   const serverToday = shanghaiToday()
+  const { opened, next } = pickOpenedAndNext(serverToday)
   const { origin } = await prepare(page, testInfo, 70, {
     browserToday: serverToday,
-    cycles: [[sameMonthDate(serverToday, 25), sameMonthDate(serverToday, 24)]],
+    cycles: [[addDays(serverToday, -40), addDays(serverToday, -36)]],
   })
-  const opened = sameMonthDate(serverToday, 1)
-  const next = serverToday
   const today = opened
   await seedLog(page, origin, opened, 'light', serverToday)
   await page.goto('/')
@@ -299,9 +369,13 @@ test('花期展开、左右滑换一天、点同周别的日子、返回四步�
     .getByRole('link', { name: '日历', exact: true })
     .click()
   await expect(
-    page.getByRole('heading', { name: '12月', level: 1 }),
+    page.getByRole('heading', {
+      name: `${parseDateParts(serverToday)!.month}月`,
+      level: 1,
+    }),
   ).toBeVisible({ timeout: 15000 })
   await enterFlower(page)
+  await showFlowerMonth(page, opened)
 
   const pageRoot = page.locator('.hd-flowerpage')
   const scrollBefore = await page.evaluate(() => window.scrollY)
@@ -410,9 +484,9 @@ test('今天卡片和下面两边同步；从展开的那天点月经来了日�
   const serverToday = shanghaiToday()
   const { origin } = await prepare(page, testInfo, 71, {
     browserToday: serverToday,
-    cycles: [[sameMonthDate(serverToday, 40), sameMonthDate(serverToday, 36)]],
+    cycles: [[addDays(serverToday, -12), addDays(serverToday, -8)]],
   })
-  const day = sameMonthDate(serverToday, 1)
+  const day = addDays(serverToday, -1)
   await gotoCalendar(page)
   await enterFlower(page)
   const card = page.locator('.hd-dayview')
@@ -465,6 +539,7 @@ test('今天卡片和下面两边同步；从展开的那天点月经来了日�
     'data-day',
     '',
   )
+  await showFlowerMonth(page, day)
 
   await cellIn(nowPage(page), day).click()
   await expect(card).toHaveAttribute('data-date', day)
@@ -509,16 +584,14 @@ test('打着备注时收起、换一天、切回普通、离开页面：字都�
   page,
 }, testInfo) => {
   const serverToday = shanghaiToday()
+  const { d1, d2, d3, d4 } = recentFourDates(serverToday)
   const { origin } = await prepare(page, testInfo, 72, {
     browserToday: serverToday,
   })
   await gotoCalendar(page)
   await enterFlower(page)
+  await showFlowerMonth(page, d1)
   const card = page.locator('.hd-dayview')
-  const d1 = sameMonthDate(serverToday, 4)
-  const d2 = sameMonthDate(serverToday, 3)
-  const d3 = sameMonthDate(serverToday, 2)
-  const d4 = sameMonthDate(serverToday, 1)
 
   // 1. 收起
   await cellIn(nowPage(page), d1).click()
@@ -565,6 +638,7 @@ test('打着备注时收起、换一天、切回普通、离开页面：字都�
 
   // 4. 离开页面
   await enterFlower(page)
+  await showFlowerMonth(page, d4)
   await cellIn(nowPage(page), d4).click()
   await expect(card).toHaveAttribute('data-date', d4)
   textarea = card.locator('textarea')
@@ -580,11 +654,67 @@ test('打着备注时收起、换一天、切回普通、离开页面：字都�
   await expectServerNote(page, origin, d4, '离开保存')
 })
 
+test('日子固定：跨周换天和月底最后一行、月初第一行，收起再点开三次都能打开', async ({
+  page,
+}, testInfo) => {
+  await prepare(page, testInfo, 90, {
+    browserToday: '2026-12-31',
+  })
+  await gotoCalendar(page)
+  await enterFlower(page)
+  const card = page.locator('.hd-dayview')
+  const root = page.locator('.hd-flowerpage')
+
+  const openAndCloseThree = async (date: string): Promise<void> => {
+    for (let round = 0; round < 3; round += 1) {
+      await cellIn(nowPage(page), date).click()
+      await expect(root).toHaveAttribute('data-day', '')
+      await expect(card).toHaveAttribute('data-date', date)
+      await cellIn(nowPage(page), date).click()
+      await expect(root).not.toHaveAttribute('data-day', '')
+    }
+  }
+
+  // 跨周换天：6 日周日滑到 7 日周一；27 日周日滑到 28 日周一（月底最后一行）
+  for (const [from, to] of [
+    ['2026-12-06', '2026-12-07'],
+    ['2026-12-27', '2026-12-28'],
+  ] as const) {
+    await cellIn(nowPage(page), from).click()
+    await expect(card).toHaveAttribute('data-date', from)
+    await swipeCardWithoutBlur(page, 'left')
+    await expect(card).toHaveAttribute('data-date', to)
+    // 换到下一周后，点选中的那天收起，再点开、收起三次
+    await cellIn(nowPage(page), to).click()
+    await expect(root).not.toHaveAttribute('data-day', '')
+    await openAndCloseThree(to)
+  }
+
+  // 月底最后一行滑到月初第一行：30 日 -> 31 日 -> 下个月 1 日
+  await cellIn(nowPage(page), '2026-12-30').click()
+  await expect(card).toHaveAttribute('data-date', '2026-12-30')
+  await swipeCardWithoutBlur(page, 'left')
+  await expect(card).toHaveAttribute('data-date', '2026-12-31')
+  await swipeCardWithoutBlur(page, 'left')
+  await expect(card).toHaveAttribute('data-date', '2027-01-01')
+  await expect(page.locator('.hd-topbar__titles h1')).toContainText('1月')
+  await cellIn(nowPage(page), '2027-01-01').click()
+  await expect(root).not.toHaveAttribute('data-day', '')
+  await openAndCloseThree('2027-01-01')
+
+  // 月初第一行：回到 12 月 1 日，点开、收起三次
+  await page
+    .getByRole('button', { name: /^看 \d{4} 年的年历$/ })
+    .click()
+  await page.locator('.hd-mini[data-ym="2026-12"]').click()
+  await expect(page.locator('.hd-topbar__titles h1')).toContainText('12月')
+  await openAndCloseThree('2026-12-01')
+})
+
 test('展开时换月备注存到原来那天；没到的日子只写提示', async ({
   page,
 }, testInfo) => {
   const serverToday = shanghaiToday()
-  const serverParts = parseDateParts(serverToday)!
   const yesterday = addDays(serverToday, -1)
   // 昨天在地球上某个地方是今天时用它；否则用服务器今天，免得手机日期被后台当成不对。
   const today = isEarthDay(yesterday) ? yesterday : serverToday
@@ -619,7 +749,7 @@ test('展开时换月备注存到原来那天；没到的日子只写提示', as
     .getByRole('button', { name: '今天', exact: true })
     .dispatchEvent('click')
   await expect(page.locator('.hd-topbar__titles h1')).toContainText(
-    `${serverParts.month}月`,
+    `${nowParts.month}月`,
     { timeout: 5000 },
   )
   await expectServerNote(page, origin, prevDate, '换月保存')
@@ -631,11 +761,11 @@ test('展开时换月备注存到原来那天；没到的日子只写提示', as
     '',
   )
   if (
-    futureParts.year !== serverParts.year ||
-    futureParts.month !== serverParts.month
+    futureParts.year !== nowParts.year ||
+    futureParts.month !== nowParts.month
   ) {
     await page
-      .getByRole('button', { name: `看 ${serverParts.year} 年的年历`, exact: true })
+      .getByRole('button', { name: `看 ${nowParts.year} 年的年历`, exact: true })
       .click()
     const futureKey = `${futureParts.year}-${futureParts.month}`
     await expect(page.locator(`.hd-mini[data-ym="${futureKey}"]`)).toBeVisible()
@@ -1168,7 +1298,11 @@ test('相邻两个月每日记录趁空闲先取好，不挡翻页，断网不�
     browserToday,
     cycles: [[addDays(browserToday, -12), addDays(browserToday, -8)]],
   })
-  const nextDate = `${nextYm}-15`
+  const nextDay =
+    nextYm === ymKeyOfDate(serverToday)
+      ? Math.min(15, parseDateParts(serverToday)!.day)
+      : 15
+  const nextDate = `${nextYm}-${String(nextDay).padStart(2, '0')}`
   await seedLog(page, origin, nextDate, 'heavy', serverToday)
 
   const requestedMonths: string[] = []
@@ -1267,7 +1401,7 @@ test('花期往下滚一段再点开一天收回：回到点开前的滚动位�
   expect(origin.length).toBeGreaterThan(0)
   await gotoCalendar(page)
   await enterFlower(page)
-  const target = sameMonthDate(serverToday, 1)
+  const target = serverToday
   const cell = cellIn(nowPage(page), target)
   await cell.evaluate((element) => {
     const top = element.getBoundingClientRect().top + window.scrollY
