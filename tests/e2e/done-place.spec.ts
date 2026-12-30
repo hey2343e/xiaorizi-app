@@ -437,6 +437,8 @@ test('3. 勾了以后重新拿一次列表不会提前跳；别的设备改的�
   await page.goto('/')
   await expectTodayPage(page)
   const list = schedule(page)
+  // 先等页面第一次取列表结束，免得把它当成后面核对的那一次。
+  await expect(row(list, '第一件')).toBeVisible()
 
   // 勾完的回应丢了，手机会重新拿一次列表核对；这一次不能让它提前挪
   let loseOnce = true
@@ -450,9 +452,13 @@ test('3. 勾了以后重新拿一次列表不会提前跳；别的设备改的�
     await route.continue()
   })
   const refetched = page.waitForResponse(
-    (response) =>
-      response.request().method() === 'GET' &&
-      new URL(response.url()).pathname === '/api/events',
+    (response) => {
+      if (response.request().method() !== 'GET') return false
+      const url = new URL(response.url())
+      return (
+        url.pathname === '/api/events' && !url.searchParams.has('daily')
+      )
+    },
   )
   await checkbox(list, '第一件').click()
   expect((await refetched).status()).toBe(200)
