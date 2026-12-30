@@ -956,7 +956,8 @@ test('加载中不显示先填三样、没加载出来重试、断网能看不�
   await gotoCalendar(page)
   await enterFlower(page)
   // 还在加载：不能先闪一下「先填三样」
-  await expect(page.getByText('先填三样')).toHaveCount(0)
+  expect(await page.getByText('先填三样').count()).toBe(0)
+  expect(await page.locator('.hd-status[data-setup]').count()).toBe(0)
   await expect(
     page.getByRole('status').filter({ hasText: '在加载记录' }),
   ).toBeVisible()
