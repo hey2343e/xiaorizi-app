@@ -565,6 +565,12 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
   };
   const watch = new MutationObserver(changed);
   watch.observe(root, { subtree: true, childList: true, characterData: true, attributes: true });
+  // 夜间、马克笔颜色、字号写在 html 上，点阵的位置写在 root 上：停在日历上时换了，拍好的图闲下来也要重拍。复印件自己会跟着变，不用管
+  const skin = new MutationObserver(() => {
+    if (paper?.works()) soon();
+  });
+  skin.observe(document.documentElement, { attributes: true });
+  skin.observe(root, { attributes: true, attributeFilter: ['style'] });
   let wait = 0;
   let last: 1 | -1 = 1; // 上一次往哪边翻
   let doneAt = -Infinity; // 上一次什么时候翻完
@@ -910,6 +916,7 @@ export function attachMonthPager(root: HTMLElement, onChange: (direction: 1 | -1
       paper = null;
       clearTimeout(wait);
       watch.disconnect();
+      skin.disconnect();
       root.removeEventListener('pointerdown', down);
       root.removeEventListener('pointermove', move);
       root.removeEventListener('pointerup', up);
