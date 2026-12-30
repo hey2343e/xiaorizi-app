@@ -453,6 +453,15 @@ export const ACCOUNT_ALLOCATIONS = {
   'categoryUsers:47': { spec: 'period-settings.spec.ts', title: '花期设置和统计：320、412 宽和 125% 字号不横向滚动' },
   'categoryUsers:48': { spec: 'period-settings.spec.ts', title: '没点进花期页面时没有 /api/period 请求' },
   'categoryUsers:49': { spec: 'period-settings.spec.ts', title: '断网时统计只能看不能点' },
+  'categoryUsers:51': { spec: 'flower-calendar.spec.ts', title: '第一次填三样：失败保留、再点不存两条、成功后预测出来' },
+  'categoryUsers:52': { spec: 'flower-calendar.spec.ts', title: '先不填、经期外记流量问是来了吗、来了撤销走了' },
+  'categoryUsers:53': { spec: 'flower-calendar.spec.ts', title: '第 11 天起三个按钮、还没走当天不再问、过零点再问和备注存回原来那天' },
+  'categoryUsers:54': { spec: 'flower-calendar.spec.ts', title: '不规律、不足 3 个周期和 P1：不显示估算只显示提示' },
+  'categoryUsers:55': { spec: 'flower-calendar.spec.ts', title: 'P9 月历涂色：经期、流量圆点、预计虚线、易孕期、排卵日和免责声明' },
+  'categoryUsers:56': { spec: 'flower-calendar.spec.ts', title: '跨周跨月跨年涂色、点标题换月后颜色已经在、点今天回本月' },
+  'categoryUsers:57': { spec: 'flower-calendar.spec.ts', title: '切换动画、减少动态效果、返回键、连切 10 次只退一次、三个按钮位置一致' },
+  'categoryUsers:58': { spec: 'flower-calendar.spec.ts', title: '从统计设置返回还在花期、换标签回普通、关掉用花期没有按钮、没点小花不请求' },
+  'categoryUsers:59': { spec: 'flower-calendar.spec.ts', title: '加载中不显示先填三样、没加载出来重试、断网能看不能点、没存上变回来、宽度字号不横向滚动' },
 } as const satisfies Record<string, AllocationOwner>
 
 const ownerBySlotKey = new Map<string, AllocationOwner>();
