@@ -556,6 +556,8 @@ function mergeEffectsSql(patch: EffectsPatch): SQL {
 /**
  * 在一条 SQL 里把 period_items 合并进数据库里当时的内容：
  * 只改本次带了的格子；没带、缺失或坏掉的格子逐项退回默认值。
+ * 整数写入时显式转成 INTEGER，避免绑定值在 D1 里变成 28.0；
+ * 以前已经存成 28.0 的整数值也认得，读出来按整数保留。
  */
 function mergePeriodItemsSql(patch: PeriodItemsPatch): SQL {
   const existing = sql`(CASE
@@ -594,13 +596,19 @@ function mergePeriodItemsSql(patch: PeriodItemsPatch): SQL {
     key: 'usualCycleDays' | 'usualPeriodDays',
   ): SQL => {
     if (value !== undefined) {
-      return value === null ? sql`NULL` : sql`${value}`
+      return value === null
+        ? sql`NULL`
+        : sql`CAST(${value} AS INTEGER)`
     }
     const current = sql`json_extract(${existing}, ${path(key)})`
     return sql`CASE
       WHEN json_type(${existing}, ${path(key)}) = 'integer'
         AND ${current} BETWEEN ${min} AND ${max}
-        THEN ${current}
+        THEN CAST(${current} AS INTEGER)
+      WHEN json_type(${existing}, ${path(key)}) = 'real'
+        AND CAST(${current} AS INTEGER) = ${current}
+        AND ${current} BETWEEN ${min} AND ${max}
+        THEN CAST(${current} AS INTEGER)
       ELSE NULL
     END`
   }
@@ -646,10 +654,11 @@ function calendarInsertValue(patch: ClientCalendarPatch): string {
 
 /** 在一条 SQL 里把 calendar 合并进数据库里当时的内容；只改本次带了的键。 */
 function mergeCalendarSql(patch: ClientCalendarPatch): SQL {
+  const defaults = JSON.stringify(DEFAULT_CALENDAR)
   const existing = sql`(CASE
     WHEN json_valid(calendar) THEN
-      CASE WHEN json_type(calendar) = 'object' THEN calendar ELSE '{}' END
-    ELSE '{}' END)`
+      CASE WHEN json_type(calendar) = 'object' THEN calendar ELSE ${defaults} END
+    ELSE ${defaults} END)`
   const path = (key: string): SQL => sql.raw(`'$.${key}'`)
   const boolLiteral = (value: boolean): SQL =>
     value ? sql`json('true')` : sql`json('false')`
@@ -682,12 +691,15 @@ function mergeCalendarSql(patch: ClientCalendarPatch): SQL {
       ELSE json('[]')
     END`
   }
-  return sql`json_object(
-    'showPeriodDots', ${boolField(patch.showPeriodDots, DEFAULT_CALENDAR.showPeriodDots, 'showPeriodDots')},
-    'showOffWeekCourses', ${boolField(undefined, DEFAULT_CALENDAR.showOffWeekCourses, 'showOffWeekCourses')},
-    'weekNumberMode', ${modeValue},
-    'customTimes', ${arrayField(patch.customTimes, 'customTimes')},
-    'customDates', ${arrayField(patch.customDates, 'customDates')}
+  // 在原来的对象上只改本次带了的格子（以及补好已知格子），
+  // 没带的值和对象里额外的键都原样保留。
+  return sql`json_set(
+    ${existing},
+    '$.showPeriodDots', ${boolField(patch.showPeriodDots, DEFAULT_CALENDAR.showPeriodDots, 'showPeriodDots')},
+    '$.showOffWeekCourses', ${boolField(undefined, DEFAULT_CALENDAR.showOffWeekCourses, 'showOffWeekCourses')},
+    '$.weekNumberMode', ${modeValue},
+    '$.customTimes', ${arrayField(patch.customTimes, 'customTimes')},
+    '$.customDates', ${arrayField(patch.customDates, 'customDates')}
   )`
 }
 
