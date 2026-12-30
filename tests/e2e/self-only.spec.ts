@@ -798,7 +798,12 @@ interface KnownRoute {
 const KNOWN_ROUTES: readonly KnownRoute[] = [
   { path: '/', howToOpen: '直接打开；登录后看今天页，没登录跳到登录页' },
   { path: '/calendar', howToOpen: '登录后打开；需要日历权限和模拟数据' },
-  { path: '/study', howToOpen: '登录后打开；底部导航的「即将推出」页' },
+  { path: '/study', howToOpen: '登录后打开；底部导航的学习页（打卡）' },
+  { path: '/study/habits', howToOpen: '登录后打开；学习页的「管理」' },
+  { path: '/study/life', howToOpen: '登录后打开；学习页的「生活记录」小格子（即将推出）' },
+  { path: '/study/pomodoro', howToOpen: '登录后打开；学习页的「番茄钟」小格子（即将推出）' },
+  { path: '/study/review', howToOpen: '登录后打开；学习页的「复习」小格子（即将推出）' },
+  { path: '/study/memo', howToOpen: '登录后打开；学习页的「备忘」小格子（即将推出）' },
   { path: '/social', howToOpen: '登录后打开；底部导航的「即将推出」页' },
   { path: '/me', howToOpen: '登录后打开；「我的」页' },
   { path: '/login', howToOpen: '没登录时直接打开；登录页' },
@@ -815,6 +820,18 @@ const KNOWN_ROUTES: readonly KnownRoute[] = [
   {
     path: '/settings/appearance',
     howToOpen: '登录后打开；外观设置分类页',
+  },
+  {
+    path: '/settings/colors',
+    howToOpen: '登录后打开；外观的颜色第三级页',
+  },
+  {
+    path: '/settings/done-place',
+    howToOpen: '登录后打开；外观的做完以后第三级页',
+  },
+  {
+    path: '/settings/calendar-look',
+    howToOpen: '登录后打开；外观的日历样子第三级页',
   },
   {
     path: '/settings/install',

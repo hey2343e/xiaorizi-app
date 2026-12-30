@@ -14,13 +14,14 @@ export const NOTIFY_TEXT_KEYS = [
   'habit',
   'deadline',
   'itemReminder',
+  'course',
   'period',
 ] as const
 
 export type NotifyTextKey = (typeof NOTIFY_TEXT_KEYS)[number]
 
 export interface NotifyTextMeta {
-  /** 默认文字（不含固定开头「【小日子】」） */
+  /** 默认文字（自己带开头「【小日子】」） */
   defaultText: string
   /** 插入按钮上的名字，也就是大括号里的字段名 */
   fields: readonly string[]
@@ -28,23 +29,27 @@ export interface NotifyTextMeta {
 
 export const NOTIFY_TEXT_META: Record<NotifyTextKey, NotifyTextMeta> = {
   summary: {
-    defaultText: '今天：{今天的安排}',
+    defaultText: `${NOTIFY_TEXT_PREFIX}今天：{今天的安排}`,
     fields: ['今天的安排'],
   },
   habit: {
-    defaultText: '🌙 还有 {几个} 个习惯未打卡：{习惯}',
+    defaultText: `${NOTIFY_TEXT_PREFIX}🌙 还有 {几个} 个习惯未打卡：{习惯}`,
     fields: ['几个', '习惯'],
   },
   deadline: {
-    defaultText: '📌 {几天后}截止：{名字}{备注}',
+    defaultText: `${NOTIFY_TEXT_PREFIX}📌 {几天后}截止：{名字}{备注}`,
     fields: ['几天后', '名字', '备注'],
   },
   itemReminder: {
-    defaultText: '⏰ {多久}后：{名字} {地点}{备注}',
-    fields: ['多久', '名字', '地点', '备注'],
+    defaultText: `${NOTIFY_TEXT_PREFIX}⏰ {多久}后：{名字}{备注}`,
+    fields: ['多久', '名字', '备注'],
+  },
+  course: {
+    defaultText: `${NOTIFY_TEXT_PREFIX}⏰ {多久}后：{名字} {地点}`,
+    fields: ['多久', '名字', '地点'],
   },
   period: {
-    defaultText: '🌸 特殊日子预计 {几天}后到来',
+    defaultText: `${NOTIFY_TEXT_PREFIX}🌸 特殊日子预计 {几天}后到来`,
     fields: ['几天'],
   },
 }
@@ -157,12 +162,298 @@ export function hasNotifyNoteToken(raw: string): boolean {
   return raw.includes(NOTIFY_NOTE_TOKEN)
 }
 
-/** 40 字上限的算法：换行和 {备注} 这四个字（算一个可插入项）都不算在里面。 */
+/** 文字开头有没有「【小日子】」。 */
+export function hasNotifyTextPrefix(raw: string): boolean {
+  return raw.startsWith(NOTIFY_TEXT_PREFIX)
+}
+
+/** 没有开头就补上；已经有了就原样留着。 */
+export function ensureNotifyTextPrefix(raw: string): string {
+  return hasNotifyTextPrefix(raw) ? raw : `${NOTIFY_TEXT_PREFIX}${raw}`
+}
+
+/** 去掉开头的一个「【小日子】」；没有就原样。 */
+export function stripNotifyTextPrefix(raw: string): string {
+  return hasNotifyTextPrefix(raw)
+    ? raw.slice(NOTIFY_TEXT_PREFIX.length)
+    : raw
+}
+
+/**
+ * 几条合成一条时，只留最前面出现的那一个「【小日子】」：
+ * 前面已经出现过，后面的去掉；前面没有出现过，后面第一次出现的留着。
+ * 用户自己写的别的开头不动。
+ */
+export function mergeNotifyLines(lines: readonly string[]): string[] {
+  let seen = false
+  return lines.map((line) => {
+    if (!hasNotifyTextPrefix(line)) return line
+    if (seen) return line.slice(NOTIFY_TEXT_PREFIX.length).trim()
+    seen = true
+    return line
+  })
+}
+
+/**
+ * 40 字上限的算法：开头的一个「【小日子】」、换行和 {备注} 这四个字
+ * （算一个可插入项）都不算在里面。
+ */
 export function notifyTextLength(raw: string): number {
-  return raw
+  const withoutPrefix = hasNotifyTextPrefix(raw)
+    ? raw.slice(NOTIFY_TEXT_PREFIX.length)
+    : raw
+  return withoutPrefix
     .split(NOTIFY_NOTE_TOKEN)
     .join('')
     .replace(/[\r\n\u2028\u2029]/g, '').length
+}
+
+export interface NotifyTokenRange {
+  start: number
+  end: number
+  token: string
+}
+
+export interface NotifySelectionRange {
+  start: number
+  end: number
+}
+
+/** 找出文字里所有认得的记号（不认得的括号不算），按出现顺序且不重叠。 */
+export function findNotifyTokenRanges(
+  text: string,
+  tokens: readonly string[],
+): NotifyTokenRange[] {
+  const list = [
+    ...new Set(
+      tokens.filter(
+        (token): token is string =>
+          typeof token === 'string' && token.length > 0,
+      ),
+    ),
+  ].sort((a, b) => b.length - a.length)
+  if (list.length === 0 || text === '') return []
+  const ranges: NotifyTokenRange[] = []
+  let index = 0
+  while (index < text.length) {
+    let matched: string | null = null
+    for (const token of list) {
+      if (text.startsWith(token, index)) {
+        matched = token
+        break
+      }
+    }
+    if (matched !== null) {
+      ranges.push({ start: index, end: index + matched.length, token: matched })
+      index += matched.length
+    } else {
+      index += 1
+    }
+  }
+  return ranges
+}
+
+/**
+ * 光标点进认得的记号中间时挪到记号后面；
+ * 选中范围切到记号一半时把整个记号算进选中范围。
+ */
+export function resolveNotifyTokenSelection(
+  text: string,
+  start: number,
+  end: number,
+  tokens: readonly string[],
+): NotifySelectionRange {
+  const length = text.length
+  const clamp = (value: number): number =>
+    Number.isFinite(value)
+      ? Math.max(0, Math.min(length, Math.trunc(value)))
+      : 0
+  let from = clamp(start)
+  let to = clamp(end)
+  if (from > to) [from, to] = [to, from]
+  const ranges = findNotifyTokenRanges(text, tokens)
+  if (from === to) {
+    for (const range of ranges) {
+      if (range.start < from && from < range.end) {
+        return { start: range.end, end: range.end }
+      }
+    }
+    return { start: from, end: from }
+  }
+  for (const range of ranges) {
+    if (range.start < from && from < range.end) from = range.start
+    if (range.start < to && to < range.end) to = range.end
+  }
+  return { start: from, end: to }
+}
+
+/** 删除键碰到的整个记号：向后删看光标在里面或紧贴后面，向前删看里面或紧贴前面。 */
+export function notifyTokenDeletionRange(
+  text: string,
+  position: number,
+  direction: 'backward' | 'forward',
+  tokens: readonly string[],
+): NotifyTokenRange | null {
+  const caret = Number.isFinite(position)
+    ? Math.max(0, Math.min(text.length, Math.trunc(position)))
+    : 0
+  for (const range of findNotifyTokenRanges(text, tokens)) {
+    if (direction === 'backward') {
+      if (range.start < caret && caret <= range.end) return range
+    } else if (range.start <= caret && caret < range.end) {
+      return range
+    }
+  }
+  return null
+}
+
+export function deleteNotifyTokenAt(
+  text: string,
+  position: number,
+  direction: 'backward' | 'forward',
+  tokens: readonly string[],
+): { value: string; caret: number; start: number; end: number } | null {
+  const range = notifyTokenDeletionRange(text, position, direction, tokens)
+  if (range === null) return null
+  return {
+    value: `${text.slice(0, range.start)}${text.slice(range.end)}`,
+    caret: range.start,
+    start: range.start,
+    end: range.end,
+  }
+}
+
+function extractReplacement(
+  previous: string,
+  next: string,
+  start: number,
+  end: number,
+): string | null {
+  if (start < 0 || end > previous.length || start > end) return null
+  const prefix = previous.slice(0, start)
+  const suffix = previous.slice(end)
+  if (next.length < prefix.length + suffix.length) return null
+  if (!next.startsWith(prefix) || !next.endsWith(suffix)) return null
+  return next.slice(prefix.length, next.length - suffix.length)
+}
+
+/** 按编辑前的选中范围把切到一半的记号补全，内容放到整个记号后面或整个换掉。 */
+function repairNotifyTokenSelection(
+  previous: string,
+  next: string,
+  tokens: readonly string[],
+  selectionBefore: NotifySelectionRange,
+): string | null {
+  const resolved = resolveNotifyTokenSelection(
+    previous,
+    selectionBefore.start,
+    selectionBefore.end,
+    tokens,
+  )
+  if (
+    resolved.start === selectionBefore.start &&
+    resolved.end === selectionBefore.end
+  ) {
+    return null
+  }
+  const insertedAtResolved = extractReplacement(
+    previous,
+    next,
+    resolved.start,
+    resolved.end,
+  )
+  const insertedAtBefore = extractReplacement(
+    previous,
+    next,
+    selectionBefore.start,
+    selectionBefore.end,
+  )
+  // 两种拆法都可能拆得出内容时，取匹配得更完整（前后缀更长）的那个。
+  const resolvedMatched =
+    insertedAtResolved === null
+      ? -1
+      : resolved.start + (previous.length - resolved.end)
+  const beforeMatched =
+    insertedAtBefore === null
+      ? -1
+      : selectionBefore.start + (previous.length - selectionBefore.end)
+  const inserted =
+    resolvedMatched >= beforeMatched ? insertedAtResolved : insertedAtBefore
+  if (inserted === null) return null
+  return `${previous.slice(0, resolved.start)}${inserted}${previous.slice(resolved.end)}`
+}
+
+/** 没拿到编辑前光标时的兜底：按两段文字的差别找出被改的一段，碰到记号就整块处理。 */
+function repairNotifyTokenDiff(
+  previous: string,
+  next: string,
+  tokens: readonly string[],
+): string {
+  if (tokens.length === 0 || previous === next) return next
+  let prefix = 0
+  const maxPrefix = Math.min(previous.length, next.length)
+  while (prefix < maxPrefix && previous[prefix] === next[prefix]) prefix += 1
+  let suffix = 0
+  const maxSuffix = Math.min(previous.length - prefix, next.length - prefix)
+  while (
+    suffix < maxSuffix &&
+    previous[previous.length - 1 - suffix] ===
+      next[next.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+  const previousEnd = previous.length - suffix
+  const inserted = next.slice(prefix, next.length - suffix)
+  const ranges = findNotifyTokenRanges(previous, tokens)
+  if (prefix === previousEnd) {
+    for (const range of ranges) {
+      if (range.start < prefix && prefix < range.end) {
+        return `${previous.slice(0, range.end)}${inserted}${previous.slice(range.end)}`
+      }
+    }
+    return next
+  }
+  // 没有编辑前光标时，只把「在里面删掉一两个字」当成碰到记号；
+  // 整段替换（比如重新填入一段文字）照常按用户填的内容来。
+  if (previousEnd - prefix > 1) return next
+  let start = prefix
+  let end = previousEnd
+  let changed = false
+  for (const range of ranges) {
+    if (start >= range.end || end <= range.start) continue
+    if (start <= range.start && end >= range.end) continue
+    start = Math.min(start, range.start)
+    end = Math.max(end, range.end)
+    changed = true
+  }
+  if (!changed) return next
+  return `${previous.slice(0, start)}${inserted}${previous.slice(end)}`
+}
+
+/** 把字符串分成单元：认得的记号整块算一个（没传记号时照旧把所有 `{…}` 当一块）。 */
+function splitTokenUnits(
+  text: string,
+  tokens: readonly string[] | undefined,
+): string[] {
+  if (tokens === undefined) return splitClampUnits(text)
+  const ranges = findNotifyTokenRanges(text, tokens)
+  const units: string[] = []
+  let position = 0
+  for (const range of ranges) {
+    if (range.start > position) {
+      for (const grapheme of noteGraphemes(text.slice(position, range.start))) {
+        units.push(grapheme)
+      }
+    }
+    units.push(range.token)
+    position = range.end
+  }
+  if (position < text.length) {
+    for (const grapheme of noteGraphemes(text.slice(position))) {
+      units.push(grapheme)
+    }
+  }
+  return units
 }
 
 /** 把一个字符串分成不切开的单元：表情算一个，`{…}` 记号也算一个。 */
@@ -195,10 +486,14 @@ function splitClampUnits(text: string): string[] {
   return units
 }
 
-/** 输入框用同一个上限算法，超出时从末尾截掉，不把表情或 `{…}` 记号切开。 */
-export function clampNotifyTextLength(raw: string, maxLength: number): string {
+/** 输入框用同一个上限算法，超出时从末尾截掉，不把表情或认得的记号切开。 */
+export function clampNotifyTextLength(
+  raw: string,
+  maxLength: number,
+  tokens?: readonly string[],
+): string {
   if (notifyTextLength(raw) <= maxLength) return raw
-  const units = splitClampUnits(raw)
+  const units = splitTokenUnits(raw, tokens)
   while (units.length > 0 && notifyTextLength(units.join('')) > maxLength) {
     units.pop()
   }
@@ -217,6 +512,12 @@ export interface NotifyEditClampOptions {
   maxLines?: number
   /** 输入进来先做的整理（换行统一、不能换行的去掉换行等）。 */
   normalize?: (value: string) => string
+  /** 这个输入框认得的记号；只有这些括号整块当记号，别的大括号当普通字。 */
+  tokens?: readonly string[]
+  /** 这次输入之前的光标/选中范围，用来把切到一半的记号补全。 */
+  selectionBefore?: NotifySelectionRange
+  /** 没拿到编辑前光标时是否按文字差别兜底修记号（整段填入时可关掉）。 */
+  repairDiff?: boolean
 }
 
 export interface NotifyEditClampResult {
@@ -237,9 +538,24 @@ export function clampNotifyTextEdit(
   const normalize = options.normalize ?? ((value: string) => value)
   const lengthOf = options.lengthOf ?? ((value: string) => value.length)
   const prev = normalize(previous)
-  const candidateNext = normalize(next)
-  const prevUnits = splitClampUnits(prev)
-  const nextUnits = splitClampUnits(candidateNext)
+  let candidateNext = normalize(next)
+  if (options.tokens !== undefined) {
+    const repaired =
+      options.selectionBefore === undefined
+        ? null
+        : repairNotifyTokenSelection(
+            prev,
+            candidateNext,
+            options.tokens,
+            options.selectionBefore,
+          )
+    if (repaired !== null) candidateNext = repaired
+    if (options.repairDiff !== false) {
+      candidateNext = repairNotifyTokenDiff(prev, candidateNext, options.tokens)
+    }
+  }
+  const prevUnits = splitTokenUnits(prev, options.tokens)
+  const nextUnits = splitTokenUnits(candidateNext, options.tokens)
   let prefixCount = 0
   while (
     prefixCount < prevUnits.length &&
@@ -378,43 +694,67 @@ function removeExtraNoteTokens(raw: string): string {
   return result
 }
 
+/**
+ * 去掉这条文字里不支持的记号（连同它前面多出来的空格）：
+ * 日程没有 {地点}，课程没有 {备注}。
+ */
+export function stripUnsupportedNotifyTokens(
+  key: NotifyTextKey,
+  raw: string,
+): string {
+  if (typeof raw !== 'string') return ''
+  if (key === 'itemReminder') {
+    return raw.replace(/[ \t]*\{地点\}/g, '')
+  }
+  if (key === 'course') {
+    return raw.replace(/[ \t]*\{备注\}/g, '')
+  }
+  return raw
+}
+
 function cleanTextForKey(key: NotifyTextKey, normalized: string): string {
-  if (!supportsNotifyNote(key)) return normalized
-  const first = normalized.indexOf(NOTIFY_NOTE_TOKEN)
-  if (first < 0) return normalized
-  const before = normalized.slice(0, first)
+  const stripped = stripUnsupportedNotifyTokens(key, normalized)
+  if (!supportsNotifyNote(key)) return stripped
+  const first = stripped.indexOf(NOTIFY_NOTE_TOKEN)
+  if (first < 0) return stripped
+  const before = stripped.slice(0, first)
   const after = removeExtraNoteTokens(
-    normalized.slice(first + NOTIFY_NOTE_TOKEN.length),
+    stripped.slice(first + NOTIFY_NOTE_TOKEN.length),
   )
   return `${before}${NOTIFY_NOTE_TOKEN}${after}`
 }
 
 export interface NotifyTextEntry {
   text?: string
+  /** 文字是完整保存的（包括用户有意删掉开头），读取时不再自动补「【小日子】」 */
+  full?: true
   noNote?: true
 }
 
 /**
  * 保存文字：整理、去重、去掉空的/等于默认的。
  * options.writeNoNote 只给新版界面/调用方用：删掉 {备注} 是有意的，写 noNote 记号。
+ * options.writeFull 给新版界面/调用方用：这次写的是完整文字，记下 full 记号。
  */
 export function resolveNotifyTextEntry(
   key: NotifyTextKey,
   raw: string,
-  options: { writeNoNote?: boolean } = {},
+  options: { writeNoNote?: boolean; writeFull?: boolean } = {},
 ): NotifyTextEntry {
   const normalized = normalizeNotifyText(raw)
   const cleaned = cleanTextForKey(key, normalized)
   if (!cleaned) return {}
   if (cleaned === NOTIFY_TEXT_META[key].defaultText) return {}
-  if (
+  const noNote =
     supportsNotifyNote(key) &&
     options.writeNoNote === true &&
     !hasNotifyNoteToken(cleaned)
-  ) {
-    return { text: cleaned, noNote: true }
+  const full = options.writeFull === true
+  return {
+    text: cleaned,
+    ...(noNote ? { noNote: true as const } : {}),
+    ...(full ? { full: true as const } : {}),
   }
-  return { text: cleaned }
 }
 
 /**
@@ -432,29 +772,42 @@ export function resolveNotifyText(
  * 读取数据库里的 text 时容错：
  * - 不合格、空的或等于默认文字，都当作没写过；
  * - 没有 noNote 记号又没有 {备注} 的，当成以前改过的文字，自动在末尾补 {备注}；
- * - 补上以后正好等于新默认的，当作没改过。
+ * - 没有 full 记号（以前存的数据，或旧版页面存的）当成以前写的文字，
+ *   自动在最前面补「【小日子】」；补完等于默认的当作没写过；
+ * - 有 full 记号的照原样读，用户删掉开头也不会补回来。
  */
 export function parseNotifyTextEntry(
   key: NotifyTextKey,
   raw: unknown,
   rawNoNote?: unknown,
-  options: { validate?: boolean } = {},
+  rawFullOrOptions?: unknown,
+  maybeOptions?: { validate?: boolean },
 ): NotifyTextEntry {
   if (typeof raw !== 'string') return {}
+  const isOptionsObject =
+    typeof rawFullOrOptions === 'object' &&
+    rawFullOrOptions !== null &&
+    !Array.isArray(rawFullOrOptions)
+  const options = isOptionsObject
+    ? (rawFullOrOptions as { validate?: boolean })
+    : (maybeOptions ?? {})
+  const rawFull =
+    typeof rawFullOrOptions === 'boolean' ? rawFullOrOptions : undefined
   if (options.validate !== false && validateNotifyText(raw) !== null) return {}
   const cleaned = cleanTextForKey(key, normalizeNotifyText(raw))
   if (!cleaned) return {}
+  const full = rawFull === true
+  let text = full ? cleaned : ensureNotifyTextPrefix(cleaned)
   const noteKey = supportsNotifyNote(key)
   const markedNoNote = noteKey && rawNoNote === true
-  let text = cleaned
-  if (noteKey && !markedNoNote && !hasNotifyNoteToken(cleaned)) {
-    text = `${cleaned}${NOTIFY_NOTE_TOKEN}`
+  if (noteKey && !markedNoNote && !hasNotifyNoteToken(text)) {
+    text = `${text}${NOTIFY_NOTE_TOKEN}`
   }
   if (text === NOTIFY_TEXT_META[key].defaultText) return {}
   if (noteKey && markedNoNote && !hasNotifyNoteToken(text)) {
-    return { text, noNote: true }
+    return { text, noNote: true, ...(full ? { full: true as const } : {}) }
   }
-  return { text }
+  return { text, ...(full ? { full: true as const } : {}) }
 }
 
 /** 读取数据库里的 text 时容错：返回整理好的文字（旧文字会补上 {备注}）。 */
@@ -663,7 +1016,7 @@ export const NOTIFY_TEXT_SAMPLE_NOTES: Partial<
   Record<NotifyTextKey, string>
 > = {
   deadline: '写完第三章习题',
-  itemReminder: '带听力耳机',
+  itemReminder: '带身份证和两张照片',
 }
 
 /** 示例里每个可插入名字对应的真内容（与 docs/02 第 8.3 节、原型一致）。 */
@@ -684,19 +1037,28 @@ export function notifyTextVariables(
         名字: '高数作业',
       }
     case 'itemReminder':
+      return { 多久: '15 分钟', 名字: '交材料' }
+    case 'course':
       return { 多久: '15 分钟', 名字: '大学英语', 地点: '@B205' }
     case 'period':
       return { 几天: `${periodDays} 天` }
   }
 }
 
-/** 示例文字（不含固定开头「【小日子】」）。 */
+/** 示例文字（默认文字自己带「【小日子】」，用户删掉就没有）。 */
 export function notifyTextSample(
   key: NotifyTextKey,
   options: NotifyTextSampleOptions = {},
 ): string {
   const raw = options.text === undefined ? undefined : normalizeNotifyText(options.text)
-  const template = raw || NOTIFY_TEXT_META[key].defaultText
+  let template = raw || NOTIFY_TEXT_META[key].defaultText
+  if (key === 'itemReminder') {
+    template = stripUnsupportedNotifyTokens('itemReminder', template)
+    if (!template) template = NOTIFY_TEXT_META.itemReminder.defaultText
+  } else if (key === 'course') {
+    template = stripUnsupportedNotifyTokens('course', template)
+    if (!template) template = NOTIFY_TEXT_META.course.defaultText
+  }
   const vars = notifyTextVariables(key, options)
   if (!supportsNotifyNote(key)) return renderNotifyText(template, vars)
   return renderNotifyTextWithNote(
@@ -706,10 +1068,10 @@ export function notifyTextSample(
   ).text
 }
 
-/** 完整的推送示例（含固定开头「【小日子】」）。 */
+/** 完整的推送示例（和真的发出去一样，开头在文字里）。 */
 export function notifyMessageSample(
   key: NotifyTextKey,
   options: NotifyTextSampleOptions = {},
 ): string {
-  return `${NOTIFY_TEXT_PREFIX}${notifyTextSample(key, options)}`
+  return notifyTextSample(key, options)
 }

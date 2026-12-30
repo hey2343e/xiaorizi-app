@@ -32,6 +32,7 @@ import {
   TIMED_REMIND_MINUTES,
 } from '../schemas/event.ts'
 import type { EventInput, EventKind, EventPatch } from '../schemas/event.ts'
+import { isValidDailyReminderValue } from './dailyReminder.ts'
 
 export interface SeriesEvent {
   kind: EventKind
@@ -620,7 +621,9 @@ function reminderAllowed(
   allDay: boolean,
   minutes: number | null,
 ): boolean {
-  if (kind === 'deadline') return minutes === null
+  if (kind === 'deadline') {
+    return minutes === null || isValidDailyReminderValue(minutes)
+  }
   if (minutes !== null && !Number.isInteger(minutes)) return false
   if (allDay) {
     return (

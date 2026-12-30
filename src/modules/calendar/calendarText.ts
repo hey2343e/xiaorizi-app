@@ -21,6 +21,7 @@ import {
 import type { CalendarCellNote } from '../../../shared/logic/lunar'
 import type { CalendarItem } from './types'
 import type { CategoryDto } from './calendarApi'
+import { calendarPerf } from './calendarPerf'
 
 export {
   WEEKDAY_LABELS,
@@ -37,34 +38,53 @@ function isRangeError(error: unknown): boolean {
   return error instanceof RangeError
 }
 
+/** 格子小字只跟日期有关，算过的直接存下来，月历来回翻不重复算农历和节气。 */
+const cellNoteCache = new Map<string, CalendarCellNote>()
+
 /** 格子里的小字；超出农历支持范围的日期返回空文字。 */
 export function safeCellNote(date: string): CalendarCellNote {
+  const cached = cellNoteCache.get(date)
+  if (cached) return cached
+  calendarPerf.note()
+  let note: CalendarCellNote
   try {
-    return getCalendarCellNote(date)
+    note = getCalendarCellNote(date)
   } catch (error) {
-    if (isRangeError(error)) return { text: '', kind: 'lunar' }
-    throw error
+    if (!isRangeError(error)) throw error
+    note = { text: '', kind: 'lunar' }
   }
+  cellNoteCache.set(date, note)
+  return note
 }
+
+const isoWeekCache = new Map<string, number>()
 
 /** 这一行是第几周（ISO 8601，周一开始）；超出 lunar.ts 范围时按同样规则自己算。 */
 export function safeIsoWeekNumber(date: string): number {
+  const cached = isoWeekCache.get(date)
+  if (cached !== undefined) return cached
+  let week: number
   try {
-    return getIsoWeek(date).week
+    week = getIsoWeek(date).week
   } catch (error) {
     if (!isRangeError(error)) throw error
     const parts = parseDateParts(date)
-    if (!parts) return 0
-    const utc = Date.UTC(parts.year, parts.month - 1, parts.day)
-    const weekday = new Date(utc).getUTCDay()
-    const mondayOffset = (weekday + 6) % 7
-    const thursdayUtc = utc + (3 - mondayOffset) * 86_400_000
-    const year = new Date(thursdayUtc).getUTCFullYear()
-    return (
-      Math.floor((thursdayUtc - Date.UTC(year, 0, 1)) / 86_400_000 / 7) +
-      1
-    )
+    if (!parts) {
+      week = 0
+    } else {
+      const utc = Date.UTC(parts.year, parts.month - 1, parts.day)
+      const weekday = new Date(utc).getUTCDay()
+      const mondayOffset = (weekday + 6) % 7
+      const thursdayUtc = utc + (3 - mondayOffset) * 86_400_000
+      const year = new Date(thursdayUtc).getUTCFullYear()
+      week =
+        Math.floor(
+          (thursdayUtc - Date.UTC(year, 0, 1)) / 86_400_000 / 7,
+        ) + 1
+    }
   }
+  isoWeekCache.set(date, week)
+  return week
 }
 
 function safeLunarText(date: string): string {

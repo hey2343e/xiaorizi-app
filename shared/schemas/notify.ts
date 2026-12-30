@@ -5,6 +5,7 @@ import {
   NOTIFY_TEXT_META,
   findBannedWord,
   parseNotifyTextEntry,
+  stripUnsupportedNotifyTokens,
   validateNotifyText,
 } from '../logic/notifyText.ts'
 import type { NotifyTextEntry, NotifyTextKey } from '../logic/notifyText.ts'
@@ -45,11 +46,22 @@ export const notifyTextSchema = z.string().superRefine((value, ctx) => {
 
 export const switchOnlySchema = z.object({ enabled: z.boolean() }).strict()
 
+function keyTextSchema(key: 'itemReminder' | 'course') {
+  return z.preprocess(
+    (value) =>
+      typeof value === 'string'
+        ? stripUnsupportedNotifyTokens(key, value)
+        : value,
+    notifyTextSchema,
+  )
+}
+
 export const notifySummarySchema = z
   .object({
     enabled: z.boolean(),
     time: notifyTimeSchema,
     text: notifyTextSchema.optional(),
+    full: z.literal(true).optional(),
   })
   .strict()
 
@@ -59,6 +71,7 @@ export const notifyDeadlineSchema = z
     daysBefore: daysBeforeSchema,
     time: notifyTimeSchema,
     text: notifyTextSchema.optional(),
+    full: z.literal(true).optional(),
     noNote: z.literal(true).optional(),
   })
   .strict()
@@ -68,14 +81,24 @@ export const notifyHabitSchema = z
     enabled: z.boolean(),
     time: notifyTimeSchema,
     text: notifyTextSchema.optional(),
+    full: z.literal(true).optional(),
   })
   .strict()
 
 export const notifyItemReminderSchema = z
   .object({
     enabled: z.boolean(),
-    text: notifyTextSchema.optional(),
+    text: keyTextSchema('itemReminder').optional(),
+    full: z.literal(true).optional(),
     noNote: z.literal(true).optional(),
+  })
+  .strict()
+
+export const notifyCourseSchema = z
+  .object({
+    enabled: z.boolean(),
+    text: keyTextSchema('course').optional(),
+    full: z.literal(true).optional(),
   })
   .strict()
 
@@ -84,6 +107,7 @@ export const notifyPeriodSchema = z
     enabled: z.boolean(),
     daysBefore: daysBeforeSchema,
     text: notifyTextSchema.optional(),
+    full: z.literal(true).optional(),
   })
   .strict()
 
@@ -164,6 +188,7 @@ export const notifySchema = z
     summary: notifySummarySchema,
     deadline: notifyDeadlineSchema,
     itemReminder: notifyItemReminderSchema,
+    course: notifyCourseSchema,
     habit: notifyHabitSchema,
     period: notifyPeriodSchema,
     backup: switchOnlySchema,
@@ -182,6 +207,7 @@ export const notifyPatchSchema = z
     summary: notifySummarySchema.optional(),
     deadline: notifyDeadlineSchema.optional(),
     itemReminder: notifyItemReminderSchema.optional(),
+    course: notifyCourseSchema.optional(),
     habit: notifyHabitSchema.optional(),
     period: notifyPeriodSchema.optional(),
     backup: switchOnlySchema.optional(),
@@ -213,6 +239,7 @@ export const DEFAULT_NOTIFY: Notify = {
   summary: { enabled: true, time: '07:30' },
   deadline: { enabled: true, daysBefore: 1, time: '20:00' },
   itemReminder: { enabled: true },
+  course: { enabled: true },
   habit: { enabled: true, time: '21:00' },
   period: { enabled: true, daysBefore: 2 },
   backup: { enabled: true },
@@ -255,7 +282,27 @@ function parseText(
   raw: Record<string, unknown> | null,
 ): NotifyTextEntry {
   if (!raw) return {}
-  return parseNotifyTextEntry(key, raw.text, raw.noNote)
+  return parseNotifyTextEntry(
+    key,
+    raw.text,
+    raw.noNote,
+    raw.full === true ? true : undefined,
+  )
+}
+
+/** 以前日程和课程共用 itemReminder 的文字：课程读旧那份，留 {地点}、去 {备注}。 */
+function parseLegacyCourseText(
+  itemReminder: Record<string, unknown> | null,
+): NotifyTextEntry {
+  if (!itemReminder) return {}
+  const rawText = itemReminder.text
+  if (typeof rawText !== 'string') return {}
+  return parseNotifyTextEntry(
+    'course',
+    rawText,
+    undefined,
+    itemReminder.full === true ? true : undefined,
+  )
 }
 
 function parseWish(raw: unknown): NotifyWish {
@@ -371,6 +418,13 @@ export function parseNotify(raw: unknown): Notify {
   const habit = asRecord(record.habit)
   const period = asRecord(record.period)
   const itemReminder = asRecord(record.itemReminder)
+  const course = asRecord(record.course)
+  const courseEntry = course
+    ? parseText('course', course)
+    : parseLegacyCourseText(itemReminder)
+  const courseEnabled = course
+    ? boolOr(course.enabled, DEFAULT_NOTIFY.course.enabled)
+    : boolOr(itemReminder?.enabled, DEFAULT_NOTIFY.course.enabled)
   return {
     master: boolOr(record.master, DEFAULT_NOTIFY.master),
     summary: {
@@ -390,6 +444,10 @@ export function parseNotify(raw: unknown): Notify {
     itemReminder: {
       ...parseSwitch(itemReminder, DEFAULT_NOTIFY.itemReminder.enabled),
       ...parseText('itemReminder', itemReminder),
+    },
+    course: {
+      enabled: courseEnabled,
+      ...courseEntry,
     },
     habit: {
       enabled: boolOr(habit?.enabled, DEFAULT_NOTIFY.habit.enabled),
@@ -425,6 +483,7 @@ export const NOTIFY_DEFAULT_TEXTS: Record<NotifyTextKey, string> = {
   habit: NOTIFY_TEXT_META.habit.defaultText,
   deadline: NOTIFY_TEXT_META.deadline.defaultText,
   itemReminder: NOTIFY_TEXT_META.itemReminder.defaultText,
+  course: NOTIFY_TEXT_META.course.defaultText,
   period: NOTIFY_TEXT_META.period.defaultText,
 }
 
@@ -437,7 +496,12 @@ export {
   NOTIFY_TEXT_KEYS,
   NOTIFY_TEXT_META,
   NOTIFY_TEXT_PREFIX,
+  ensureNotifyTextPrefix,
   findBannedWord,
+  hasNotifyTextPrefix,
+  mergeNotifyLines,
+  stripNotifyTextPrefix,
+  stripUnsupportedNotifyTokens,
   normalizeNewlines,
   normalizeNotifyText,
   notifyTextLineCount,

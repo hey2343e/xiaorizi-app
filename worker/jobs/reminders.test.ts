@@ -4485,7 +4485,7 @@ describe('提醒里带上备注（固定场景，走真的定时程序）', () =
         kind: 'serverchan',
         userId: serverUser,
         title: '【小日子】⏰ 15 分钟后：交材料',
-        desp: '【小日子】带身份证和两张照片',
+        desp: '带身份证和两张照片',
       },
     ])
 
@@ -4521,7 +4521,7 @@ describe('提醒里带上备注（固定场景，走真的定时程序）', () =
     if (longSend?.kind === 'serverchan') {
       expect(longSend.title).toBe('【小日子】⏰ 15 分钟后：甲00')
       expect(longSend.desp.length).toBeLessThanOrEqual(1500)
-      expect(longSend.desp.startsWith(`【小日子】${'备'.repeat(60)}`)).toBe(
+      expect(longSend.desp.startsWith('备'.repeat(60))).toBe(
         true,
       )
       expect(longSend.desp).toContain('还有')
@@ -4645,7 +4645,7 @@ describe('提醒里带上备注（固定场景，走真的定时程序）', () =
 
     expect(
       await runEvent('front', '{备注}{多久}后：{名字}', '带听力耳机'),
-    ).toEqual(['【小日子】带听力耳机\n15 分钟后：交材料'])
+    ).toEqual(['【小日子】\n带听力耳机\n15 分钟后：交材料'])
     expect(
       await runEvent('front-empty', '{备注}{多久}后：{名字}', ''),
     ).toEqual(['【小日子】15 分钟后：交材料'])
@@ -4660,7 +4660,7 @@ describe('提醒里带上备注（固定场景，走真的定时程序）', () =
     ).toEqual(['【小日子】15 分钟后：交材料\n带听力耳机'])
     expect(
       await runEvent('two', '{备注}{多久}后：{名字}{备注}', '带听力耳机'),
-    ).toEqual(['【小日子】带听力耳机\n15 分钟后：交材料'])
+    ).toEqual(['【小日子】\n带听力耳机\n15 分钟后：交材料'])
     expect(
       await runEvent('two-empty', '{备注}{多久}后：{名字}{备注}', ''),
     ).toEqual(['【小日子】15 分钟后：交材料'])
@@ -4670,7 +4670,7 @@ describe('提醒里带上备注（固定场景，走真的定时程序）', () =
 
     expect(
       await runDeadline('front', '{备注}{几天后}截止：{名字}', '写完第三章习题'),
-    ).toEqual(['【小日子】写完第三章习题\n明天截止：高数作业'])
+    ).toEqual(['【小日子】\n写完第三章习题\n明天截止：高数作业'])
     expect(
       await runDeadline('front-empty', '{备注}{几天后}截止：{名字}', ''),
     ).toEqual(['【小日子】明天截止：高数作业'])
@@ -4786,7 +4786,7 @@ describe('提醒文字换行（固定场景，走真的定时程序）', () => {
         kind: 'serverchan',
         userId: serverUser,
         title: '【小日子】第一行',
-        desp: '【小日子】第二行\n\n截止第一行\n\n第二行\n\n备注们',
+        desp: '第二行\n\n截止第一行\n\n第二行\n\n备注们',
       },
     ])
   })
@@ -4814,7 +4814,7 @@ describe('提醒文字换行（固定场景，走真的定时程序）', () => {
         kind: 'serverchan',
         userId,
         title: '【小日子】第一行',
-        desp: '【小日子】\\* 星号\n\n\\# 标题\n\n\\- 列表\n\n1\\. 编号',
+        desp: '\\* 星号\n\n\\# 标题\n\n\\- 列表\n\n1\\. 编号',
       },
     ])
     const send = fake.sends[0]
@@ -4881,7 +4881,7 @@ describe('提醒文字换行（固定场景，走真的定时程序）', () => {
         kind: 'serverchan',
         userId: serverUser,
         title: '【小日子】⏰ 15 分钟后：第一行 第二行',
-        desp: '【小日子】备注 换行',
+        desp: '备注 换行',
       },
     ])
   })
@@ -4959,6 +4959,26 @@ describe('提醒文字换行（固定场景，走真的定时程序）', () => {
     await runScheduled(sudden, fake)
     expect(fake.texts()).toEqual([
       '【小日子】第一行\n第二行\n（还能再发 1 条，回我一个字就能接着收）',
+    ])
+  })
+})
+
+describe('新旧对照：默认文字没改过的用户收到的和以前一样', () => {
+  it('Server酱 默认单行提醒：标题、正文都照旧（各只有一个开头）', async () => {
+    const userId = 'u-opening-regression-sc'
+    await insertUser(userId, 'u_opening_regression_sc')
+    await seedServerchan(userId)
+    await setNotify(userId, makeNotify({}))
+    const fake = new FakePush()
+    fake.registerServerchan(userId)
+    await runScheduled(Date.parse('2026-12-14T23:30:00Z'), fake)
+    expect(fake.sends).toEqual([
+      {
+        kind: 'serverchan',
+        userId,
+        title: '【小日子】今天没有安排',
+        desp: '【小日子】今天没有安排',
+      },
     ])
   })
 })

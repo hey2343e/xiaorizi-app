@@ -180,6 +180,9 @@ export function NudgeSheet({
   const renderedError = findBannedWord(real) ? NOTIFY_BANNED_MESSAGE : null
   const err = rawError ?? renderedError ?? undefined
 
+  const tokens = (ten ? ['几条', '刷新用的话'] : ['刷新用的话']).map(
+    (field) => `{${field}}`,
+  )
   const add = (key: string): void => {
     const element = box.current
     if (!element) return
@@ -191,6 +194,8 @@ export function NudgeSheet({
       end,
       `{${key}}`,
       CLAWBOT_TEXT_MAX_LENGTH,
+      undefined,
+      tokens,
     )
     if (!result) {
       element.focus()
@@ -279,6 +284,7 @@ export function NudgeSheet({
               value={text}
               placeholder={def}
               maxLength={CLAWBOT_TEXT_MAX_LENGTH}
+              tokens={tokens}
               error={err}
               note="大括号里的会自动换成真的内容"
               onChange={setText}

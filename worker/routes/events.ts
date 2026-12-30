@@ -31,6 +31,7 @@ export async function listEventsHandler(c: Context): Promise<Response> {
     await listEvents(db, user.id, {
       from: c.req.query('from'),
       to: c.req.query('to'),
+      daily: c.req.query('daily') === '1',
     }),
   )
 }

@@ -581,6 +581,9 @@ describe('删除用户后的连带结果', () => {
       'categories',
       'events',
       'event_overrides',
+      'habits',
+      'habit_checkins',
+      'makeup_cards',
     ]
     for (const table of tables) {
       const rows = await queryAll<{ count: number }>(

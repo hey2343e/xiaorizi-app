@@ -60,6 +60,8 @@ export type LoadEventResult =
 
 export interface CalendarStoreDeps {
   listEvents: (from: string, to: string) => Promise<EventListResult>
+  /** 今天页多取的那一个 daily=1 请求；失败不影响今天的内容。 */
+  listDailyEvents?: (from: string, to: string) => Promise<EventListResult>
   listCategories: () => Promise<{ categories: CategoryDto[] }>
   setCompletion: (
     eventId: string,
@@ -198,6 +200,12 @@ export interface CalendarStoreType {
    *  这次登录后这段每个月都成功取过时，先按已取好显示，不先清空成骨架屏。 */
   enterRanges: (ranges: readonly CalendarDateRange[]) => void
   refresh: () => Promise<boolean>
+  /** 今天页进页面时多取的那一个 daily=1 请求（失败不打扰今天的内容）。 */
+  enterDailyRange: (today: string) => void
+  /** 刷新、恢复联网、切回前台时把今天的每日截止也悄悄取一次。 */
+  refreshDaily: () => Promise<boolean>
+  /** 今天起往后一段里，开了每天提醒的截止（已套上本地勾选、删除、拖动）。 */
+  getDailyDeadlines: (from: string, to: string) => readonly CalendarItem[]
   retry: () => Promise<boolean>
   verifyRanges: (extraRanges?: readonly CalendarDateRange[]) => Promise<VerifiedData>
   getMonthItems: (serial: number) => readonly CalendarItem[]

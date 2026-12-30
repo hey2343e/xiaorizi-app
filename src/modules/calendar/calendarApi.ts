@@ -115,6 +115,17 @@ export function listEvents(
   })
 }
 
+/** 今天页取开了「每天提醒，直到截止」的截止；只多这一个请求，范围最多 367 天。 */
+export function listDailyEvents(
+  from: string,
+  to: string,
+): Promise<EventListResult> {
+  const query = new URLSearchParams({ from, to, daily: '1' }).toString()
+  return apiFetch<EventListResult>(`/api/events?${query}`, undefined, {
+    timeoutMs: EVENT_TIMEOUT_MS,
+  })
+}
+
 export function getEvent(eventId: string): Promise<GetEventResult> {
   return apiFetch<GetEventResult>(
     `/api/events/${encodeURIComponent(eventId)}`,

@@ -7,6 +7,7 @@ import {
   changeFormDate,
   defaultEventTimes,
   editBaselineFromFetched,
+  effectiveRemindMinutes,
   eventFormFromDto,
   formRepeatForSave,
   isEventFormDirty,
@@ -15,6 +16,7 @@ import {
   setFormAllDay,
   setFormKind,
   shiftEndForStart,
+  toEventInput,
 } from './eventForm.ts'
 import { resolveRepeatDates } from './eventRepeat.ts'
 
@@ -193,19 +195,31 @@ describe('有没有改过', () => {
     expect(back.eventEnd).toBe('15:00')
   })
 
-  it('日程和截止来回切：提醒清成不提醒，两边的钟点都留着', () => {
+  it('日程和截止来回切：两边的提醒各留各的，不串也不清掉，两边的钟点都留着', () => {
     const initial = {
       ...formFrom(event({ remindMinutes: 15 })),
       deadlineTime: '18:30',
     }
     const deadline = setFormKind(initial, 'deadline')
-    expect(deadline.remindMinutes).toBeNull()
+    expect(deadline.remindMinutes).toBe(15)
+    expect(deadline.deadlineRemindMinutes).toBeNull()
+    expect(effectiveRemindMinutes(deadline)).toBeNull()
     expect(deadline.deadlineTime).toBe('18:30')
     expect(deadline.eventStart).toBe('09:00')
-    const back = setFormKind(deadline, 'event')
-    expect(back.remindMinutes).toBeNull()
-    expect(back.eventStart).toBe('09:00')
-    expect(back.deadlineTime).toBe('18:30')
+    expect(deadline.eventEnd).toBe('10:00')
+    const daily = { ...deadline, deadlineRemindMinutes: 366 * 1440 + 1200 }
+    const back = setFormKind(daily, 'event')
+    expect(back.remindMinutes).toBe(15)
+    expect(back.deadlineRemindMinutes).toBe(366 * 1440 + 1200)
+    expect(effectiveRemindMinutes(back)).toBe(15)
+    expect(isEventFormDirty(initial, back)).toBe(false)
+    const again = setFormKind(back, 'deadline')
+    expect(effectiveRemindMinutes(again)).toBe(366 * 1440 + 1200)
+    expect(toEventInput(again, again.repeat).remindMinutes).toBe(
+      366 * 1440 + 1200,
+    )
+    const asEvent = { ...again, kind: 'event' as const }
+    expect(toEventInput(asEvent, asEvent.repeat).remindMinutes).toBe(15)
   })
 })
 describe('改了日期后的重复和 monthday', () => {
@@ -621,5 +635,86 @@ describe('docs/07 E38、E43、E51、E59 的小字', () => {
       multiWeekday: true,
       dateOnly: false,
     })
+  })
+})
+
+
+describe('截止的每天提醒和保存', () => {
+  const DAILY = 3 * 1440 + 1200
+
+  it('从接口读出的截止每天提醒放在截止那一栏，日程提醒不受影响', () => {
+    const deadline = formFrom(
+      event({ kind: 'deadline', startTime: '23:59', endTime: null, remindMinutes: DAILY }),
+    )
+    expect(deadline.deadlineRemindMinutes).toBe(DAILY)
+    expect(deadline.remindMinutes).toBeNull()
+    expect(toEventInput(deadline, deadline.repeat).remindMinutes).toBe(DAILY)
+    const invalid = formFrom(
+      event({ kind: 'deadline', startTime: '23:59', endTime: null, remindMinutes: 15 }),
+    )
+    expect(invalid.deadlineRemindMinutes).toBeNull()
+    expect(invalid.remindMinutes).toBeNull()
+  })
+
+  it('单次改动里的每天提醒也算在截止这一栏', () => {
+    const baseline = editBaselineFromFetched({
+      event: event({
+        kind: 'deadline',
+        date: '2027-01-01',
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: null,
+        repeat: { type: 'weekly' },
+        rule: { type: 'rrule', rrule: 'FREQ=WEEKLY;BYDAY=FR;WKST=MO' },
+      }),
+      overrides: [
+        {
+          id: 'o1',
+          eventId: 'e1',
+          occurrenceDate: '2027-01-01',
+          action: 'modify',
+          patch: { remindMinutes: DAILY },
+          completedAt: null,
+        },
+      ],
+      originalDate: '2027-01-01',
+      categories: CATS,
+      today: TODAY,
+      now: NOW,
+      timeZone: 'Asia/Shanghai',
+    })
+    expect(baseline.form.deadlineRemindMinutes).toBe(DAILY)
+    expect(baseline.form.remindMinutes).toBeNull()
+  })
+
+  it('在截止里打开每天提醒、改重复、关掉再打开，表单里都留着', () => {
+    const initial = formFrom(
+      event({
+        kind: 'deadline',
+        date: '2027-01-01',
+        startTime: '23:59',
+        endTime: null,
+      }),
+    )
+    const on = { ...initial, deadlineRemindMinutes: DAILY }
+    expect(isEventFormDirty(initial, on)).toBe(true)
+    const repeatDaily = applyFormRepeatChoice(
+      on,
+      { type: 'daily' },
+      initial,
+    )
+    expect(repeatDaily.repeat).toEqual({ type: 'daily' })
+    expect(toEventInput(repeatDaily, formRepeatForSave(initial, repeatDaily))).toMatchObject({
+      kind: 'deadline',
+      remindMinutes: DAILY,
+      repeat: { type: 'daily' },
+    })
+    const converted = applyFormRepeatChoice(
+      repeatDaily,
+      { type: 'none' },
+      initial,
+    )
+    expect(converted.repeat).toEqual({ type: 'none' })
+    expect(converted.deadlineRemindMinutes).toBe(DAILY)
   })
 })

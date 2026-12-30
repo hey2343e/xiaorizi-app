@@ -157,6 +157,21 @@ function toApiError(error: unknown): unknown {
     }
     return invalidInput()
   }
+  if (issue.path.includes('makeup')) {
+    if (
+      message.includes('两样都没有') ||
+      message.includes('最多') ||
+      message.includes('不能换行') ||
+      message.includes('做多久') ||
+      message.includes('每连着') ||
+      message.includes('能补以前') ||
+      message.includes('补打卡开关') ||
+      message.includes('那件事')
+    ) {
+      return invalidInput(message)
+    }
+    return invalidInput()
+  }
   if (
     message === '至少选一类节日' ||
     message === '节日类别不能重复' ||
@@ -270,11 +285,17 @@ export async function getAuthPrefs(
   }
 }
 
-function cleanTextItem<T extends { text?: string; noNote?: true }>(
+function cleanTextItem<
+  T extends { text?: string; noNote?: true; full?: true },
+>(
   key: NotifyTextKey,
   item: T,
-): Omit<T, 'text' | 'noNote'> & { text?: string; noNote?: true } {
-  const { text, noNote, ...rest } = item
+): Omit<T, 'text' | 'noNote' | 'full'> & {
+  text?: string
+  noNote?: true
+  full?: true
+} {
+  const { text, noNote, full, ...rest } = item
   if (text === undefined) {
     return rest
   }
@@ -282,12 +303,14 @@ function cleanTextItem<T extends { text?: string; noNote?: true }>(
   if (error) throw invalidInput(error)
   const resolved = resolveNotifyTextEntry(key, text, {
     writeNoNote: noNote === true,
+    writeFull: full === true,
   })
   if (resolved.text === undefined) return rest
   return {
     ...rest,
     text: resolved.text,
     ...(resolved.noNote === true ? { noNote: true } : {}),
+    ...(resolved.full === true ? { full: true } : {}),
   }
 }
 
@@ -302,6 +325,9 @@ function cleanNotifyPatch(patch: NotifyPatch): Partial<Notify> {
   }
   if (patch.itemReminder !== undefined) {
     result.itemReminder = cleanTextItem('itemReminder', patch.itemReminder)
+  }
+  if (patch.course !== undefined) {
+    result.course = cleanTextItem('course', patch.course)
   }
   if (patch.habit !== undefined) {
     result.habit = cleanTextItem('habit', patch.habit)
@@ -331,6 +357,8 @@ function mergeEffects(base: Effects, patch: EffectsPatch): Effects {
     holidayPen: patch.holidayPen ?? base.holidayPen,
     holidayInk: patch.holidayInk ?? base.holidayInk,
     listStyle: patch.listStyle ?? base.listStyle,
+    doneHabits: patch.doneHabits ?? base.doneHabits,
+    doneToday: patch.doneToday ?? base.doneToday,
     noteFlat: patch.noteFlat ?? base.noteFlat,
     festival: patch.festival ?? base.festival,
     festivalSway: patch.festivalSway ?? base.festivalSway,
@@ -344,6 +372,10 @@ function mergeEffects(base: Effects, patch: EffectsPatch): Effects {
       base.festivalNewYear,
       patch.festivalNewYear ?? 0,
     ),
+    makeup:
+      patch.makeup !== undefined
+        ? { ...patch.makeup }
+        : { ...base.makeup },
   }
 }
 
@@ -368,6 +400,15 @@ function mergeNotifySql(patch: Partial<Notify>): SQL {
       CASE WHEN json_type(notify) = 'object' THEN notify ELSE ${defaults} END
     ELSE ${defaults} END)`
   let merged: SQL = existing
+  // 第一次保存日程时，库里还没有 course：先在同一条 SQL 里把旧的 itemReminder
+  // 原样抄进 course，再写新的 itemReminder，免得旧文字里的 {地点} 丢了。
+  if (patch.itemReminder !== undefined) {
+    merged = sql`CASE
+      WHEN json_type(${merged}, '$.course') IS NULL
+        AND json_type(${merged}, '$.itemReminder') = 'object'
+      THEN json_set(${merged}, '$.course', json_extract(${merged}, '$.itemReminder'))
+      ELSE ${merged} END`
+  }
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue
     const path = sql.raw(`'$.${key.replace(/[^a-zA-Z0-9_]/g, '')}'`)
@@ -433,6 +474,45 @@ function mergeEffectsSql(patch: EffectsPatch): SQL {
       ? sql`CAST(${patch.festivalNewYear} AS INTEGER)`
       : sql`0`
 
+  const existingMakeup = sql`(CASE
+    WHEN json_type(${existing}, '$.makeup') = 'object'
+      THEN json_extract(${existing}, '$.makeup')
+    ELSE '{}' END)`
+  const makeupField = (key: string): SQL =>
+    sql`json_extract(${existingMakeup}, ${sql.raw(`'$.${key}'`)})`
+  const preservedMakeupNumber = (
+    key: string,
+    allowed: readonly number[],
+    fallback: number,
+  ): SQL => sql`CASE
+    WHEN json_type(${existingMakeup}, ${sql.raw(`'$.${key}'`)}) = 'integer'
+      AND ${makeupField(key)} IN (${sql.raw(allowed.join(', '))})
+      THEN ${makeupField(key)}
+    ELSE ${fallback}
+  END`
+  const preservedMakeupTask = sql`CASE
+    WHEN json_type(${existingMakeup}, '$.task') = 'text'
+      AND instr(json_extract(${existingMakeup}, '$.task'), char(10)) = 0
+      AND instr(json_extract(${existingMakeup}, '$.task'), char(13)) = 0
+      AND length(trim(json_extract(${existingMakeup}, '$.task'))) <= 10
+      THEN trim(json_extract(${existingMakeup}, '$.task'))
+    ELSE ''
+  END`
+  const preservedMakeupOn = sql`CASE
+    WHEN json_type(${existingMakeup}, '$.on') = 'true' THEN json('true')
+    ELSE json('false')
+  END`
+  const makeupValue =
+    patch.makeup !== undefined
+      ? sql`json(${JSON.stringify(patch.makeup)})`
+      : sql`json(json_object(
+          'on', ${preservedMakeupOn},
+          'task', ${preservedMakeupTask},
+          'minutes', ${preservedMakeupNumber('minutes', [10, 20, 30, 45, 60], DEFAULT_EFFECTS.makeup.minutes)},
+          'every', ${preservedMakeupNumber('every', [0, 7, 14, 21, 30], DEFAULT_EFFECTS.makeup.every)},
+          'reach', ${preservedMakeupNumber('reach', [7, 30], DEFAULT_EFFECTS.makeup.reach)}
+        ))`
+
   return sql`json_object(
     'strike', ${enumField(patch.strike, ['marker', 'pen'], DEFAULT_EFFECTS.strike, 'strike')},
     'monthTurn', ${enumField(patch.monthTurn, ['turn', 'slide'], DEFAULT_EFFECTS.monthTurn, 'monthTurn')},
@@ -440,6 +520,8 @@ function mergeEffectsSql(patch: EffectsPatch): SQL {
     'holidayPen', ${enumField(patch.holidayPen, ['wide', 'thin'], DEFAULT_EFFECTS.holidayPen, 'holidayPen')},
     'holidayInk', ${enumField(patch.holidayInk, ['green', 'blue', 'yellow', 'orange', 'purple'], DEFAULT_EFFECTS.holidayInk, 'holidayInk')},
     'listStyle', ${enumField(patch.listStyle, ['card', 'side'], DEFAULT_EFFECTS.listStyle, 'listStyle')},
+    'doneHabits', ${enumField(patch.doneHabits, ['fold', 'sink'], DEFAULT_EFFECTS.doneHabits, 'doneHabits')},
+    'doneToday', ${enumField(patch.doneToday, ['fold', 'sink', 'stay'], DEFAULT_EFFECTS.doneToday, 'doneToday')},
     'noteFlat', ${boolField(patch.noteFlat, DEFAULT_EFFECTS.noteFlat, 'noteFlat')},
     'festival', ${boolField(patch.festival, DEFAULT_EFFECTS.festival, 'festival')},
     'festivalSway', ${boolField(patch.festivalSway, DEFAULT_EFFECTS.festivalSway, 'festivalSway')},
@@ -448,7 +530,8 @@ function mergeEffectsSql(patch: EffectsPatch): SQL {
     'festivalPile', ${enumField(patch.festivalPile, ['off', 'slow', 'normal', 'fast'], DEFAULT_EFFECTS.festivalPile, 'festivalPile')},
     'festivalForever', ${enumField(patch.festivalForever, ['none', 'christmas', 'newyear', 'spring', 'lantern', 'love', 'kids', 'boat', 'qixi', 'moon', 'nation', 'ween'], DEFAULT_EFFECTS.festivalForever, 'festivalForever')},
     'festivalSolo', ${boolField(patch.festivalSolo, DEFAULT_EFFECTS.festivalSolo, 'festivalSolo')},
-    'festivalNewYear', max(${patchYear}, ${existingYear})
+    'festivalNewYear', max(${patchYear}, ${existingYear}),
+    'makeup', ${makeupValue}
   )`
 }
 

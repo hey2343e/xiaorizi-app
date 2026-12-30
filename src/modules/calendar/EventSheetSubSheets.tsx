@@ -1,9 +1,11 @@
 import type { RecurrenceOption } from '../../../shared/logic/recurrence.ts'
+import { currentTimeZone } from '../../../shared/logic/dateTime.ts'
 import { BottomSheet } from '../../components/ui/BottomSheet.tsx'
 import { Button } from '../../components/ui/Button.tsx'
 import { usePrefs } from '../prefs/prefs-context.ts'
 import type { CategoryDto, DeleteScope } from './calendarApi.ts'
 import { CategoryPickSheet } from './CategoryPickSheet.tsx'
+import { DailyReminderSheet } from './DailyReminderSheet.tsx'
 import type { EventFormState, EventScopeHints } from './eventForm.ts'
 import { RemindSheet } from './RemindSheet.tsx'
 import { RepeatSheet } from './RepeatSheet.tsx'
@@ -14,6 +16,7 @@ export type EventSubName =
   | 'repeat'
   | 'remind'
   | 'cat'
+  | 'daily'
   | 'scope'
   | 'deleteScope'
   | 'leave'
@@ -34,6 +37,8 @@ export interface EventSheetSubSheetsProps {
   onSub: (sub: EventSubName) => void
   onForceClose: () => void
   onSaveRepeat: (choice: RecurrenceOption) => void
+  onConvertToDaily: () => void
+  onSaveDaily: (value: number) => void
   onSaveRemind: (value: number | null) => void
   onCategorySaved: (category: CategoryDto) => void
   onCategoryStale: () => void
@@ -57,6 +62,8 @@ export function EventSheetSubSheets({
   onSub,
   onForceClose,
   onSaveRepeat,
+  onConvertToDaily,
+  onSaveDaily,
   onSaveRemind,
   onCategorySaved,
   onCategoryStale,
@@ -79,11 +86,26 @@ export function EventSheetSubSheets({
           originalRepeat={initial.repeat}
           initialDate={initial.date}
           today={today}
+          dead={form.kind === 'deadline'}
           customDates={customDates}
           onCustomDatesChange={(dates) => prefs.updateCustomDates(dates)}
           pagerKind={prefs.effects.monthTurn}
           onClose={() => onSub('')}
           onSave={onSaveRepeat}
+          onToDaily={onConvertToDaily}
+        />
+      ) : null}
+      {sub === 'daily' ? (
+        <DailyReminderSheet
+          open
+          form={form}
+          notify={prefs.notify}
+          now={Date.now()}
+          timeZone={currentTimeZone()}
+          customTimes={customTimes}
+          onCustomTimesChange={(times) => prefs.updateCustomTimes(times)}
+          onClose={() => onSub('')}
+          onConfirm={onSaveDaily}
         />
       ) : null}
       {sub === 'remind' ? (

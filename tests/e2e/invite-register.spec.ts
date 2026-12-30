@@ -759,6 +759,51 @@ test('6g. 超时也算没收到结果，不自动重发', async ({ page }) => {
   releaseRoute()
 })
 
+test('6j. 页面开着时网址 # 后面的码换了会跟着换，自己改过的不覆盖；改码收掉没收到结果', async ({
+  page,
+}) => {
+  await mockGuestPage(page)
+  await page.route('**/api/auth/register', async (route) => {
+    await route.abort('failed')
+  })
+  await page.goto('/register#R6KW-3TYP')
+  const code = page.getByLabel('邀请码')
+  await expect(code).toHaveValue('R6KW-3TYP')
+  await expect(page.getByText('已经帮你填好了')).toBeVisible()
+
+  await page.evaluate(() => {
+    window.location.hash = '#NEW-CODE2'
+  })
+  await expect(code).toHaveValue('NEW-CODE2')
+  await expect(page.getByText('已经帮你填好了')).toBeVisible()
+
+  await fillRegisterForm(page, {
+    username: 'friend1',
+    password: 'friend-password-123',
+  })
+  await page.getByRole('button', { name: '注册' }).click()
+  const lost = page.getByText(
+    '没收到结果，账号可能已经建好了。先去登录试试，能进去的话，到「账号与安全」重新生成恢复码',
+  )
+  await expect(lost).toBeVisible()
+
+  await page.evaluate(() => {
+    window.location.hash = '#THIRD-CODE'
+  })
+  await expect(code).toHaveValue('THIRD-CODE')
+  await expect(lost).toHaveCount(0)
+
+  await code.fill('MINE-CODE')
+  await page.getByRole('button', { name: '注册' }).click()
+  await expect(lost).toBeVisible()
+  await code.fill('ANOTHER-CODE')
+  await expect(lost).toHaveCount(0)
+  await page.evaluate(() => {
+    window.location.hash = '#FOURTH-CODE'
+  })
+  await expect(code).toHaveValue('ANOTHER-CODE')
+})
+
 test('6h. 已经登录：不显示表单，显示登录的是谁和回首页', async ({
   page,
 }) => {

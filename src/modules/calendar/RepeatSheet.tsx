@@ -28,6 +28,11 @@ import { Wheel } from '../../components/ui/Wheel.tsx'
 import type { WheelHandle } from '../../components/ui/Wheel.tsx'
 import { applyRepeatChoice, resolveRepeatDates } from './eventRepeat.ts'
 import { scrollToFirstFieldError } from './eventUi.ts'
+import {
+  canConvertDeadlineToDaily,
+  deadlineRepeatSubtitle,
+  deadlineToDailyPrompt,
+} from './deadlineDaily.ts'
 
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'] as const
 const UNITS: Array<{ value: CustomUnit; label: string }> = [
@@ -139,11 +144,15 @@ export interface RepeatSheetProps {
   originalRepeat: RecurrenceOption
   initialDate: string
   today: string
+  /** 截止的重复：标题写「重复截止」，还多一段小字和「改成每天提醒」。 */
+  dead?: boolean
   customDates: readonly CustomDate[]
   onCustomDatesChange: (dates: CustomDate[]) => void
   pagerKind: PagerKind
   onClose: () => void
   onSave: (option: RecurrenceOption) => void
+  /** 重复截止里点了「改成每天提醒」：父组件把重复改回不重复、打开每天提醒并关掉这个弹窗。 */
+  onToDaily?: () => void
 }
 
 export function RepeatSheet({
@@ -154,11 +163,13 @@ export function RepeatSheet({
   originalRepeat,
   initialDate,
   today,
+  dead = false,
   customDates,
   onCustomDatesChange,
   pagerKind,
   onClose,
   onSave,
+  onToDaily,
 }: RepeatSheetProps) {
   const custom = value.type === 'custom' ? value : null
   const referenceDate = resolveRepeatDates({
@@ -271,7 +282,7 @@ export function RepeatSheet({
       onOpenChange={(next) => {
         if (!next) onClose()
       }}
-      title="重复"
+      title={dead ? '重复截止' : '重复'}
       footer={
         <>
           <Button variant="secondary" block onClick={onClose}>
@@ -296,6 +307,21 @@ export function RepeatSheet({
             { value: 'custom', label: '自定义' },
           ]}
         />
+        {dead && type !== 'none' && type !== 'custom' ? (
+          <p className="hd-text-sub hd-num" role="status">
+            {deadlineRepeatSubtitle(date, recurrenceText(date, current))}
+          </p>
+        ) : null}
+        {dead && canConvertDeadlineToDaily(type, unit) ? (
+          <div className="hd-card flex min-w-0 flex-col gap-3">
+            <p className="hd-text-body" style={{ margin: 0 }}>
+              {deadlineToDailyPrompt(date)}
+            </p>
+            <Button variant="secondary" block onClick={onToDaily}>
+              改成每天提醒
+            </Button>
+          </div>
+        ) : null}
         {type === 'custom' ? (
           <>
             <div className="flex min-w-0 flex-col gap-2">

@@ -51,6 +51,7 @@ describe('默认值', () => {
       summary: { enabled: true, time: '07:30' },
       deadline: { enabled: true, daysBefore: 1, time: '20:00' },
       itemReminder: { enabled: true },
+      course: { enabled: true },
       habit: { enabled: true, time: '21:00' },
       period: { enabled: true, daysBefore: 2 },
       backup: { enabled: true },
@@ -101,6 +102,8 @@ describe('默认值', () => {
       holidayPen: 'wide',
       holidayInk: 'green',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -110,6 +113,7 @@ describe('默认值', () => {
       festivalForever: 'none',
       festivalSolo: false,
       festivalNewYear: 0,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
     expect(parseEffects(undefined)).toEqual(DEFAULT_EFFECTS)
     expect(effectsSchema.parse(DEFAULT_EFFECTS)).toEqual(DEFAULT_EFFECTS)
@@ -157,6 +161,7 @@ describe('读取容错', () => {
       summary: { enabled: false, time: '07:30' },
       deadline: { enabled: true, daysBefore: 1, time: '19:15' },
       itemReminder: { enabled: true },
+      course: { enabled: true },
       habit: { enabled: true, time: '22:00' },
       period: { enabled: true, daysBefore: 5 },
       backup: { enabled: false },
@@ -226,6 +231,8 @@ describe('读取容错', () => {
       holidayPen: 'wide',
       holidayInk: 'green',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -235,6 +242,7 @@ describe('读取容错', () => {
       festivalForever: 'none',
       festivalSolo: false,
       festivalNewYear: 0,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
     expect(parseEffects({ strike: 'bad', monthTurn: 'slide' })).toEqual({
       strike: 'pen',
@@ -243,6 +251,8 @@ describe('读取容错', () => {
       holidayPen: 'wide',
       holidayInk: 'green',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -252,6 +262,7 @@ describe('读取容错', () => {
       festivalForever: 'none',
       festivalSolo: false,
       festivalNewYear: 0,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
     expect(
       parseEffects({
@@ -274,6 +285,8 @@ describe('读取容错', () => {
       holidayPen: 'wide',
       holidayInk: 'green',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: true,
       festival: false,
       festivalSway: false,
@@ -283,6 +296,7 @@ describe('读取容错', () => {
       festivalForever: 'spring',
       festivalSolo: true,
       festivalNewYear: 2027,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
   })
 
@@ -305,6 +319,8 @@ describe('读取容错', () => {
       holidayPen: 'wide',
       holidayInk: 'green',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -314,6 +330,7 @@ describe('读取容错', () => {
       festivalForever: 'none',
       festivalSolo: false,
       festivalNewYear: 0,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
     expect(parseEffects({ festivalNewYear: 2027.5 }).festivalNewYear).toBe(0)
     expect(parseEffects({ festivalNewYear: 9007199254740991 }).festivalNewYear).toBe(
@@ -353,6 +370,49 @@ describe('读取容错', () => {
     expect(unknown.festivalNewYear).toBe(2027)
     expect(parseEffects({ listStyle: 'side' }).listStyle).toBe('side')
     expect(effectsSchema.parse({ ...DEFAULT_EFFECTS, listStyle: 'side' }).listStyle).toBe('side')
+  })
+
+  it('effects 的做完的放哪：两格默认都收成一行；旧数据没有、坏值都退回默认；只传一样只改一样', () => {
+    const old = parseEffects({ strike: 'marker', monthTurn: 'slide' })
+    expect(old.doneHabits).toBe('fold')
+    expect(old.doneToday).toBe('fold')
+    expect(old.strike).toBe('marker')
+
+    const bad = parseEffects({
+      doneHabits: 'stay',
+      doneToday: 'above',
+      strike: 'marker',
+    })
+    expect(bad.doneHabits).toBe('fold')
+    expect(bad.doneToday).toBe('fold')
+    expect(bad.strike).toBe('marker')
+
+    expect(parseEffects({ doneHabits: 'sink' }).doneHabits).toBe('sink')
+    expect(parseEffects({ doneToday: 'sink' }).doneToday).toBe('sink')
+    expect(parseEffects({ doneToday: 'stay' }).doneToday).toBe('stay')
+    expect(parseEffects({ doneHabits: 'sink' }).doneToday).toBe('fold')
+    expect(parseEffects({ doneToday: 'stay' }).doneHabits).toBe('fold')
+    expect(
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, doneHabits: 'sink' }).doneHabits,
+    ).toBe('sink')
+    expect(
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, doneToday: 'stay' }).doneToday,
+    ).toBe('stay')
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, doneHabits: 'stay' }),
+    ).toThrow()
+    expect(() =>
+      effectsSchema.parse({ ...DEFAULT_EFFECTS, doneToday: 'above' }),
+    ).toThrow()
+    expect(effectsPatchSchema.parse({ doneHabits: 'sink' })).toEqual({
+      doneHabits: 'sink',
+    })
+    expect(effectsPatchSchema.parse({ doneToday: 'stay' })).toEqual({
+      doneToday: 'stay',
+    })
+    expect(() =>
+      effectsPatchSchema.parse({ doneToday: 'above' }),
+    ).toThrow()
   })
 
   it('effects 的日视图换天：默认按钮，旧数据没有这一格读成按钮，值不认识也退回按钮；认识的值保留', () => {
@@ -412,6 +472,8 @@ describe('读取容错', () => {
       holidayPen: 'thin',
       holidayInk: 'blue',
       listStyle: 'card',
+      doneHabits: 'fold',
+      doneToday: 'fold',
       noteFlat: false,
       festival: true,
       festivalSway: true,
@@ -421,6 +483,7 @@ describe('读取容错', () => {
       festivalForever: 'none',
       festivalSolo: false,
       festivalNewYear: 0,
+      makeup: { on: false, task: '', minutes: 30, every: 7, reach: 7 },
     })
 
     for (const ink of ['green', 'blue', 'yellow', 'orange', 'purple'] as const) {
@@ -461,7 +524,7 @@ describe('读取容错', () => {
     expect(parsed.habit).toEqual({
       enabled: true,
       time: '21:00',
-      text: '你好',
+      text: '【小日子】你好',
     })
     expect(parsed.deadline).toEqual({
       enabled: true,
@@ -470,7 +533,7 @@ describe('读取容错', () => {
     })
     expect(parsed.itemReminder).toEqual({
       enabled: true,
-      text: '先{名字}\n后{备注}',
+      text: '【小日子】先{名字}\n后{备注}',
     })
     expect(parsed.period).toEqual({ enabled: true, daysBefore: 2 })
   })
@@ -511,27 +574,27 @@ describe('读取容错', () => {
       enabled: true,
       daysBefore: 1,
       time: '20:00',
-      text: '记得{几天后}交{名字}{备注}',
+      text: '【小日子】记得{几天后}交{名字}{备注}',
     })
     expect(parsed.itemReminder).toEqual({
       enabled: true,
-      text: '提醒{名字}',
+      text: '【小日子】提醒{名字}',
       noNote: true,
     })
     expect(parsed.summary).toEqual({
       enabled: true,
       time: '07:30',
-      text: '今天{今天的安排}',
+      text: '【小日子】今天{今天的安排}',
     })
     expect(parsed.habit).toEqual({
       enabled: true,
       time: '21:00',
-      text: '还有{几个}',
+      text: '【小日子】还有{几个}',
     })
     expect(parsed.period).toEqual({
       enabled: true,
       daysBefore: 2,
-      text: '还差{几天}',
+      text: '【小日子】还差{几天}',
     })
     // 旧默认（新默认去掉 {备注}）补上后正好等于新默认，当作没改过。
     expect(
@@ -813,5 +876,114 @@ describe('写入严格校验', () => {
     })
     expect(parsed.deadline.daysBefore).toBe(DEFAULT_NOTIFY.deadline.daysBefore)
     expect(parsed.period.daysBefore).toBe(DEFAULT_NOTIFY.period.daysBefore)
+  })
+})
+
+describe('提醒开头、日程和课程分开（2026-12-28 规则）', () => {
+  it('以前共用的 itemReminder 读成日程和课程两份，逐行对照', () => {
+    const shared = '{多久}后去 {名字} {地点}{备注}'
+    const parsed = parseNotify({
+      summary: { enabled: false, time: '07:30' },
+      itemReminder: { enabled: true, text: shared },
+      course: undefined,
+      deadline: { enabled: false, daysBefore: 1, time: '20:00' },
+      habit: { enabled: false, time: '21:00' },
+      period: { enabled: false, daysBefore: 2 },
+    })
+    expect(parsed.itemReminder).toEqual({
+      enabled: true,
+      text: '【小日子】{多久}后去 {名字}{备注}',
+    })
+    expect(parsed.course).toEqual({
+      enabled: true,
+      text: '【小日子】{多久}后去 {名字} {地点}',
+    })
+
+    const oldDefaultNoNote = parseNotify({
+      itemReminder: {
+        enabled: false,
+        text: '⏰ {多久}后：{名字} {地点}',
+        noNote: true,
+      },
+    })
+    expect(oldDefaultNoNote.itemReminder).toEqual({
+      enabled: false,
+      text: '【小日子】⏰ {多久}后：{名字}',
+      noNote: true,
+    })
+    expect(oldDefaultNoNote.course).toEqual({ enabled: false })
+
+    const onlyPlace = parseNotify({
+      itemReminder: { enabled: true, text: '{地点}' },
+    })
+    expect(onlyPlace.itemReminder).toEqual({ enabled: true })
+    expect(onlyPlace.course).toEqual({
+      enabled: true,
+      text: '【小日子】{地点}',
+    })
+  })
+
+  it('以前存的文字没有 full 记号自动补开头；有 full 的删掉开头也保留；等于默认当没写过', () => {
+    expect(
+      parseNotify({
+        summary: { enabled: true, time: '07:30', text: '别忘了 {名字}' },
+      }).summary,
+    ).toEqual({
+      enabled: true,
+      time: '07:30',
+      text: '【小日子】别忘了 {名字}',
+    })
+    expect(
+      parseNotify({
+        summary: {
+          enabled: true,
+          time: '07:30',
+          text: '别忘了 {名字}',
+          full: true,
+        },
+      }).summary,
+    ).toEqual({
+      enabled: true,
+      time: '07:30',
+      text: '别忘了 {名字}',
+      full: true,
+    })
+    expect(
+      parseNotify({
+        summary: {
+          enabled: true,
+          time: '07:30',
+          text: '【小日子】今天：{今天的安排}',
+        },
+      }).summary,
+    ).toEqual({ enabled: true, time: '07:30' })
+  })
+
+  it('写入时日程去掉 {地点}，课程去掉 {备注}，不报错', () => {
+    const parsed = notifySchema.parse({
+      ...DEFAULT_NOTIFY,
+      itemReminder: {
+        enabled: true,
+        text: '【小日子】{多久}后：{名字} {地点}{备注}',
+        full: true,
+      },
+      course: {
+        enabled: true,
+        text: '【小日子】{多久}后：{名字} {地点}',
+      },
+    })
+    expect(parsed.itemReminder.text).toBe('【小日子】{多久}后：{名字}{备注}')
+    expect(parsed.course).toEqual({
+      enabled: true,
+      text: '【小日子】{多久}后：{名字} {地点}',
+    })
+    const course = notifySchema.parse({
+      ...DEFAULT_NOTIFY,
+      course: {
+        enabled: true,
+        text: '【小日子】{多久}后：{名字} {地点} {备注}',
+      },
+    })
+    expect(course.course.text).toBe('【小日子】{多久}后：{名字} {地点}')
   })
 })

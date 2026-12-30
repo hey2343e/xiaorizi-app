@@ -18,5 +18,12 @@
       "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "BACKUP",
+      // 占位 ID：正式环境建好 KV 命名空间后填真实 ID
+      "id": "00000000000000000000000000000000"
+    }
   ]
 }

@@ -27,6 +27,10 @@ import {
   reminderDateRange,
   type ReminderSentKey,
 } from '../../shared/logic/reminders.ts'
+import {
+  isValidDailyReminderValue,
+  parseDailyReminderKey,
+} from '../../shared/logic/dailyReminder.ts'
 import { hasWishFestival } from '../../shared/logic/wish.ts'
 import type { RecurrenceRule } from '../../shared/logic/recurrence.ts'
 import {
@@ -70,6 +74,7 @@ const LATE_SKIP_MINUTES = 60
 const LATE_SKIP_MS = LATE_SKIP_MINUTES * MINUTE_MS
 const DEFAULT_SUMMARY_MINUTES = 7 * 60 + 30
 const DEFAULT_DEADLINE_MINUTES = 20 * 60
+const DEFAULT_HABIT_MINUTES = 21 * 60
 const BANNED_TITLE_REPLACEMENT = '打开小日子看'
 
 export interface ReminderJobDeps {
@@ -134,6 +139,11 @@ interface ReminderLogRow {
   items: string
   error: string | null
   created_at: string
+}
+
+interface HabitPendingRow {
+  user_id: string
+  name: string
 }
 
 interface LocalClock {
@@ -259,6 +269,26 @@ export function summaryCandidateKeys(
   ]
 }
 
+/** 打卡提醒这一分钟可能要发哪些 key；只按钟点预筛，不碰习惯表。 */
+export function habitCandidateKeys(
+  notify: Notify,
+  clock: LocalClock,
+  dstAround: boolean,
+): string[] {
+  if (!notify.habit.enabled) return []
+  const today = clock.date
+  const yesterday = shiftLocalDate(today, -1)
+  if (dstAround) {
+    return [`habit:${today}`, `habit:${yesterday}`]
+  }
+  const minutes =
+    parseMinutes(notify.habit.time) ?? DEFAULT_HABIT_MINUTES
+  if (clockDiff(clock.nowMin, minutes) > LATE_SKIP_MINUTES) return []
+  return [
+    clock.nowMin >= minutes ? `habit:${today}` : `habit:${yesterday}`,
+  ]
+}
+
 export function holidayCandidateKeys(
   notify: Notify,
   clock: LocalClock,
@@ -342,6 +372,15 @@ function dueAtForSkippedKey(
       timeZone,
     )
   }
+  if (key.startsWith('daily:')) {
+    const parsed = parseDailyReminderKey(key)
+    if (parsed === null) return null
+    return zonedDateTimeToInstant(
+      parsed.sendDate,
+      parsed.time,
+      timeZone,
+    )
+  }
   const item = itemsByKey.get(key)
   if (!item) return null
   if (key.startsWith('deadline:')) {
@@ -383,7 +422,9 @@ function dueAtForSkippedKey(
       timeZone,
     )
   }
-  if (remind < 0 || item.startTime === null) return null
+  if (remind < 0 || remind > ALL_DAY_REMINDER_MAX || item.startTime === null) {
+    return null
+  }
   if (remind === 1440) {
     return zonedDateTimeToInstant(
       shiftLocalDate(item.date, -1),
@@ -520,6 +561,7 @@ interface CandidateTarget {
   dstAround: boolean
   item: boolean
   deadline: boolean
+  daily: boolean
 }
 
 /**
@@ -542,6 +584,7 @@ async function loadCandidateRows(
       tomorrow: shiftLocalDate(user.clock.date, 1),
       item: user.item ? 1 : 0,
       deadline: user.deadline ? 1 : 0,
+      daily: user.daily ? 1 : 0,
     })),
   )
   const startMin = (alias: string): string =>
@@ -550,6 +593,8 @@ async function loadCandidateRows(
     `(CAST(substr(${column}, 1, 2) AS INTEGER) * 60 + CAST(substr(${column}, 4, 2) AS INTEGER))`
   const modDiff = (nowColumn: string, dueColumn: string): string =>
     `(((((${nowColumn}) - (${dueColumn})) % 1440) + 1440) % 1440)`
+  const dailyValue = (column: string): string =>
+    `(${column} IS NOT NULL AND ${column} = CAST(${column} AS INTEGER) AND ${column} BETWEEN 4320 AND 528479 AND CAST(${column} / 1440 AS INTEGER) IN (3, 7, 30, 366))`
   return queryRaw<FullCalendarRow>(
     db,
     `WITH target AS (
@@ -560,7 +605,8 @@ async function loadCandidateRows(
               json_extract(value, '$.yesterday') AS yesterday,
               json_extract(value, '$.tomorrow') AS tomorrow,
               CAST(json_extract(value, '$.item') AS INTEGER) AS item_flag,
-              CAST(json_extract(value, '$.deadline') AS INTEGER) AS deadline_flag
+              CAST(json_extract(value, '$.deadline') AS INTEGER) AS deadline_flag,
+              CAST(json_extract(value, '$.daily') AS INTEGER) AS daily_flag
          FROM json_each(?)
      ),
      base AS (
@@ -568,7 +614,7 @@ async function loadCandidateRows(
               e.start_time, e.remind_minutes, e.rule_type, e.completed_at,
               t.now_min AS now_min, t.dst AS dst,
               t.today AS today, t.yesterday AS yesterday,
-              t.tomorrow AS tomorrow, t.item_flag, t.deadline_flag,
+              t.tomorrow AS tomorrow, t.item_flag, t.deadline_flag, t.daily_flag,
               (CASE
                 WHEN e.all_day = 1 THEN
                   CASE WHEN e.remind_minutes BETWEEN -1439 AND 1440
@@ -719,6 +765,29 @@ async function loadCandidateRows(
                )
              )
            )
+           OR (
+             b.daily_flag = 1
+             AND (
+               (
+                 b.kind = 'deadline'
+                 AND ${dailyValue('b.remind_minutes')}
+                 AND (
+                   b.dst = 1
+                   OR ${modDiff('b.now_min', '(b.remind_minutes % 1440)')} <= ${LATE_SKIP_MINUTES}
+                 )
+               )
+               OR EXISTS (
+                 SELECT 1 FROM mods m
+                  WHERE m.event_id = b.id AND m.user_id = b.user_id
+                    AND m.p_kind = 'deadline'
+                    AND ${dailyValue('m.p_remind')}
+                    AND (
+                      b.dst = 1
+                      OR ${modDiff('b.now_min', '(m.p_remind % 1440)')} <= ${LATE_SKIP_MINUTES}
+                    )
+               )
+             )
+           )
        )
      SELECT 'e' AS row_type, inc.user_id, e.id, e.title, e.note, e.kind,
             e.category_id, e.date, e.all_day, e.start_time, e.end_time,
@@ -760,6 +829,86 @@ async function loadRecentLogs(
     map.set(row.user_id, list)
   }
   return map
+}
+
+interface HabitTarget {
+  userId: string
+  today: string
+}
+
+/** 只有缺少打卡这两张表（发布顺序反了）才算「没有习惯」。 */
+function isMissingHabitTableError(error: unknown): boolean {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : ''
+  return /\bno such table:\s*(?:habits|habit_checkins)\b/i.test(message)
+}
+
+/**
+ * 一次查出这批人当地今天还没打卡的进行中习惯，按每个人自己的排序排好。
+ * 还没加习惯两张表（发布顺序反了）时当作没有习惯，不能拖累别的提醒。
+ */
+async function loadPendingHabits(
+  db: Database,
+  targets: readonly HabitTarget[],
+): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>()
+  if (targets.length === 0) return map
+  const unique = new Map<string, string>()
+  for (const target of targets) {
+    if (!unique.has(target.userId)) {
+      unique.set(target.userId, target.today)
+    }
+  }
+  const targetJson = JSON.stringify(
+    [...unique].map(([uid, today]) => ({ uid, today })),
+  )
+  let rows: HabitPendingRow[]
+  try {
+    rows = await queryRaw<HabitPendingRow>(
+      db,
+      `WITH target AS (
+         SELECT json_extract(value, '$.uid') AS uid,
+                json_extract(value, '$.today') AS today
+           FROM json_each(?)
+       )
+       SELECT h.user_id AS user_id, h.name AS name
+         FROM habits h
+         JOIN target t ON t.uid = h.user_id
+        WHERE h.deleted_at IS NULL
+          AND h.status = 'active'
+          AND NOT EXISTS (
+            SELECT 1 FROM habit_checkins c
+             WHERE c.habit_id = h.id
+               AND c.user_id = h.user_id
+               AND c.date = t.today
+          )
+        ORDER BY h.user_id ASC, h.sort ASC, h.created_at ASC, h.id ASC`,
+      [targetJson],
+    )
+  } catch (error) {
+    if (!isMissingHabitTableError(error)) {
+      // 和记 skipped 失败一样：只写受影响的条数，不写用户、习惯名或错误原文。
+      console.log(`cron habit error count=${unique.size}`)
+    }
+    return map
+  }
+  for (const row of rows) {
+    const list = map.get(row.user_id) ?? []
+    list.push(row.name)
+    map.set(row.user_id, list)
+  }
+  return map
+}
+
+/** 习惯名里有拦词时照日程标题的做法换掉，别的名字和这一条提醒照常发。 */
+function safeHabitNames(names: readonly string[]): string[] {
+  return names.map((name) =>
+    findBannedWord(name) !== null ? BANNED_TITLE_REPLACEMENT : name,
+  )
 }
 
 async function loadFullCalendarRows(
@@ -849,6 +998,7 @@ function buildCalendar(
 function kindForKey(key: string): PushLogKind {
   if (key.startsWith('summary:')) return 'summary'
   if (key.startsWith('event:')) return 'event'
+  if (key.startsWith('daily:')) return 'deadline'
   if (key.startsWith('deadline:')) return 'deadline'
   if (key.startsWith('habit:')) return 'habit'
   if (key.startsWith('holiday-data:')) return 'holiday'
@@ -1052,6 +1202,7 @@ function narrowNotify(
     itemReminder?: boolean
     holiday?: boolean
     wish?: boolean
+    habit?: boolean
   },
 ): Notify {
   return {
@@ -1076,7 +1227,10 @@ function narrowNotify(
       ...notify.wish,
       enabled: keep.wish === true && notify.wish.enabled,
     },
-    habit: { ...notify.habit, enabled: false },
+    habit: {
+      ...notify.habit,
+      enabled: keep.habit === true && notify.habit.enabled,
+    },
     backup: { ...notify.backup, enabled: false },
   }
 }
@@ -1089,11 +1243,114 @@ function safeItemsFor(expanded: ReturnType<typeof expandCalendar>) {
   )
 }
 
+/** 哪些日程可能开着每天提醒（系列本身，或某一次单独改动）。 */
+function collectDailyEventIds(
+  rows: readonly FullCalendarRow[],
+): Set<string> {
+  const baseById = new Map<string, FullCalendarRow>()
+  for (const row of rows) {
+    if (row.row_type === 'e' && row.id !== null) {
+      baseById.set(row.id, row)
+    }
+  }
+  const ids = new Set<string>()
+  for (const base of baseById.values()) {
+    if (
+      base.id !== null &&
+      base.kind === 'deadline' &&
+      isValidDailyReminderValue(base.remind_minutes)
+    ) {
+      ids.add(base.id)
+    }
+  }
+  for (const row of rows) {
+    if (
+      row.row_type !== 'o' ||
+      row.event_id === null ||
+      row.action !== 'modify'
+    ) {
+      continue
+    }
+    const base = baseById.get(row.event_id)
+    if (!base) continue
+    const value = parseJsonValue(row.patch)
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      Array.isArray(value)
+    ) {
+      continue
+    }
+    const patch = value as Record<string, unknown>
+    const kind =
+      patch.kind === 'event' || patch.kind === 'deadline'
+        ? patch.kind
+        : base.kind
+    let remind = base.remind_minutes
+    if (Object.prototype.hasOwnProperty.call(patch, 'remindMinutes')) {
+      if (patch.remindMinutes === null) {
+        remind = null
+      } else if (typeof patch.remindMinutes === 'number') {
+        remind = patch.remindMinutes
+      }
+    }
+    if (kind === 'deadline' && isValidDailyReminderValue(remind)) {
+      ids.add(row.event_id)
+    }
+  }
+  return ids
+}
+
+function hasDailyRows(
+  rows: readonly FullCalendarRow[],
+  dailyIds: ReadonlySet<string>,
+): boolean {
+  if (dailyIds.size === 0) return false
+  for (const row of rows) {
+    const id = row.row_type === 'e' ? row.id : row.event_id
+    if (id !== null && dailyIds.has(id)) return true
+  }
+  return false
+}
+
+function partitionRowsByDaily(
+  rows: readonly FullCalendarRow[],
+  dailyIds: ReadonlySet<string>,
+): {
+  dailyRows: FullCalendarRow[]
+  normalRows: FullCalendarRow[]
+} {
+  const dailyRows: FullCalendarRow[] = []
+  const normalRows: FullCalendarRow[] = []
+  for (const row of rows) {
+    const id = row.row_type === 'e' ? row.id : row.event_id
+    if (id !== null && dailyIds.has(id)) {
+      dailyRows.push(row)
+    } else {
+      normalRows.push(row)
+    }
+  }
+  return { dailyRows, normalRows }
+}
+
+function expandRows(
+  rows: readonly FullCalendarRow[],
+  from: string,
+  to: string,
+): CalendarItem[] {
+  if (rows.length === 0) return []
+  const cal = buildCalendar(rows)
+  return expandCalendar(cal.events, cal.overrides, from, to)
+}
+
+const DAILY_EXPAND_DAYS = 366
+
 /** 已经发过或勾掉的不重复日程，不必再交给展开计算。 */
 function pruneCandidateRows(
   rows: readonly FullCalendarRow[],
   settled: ReadonlySet<string>,
 ): FullCalendarRow[] {
+  const dailyIds = collectDailyEventIds(rows)
   const keptIds = new Set<string>()
   const kept: FullCalendarRow[] = []
   for (const row of rows) {
@@ -1117,7 +1374,13 @@ function pruneCandidateRows(
           row.remind_minutes,
         )
       }
-      if (key !== null && settled.has(key)) continue
+      if (
+        key !== null &&
+        !dailyIds.has(row.id) &&
+        settled.has(key)
+      ) {
+        continue
+      }
     }
     keptIds.add(row.id)
     kept.push(row)
@@ -1237,6 +1500,7 @@ export async function runReminderJob(
     summaryKeys: string[]
     holidayKeys: string[]
     wishKeys: string[]
+    habitKeys: string[]
     festivalSolo: boolean
     deadlinePossible: boolean
     itemReminderEnabled: boolean
@@ -1256,6 +1520,7 @@ export async function runReminderJob(
     const clock = zone.clock
     const dstAround = zone.dstAround
     const summaryKeys = summaryCandidateKeys(notify, clock, dstAround)
+    const habitKeys = habitCandidateKeys(notify, clock, dstAround)
     const holidayKeys = holidayCandidateKeys(notify, clock)
     const festivalSolo =
       notify.wish && notify.wish.enabled ? parseStoredSolo(row.effects) : false
@@ -1267,15 +1532,6 @@ export async function runReminderJob(
       (dstAround ||
         clockDiff(clock.nowMin, deadlineMinutes) <= LATE_SKIP_MINUTES)
     const itemReminderEnabled = notify.itemReminder.enabled
-    if (
-      summaryKeys.length === 0 &&
-      holidayKeys.length === 0 &&
-      wishKeys.length === 0 &&
-      !deadlinePossible &&
-      !itemReminderEnabled
-    ) {
-      continue
-    }
     preUsers.push({
       userId: row.user_id,
       role: row.role ?? 'user',
@@ -1284,6 +1540,7 @@ export async function runReminderJob(
       clock,
       dstAround,
       summaryKeys,
+      habitKeys,
       holidayKeys,
       wishKeys,
       festivalSolo,
@@ -1299,15 +1556,14 @@ export async function runReminderJob(
 
   // 单独提醒：只查钟点碰得上的那几条日程和它们的单次改动；
   // 截止：只查截止那一类；每日汇总才在选中后读全部日程。
-  const candidateTargets = preUsers
-    .filter((user) => user.itemReminderEnabled || user.deadlinePossible)
-    .map((user) => ({
-      userId: user.userId,
-      clock: user.clock,
-      dstAround: user.dstAround,
-      item: user.itemReminderEnabled,
-      deadline: user.deadlinePossible,
-    }))
+  const candidateTargets = preUsers.map((user) => ({
+    userId: user.userId,
+    clock: user.clock,
+    dstAround: user.dstAround,
+    item: user.itemReminderEnabled,
+    deadline: user.deadlinePossible,
+    daily: true,
+  }))
   let candidateRows: FullCalendarRow[] = []
   if (candidateTargets.length > 0) {
     cpuPause()
@@ -1333,6 +1589,27 @@ export async function runReminderJob(
       buildLogState(logsByUser, user.userId, now),
     )
   }
+  // 只有汇总或打卡快到点、而且今天的 key 还没记过的人，才为习惯多查一次；
+  // 所有要查的人合在一条 SQL 里，不按人头查。没到时间的人一次都不查。
+  const habitTargets: HabitTarget[] = []
+  for (const user of preUsers) {
+    const state = logStates.get(user.userId) ?? emptyLogState()
+    const needsHabitData = [...user.summaryKeys, ...user.habitKeys].some(
+      (key) => !state.settled.has(key),
+    )
+    if (needsHabitData) {
+      habitTargets.push({ userId: user.userId, today: user.clock.date })
+    }
+  }
+  const habitsByUser = new Map<string, string[]>()
+  if (habitTargets.length > 0) {
+    cpuPause()
+    const rawHabits = await loadPendingHabits(db, habitTargets)
+    cpuResume()
+    for (const [userId, names] of rawHabits) {
+      habitsByUser.set(userId, safeHabitNames(names))
+    }
+  }
   const pendingSkipped: PendingSkipped[] = []
   const flushSkipped = async (): Promise<void> => {
     if (pendingSkipped.length === 0) return
@@ -1353,6 +1630,7 @@ export async function runReminderJob(
     const logState = logStates.get(user.userId) ?? emptyLogState()
     const settled = logState.settled
     const sentEntries = sentKeyEntriesFor(logState)
+    const habitsPending = habitsByUser.get(user.userId) ?? []
     const dueKeys: string[] = []
     const skippedKeys: string[] = []
     let needsSummary = false
@@ -1389,12 +1667,14 @@ export async function runReminderJob(
       ...user.summaryKeys,
       ...user.holidayKeys,
       ...user.wishKeys,
+      ...user.habitKeys,
     ]
     if (roughFixedKeys.some((key) => !settled.has(key))) {
       const fixedNotify = narrowNotify(user.notify, {
         summary: true,
         holiday: true,
         wish: true,
+        habit: true,
       })
       const result = computeReminders({
         now,
@@ -1403,6 +1683,7 @@ export async function runReminderJob(
         sentKeys: sentEntries,
         userId: user.userId,
         festivalSolo: user.festivalSolo,
+        habitsPending,
       })
       addResult(result, true, fixedNotify, [])
     }
@@ -1415,20 +1696,35 @@ export async function runReminderJob(
       rows.length > 0 &&
       user.deadlinePossible &&
       user.notify.deadline.enabled
-    if (wantsItem || wantsDeadline) {
+    const dailyIds = collectDailyEventIds(rows)
+    const hasDaily = hasDailyRows(rows, dailyIds)
+    if (wantsItem || wantsDeadline || hasDaily) {
       const from = shiftLocalDate(user.clock.date, -1)
-      let to = shiftLocalDate(user.clock.date, 1)
+      let normalTo = shiftLocalDate(user.clock.date, 1)
       if (wantsDeadline) {
         const deadlineRange = reminderDateRange(
           now,
           narrowNotify(user.notify, { deadline: true }),
         )
-        if (deadlineRange.to > to) to = deadlineRange.to
+        if (deadlineRange.to > normalTo) normalTo = deadlineRange.to
       }
-      const cal = buildCalendar(rows)
-      const expanded = safeItemsFor(
-        expandCalendar(cal.events, cal.overrides, from, to),
-      )
+      let expandedRaw: CalendarItem[] = []
+      if (hasDaily) {
+        const parts = partitionRowsByDaily(rows, dailyIds)
+        const dailyToRaw = shiftLocalDate(
+          user.clock.date,
+          DAILY_EXPAND_DAYS,
+        )
+        const dailyTo =
+          dailyToRaw > normalTo ? dailyToRaw : normalTo
+        expandedRaw.push(
+          ...expandRows(parts.dailyRows, from, dailyTo),
+          ...expandRows(parts.normalRows, from, normalTo),
+        )
+      } else {
+        expandedRaw = expandRows(rows, from, normalTo)
+      }
+      const expanded = safeItemsFor(expandedRaw)
       if (wantsItem) {
         const itemNotify = narrowNotify(user.notify, {
           itemReminder: true,
@@ -1444,7 +1740,7 @@ export async function runReminderJob(
         })
         addResult(result, false, itemNotify, itemItems)
       }
-      if (wantsDeadline) {
+      if (wantsDeadline || hasDaily) {
         const deadlineNotify = narrowNotify(user.notify, {
           deadline: true,
         })
@@ -1601,14 +1897,25 @@ export async function runReminderJob(
           to: shiftLocalDate(user.clock.date, toShift),
         }
       }
-      const cal = buildCalendar(rows)
-      const expanded = expandCalendar(
-        cal.events,
-        cal.overrides,
-        range.from,
-        range.to,
-      )
-      const safeItems = safeItemsFor(expanded)
+      const dailyIds = collectDailyEventIds(rows)
+      const hasDaily = hasDailyRows(rows, dailyIds)
+      let expandedRaw: CalendarItem[] = []
+      if (hasDaily) {
+        const parts = partitionRowsByDaily(rows, dailyIds)
+        const dailyToRaw = shiftLocalDate(
+          user.clock.date,
+          DAILY_EXPAND_DAYS,
+        )
+        const dailyTo = dailyToRaw > range.to ? dailyToRaw : range.to
+        expandedRaw = [
+          ...expandRows(parts.dailyRows, range.from, dailyTo),
+          ...expandRows(parts.normalRows, range.from, range.to),
+        ]
+      } else {
+        expandedRaw = expandRows(rows, range.from, range.to)
+      }
+      const expanded = safeItemsFor(expandedRaw)
+      const safeItems = expanded
       const result = computeReminders({
         now,
         notify: user.notify,
@@ -1616,6 +1923,7 @@ export async function runReminderJob(
         sentKeys: user.sentEntries,
         userId: user.userId,
         festivalSolo: user.festivalSolo,
+        habitsPending: habitsByUser.get(user.userId) ?? [],
       })
       const lateSkipped = keepLateSkippedKeys(
         result.skipped,
@@ -1646,9 +1954,9 @@ export async function runReminderJob(
         firstBreak < 0 ? firstText : firstText.slice(0, firstBreak)
       const firstRest =
         firstBreak < 0 ? '' : firstText.slice(firstBreak + 1)
-      // 标题还是第一行的非空文字；Server酱 正文从第一行下面开始。
+      // 标题还是第一行的非空文字（开头由内容自己带）；Server酱 正文从第一行下面开始。
       // 「还有 N 条」靠 items（一条提醒一项）来数，不会把一行算成一条。
-      const title = `${NOTIFY_TEXT_PREFIX}${firstLine}`
+      const title = firstLine || NOTIFY_TEXT_PREFIX
       const lines =
         firstRest.length > 0 ? [firstRest, ...items.slice(1)] : items.slice(1)
       const userDeps: PushServiceDeps = {
@@ -1663,6 +1971,7 @@ export async function runReminderJob(
           title,
           lines,
           items,
+          ownPrefix: true,
           kind: result.due[0].kind as PushLogKind,
           dedupeKey: keys[0],
           dedupeKeys: keys,

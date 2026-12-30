@@ -1,25 +1,25 @@
-# 检查任务：截止的「每天提醒，直到截止」
+# 检查任务：提醒开头能自己改，日程和课程分开
 
 你是检查的人，没有参与写这段代码。**只看、只试、只报告，不修产品代码。** 临时改坏的、临时脚本，做完都会被丢掉，不用提交。全程用中文。
 
 - **每查完一条，马上把结论追加到仓库根目录的 `检查报告.md`**，再查下一条。工具要直接调用，不要把调用写成文字。
-- 自己一个人查，不开子代理。总时间 60 分钟，48 分钟时开始写报告。没查完的写「没查」，不要编；没有实际跑过的，写明「只看了代码」。
+- 自己一个人查，不开子代理。总时间 45 分钟，36 分钟时开始写报告。没查完的写「没查」，不要编；没有实际跑过的，写明「只看了代码」。命令输出先截短再看，不要把整份日志、整个大文件读进来。
 - 不要部署，不要推送，不要连线上环境，不要连微信的真接口。报告会公开：不写真实姓名、网址、密钥。
-- 会漏提醒、多发、发错、丢设置、存错、打不开、点不到的，算「必须修」；别的写进「可以以后修」。
+- 会漏提醒、多发、发错字、丢掉用户写过的文字、存错、用不了的，算「必须修」；别的写进「可以以后修」。
 
-看 `git diff 798c2e4 42bbc08`（不看 `.github/`；`worker/jobs/backup*`、`worker/cron.ts`、`worker/services/alerts.ts` 是别的功能，已经查过，只看第 8 条）。规矩在 `.github/dsh/task.md`（两份任务）和 `docs/02-设计规范.md` 第 9.4、8.2 节。
+看 `git diff 97fce0b d0d0b0d`（不看 `.github/`）。规矩在 `docs/02-设计规范.md` 第 8.3、8.5、9.4 节，`docs/07` 第 5 节。
 
-1. **发得对**：自己另写场景走真的定时程序，不用它的测试。从今天到截止逐分钟往前走，数每天发了几条、文字对不对。任务里那张表每行一次；再加：只给重复里某一次开、关；删掉最近一次；把最近一次挪早、挪晚、挪过了下一次；勾了再取消；当天发过又改钟点；截止改到更早、已经过去；洛杉矶夏令时；截止超过一年以后；钟点 00:00、23:55；闰日。
-2. **不重复、不漏**：开了它的那一次，统一那次绝不发；没开的照发。同一分钟并发两次、发失败重试、晚到 5 分钟和 20 分钟、和汇总合成一条。
-3. **没开的人**：发出来的和 `798c2e4` 一个字不差（随机比几百组）；日程的提醒不变；日程和截止互相单独改一次的，不认错。
-4. **算力**（定时程序一次 10 毫秒）：写代码的人量到「20 人各 5 条每天提醒同一分钟」CPU 中位 17 毫秒。换成同样多的普通截止、普通日程再量一次，是每天提醒多花的，还是本来发这么多就要这么多；再量 3 个人、10 个人各 2 条，和一条都没开时。只有比普通的明显多才算必须修。
-5. **存得住**：新加、改标题、改日期、长按拖动、只改这一次、这次和以后、全部、删了撤销、断网重发、两台手机先后改：每天提醒的钟点和开始那天都没丢、没串到日程上。老版本页面存过来的不报错。改日程以前设的提醒，来回切类型不丢。
-6. **弹窗**：小字逐字和 9.4 对（关着、开着、只剩一条、重复的、全部提醒关着、发不了）；写的条数和真的发出去的条数一样（随机几百组对着算）；「微信里会看到」和真的发出去的一样，自己写过文字、带 `{备注}`、多行的也一样。「取消」、下滑、返回键不改。「改成每天提醒」。
-7. **今天页**：从开始那天起出现，今天到期的只出现一次；勾、取消、改日期、删、撤销马上对；跨零点、换人登录；断网；这一个请求失败时今天的照样显示。首页多了几个请求。320 宽、125% 字号、夜间、读屏。
-8. 合在一起以后：`worker/cron.ts` 里提醒、收消息、备份的先后没变。
-9. 挑三处改坏试测试管不管得住；旧测试有没有变松（特别看 `calendar-edit.spec.ts` 第 29 条、`push.spec.ts`、`tops-pull.spec.ts` 改的地方，有没有把真毛病改没了：`tops-pull` 第 2 条在苹果上收完以后字还写「还有 4 条」）。
+1. **没改过文字的人收到的一个字不差**：用 `97fce0b` 和现在的代码，对同一批随机用户（至少 500 组：汇总、截止、日程、每天提醒、节日祝福、几条合成一条、超过 1500 字、改用 Server酱、几条没回那句、拦词）跑真的 `runReminderJob`，比 ClawBot 正文、Server酱 标题和正文。没填备注、没填地点的都要有。有差的，逐个说明是规则要求变的，还是错。
+2. **以前写过的不丢**：库里直接放旧数据（没有 `full`、没有 `course`；有没有 `noNote`；含 `{地点}`、`{备注}`、多行、只有 `{地点}`、旧默认、40 字刚好满、脏值），打开设置、存一条别的设置、改日程、改课程、关开关，各做一遍，看日程和课程各剩什么；重点是**第一次存日程时课程那份有没有先留下来**。旧版页面（没有这两个字段）存来的，再用新版打开，也不丢、不变两个开头。
+3. **删掉开头**：六条各自删掉、改成别的、只删一半、整框清空；存了再打开、换一台手机打开、再存别的设置，都照用户写的。发出去的和「微信里会看到」逐字一样。几条合成一条时，「【小日子】」只留最前面出现的那一个，自己写的别的开头不动。渲染出来是空的（只有 `{备注}` 又没备注），发默认文字，不发空消息；Server酱 标题不空。
+4. **不能自己写的那几条**（祝福、备份、更新放假安排、系统警告、密码重置、测试、快满一天、自动回的话、省条数）还是带一个「【小日子】」，不多不少。
+5. **同时存**：两个标签页、两台手机差不多同时一个改日程、一个改课程、一个改汇总，都留下；断网重发不重不丢；数据库结构没动。
+6. **设置页**：日程、课程两行的字、图标、副文字、插入按钮、示例照 8.3；320 宽、125% 字号、夜间、键盘弹出、读屏名；输入框里开头当普通字，光标、粘贴、换行、删 `{备注}` 照旧对；40 字、5 行、拦词照旧，前后端一样。
+7. **每天提醒那两处修好没有**：截止 12:00、每天提醒 11:55，12:04 才跑 → 不发；20:05 新加、每天 20:00 → 弹窗写的条数、第一条和真的发的一样。逐分钟跑真的任务，随机 300 组。
+8. 每分钟那次的算力没有明显变多（20 人各 5 条，和 `97fce0b` 比）。
+9. 挑三处改坏试测试管不管得住；改了期望的旧测试逐条看，是不是规则真的变了，有没有变松。
 
-跑：`npm run check`、`npm run test:worker`（两个不要同时跑，抢处理器会误红）、`npm run e2e -- tests/e2e/deadline-daily.spec.ts tests/e2e/today.spec.ts tests/e2e/calendar-edit.spec.ts --trace off`。红的先单独再跑 3 次，写明几次红。
+跑：`npm run check`、`npm run test:worker`、`npm run e2e -- tests/e2e/prefs.spec.ts tests/e2e/deadline-daily.spec.ts tests/e2e/push.spec.ts --trace off`。前两个不要同时跑。红的先单独再跑 3 次，写明几次红。`tests/e2e/year-view.spec.ts:2947` 已知在修，不用查。
 
 ## 报告（不超过 500 字）
 
@@ -32,36 +32,41 @@
 DSH 报告
 
 
-改：`shared/schemas/event.ts`、`shared/logic/{dailyReminder(新),eventSeries,reminders}.ts`、`worker/{jobs/reminders,services/events,routes/events}.ts` 及其测试、`docs/01/04/07/11`；未动 `src/`、数据库和依赖；共 6 次 `[功能]` 提交。
-
-`dailyReminder.ts`：`encodeDailyReminder(天数,HH:mm)`、`encodeDailyReminderFromMinutes`、`decodeDailyReminder`、`isValidDailyReminderValue`、`dailyReminderSchedule`（返回 `dates/firstDate/count/sendsToday/scheduledToday/sendsOnDeadlineDay`）、`pickDailyReminderOccurrence`、`dailyReminderWhenLabel`、`renderDailyReminderText`、`dailyReminderKey/parseDailyReminderKey`、`dailyReminderDueAt`。
-
-测试：`shared/logic/dailyReminder.test.ts`、`shared/schemas/event.test.ts`、`shared/logic/{eventSeries,reminders}.test.ts`、`worker/jobs/reminders.daily.test.ts`、`worker/events.test.ts`、`worker/jobs/reminders.dailyPerf.test.ts`；原随机对照与性能门槛均通过。
-
-命令：`check` 930 通过；`test:worker` 640 通过；`pack:pages` 通过（3 条原有 eslint 警告）。
-
-算力 50 次：20×5 条 wall 67.5/91ms、CPU 17/30ms；20×500 夹 5 条 wall 135/169ms、CPU 16/22ms。
-
-改坏试验：①忽略截止钟点、②发统一重复、③跳过已完成、④key 用 `deadline:` 均使测试失败，已还原。旧断言仅改 schema「截止提醒 null」及文案（15 仍拒）。自定：`daily=1` 限 367 天；历史按 `eventId` 比较同钟点不重发；其余无。
 
 
-【用量】请求 135 次；输入 186,127，命中缓存 28,074,240，输出 122,105，合计 28,382,472 token
+
+【换了备用】
+
+已提交 `998b27f`。
+文件：docs/01、07；shared 的 notifyText、pushText、reminders、dailyReminder、schemas/notify 及测试；worker 的 prefs、push/service、jobs/reminders 及测试；src 的 deadlineDaily、NotifyEditSheet、NotifyWriteShared 及测试；e2e/prefs.spec。
+命令：check 通过（1137）；test:worker 首轮 1 红（push.test 5 秒超时，重跑该条通过）；e2e 前 3 轮均因旧期望未随新规则/新增 full 更新而 2 红，逐条更新后最终整条命令 172 通过。
+例子测试：开头/合并/Server酱在 reminders.test、pushText.test、worker/jobs/reminders.test；日程课程迁移/存取顺序/并发/full 在 schemas.test、worker/prefs.test；新旧对照在 notifyOpeningRegression.test；每日两处在 dailyReminder.test、reminders.test（随机 1000 组）、deadlineDaily.test、reminders.daily.test（真 runReminderJob 逐分钟）。
+改旧期望：开头改为内容自带、默认含开头、日程默认/示例更新、Server酱正文去前缀（单行正文=标题）、旧文字补开头；未变弱。
+改坏试验：①不补开头 6 红②不先抄 course 1 红③不去重 3 红，均已还原。
+自定：full 表示完整文字（删开头也写 true），非提醒系统消息沿用旧兼容；统一截止跨午夜极窄窗口仍会补发，按要求未改。
+
+
+【用量】请求 184 次；输入 403,995，命中缓存 74,537,600，输出 184,297，合计 75,125,892 token
 
 DSH 报告
 
 
-改了：`deadlineDaily.ts`、`DailyReminderSheet.tsx`、`EventSheet*`、`RepeatSheet.tsx`、`eventForm.ts`、`agenda.ts`、`ItemRow.tsx`、`calendarApi.ts`、`calendarStore*.ts`、`types.ts`、`TodayPage.tsx`、`TodaySchedule.tsx`；新增 `deadlineDaily.test.ts`、`calendarStoreDaily.test.ts`、`deadline-daily.spec.ts`；更新 `eventForm/eventSave/calendarMove/agenda` 单测、`accounts.ts`、`e2e-server.mjs` 及 today/calendar-edit/push/tops-pull 的 e2e。
-
-命令：`npm run check` 通过（958 单测）；`npm run test:worker` 通过（640）；双端 e2e 全部通过（新用例 16、today+calendar-edit 130、push+tops-pull 128、议程等 244、其余 300；agenda 14.7 安卓红 1 次，重跑双端通过，原因是并行时 10 秒等待内首段列表未呈现）。
-
-首屏：入口 JS 878.84→890.35 kB（gzip 276.62→280.06），CSS 不变，precache 1591.67→1602.92 KiB。
-
-改坏：①清空值、③取消也存，均让 `deadline-daily` 用例 1 安卓失败；②不去重让 `agenda.test.ts` 失败；均已还原。
-
-自己定的：互切保留各自提醒，并按新要求把旧 e2e 29 的「清成不提醒」改成保留；今天页按配置的开始日 `startDate<=今天` 判定出现。第 1 份未发现错误。
 
 
-【用量】请求 148 次；输入 315,418，命中缓存 41,687,040，输出 138,458，合计 42,140,916 token
 
+【换了备用】
+
+改了：`src/modules/settings/{notifyConfig.ts,NotifySettingsPage.tsx,NotifyEditSheet.tsx}`、`src/modules/calendar/deadlineDaily.test.ts`、`tests/e2e/{accounts.ts,prefs.spec.ts,deadline-daily.spec.ts,step0-06-supplement.spec.ts,festival.spec.ts}`。
+
+结果：`npm run check` 通过（1138 单测）；e2e 安卓+苹果 328 通过。
+
+测试：开头/清空/旧文字/各改各的/插入按钮在 `prefs.spec.ts:2945`；分开存和断网在 `prefs.spec.ts:3253`；每天提醒预览在 `deadline-daily.spec.ts:866`；翻页在 `step0-06-supplement.spec.ts:531`；减少动态效果在 `festival.spec.ts:2075`。
+
+改坏试验：预览多加开头、课程存到日程，各失败一次，均已还原。
+
+自己定：课程副文字先写死「课表做好以后才会发」并留 1e-04 注释；festival 的 0.001 未复现，按取样舍入原因改为直接比对路径几何。
+
+
+【用量】请求 88 次；输入 234,496，命中缓存 17,902,208，输出 76,129，合计 18,212,833 token
 
 

@@ -8,6 +8,7 @@ import {
 } from '../logic/dateTime.ts'
 import { WEEKDAYS } from '../logic/recurrence.ts'
 import type { RecurrenceOption } from '../logic/recurrence.ts'
+import { isValidDailyReminderValue } from '../logic/dailyReminder.ts'
 
 export const EVENT_KINDS = ['event', 'deadline'] as const
 export type EventKind = (typeof EVENT_KINDS)[number]
@@ -216,11 +217,14 @@ export const eventInputSchema = z
           message: '截止不用填结束时间',
         })
       }
-      if (value.remindMinutes !== null) {
+      if (
+        value.remindMinutes !== null &&
+        !isValidDailyReminderValue(value.remindMinutes)
+      ) {
         ctx.addIssue({
           code: 'custom',
           path: ['remindMinutes'],
-          message: '截止不单独设提醒',
+          message: '提醒时间不在可选范围里',
         })
       }
       return

@@ -622,6 +622,9 @@ export function TimeView({
     [entriesFor],
   )
 
+  const pickStrip = useCallback((date: string): void => {
+    goToRef.current(date)
+  }, [])
   const stripPages = useMemo(
     () =>
       (
@@ -680,7 +683,7 @@ export function TimeView({
                 which={which}
                 holidayPen={holidayPen}
                 holidayInk={holidayInk}
-                onPick={(date) => goToRef.current(date)}
+                onPick={pickStrip}
                 countOf={countOf}
               />
             </div>

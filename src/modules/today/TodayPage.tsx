@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { useNavigate } from 'react-router'
-import { formatDateLabel } from '../../../shared/logic/dateTime'
+import { addDays, formatDateLabel } from '../../../shared/logic/dateTime'
 import { AlertBar } from '../../components/ui/AlertBar'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { IconButton } from '../../components/ui/IconButton'
@@ -28,6 +28,9 @@ import { useCalendarEditing } from '../calendar/useCalendarEditing'
 import type { CalendarEditingSaved } from '../calendar/useCalendarEditing'
 import { TodaySchedule } from './TodaySchedule'
 import { TodayAlerts } from './TodayAlerts'
+import { HabitsToast } from '../habits/HabitsToast'
+import { TodayHabits } from '../habits/TodayHabits'
+import { useHabits } from '../habits/useHabits'
 
 /**
  * 今天页：日期、以前没做完的、日程。
@@ -35,10 +38,17 @@ import { TodayAlerts } from './TodayAlerts'
  * 单独动态加载。小字没加载到只不写小字，不出提示条。
  */
 export function TodayPage() {
-  const { today } = useLocalToday()
+  const { today, timeZone } = useLocalToday()
   const online = useBrowserOnline()
   const navigate = useNavigate()
   const { effects } = usePrefs()
+  const {
+    status: habitsStatus,
+    habits,
+    toast: habitsToast,
+    today: habitsToday,
+    store: habitsStore,
+  } = useHabits()
   const snapshot = useSyncExternalStore(
     calendarStore.subscribe,
     calendarStore.getSnapshot,
@@ -63,11 +73,13 @@ export function TodayPage() {
   const [noteAttempt, setNoteAttempt] = useState(0)
   const noteLoadedRef = useRef(false)
   const enteredKeyRef = useRef('')
+  const enteredDailyKeyRef = useRef('')
   const [presence, setPresence] = useState<{
     today: string
     hasContent: boolean
   } | null>(null)
   const [refreshToken, setRefreshToken] = useState(0)
+  const [localToggleToken, setLocalToggleToken] = useState(0)
 
   // 只要今天前 30 天到今天这一段；每进一次页面都悄悄取一次（严格模式也只取一次）。
   useEffect(() => {
@@ -76,15 +88,24 @@ export function TodayPage() {
     calendarStore.enterRanges(todayRanges)
   }, [requiredKey, todayRanges])
 
+  // 首页多取一个 daily=1 请求；拿不到时不影响今天的内容。
+  useEffect(() => {
+    if (enteredDailyKeyRef.current === today) return
+    enteredDailyKeyRef.current = today
+    calendarStore.enterDailyRange(today)
+  }, [today])
+
   // 切回前台、恢复联网时安静刷新。
   useEffect(() => {
     const onVisibility = (): void => {
       if (document.visibilityState === 'visible') {
         void calendarStore.refresh()
+        void calendarStore.refreshDaily()
       }
     }
     const onOnline = (): void => {
       void calendarStore.refresh()
+      void calendarStore.refreshDaily()
     }
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('online', onOnline)
@@ -167,6 +188,7 @@ export function TodayPage() {
   showLocationToastRef.current = showLocationToast
 
   const handleToggle = useCallback((item: CalendarItem) => {
+    setLocalToggleToken((value) => value + 1)
     calendarStore.toggleItem(item)
   }, [])
   const handlePresence = useCallback(
@@ -184,7 +206,9 @@ export function TodayPage() {
   const handleRefresh = useCallback(() => {
     setRefreshToken((value) => value + 1)
     void calendarStore.refresh()
-  }, [])
+    void calendarStore.refreshDaily()
+    void habitsStore.refresh()
+  }, [habitsStore])
 
   const rangeMatches = snapshot.rangeLoad.key === requiredKey
   const rangeStatus = rangeMatches ? snapshot.rangeLoad.status : 'loading'
@@ -194,13 +218,24 @@ export function TodayPage() {
   const loading = !failed && !rangeLoaded
   const knownPresence =
     presence && presence.today === today ? presence.hasContent : undefined
-  const nothing = rangeLoaded && knownPresence === false && !failed
+  const habitsReady =
+    habitsStatus === 'ready' && habitsToday === today
+  const hasActiveHabits =
+    habitsReady &&
+    habits.some((habit) => habit.status === 'active')
+  const nothing =
+    rangeLoaded &&
+    knownPresence === false &&
+    !failed &&
+    habitsReady &&
+    !hasActiveHabits
 
   const handleRetry = (): void => {
     setNoteAttempt((value) => value + 1)
     if (rangeFailed) void calendarStore.retry()
   }
 
+  const dailyItems = calendarStore.getDailyDeadlines(today, addDays(today, 366))
   const note = dateNote.date === today ? dateNote.note : ''
   const subtitle = [formatDateLabel(today, today), note]
     .filter(Boolean)
@@ -249,23 +284,41 @@ export function TodayPage() {
       {rangeLoaded || failed ? (
         <TodaySchedule
           today={today}
+          timeZone={timeZone}
           monthItems={calendarStore.getMonthItems}
           dataVersion={snapshot.version}
           online={online}
           strike={effects.strike}
           refreshToken={refreshToken}
+          dailyItems={dailyItems}
+          doneToday={effects.doneToday}
+          localToggleToken={localToggleToken}
           onToggle={handleToggle}
           onEdit={requestEdit}
           onDelete={requestDelete}
           onPresence={handlePresence}
         />
       ) : null}
+      <TodayHabits
+        status={habitsStatus}
+        habits={habits}
+        today={habitsToday}
+        strike={effects.strike}
+        mode={effects.doneHabits}
+        online={online}
+        store={habitsStore}
+      />
       {nothing ? (
         <EmptyState
           className="flex-1 justify-center pb-[88px]"
           description="今天很轻松"
         />
       ) : null}
+      <HabitsToast
+        toast={habitsToast}
+        onAction={() => habitsStore.toastAction()}
+        onDismiss={(key) => habitsStore.dismissToast(key)}
+      />
       {overlays}
     </>
   )

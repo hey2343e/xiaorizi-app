@@ -21,6 +21,12 @@ import {
   type EventFormState,
 } from './eventForm.ts'
 import { resolveRepeatDates } from './eventRepeat.ts'
+import { dailyReminderSchedule } from '../../../shared/logic/dailyReminder.ts'
+import type { Notify } from '../../../shared/schemas/index.ts'
+import {
+  dailyOffSubtitle,
+  dailyOnSubtitle,
+} from './deadlineDaily.ts'
 
 const TIMED_REMIND_LABELS: Record<number, string> = {
   0: '准时',
@@ -65,10 +71,14 @@ export interface EventSheetFieldsProps {
   customDates: readonly CustomDate[]
   customTimes: readonly string[]
   monthTurn: PagerKind
+  notify: Notify | null
+  now: number
+  timeZone: string
   onCustomDatesChange: (dates: CustomDate[]) => void
   onCustomTimesChange: (times: string[]) => void
+  onToggleDaily: (on: boolean) => void
   onFormChange: (updater: (previous: EventFormState) => EventFormState) => void
-  onOpenSub: (sub: 'repeat' | 'remind' | 'cat') => void
+  onOpenSub: (sub: 'repeat' | 'remind' | 'cat' | 'daily') => void
   onDelete: () => void
 }
 
@@ -89,8 +99,12 @@ export function EventSheetFields({
   customDates,
   customTimes,
   monthTurn,
+  notify,
+  now,
+  timeZone,
   onCustomDatesChange,
   onCustomTimesChange,
+  onToggleDaily,
   onFormChange,
   onOpenSub,
   onDelete,
@@ -109,6 +123,20 @@ export function EventSheetFields({
     originalDate: form.originalDate,
     formDate: form.date,
   }).referenceDate
+  const dailySchedule = dead
+    ? dailyReminderSchedule({
+        deadlineDate: form.date,
+        deadlineTime: form.deadlineTime,
+        value: form.deadlineRemindMinutes,
+        now,
+        timeZone,
+      })
+    : null
+  const dailyOn =
+    dead &&
+    form.deadlineRemindMinutes !== null &&
+    dailySchedule !== null &&
+    dailySchedule.decoded !== null
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -156,18 +184,62 @@ export function EventSheetFields({
         pagerKind={monthTurn}
       />
       {dead ? (
-        <TimeField
-          label="几点截止"
-          value={form.deadlineTime}
-          onValueChange={(value) =>
-            onFormChange((previous) => ({
-              ...previous,
-              deadlineTime: value,
-            }))
-          }
-          customTimes={customTimes}
-          onCustomTimesChange={onCustomTimesChange}
-        />
+        <>
+          <TimeField
+            label="几点截止"
+            value={form.deadlineTime}
+            onValueChange={(value) =>
+              onFormChange((previous) => ({
+                ...previous,
+                deadlineTime: value,
+              }))
+            }
+            customTimes={customTimes}
+            onCustomTimesChange={onCustomTimesChange}
+          />
+          <List>
+            <ListRow
+              setting
+              icon="bell"
+              title="每天提醒，直到截止"
+              subtitle={
+                dailyOn ? undefined : dailyOffSubtitle(notify)
+              }
+              control={
+                <Switch
+                  aria-label="每天提醒，直到截止"
+                  checked={dailyOn}
+                  onCheckedChange={onToggleDaily}
+                />
+              }
+            />
+            {dailyOn && dailySchedule ? (
+              <>
+                <hr className="hd-divider" />
+                <ListRow
+                  setting
+                  icon="clock"
+                  title={
+                    <span className="hd-num">
+                      每天 {dailySchedule.decoded?.time ?? '20:00'}
+                    </span>
+                  }
+                  subtitle={
+                    <span className="hd-num">
+                      {dailyOnSubtitle({
+                        form,
+                        notify,
+                        schedule: dailySchedule,
+                      })}
+                    </span>
+                  }
+                  arrow
+                  onClick={() => onOpenSub('daily')}
+                />
+              </>
+            ) : null}
+          </List>
+        </>
       ) : (
         <>
           <ListRow
@@ -236,7 +308,7 @@ export function EventSheetFields({
             <ListRow
               setting
               icon="refresh"
-              title="重复"
+              title={dead ? '重复截止' : '重复'}
               subtitle={
                 form.repeat.type === 'custom'
                   ? recurrenceText(repeatDate, form.repeat, {
@@ -283,11 +355,6 @@ export function EventSheetFields({
               onClick={() => onOpenSub('cat')}
             />
           </List>
-          {dead ? (
-            <p className="hd-text-sub" style={{ margin: 0 }}>
-              截止提醒在「消息提醒」里统一设
-            </p>
-          ) : null}
           <div className="hd-field">
             <label className="hd-field__label" htmlFor={noteId}>
               备注
@@ -316,7 +383,7 @@ export function EventSheetFields({
           <span className="hd-row__main">
             <span className="hd-row__title block">更多选项</span>
             <span className="hd-row__sub block">
-              重复、{dead ? '' : '提醒、'}分类、备注
+              {dead ? '重复截止、分类、备注' : '重复、提醒、分类、备注'}
             </span>
           </span>
           <span className="hd-row__end">

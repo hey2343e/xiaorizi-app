@@ -14,6 +14,9 @@ import {
 
 async function dropAllTables(): Promise<void> {
   const order = [
+    'makeup_cards',
+    'habit_checkins',
+    'habits',
     'event_overrides',
     'events',
     'categories',

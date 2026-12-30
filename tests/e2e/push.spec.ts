@@ -1459,7 +1459,8 @@ test.describe('微信推送：扫码绑定', () => {
     await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
     await expect.poll(() => calls).toBe(3)
     await expect(errorText).toHaveCount(0)
-    await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+    // 取时间到 pauseAt 之间页面时钟还会往前走，往后放一点，避免 Cannot fast-forward to the past
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
 
     // 第 3 次请求还在路上时切到后台，它在后台回失败：不算进台前那 3 次。
     await setPageHidden(page, true)
@@ -4786,7 +4787,8 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
       .poll(async () => (await wechatCounts(page)).activeHello)
       .toBe(1)
 
-    await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+    // 取时间到 pauseAt 之间页面时钟还会往前走，往后放一点，避免 Cannot fast-forward to the past
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
     await setPageHidden(page, true)
     await setPageHidden(page, false)
     await page.clock.runFor(2999)
@@ -4886,7 +4888,8 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
     await page.goto('/settings/push/clawbot/bind')
     await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
     await expect(page.getByText('连好以后，这里会自己变', { exact: true })).toBeVisible()
-    await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+    // 取时间到 pauseAt 之间页面时钟还会往前走，往后放一点，避免 Cannot fast-forward to the past
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
     await page.evaluate(() => {
       const fake = (
         window as unknown as {
@@ -4983,7 +4986,8 @@ test.describe('微信推送：绑定页后台续查与收消息', () => {
     await page.goto('/settings/push/clawbot/bind')
     await expect(heading(page, '绑定微信')).toBeVisible({ timeout: 15000 })
     await expect(page.getByText('连好以后，这里会自己变', { exact: true })).toBeVisible()
-    await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+    // 取时间到 pauseAt 之间页面时钟还会往前走，往后放一点，避免 Cannot fast-forward to the past
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
     const setMode = (mode: 'waiting' | 'failed') =>
       page.evaluate((value) => {
         ;(

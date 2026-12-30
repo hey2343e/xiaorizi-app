@@ -641,7 +641,16 @@ test('5. 今天页勾了去日历也是勾的；没存上两边都弹回', async
   await expect(row(calendarDay, '一起勾')).toHaveAttribute('data-done', '')
   await clickNav(page, '今天')
   await expectTodayPage(page)
-  await expect(row(listSection(page, '日程'), '一起勾')).toHaveAttribute(
+  // 默认收成一行：重新打开页面时已经做完的直接收着
+  const backSchedule = listSection(page, '日程')
+  const fold = backSchedule.getByRole('button', { name: '做完的 1 个' })
+  await expect(fold).toBeVisible()
+  await expect(
+    backSchedule.locator('.hd-row__title').filter({ hasText: '一起勾' }),
+  ).toHaveCount(0)
+  await fold.click()
+  await expect(fold).toHaveAttribute('aria-expanded', 'true')
+  await expect(row(backSchedule, '一起勾')).toHaveAttribute(
     'data-done',
     '',
   )
@@ -654,13 +663,13 @@ test('5. 今天页勾了去日历也是勾的；没存上两边都弹回', async
       body: '{"error":{"code":"INTERNAL","message":"坏了"}}',
     }),
   )
-  await checkbox(listSection(page, '日程'), '一起勾').click()
+  await checkbox(backSchedule, '一起勾').click()
   await expect(undoToast(page)).toContainText('没存上，已经改回来了')
-  await expect(row(listSection(page, '日程'), '一起勾')).toHaveAttribute(
+  await expect(row(backSchedule, '一起勾')).toHaveAttribute(
     'data-done',
     '',
   )
-  await expect(checkbox(listSection(page, '日程'), '一起勾')).toHaveAttribute(
+  await expect(checkbox(backSchedule, '一起勾')).toHaveAttribute(
     'aria-checked',
     'true',
   )
@@ -696,8 +705,11 @@ test('6. 正在取只放一个骨架屏、+ 照常；没取到写提示条和重
   })
   await page.goto('/')
   await expectTodayPage(page)
-  await expect(page.locator('.hd-skeleton').first()).toBeVisible()
-  await expect(page.locator('.hd-skeleton')).toHaveCount(4)
+  const scheduleLoading = page
+    .locator('[role="status"]')
+    .filter({ hasText: '正在加载安排' })
+  await expect(scheduleLoading).toBeVisible()
+  await expect(scheduleLoading.locator('.hd-skeleton')).toHaveCount(4)
   await expect(page.locator('.sr-only').filter({ hasText: '正在加载安排' })).toHaveCount(1)
   await expect(addButton(page)).toBeEnabled()
   await expect(page.getByText('今天很轻松', { exact: true })).toHaveCount(0)
@@ -883,7 +895,11 @@ test('9. 和日历来回切用同一个仓库；每进一次页面同一段只�
   await page.goto('/')
   await expectTodayPage(page)
   await expect(row(listSection(page, '日程'), '数请求')).toBeVisible()
-  expect(requests).toEqual(['2026-11-01..2026-12-31'])
+  // 首页只多一个 daily=1 请求，取今天起往后一年的每日截止
+  expect(requests).toEqual([
+    '2026-11-01..2026-12-31',
+    '2026-12-24..2027-12-25',
+  ])
 
   requests.length = 0
   await clickNav(page, '日历')
@@ -896,9 +912,12 @@ test('9. 和日历来回切用同一个仓库；每进一次页面同一段只�
   await clickNav(page, '今天')
   await expectTodayPage(page)
   await expect(row(listSection(page, '日程'), '数请求')).toBeVisible()
-  await expect.poll(() => requests.length).toBe(1)
+  await expect.poll(() => requests.length).toBe(2)
   await page.waitForTimeout(200)
-  expect(requests).toEqual(['2026-11-01..2026-12-31'])
+  expect(requests).toEqual([
+    '2026-11-01..2026-12-31',
+    '2026-12-24..2027-12-25',
+  ])
 
   requests.length = 0
   await clickNav(page, '日历')
@@ -1080,7 +1099,7 @@ test('13. 再进今天页、日历页同一段各悄悄取一次，分类同批�
   await expectTodayPage(page)
   await expect(row(schedule, '已有')).toBeVisible()
   await expect(page.getByText('别处加的', { exact: true })).toHaveCount(0)
-  await expect.poll(() => tracker.events.length).toBe(1)
+  await expect.poll(() => tracker.events.length).toBe(2)
   await expect.poll(() => tracker.categories).toBe(1)
   await expect(
     page.getByText('别处加的', { exact: true }),
@@ -1088,6 +1107,7 @@ test('13. 再进今天页、日历页同一段各悄悄取一次，分类同批�
   await page.waitForTimeout(200)
   expect(tracker.events).toEqual([
     { from: '2026-11-01', to: '2026-12-31' },
+    { from: '2026-12-24', to: '2027-12-25' },
   ])
   expect(tracker.categories).toBe(1)
   await page.unroute('**/api/events**')

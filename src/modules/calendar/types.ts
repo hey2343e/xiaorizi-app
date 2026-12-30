@@ -21,6 +21,8 @@ export interface CalendarItem {
   endTime: string | null
   completed: boolean
   recurring: boolean
+  /** 这一条的提醒分钟数；今天页的「每天提醒」截止用得到。 */
+  remindMinutes?: number | null
 }
 
 /** 正在拖的那一条：原来在哪天、松开准备放哪天。 */

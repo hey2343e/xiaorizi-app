@@ -7,13 +7,8 @@ import {
   formatTime,
   parseTimeParts,
 } from '../../../shared/logic/dateTime.ts'
-import {
-  ALL_DAY_REMINDER_MAX,
-  ALL_DAY_REMINDER_MIN,
-  TIMED_REMIND_MINUTES,
-  type EventInput,
-  type EventKind,
-} from '../../../shared/schemas/index.ts'
+import type { EventInput, EventKind } from '../../../shared/schemas/index.ts'
+import { isValidDailyReminderValue } from '../../../shared/logic/dailyReminder.ts'
 import {
   occurrenceNumber,
   type RecurrenceOption,
@@ -43,7 +38,10 @@ export interface EventFormState {
   /** 截止的几点；切到日程再切回来也留着。 */
   deadlineTime: string
   categoryId: string | null
+  /** 日程自己的提醒；截止的每天提醒另存一栏，来回切两边不串。 */
   remindMinutes: number | null
+  /** 截止的「每天提醒，直到截止」编码值；关着是 null。 */
+  deadlineRemindMinutes: number | null
   repeat: RecurrenceOption
 }
 
@@ -136,6 +134,7 @@ export function blankEventForm(params: {
     deadlineTime: '23:59',
     categoryId: params.categoryId,
     remindMinutes: null,
+    deadlineRemindMinutes: null,
     repeat: { type: 'none' },
   }
 }
@@ -211,6 +210,10 @@ export function eventFormFromDto(
     kind === 'event' && !allDay && endTime !== null
       ? endTime
       : shiftTime(eventStart, 60)
+  const deadlineRemindMinutes =
+    kind === 'deadline' && isValidDailyReminderValue(remindMinutes)
+      ? (remindMinutes as number)
+      : null
   return {
     kind,
     title,
@@ -225,6 +228,7 @@ export function eventFormFromDto(
     categoryId: resolveActiveCategoryId(categoryRaw, categories),
     remindMinutes:
       kind === 'deadline' ? null : (remindMinutes ?? null),
+    deadlineRemindMinutes,
     repeat: cloneRepeat(event.repeat),
   }
 }
@@ -245,7 +249,7 @@ export function effectiveAllDay(form: EventFormState): boolean {
 }
 
 export function effectiveRemindMinutes(form: EventFormState): number | null {
-  if (form.kind === 'deadline') return null
+  if (form.kind === 'deadline') return form.deadlineRemindMinutes
   return form.remindMinutes
 }
 
@@ -318,23 +322,6 @@ export function isEventFormDirty(
   return !sameComparable(comparable(initial), comparable(current))
 }
 
-function reminderFits(
-  kind: EventKind,
-  allDay: boolean,
-  minutes: number | null,
-): boolean {
-  if (minutes === null) return true
-  if (kind === 'deadline') return false
-  if (allDay) {
-    return (
-      Number.isInteger(minutes) &&
-      minutes >= ALL_DAY_REMINDER_MIN &&
-      minutes <= ALL_DAY_REMINDER_MAX
-    )
-  }
-  return (TIMED_REMIND_MINUTES as readonly number[]).includes(minutes)
-}
-
 /** 开、关「全天」：提醒清成不提醒，原来的开始结束时间留着（和原型一样）。 */
 export function setFormAllDay(
   form: EventFormState,
@@ -343,16 +330,13 @@ export function setFormAllDay(
   return { ...form, allDay, remindMinutes: null }
 }
 
-/** 日程和截止来回切：提醒对不上的清成不提醒，时间两边都留着。 */
+/** 日程和截止来回切：两边的提醒各留各的，时间两边都留着。 */
 export function setFormKind(
   form: EventFormState,
   kind: EventKind,
 ): EventFormState {
   if (form.kind === kind) return form
-  const next: EventFormState = { ...form, kind }
-  return reminderFits(kind, next.allDay, next.remindMinutes)
-    ? next
-    : { ...next, remindMinutes: null }
+  return { ...form, kind }
 }
 
 /** 只改了日期（其他内容、重复设置都没动）。 */

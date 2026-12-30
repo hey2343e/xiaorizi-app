@@ -640,3 +640,91 @@ describe('保存编号规则：不比较内容，只看服务器上的 saveId', 
     expect(stub.updates[0]?.body.input.title).toBe('第二版')
   })
 })
+
+
+describe('重复截止的每天提醒在三种范围里都留得住', () => {
+  const DAILY = 3 * 1440 + 20 * 60
+
+  for (const scope of ['one', 'after', 'all'] as const) {
+    it(`只改${scope === 'one' ? '这一次' : scope === 'after' ? '这次和以后' : '全部'}时还带着每天提醒`, async () => {
+      const before = weeklyEvent('2026-12-01', {
+        kind: 'deadline',
+        allDay: false,
+        startTime: '23:59',
+        endTime: null,
+        remindMinutes: DAILY,
+        repeat: { type: 'weekly' },
+      })
+      const initial: EventFormState = {
+        ...weeklyForm(before),
+        kind: 'deadline',
+        allDay: false,
+        deadlineTime: '23:59',
+        eventStart: '23:59',
+        eventEnd: '00:00',
+        remindMinutes: null,
+        deadlineRemindMinutes: DAILY,
+      }
+      const form = { ...initial, title: '改标题' }
+      const saved = {
+        ...before,
+        title: '改标题',
+        saveId: 'S2',
+      }
+      const stub = createStub({
+        fetched: before,
+        updateResult: {
+          event: saved,
+          ...(scope === 'after'
+            ? { newEvent: { ...saved, id: 'new-seg', date: '2026-12-15' } }
+            : {}),
+        },
+      })
+      stub.host.putEvent(before)
+      const input = {
+        kind: 'deadline' as const,
+        title: '改标题',
+        note: '',
+        date: '2026-12-15',
+        allDay: false,
+        startTime: '23:59',
+        endTime: null,
+        categoryId: null,
+        remindMinutes: DAILY,
+        repeat: { type: 'weekly' as const },
+      }
+      const attempt = makeReplayAttempt({
+        kind: 'update',
+        saveId: 'S1',
+        eventId: 'e1',
+        occurrenceDate: '2026-12-15',
+        scope,
+        selectedScope: scope,
+        baseSaveId: 'base',
+        input,
+        formRepeat: input.repeat as EventInput['repeat'],
+        beforeEvent: before,
+        beforeOverrides: [],
+        ...(scope === 'after' ? { newId: 'new-seg' } : {}),
+      })
+      const result = await runEventSave({
+        host: stub.host,
+        api: stub.api,
+        mode: 'edit',
+        form,
+        initial,
+        eventId: 'e1',
+        occurrenceDate: '2026-12-15',
+        scope,
+        baseSaveId: 'base',
+        splitId: 'new-seg',
+        attempts: [attempt],
+      })
+      expect(result.kind).toBe('saved')
+      // 输入里的每天提醒一直带着，发出去的范围也对
+      expect(attempt.input.remindMinutes).toBe(DAILY)
+      expect(stub.updates[0]?.body.scope).toBe(scope)
+      expect(stub.updates[0]?.body.input.remindMinutes).toBe(DAILY)
+    })
+  }
+})

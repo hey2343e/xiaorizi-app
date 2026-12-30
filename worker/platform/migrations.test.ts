@@ -20,6 +20,9 @@ const EXPECTED_TABLES = [
   'categories',
   'events',
   'event_overrides',
+  'habits',
+  'habit_checkins',
+  'makeup_cards',
 ]
 
 const EXPECTED_INDEXES = [
@@ -44,10 +47,17 @@ const EXPECTED_INDEXES = [
   'events_category_id_idx',
   'event_overrides_event_occurrence_unique',
   'event_overrides_user_id_idx',
+  'habits_user_id_idx',
+  'habit_checkins_habit_id_date_unique',
+  'habit_checkins_user_id_idx',
+  'makeup_cards_user_id_idx',
+  'makeup_cards_task_once_unique',
+  'makeup_cards_streak_once_unique',
+  'makeup_cards_used_once_unique',
 ]
 
 describe('D1 迁移', () => {
-  it('能在空数据库执行，13 张表都在', async () => {
+  it('能在空数据库执行，16 张表都在', async () => {
     expect(testMigrations.length).toBeGreaterThanOrEqual(1)
     await applyMigrations()
     const tables = await queryAll<{ name: string }>(

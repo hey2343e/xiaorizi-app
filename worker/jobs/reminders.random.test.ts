@@ -688,18 +688,29 @@ async function runSeed(seed: number): Promise<void> {
     const expectedTexts = keys.map(
       (key) => expected.get(expectKey(row.user_id, key))?.text ?? '',
     )
-    const firstText = expectedTexts[0] ?? ''
-    const firstBreak = firstText.indexOf('\n')
-    const firstLine =
-      firstBreak < 0 ? firstText : firstText.slice(0, firstBreak)
-    const restTexts =
-      firstBreak < 0
-        ? expectedTexts.slice(1)
-        : [firstText.slice(firstBreak + 1), ...expectedTexts.slice(1)]
+    let seenPrefix = false
+    const mergedExpectedTexts = expectedTexts.map((text) => {
+      if (!text.startsWith(NOTIFY_TEXT_PREFIX)) return text
+      if (seenPrefix) {
+        return text.slice(NOTIFY_TEXT_PREFIX.length).trim()
+      }
+      seenPrefix = true
+      return text
+    })
+    const firstExpected = mergedExpectedTexts[0] ?? ''
+    const firstExpectedBreak = firstExpected.indexOf('\n')
+    const firstExpectedLine =
+      firstExpectedBreak < 0
+        ? firstExpected
+        : firstExpected.slice(0, firstExpectedBreak)
+    const expectedRest =
+      firstExpectedBreak < 0
+        ? mergedExpectedTexts.slice(1)
+        : [firstExpected.slice(firstExpectedBreak + 1), ...mergedExpectedTexts.slice(1)]
     const expectedMessage =
-      restTexts.length > 0
-        ? `${NOTIFY_TEXT_PREFIX}${firstLine}\n${restTexts.join('\n\n')}`
-        : `${NOTIFY_TEXT_PREFIX}${firstText}`
+      expectedRest.length > 0
+        ? `${firstExpectedLine}\n${expectedRest.join('\n\n')}`
+        : firstExpected
     const rawActual = actualMessages.get(
       `${row.user_id}|${sentMinute}`,
     )
@@ -708,21 +719,11 @@ async function runSeed(seed: number): Promise<void> {
         ? undefined
         : rawActual.title.endsWith('…')
           ? rawActual.desp
-          : rawActual.desp === rawActual.title
-            ? keys.length > 1
-              ? `${rawActual.title}\n${
-                  rawActual.desp.startsWith(NOTIFY_TEXT_PREFIX)
-                    ? rawActual.desp.slice(NOTIFY_TEXT_PREFIX.length)
-                    : rawActual.desp
-                }`
-              : rawActual.desp
+          : rawActual.desp === rawActual.title || rawActual.desp === ''
+            ? rawActual.title
             : rawActual.title.length === 0
               ? rawActual.desp
-              : `${rawActual.title}\n${
-                  rawActual.desp.startsWith(NOTIFY_TEXT_PREFIX)
-                    ? rawActual.desp.slice(NOTIFY_TEXT_PREFIX.length)
-                    : rawActual.desp
-                }`
+              : `${rawActual.title}\n${rawActual.desp}`
     expect(
       actualMessage,
       `seed=${seed} ${row.user_id} 推送文字不对`,

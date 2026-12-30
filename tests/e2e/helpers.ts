@@ -137,6 +137,17 @@ export async function mockPrefsApi(page: Page, fake: FakePrefs): Promise<void> {
       body: '{"alerts":[]}',
     }),
   )
+  // 今天页和学习页会取习惯；假登录的旧测试默认没有习惯。
+  await page.route('**/api/habits**', (route) => {
+    if (route.request().method() !== 'GET') {
+      return route.fulfill({ status: 405, body: '' })
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"habits":[],"cards":{"left":0,"lastClaimDate":null}}',
+    })
+  })
 }
 
 export interface FakeCalendarEvent {

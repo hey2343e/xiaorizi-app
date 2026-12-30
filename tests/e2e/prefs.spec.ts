@@ -159,14 +159,18 @@ async function waitSheetStable(dialog: Locator): Promise<void> {
 }
 
 async function logoutViaUiWithoutReload(page: Page): Promise<void> {
-  const backToMe = page.getByRole('button', { name: '返回我的' })
-  if ((await backToMe.count()) > 0) {
-    await backToMe.click()
-  } else {
+  for (let step = 0; step < 4; step += 1) {
+    if (/\/me$/.test(new URL(page.url()).pathname)) break
+    const back = page.getByRole('button', { name: /^返回/ })
+    if ((await back.count()) > 0 && (await back.first().isVisible())) {
+      await back.first().click()
+      continue
+    }
     await page
       .getByRole('navigation', { name: '主导航' })
       .getByRole('link', { name: '我的' })
       .click()
+    break
   }
   await expect(page).toHaveURL(/\/me$/)
   await page.getByRole('link', { name: '账号和数据' }).click()
@@ -208,6 +212,11 @@ async function openAppearanceInApp(page: Page): Promise<void> {
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
   ).toBeVisible()
+  await page.getByRole('link', { name: '颜色' }).click()
+  await expect(page).toHaveURL(/\/settings\/colors$/)
+  await expect(
+    page.getByRole('heading', { name: '颜色', level: 1 }),
+  ).toBeVisible()
 }
 
 async function openAppearanceFromAccountWithoutReload(
@@ -225,6 +234,11 @@ async function openAppearanceFromAccountWithoutReload(
   await expect(page).toHaveURL(/\/settings\/appearance$/)
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
+  await page.getByRole('link', { name: '颜色' }).click()
+  await expect(page).toHaveURL(/\/settings\/colors$/)
+  await expect(
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
 }
 
@@ -371,9 +385,9 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
     await route.continue()
   })
 
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await page
     .getByRole('radiogroup', { name: '底色' })
@@ -383,6 +397,10 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
     .getByRole('radiogroup', { name: '马克笔' })
     .getByRole('radio', { name: '粉' })
     .click()
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
   await page.getByRole('switch', { name: '粘住便利贴的角' }).click()
   await expectServerPrefs(page, {
     theme: { v: 1, marker: 'pink', base: 'dark' },
@@ -405,7 +423,10 @@ test('换人登录：甲改过、不刷新直接退出，乙登录看到默认�
     theme: null,
     effects: null,
   })
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
+  await expect(
+    page.getByRole('heading', { name: '颜色', level: 1 }),
+  ).toBeVisible()
   await expect(
     page.getByRole('radiogroup', { name: '底色' }).getByRole('radio', { name: '跟随系统' }),
   ).toBeChecked()
@@ -423,9 +444,9 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
   const contextA = await makeContext(browser, baseURL)
   const pageA = await contextA.newPage()
   await resetPrefs(pageA, user)
-  await pageA.goto('/settings/appearance')
+  await pageA.goto('/settings/colors')
   await expect(
-    pageA.getByRole('heading', { name: '外观', level: 1 }),
+    pageA.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await pageA
     .getByRole('radiogroup', { name: '底色' })
@@ -435,14 +456,26 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
     .getByRole('radiogroup', { name: '马克笔' })
     .getByRole('radio', { name: '粉' })
     .click()
+  await pageA.goto('/settings/done-place')
+  await expect(
+    pageA.getByRole('heading', { name: '做完以后', level: 1 }),
+  ).toBeVisible()
   await pageA
-    .getByRole('radiogroup', { name: '打卡横线' })
+    .getByRole('radiogroup', { name: '横线' })
     .getByRole('radio', { name: '马克笔' })
     .click()
+  await pageA.goto('/settings/calendar-look')
+  await expect(
+    pageA.getByRole('heading', { name: '日历样子', level: 1 }),
+  ).toBeVisible()
   await pageA
     .getByRole('radiogroup', { name: '翻页效果' })
     .getByRole('radio', { name: '平移' })
     .click()
+  await pageA.goto('/settings/appearance')
+  await expect(
+    pageA.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
   await pageA.getByRole('switch', { name: '粘住便利贴的角' }).click()
   await expectServerPrefs(pageA, {
     theme: { v: 1, marker: 'pink', base: 'dark' },
@@ -480,19 +513,25 @@ test('真服务器：甲改的设置乙登录后全部一致，首屏颜色不�
   expect(pageEntries.every((entry) => entry.marker === 'pink')).toBe(true)
   expect(pageEntries[0].marker).toBe('pink')
 
-  await pageB.goto('/settings/appearance')
+  await pageB.goto('/settings/colors')
+  await expect(
+    pageB.getByRole('heading', { name: '颜色', level: 1 }),
+  ).toBeVisible()
   await expect(
     pageB.getByRole('radiogroup', { name: '底色' }).getByRole('radio', { name: '夜间手账' }),
   ).toBeChecked()
   await expect(
     pageB.getByRole('radiogroup', { name: '马克笔' }).getByRole('radio', { name: '粉' }),
   ).toBeChecked()
+  await pageB.goto('/settings/done-place')
   await expect(
-    pageB.getByRole('radiogroup', { name: '打卡横线' }).getByRole('radio', { name: '马克笔' }),
+    pageB.getByRole('radiogroup', { name: '横线' }).getByRole('radio', { name: '马克笔' }),
   ).toBeChecked()
+  await pageB.goto('/settings/calendar-look')
   await expect(
     pageB.getByRole('radiogroup', { name: '翻页效果' }).getByRole('radio', { name: '平移' }),
   ).toBeChecked()
+  await pageB.goto('/settings/appearance')
   await expect(pageB.getByRole('switch', { name: '粘住便利贴的角' })).toBeChecked()
   await pageB.goto('/settings/notifications')
   await expect(
@@ -546,7 +585,7 @@ test('搬一次：浏览器旧颜色搬到服务器；换没存过的人登录�
     theme: null,
     effects: null,
   })
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
     page.getByRole('radiogroup', { name: '底色' }).getByRole('radio', { name: '跟随系统' }),
   ).toBeChecked()
@@ -608,9 +647,9 @@ test('重现一：搬一次失败后甲不刷新退出，乙登录不会拿到�
     theme: null,
     effects: null,
   })
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await expect(
     page
@@ -781,7 +820,7 @@ test('换人登录（退出）：甲卡住的重新生成回应到乙登录后�
     .getByRole('radio', { name: '绿' })
     .click()
   expect((await patchResponse).status()).toBe(200)
-  await expect(page).toHaveURL(/\/settings\/appearance$/)
+  await expect(page).toHaveURL(/\/settings\/colors$/)
   await expect(page.getByText('登录已过期，请重新登录')).toHaveCount(0)
   await expectServerPrefs(page, {
     theme: { v: 1, marker: 'green', base: 'system' },
@@ -906,7 +945,7 @@ test('换人登录（登录过期）：甲卡住的 401 回应（带删 Cookie �
     .getByRole('radio', { name: '绿' })
     .click()
   expect((await patchResponse).status()).toBe(200)
-  await expect(page).toHaveURL(/\/settings\/appearance$/)
+  await expect(page).toHaveURL(/\/settings\/colors$/)
   await expect(page.getByText('登录已过期，请重新登录')).toHaveCount(0)
   await expectServerPrefs(page, {
     theme: { v: 1, marker: 'green', base: 'system' },
@@ -1030,6 +1069,8 @@ test('消息提醒页弹窗开着时按浏览器返回先关弹窗，再返回�
   await expect(
     page.getByRole('heading', { name: '外观', level: 1 }),
   ).toBeVisible()
+  await page.getByRole('link', { name: '颜色' }).click()
+  await expect(page).toHaveURL(/\/settings\/colors$/)
 
   await page
     .getByRole('radiogroup', { name: '马克笔' })
@@ -1103,9 +1144,9 @@ test('重现二：搬一次失败后甲改绿存成功再退出，乙登录仍�
     theme: null,
     effects: null,
   })
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await expect(
     page
@@ -1124,21 +1165,21 @@ test('外观：弹窗里选了两边一起变，换月小样能换月，示例�
   page,
 }, testInfo) => {
   await resetPrefs(page, accountAt(testInfo, 'prefsUsers', 3))
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/done-place')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '做完以后', level: 1 }),
   ).toBeVisible()
 
   await page.getByRole('button', { name: '预览打卡横线' }).click()
   const strikeDialog = page.getByRole('dialog', { name: '打卡横线' })
   await expect(strikeDialog).toBeVisible()
   await strikeDialog
-    .getByRole('radiogroup', { name: '打卡横线' })
+    .getByRole('radiogroup', { name: '横线' })
     .getByRole('radio', { name: '马克笔' })
     .click()
   await expect(
     page
-      .getByRole('radiogroup', { name: '打卡横线' })
+      .getByRole('radiogroup', { name: '横线' })
       .getByRole('radio', { name: '马克笔' }),
   ).toBeChecked()
   const sampleRows = strikeDialog.locator('.hd-row')
@@ -1151,7 +1192,7 @@ test('外观：弹窗里选了两边一起变，换月小样能换月，示例�
   await expect(strikeDialog).toHaveCount(0)
   await expect(
     page
-      .getByRole('radiogroup', { name: '打卡横线' })
+      .getByRole('radiogroup', { name: '横线' })
       .getByRole('radio', { name: '马克笔' }),
   ).toBeChecked()
   // 示例打卡的勾选不存：重开后只有第一条是划掉的。
@@ -1166,6 +1207,10 @@ test('外观：弹窗里选了两边一起变，换月小样能换月，示例�
   )
   await strikeDialog2.getByRole('button', { name: '好了', exact: true }).click()
 
+  await page.goto('/settings/calendar-look')
+  await expect(
+    page.getByRole('heading', { name: '日历样子', level: 1 }),
+  ).toBeVisible()
   await page.getByRole('button', { name: '预览翻页效果' }).click()
   const turnDialog = page.getByRole('dialog', { name: '翻页效果' })
   await expect(turnDialog).toBeVisible()
@@ -1215,7 +1260,10 @@ test('消息提醒：右边文字、改时间、截止 3 天、取消与下滑�
   await expect(notificationRow(page, '截止日期')).toContainText(
     '提前 1 天 20:00',
   )
-  await expect(notificationRow(page, '日程和课程')).toContainText('开')
+  await expect(notificationRow(page, '日程')).toContainText('提前多久，添加时再选')
+  await expect(notificationRow(page, '日程')).toContainText('开')
+  await expect(notificationRow(page, '课程')).toContainText('课表做好以后才会发')
+  await expect(notificationRow(page, '课程')).toContainText('开')
   await expect(notificationRow(page, '特殊日子')).toContainText('提前 2 天')
   await expect(notificationRow(page, '节日祝福')).toContainText('关')
   await expect(page.getByRole('switch', { name: '备份数据' })).toBeChecked()
@@ -1382,7 +1430,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   await page.keyboard.insertText('！')
   await expect(textarea).toHaveValue('{今天的安排}！')
   await expect(writeDialog.locator('.hd-card')).toContainText(
-    '【小日子】2 节课 · 1 个截止 · 3 个习惯待打卡！',
+    '2 节课 · 1 个截止 · 3 个习惯待打卡！',
   )
 
   // 刚好 40 字可以；会超过 40 就不插。
@@ -1396,7 +1444,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
 
   // 用回原来的。
   await writeDialog.getByRole('button', { name: '用回原来的' }).click()
-  await expect(textarea).toHaveValue('今天：{今天的安排}')
+  await expect(textarea).toHaveValue('【小日子】今天：{今天的安排}')
   await writeDialog.getByRole('button', { name: '写好了', exact: true }).click()
   await expect(page.getByRole('dialog', { name: '自己写' })).toHaveCount(0)
   await expect(summaryDialog.locator('.hd-card')).toContainText(
@@ -1450,7 +1498,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   )
   await habitWrite.getByRole('button', { name: '写好了', exact: true }).click()
   await expect(habitDialog.locator('.hd-card')).toContainText(
-    '【小日子】新的打卡文字',
+    '新的打卡文字',
   )
   // 「写好了」以后再「取消」不存。
   await habitDialog.getByRole('button', { name: '取消', exact: true }).click()
@@ -1514,7 +1562,9 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   await expect(noteWrite).toBeVisible()
   const noteTextarea = noteWrite.locator('textarea')
   const noteCardWrite = noteWrite.locator('.hd-card p.hd-text-body')
-  await expect(noteTextarea).toHaveValue('📌 {几天后}截止：{名字}{备注}')
+  await expect(noteTextarea).toHaveValue(
+    '【小日子】📌 {几天后}截止：{名字}{备注}',
+  )
   expect((await noteCardWrite.innerText()).split('\n')).toEqual([
     '【小日子】📌 明天截止：高数作业',
     '写完第三章习题',
@@ -1535,13 +1585,13 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     }),
   ).toEqual({ start: 7, end: 7 })
   expect((await noteCardWrite.innerText()).split('\n')).toEqual([
-    '【小日子】记得：',
+    '记得：',
     '写完第三章习题',
     '高数作业',
   ])
 
   await noteTextarea.fill('记得：{名字}')
-  expect(await noteCardWrite.innerText()).toBe('【小日子】记得：高数作业')
+  expect(await noteCardWrite.innerText()).toBe('记得：高数作业')
 
   // 写满 40 字时还能插 {备注}，不能插别的；41 字被输入框的同一个算法截住。
   await noteTextarea.fill('a'.repeat(40))
@@ -1556,7 +1606,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   await noteTextarea.fill('记得：{名字}')
   await noteWrite.getByRole('button', { name: '写好了', exact: true }).click()
   await expect(page.getByRole('dialog', { name: '自己写' })).toHaveCount(0)
-  expect(await noteCard.innerText()).toBe('【小日子】记得：高数作业')
+  expect(await noteCard.innerText()).toBe('记得：高数作业')
   await noteDialog.getByRole('button', { name: '确定', exact: true }).click()
   await expect(noteDialog).toHaveCount(0)
   await expectServerPrefs(page, {
@@ -1577,7 +1627,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
   ).toBeVisible()
   const reopenedNote = await openNotificationRow(page, '截止日期')
   expect(await reopenedNote.locator('.hd-card p.hd-text-body').innerText()).toBe(
-    '【小日子】记得：高数作业',
+    '记得：高数作业',
   )
   await reopenedNote
     .getByRole('button', { name: '自己写', exact: true })
@@ -1602,7 +1652,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
         .locator('.hd-card p.hd-text-body')
         .innerText()
     ).split('\n'),
-  ).toEqual(['【小日子】记得：高数作业', '写完第三章习题'])
+  ).toEqual(['记得：高数作业', '写完第三章习题'])
   await reopenedWrite
     .getByRole('button', { name: '写好了', exact: true })
     .click()
@@ -1626,6 +1676,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     daysBefore: 1,
     time: '20:00',
     text: '记得：{名字}{备注}',
+    full: true,
   })
 
   await page.reload()
@@ -1637,7 +1688,7 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     (
       await reopenedAgain.locator('.hd-card p.hd-text-body').innerText()
     ).split('\n'),
-  ).toEqual(['【小日子】记得：高数作业', '写完第三章习题'])
+  ).toEqual(['记得：高数作业', '写完第三章习题'])
   await reopenedAgain
     .getByRole('button', { name: '自己写', exact: true })
     .click()
@@ -1652,13 +1703,13 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     .getByRole('button', { name: '取消', exact: true })
     .click()
 
-  // 日程和课程也有 ＋ 备注，示例写「带听力耳机」。
-  const eventDialog = await openNotificationRow(page, '日程和课程')
+  // 日程也有 ＋ 备注，示例写「交材料」加备注。
+  const eventDialog = await openNotificationRow(page, '日程')
   expect(
     (
       await eventDialog.locator('.hd-card p.hd-text-body').innerText()
     ).split('\n'),
-  ).toEqual(['【小日子】⏰ 15 分钟后：大学英语 @B205', '带听力耳机'])
+  ).toEqual(['【小日子】⏰ 15 分钟后：交材料', '带身份证和两张照片'])
   await eventDialog
     .getByRole('button', { name: '自己写', exact: true })
     .click()
@@ -1667,13 +1718,13 @@ test('自己写：插入、40 字、拦词、用回原来的、清空、写好�
     eventWrite.getByRole('button', { name: '＋ 备注', exact: true }),
   ).toBeVisible()
   await expect(eventWrite.locator('textarea')).toHaveValue(
-    '⏰ {多久}后：{名字} {地点}{备注}',
+    '【小日子】⏰ {多久}后：{名字}{备注}',
   )
   expect(
     (
       await eventWrite.locator('.hd-card p.hd-text-body').innerText()
     ).split('\n'),
-  ).toEqual(['【小日子】⏰ 15 分钟后：大学英语 @B205', '带听力耳机'])
+  ).toEqual(['【小日子】⏰ 15 分钟后：交材料', '带身份证和两张照片'])
   await eventWrite
     .getByRole('button', { name: '取消', exact: true })
     .click()
@@ -1700,7 +1751,10 @@ test('存失败：颜色、开关、文字都弹回来并提示；断网时禁�
     })
   })
 
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
+  await expect(
+    page.getByRole('heading', { name: '颜色', level: 1 }),
+  ).toBeVisible()
   await page
     .getByRole('radiogroup', { name: '马克笔' })
     .getByRole('radio', { name: '粉' })
@@ -1717,6 +1771,10 @@ test('存失败：颜色、开关、文字都弹回来并提示；断网时禁�
   await toast.getByRole('button', { name: '知道了' }).click()
   await expect(toast).toHaveCount(0)
 
+  await page.goto('/settings/appearance')
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
   const flatSwitch = page.getByRole('switch', { name: '粘住便利贴的角' })
   await flatSwitch.click()
   await expect(flatSwitch).toBeChecked()
@@ -1755,9 +1813,9 @@ test('存失败：颜色、开关、文字都弹回来并提示；断网时禁�
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.context().setOffline(false)
 
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await page.context().setOffline(true)
   await expect(
@@ -1765,6 +1823,10 @@ test('存失败：颜色、开关、文字都弹回来并提示；断网时禁�
       name: '粉',
     }),
   ).toBeDisabled()
+  await page.getByRole('button', { name: '返回外观', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: '外观', level: 1 }),
+  ).toBeVisible()
   await expect(
     page.getByRole('switch', { name: '粘住便利贴的角' }),
   ).toBeDisabled()
@@ -1805,7 +1867,7 @@ test('旧浏览器没有 Intl.Segmenter：首页照常打开，「自己写」�
   ).toBeVisible()
   const reopened = await openNotificationRow(page, '每日汇总')
   await expect(reopened.locator('.hd-card')).toContainText(
-    '【小日子】没有分段器也能保存',
+    '没有分段器也能保存',
   )
 })
 
@@ -1950,6 +2012,92 @@ test('自己写输入：组字不吞字、粘贴不切表情、{备注} 不被�
       return { start: ta.selectionStart, end: ta.selectionEnd }
     }),
   ).toEqual({ start: 30, end: 30 })
+
+  const select = async (start: number, end = start): Promise<void> => {
+    await textarea.evaluate(
+      (element, range) => {
+        const ta = element as HTMLTextAreaElement
+        ta.focus()
+        ta.setSelectionRange(range.start, range.end)
+      },
+      { start, end },
+    )
+  }
+  const caret = async (): Promise<{ start: number; end: number }> =>
+    textarea.evaluate((element) => {
+      const ta = element as HTMLTextAreaElement
+      return { start: ta.selectionStart, end: ta.selectionEnd }
+    })
+
+  // 光标点进 {备注}、{名字} 里打字、粘贴、回车，都放到整个记号后面。
+  await textarea.fill('记得{备注}')
+  await select(3)
+  await page.keyboard.insertText('你')
+  await expect(textarea).toHaveValue('记得{备注}你')
+  expect(await caret()).toEqual({ start: 7, end: 7 })
+
+  await textarea.fill('记得{名字}交')
+  await select(4)
+  await page.keyboard.type('x')
+  await expect(textarea).toHaveValue('记得{名字}x交')
+  expect(await caret()).toEqual({ start: 7, end: 7 })
+
+  await textarea.fill('记得{备注}')
+  await select(3)
+  await page.keyboard.press('Enter')
+  await expect(textarea).toHaveValue('记得{备注}\n')
+  expect(await caret()).toEqual({ start: 7, end: 7 })
+
+  // 选中一段正好切到记号一半：整个记号一起换掉。
+  await textarea.fill('记得{名字}交')
+  await select(3, 5)
+  await page.keyboard.insertText('你')
+  await expect(textarea).toHaveValue('记得你交')
+
+  // 组字选字时先不抢着改文字，选好字以后放到记号后面；两种事件先后都对。
+  await textarea.fill('记得{名字}交')
+  await compose(3, 'ni', '你', 'input-first')
+  await expect(textarea).toHaveValue('记得{名字}你交')
+  expect(await caret()).toEqual({ start: 7, end: 7 })
+  await textarea.fill('记得{备注}交')
+  await compose(3, 'hao', '好', 'end-first')
+  await expect(textarea).toHaveValue('记得{备注}好交')
+
+  // 删除键碰到记号：光标在里面、紧贴在后面/前面，一次删掉整个记号，光标停在原处。
+  const checkDelete = async (
+    value: string,
+    position: number,
+    key: 'Backspace' | 'Delete',
+    expectedCaret: number,
+  ): Promise<void> => {
+    await textarea.fill(value)
+    await select(position)
+    await page.keyboard.press(key)
+    await expect(textarea).toHaveValue('abcd')
+    expect(await caret()).toEqual({ start: expectedCaret, end: expectedCaret })
+  }
+  await checkDelete('ab{备注}cd', 6, 'Backspace', 2)
+  await checkDelete('ab{备注}cd', 3, 'Backspace', 2)
+  await checkDelete('ab{备注}cd', 2, 'Delete', 2)
+  await checkDelete('ab{备注}cd', 3, 'Delete', 2)
+
+  // 只认这个输入框认得的记号；用户自己打的别的大括号当普通字。
+  await textarea.fill('ab{自定}cd')
+  await select(4)
+  await page.keyboard.insertText('你')
+  await expect(textarea).toHaveValue('ab{自你定}cd')
+  await textarea.fill('ab{自定}cd')
+  await select(5)
+  await page.keyboard.press('Backspace')
+  await expect(textarea).toHaveValue('ab{自}cd')
+
+  // 撤销不出错：记号还在，值不乱。
+  await textarea.fill('记得{备注}')
+  await select(3)
+  await page.keyboard.type('x')
+  await expect(textarea).toHaveValue('记得{备注}x')
+  await page.keyboard.press('Control+z')
+  await expect(textarea).not.toHaveValue(/{[^}]*x/)
 })
 
 test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 行、输入法回车、保存刷新、320 宽键盘', async ({
@@ -1971,7 +2119,7 @@ test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 
   await page.keyboard.insertText('第二行')
   await expect(textarea).toHaveValue('第一行\n第二行')
   expect((await preview.innerText()).split('\n')).toEqual([
-    '【小日子】第一行',
+    '第一行',
     '第二行',
   ])
 
@@ -1979,7 +2127,7 @@ test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 
   await textarea.fill('第一行\n\n\n第二行')
   await expect(textarea).toHaveValue('第一行\n\n\n第二行')
   expect((await preview.innerText()).split('\n')).toEqual([
-    '【小日子】第一行',
+    '第一行',
     '',
     '第二行',
   ])
@@ -2060,7 +2208,7 @@ test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 
   await expect(write).toHaveCount(0)
   expect(
     (await dialog.locator('.hd-card p.hd-text-body').innerText()).split('\n'),
-  ).toEqual(['【小日子】第一行', '', '第二行'])
+  ).toEqual(['第一行', '', '第二行'])
   await dialog.getByRole('button', { name: '确定', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expectServerPrefs(page, {
@@ -2075,7 +2223,7 @@ test('自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 
     (
       await reopened.locator('.hd-card p.hd-text-body').innerText()
     ).split('\n'),
-  ).toEqual(['【小日子】第一行', '', '第二行'])
+  ).toEqual(['第一行', '', '第二行'])
   await reopened.getByRole('button', { name: '自己写', exact: true }).click()
   const reopenedWrite = page.getByRole('dialog', { name: '自己写' })
   await expect(reopenedWrite.locator('textarea')).toHaveValue(
@@ -2160,9 +2308,9 @@ test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向�
 
   const checkPagesAt = async (width: number): Promise<void> => {
     await page.setViewportSize({ width, height: 780 })
-    await page.goto('/settings/appearance')
+    await page.goto('/settings/done-place')
     await expect(
-      page.getByRole('heading', { name: '外观', level: 1 }),
+      page.getByRole('heading', { name: '做完以后', level: 1 }),
     ).toBeVisible()
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '125%'
@@ -2191,7 +2339,7 @@ test('加载失败能重试；360 宽和 125% 字号浅色、夜间都不横向�
     await checkPagesAt(width)
   }
 
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await page.evaluate(() => {
     document.documentElement.style.fontSize = '125%'
   })
@@ -2215,9 +2363,9 @@ test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
   const userA = accountAt(testInfo, 'prefsUsers', 8)
   const userB = accountAt(testInfo, 'migrateUsers', 6)
   await loginWith(page, userA)
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
 
   let releasePatch: (() => void) | null = null
@@ -2286,7 +2434,7 @@ test('换人后甲的请求迟到 401 不会把乙踢回登录页', async ({
     .getByRole('radio', { name: '绿' })
     .click()
   expect((await bPatchResponse).status()).toBe(200)
-  await expect(page).toHaveURL(/\/settings\/appearance$/)
+  await expect(page).toHaveURL(/\/settings\/colors$/)
   await expect(page.getByText('登录已过期，请重新登录')).toHaveCount(0)
   await expectServerPrefs(page, {
     theme: { v: 1, marker: 'green', base: 'system' },
@@ -2302,9 +2450,9 @@ test('同一次登录里的请求返回 401 仍然回登录页并提示登录已
   page,
 }, testInfo) => {
   await loginWith(page, accountAt(testInfo, 'prefsUsers', 9))
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await page.route('**/api/prefs', async (route) => {
     if (route.request().method() !== 'PATCH') {
@@ -2691,9 +2839,9 @@ test('登录过期时也写标记：搬失败后甲真过期，不刷新换乙�
     theme: null,
     effects: null,
   })
-  await page.goto('/settings/appearance')
+  await page.goto('/settings/colors')
   await expect(
-    page.getByRole('heading', { name: '外观', level: 1 }),
+    page.getByRole('heading', { name: '颜色', level: 1 }),
   ).toBeVisible()
   await expect(
     page
@@ -2766,7 +2914,7 @@ test('时区悄悄存：登录后和切回来时只改时区、别的设置不�
   await expectServerPrefs(pageB, {
     notify: {
       tz: 'America/Los_Angeles',
-      summary: { enabled: true, time: '09:15', text: '早起' },
+      summary: { enabled: true, time: '09:15', text: '【小日子】早起' },
       clawbot: customCare,
     },
   })
@@ -2806,7 +2954,7 @@ test('时区悄悄存：登录后和切回来时只改时区、别的设置不�
   const after = await readServerPrefs(pageB)
   expect(after.notify).toMatchObject({
     tz: 'Asia/Tokyo',
-    summary: { enabled: true, time: '09:15', text: '早起' },
+    summary: { enabled: true, time: '09:15', text: '【小日子】早起' },
     clawbot: customCare,
   })
   await expect(pageB.locator('.hd-toast')).toHaveCount(0)
@@ -2848,4 +2996,461 @@ test('时区悄悄存：登录后和切回来时只改时区、别的设置不�
   ])
   await pageB.unroute('**/api/prefs')
   await contextB.close()
+})
+
+test('开头写在框里：日程课程各改各的、删掉改成别的清空、旧文字自动补、插入按钮各自对', async ({
+  page,
+}, testInfo) => {
+  await resetPrefs(page, accountAt(testInfo, 'migrateUsers', 8))
+  await page.goto('/settings/notifications')
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+
+  // 日程小节：截止日期、日程、课程三行，副文字和右边文字照规范。
+  await expect(notificationRow(page, '截止日期')).toContainText(
+    '提前 1 天 20:00',
+  )
+  await expect(notificationRow(page, '日程').locator('.hd-row__sub')).toHaveText(
+    '提前多久，添加时再选',
+  )
+  await expect(notificationRow(page, '日程')).toContainText('开')
+  await expect(
+    notificationRow(page, '课程').locator('.hd-row__sub'),
+  ).toHaveText('课表做好以后才会发')
+  await expect(notificationRow(page, '课程')).toContainText('开')
+  await expect(page.getByText('日程和课程', { exact: true })).toHaveCount(0)
+
+  // 截止日期照旧：提醒我、提前几天、自己写，默认文字带开头。
+  const deadlineDialog = await openNotificationRow(page, '截止日期')
+  await expect(
+    deadlineDialog.getByRole('switch', { name: '提醒我' }),
+  ).toBeChecked()
+  await expect(
+    deadlineDialog
+      .getByRole('radiogroup', { name: '提前几天' })
+      .getByRole('radio', { name: /天$/ }),
+  ).toHaveCount(4)
+  await deadlineDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  const deadlineWrite = page.getByRole('dialog', { name: '自己写' })
+  await expect(deadlineWrite.locator('textarea')).toHaveValue(
+    '【小日子】📌 {几天后}截止：{名字}{备注}',
+  )
+  await deadlineWrite
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+  await deadlineDialog
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+
+  // 日程：打开就看得到开头，框、预览和示例一致；插入按钮是多久、名字、备注。
+  const eventDialog = await openNotificationRow(page, '日程')
+  expect(
+    (
+      await eventDialog.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】⏰ 15 分钟后：交材料', '带身份证和两张照片'])
+  await eventDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  let write = page.getByRole('dialog', { name: '自己写' })
+  let area = write.locator('textarea')
+  const preview = write.locator('.hd-card p.hd-text-body')
+  await expect(area).toHaveValue('【小日子】⏰ {多久}后：{名字}{备注}')
+  expect((await preview.innerText()).split('\n')).toEqual([
+    '【小日子】⏰ 15 分钟后：交材料',
+    '带身份证和两张照片',
+  ])
+  const eventChips = write.getByRole('group', { name: '插入会变的内容' })
+  await expect(eventChips.getByRole('button')).toHaveCount(3)
+  for (const field of ['多久', '名字', '备注']) {
+    await expect(
+      eventChips.getByRole('button', { name: `＋ ${field}`, exact: true }),
+    ).toBeVisible()
+  }
+  await expect(
+    eventChips.getByRole('button', { name: '＋ 地点', exact: true }),
+  ).toHaveCount(0)
+
+  // 开头只是普通文字：只删一半不会整块删掉。
+  await area.evaluate((element) => {
+    const textarea = element as HTMLTextAreaElement
+    textarea.focus()
+    textarea.setSelectionRange(4, 4)
+  })
+  await page.keyboard.press('Backspace')
+  await expect(area).toHaveValue('【小日】⏰ {多久}后：{名字}{备注}')
+  expect((await preview.innerText()).split('\n')).toEqual([
+    '【小日】⏰ 15 分钟后：交材料',
+    '带身份证和两张照片',
+  ])
+
+  // 删掉开头、存好再打开还是没有；插入按钮仍各自正确。
+  await area.fill('⏰ {多久}后：{名字}{备注}')
+  expect((await preview.innerText()).split('\n')).toEqual([
+    '⏰ 15 分钟后：交材料',
+    '带身份证和两张照片',
+  ])
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(write).toHaveCount(0)
+  expect(
+    (
+      await eventDialog.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['⏰ 15 分钟后：交材料', '带身份证和两张照片'])
+  await eventDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expect(eventDialog).toHaveCount(0)
+  await expectServerPrefs(page, {
+    notify: {
+      itemReminder: {
+        enabled: true,
+        text: '⏰ {多久}后：{名字}{备注}',
+        full: true,
+      },
+      course: { enabled: true },
+    },
+  })
+
+  // 刷新再打开，日程还是没有开头；课程还是默认带开头。
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const reopenedEvent = await openNotificationRow(page, '日程')
+  expect(
+    (
+      await reopenedEvent.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['⏰ 15 分钟后：交材料', '带身份证和两张照片'])
+  await reopenedEvent
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await expect(write.locator('textarea')).toHaveValue(
+    '⏰ {多久}后：{名字}{备注}',
+  )
+  // 换成别的开头，预览跟着改。
+  await write.locator('textarea').fill('小本本 ⏰ {多久}后：{名字}{备注}')
+  expect(
+    (
+      await write.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['小本本 ⏰ 15 分钟后：交材料', '带身份证和两张照片'])
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await reopenedEvent
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expectServerPrefs(page, {
+    notify: {
+      itemReminder: {
+        enabled: true,
+        text: '小本本 ⏰ {多久}后：{名字}{备注}',
+        full: true,
+      },
+      course: { enabled: true },
+    },
+  })
+
+  // 课程：插入按钮是多久、名字、地点，没有备注；改课程不动日程。
+  const courseDialog = await openNotificationRow(page, '课程')
+  await expect(
+    courseDialog.locator('.hd-card p.hd-text-body'),
+  ).toHaveText('【小日子】⏰ 15 分钟后：大学英语 @B205')
+  await courseDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  area = write.locator('textarea')
+  await expect(area).toHaveValue('【小日子】⏰ {多久}后：{名字} {地点}')
+  const courseChips = write.getByRole('group', { name: '插入会变的内容' })
+  await expect(courseChips.getByRole('button')).toHaveCount(3)
+  for (const field of ['多久', '名字', '地点']) {
+    await expect(
+      courseChips.getByRole('button', { name: `＋ ${field}`, exact: true }),
+    ).toBeVisible()
+  }
+  await expect(
+    courseChips.getByRole('button', { name: '＋ 备注', exact: true }),
+  ).toHaveCount(0)
+  await area.fill('📚 {名字} {地点}')
+  await expect(write.locator('.hd-card p.hd-text-body')).toHaveText(
+    '📚 大学英语 @B205',
+  )
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(courseDialog.locator('.hd-card p.hd-text-body')).toHaveText(
+    '📚 大学英语 @B205',
+  )
+  await courseDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expectServerPrefs(page, {
+    notify: {
+      course: { enabled: true, text: '📚 {名字} {地点}', full: true },
+      itemReminder: {
+        enabled: true,
+        text: '小本本 ⏰ {多久}后：{名字}{备注}',
+        full: true,
+      },
+    },
+  })
+
+  // 刷新后两行各是各的。
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const eventAfter = await openNotificationRow(page, '日程')
+  expect(
+    (
+      await eventAfter.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['小本本 ⏰ 15 分钟后：交材料', '带身份证和两张照片'])
+  await eventAfter.getByRole('button', { name: '取消', exact: true }).click()
+  const courseAfter = await openNotificationRow(page, '课程')
+  await expect(courseAfter.locator('.hd-card p.hd-text-body')).toHaveText(
+    '📚 大学英语 @B205',
+  )
+
+  // 整框清空等于用回原来的（带开头），日程不受影响。
+  await courseAfter
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('')
+  await expect(write.locator('.hd-card p.hd-text-body')).toHaveText(
+    '【小日子】⏰ 15 分钟后：大学英语 @B205',
+  )
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await expect(courseAfter.locator('.hd-card p.hd-text-body')).toHaveText(
+    '【小日子】⏰ 15 分钟后：大学英语 @B205',
+  )
+  await courseAfter
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expect
+    .poll(async () => {
+      const prefs = (await readServerPrefs(page)) as {
+        notify: { course: unknown; itemReminder: unknown }
+      }
+      return {
+        course: prefs.notify.course,
+        event: prefs.notify.itemReminder,
+      }
+    })
+    .toEqual({
+      course: { enabled: true },
+      event: {
+        enabled: true,
+        text: '小本本 ⏰ {多久}后：{名字}{备注}',
+        full: true,
+      },
+    })
+
+  // 以前存的文字没有开头：打开时自动带上开头。
+  const legacyStatus = await page.evaluate(async () => {
+    const res = await fetch('/api/prefs', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        notify: {
+          habit: {
+            enabled: true,
+            time: '21:00',
+            text: '以前写的 {几个} 个：{习惯}',
+          },
+        },
+      }),
+    })
+    return res.status
+  })
+  expect(legacyStatus).toBe(200)
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  const legacyDialog = await openNotificationRow(page, '打卡')
+  await legacyDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await expect(write.locator('textarea')).toHaveValue(
+    '【小日子】以前写的 {几个} 个：{习惯}',
+  )
+  await expect(write.locator('.hd-card p.hd-text-body')).toHaveText(
+    '【小日子】以前写的 2 个：背单词、刷题',
+  )
+  await write.getByRole('button', { name: '取消', exact: true }).click()
+  await legacyDialog
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+
+  // 有开头时换行照框里显示。
+  const summaryDialog = await openNotificationRow(page, '每日汇总')
+  await summaryDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('【小日子】第一行\n第二行')
+  expect(
+    (
+      await write.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['【小日子】第一行', '第二行'])
+  await write.getByRole('button', { name: '取消', exact: true }).click()
+  await summaryDialog
+    .getByRole('button', { name: '取消', exact: true })
+    .click()
+})
+
+test('日程和课程分开存：改一个不动另一个；存到一半断网再打开都不丢', async ({
+  page,
+}, testInfo) => {
+  await resetPrefs(page, accountAt(testInfo, 'migrateUsers', 9))
+  await page.goto('/settings/notifications')
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+
+  // 先改日程存好。
+  let eventDialog = await openNotificationRow(page, '日程')
+  await eventDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  let write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('日程新字 {名字}{备注}')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await eventDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expectServerPrefs(page, {
+    notify: {
+      itemReminder: {
+        enabled: true,
+        text: '日程新字 {名字}{备注}',
+        full: true,
+      },
+      course: { enabled: true },
+    },
+  })
+
+  // 再改课程时断网：课程弹回原来的，日程没丢。
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() === 'PATCH') {
+      await route.abort('failed')
+      return
+    }
+    await route.continue()
+  })
+  let courseDialog = await openNotificationRow(page, '课程')
+  await courseDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('课程新字 {名字} {地点}')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await courseDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expect(page.locator('.hd-toast')).toContainText('没存上，已经改回来了')
+  await page
+    .locator('.hd-toast')
+    .getByRole('button', { name: '知道了' })
+    .click()
+  await page.unroute('**/api/prefs')
+  await expectServerPrefs(page, {
+    notify: {
+      itemReminder: {
+        enabled: true,
+        text: '日程新字 {名字}{备注}',
+        full: true,
+      },
+      course: { enabled: true },
+    },
+  })
+
+  // 重新打开：日程是新的，课程还是原来的默认。
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  eventDialog = await openNotificationRow(page, '日程')
+  expect(
+    (
+      await eventDialog.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['日程新字 交材料', '带身份证和两张照片'])
+  await eventDialog.getByRole('button', { name: '取消', exact: true }).click()
+  courseDialog = await openNotificationRow(page, '课程')
+  await expect(courseDialog.locator('.hd-card p.hd-text-body')).toHaveText(
+    '【小日子】⏰ 15 分钟后：大学英语 @B205',
+  )
+  await courseDialog.getByRole('button', { name: '取消', exact: true }).click()
+
+  // 课程存好后再断网改日程：课程没丢，日程还是上一次存好的。
+  courseDialog = await openNotificationRow(page, '课程')
+  await courseDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('课程新字 {名字} {地点}')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await courseDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expectServerPrefs(page, {
+    notify: {
+      itemReminder: {
+        enabled: true,
+        text: '日程新字 {名字}{备注}',
+        full: true,
+      },
+      course: { enabled: true, text: '课程新字 {名字} {地点}', full: true },
+    },
+  })
+
+  await page.route('**/api/prefs', async (route) => {
+    if (route.request().method() === 'PATCH') {
+      await route.abort('failed')
+      return
+    }
+    await route.continue()
+  })
+  eventDialog = await openNotificationRow(page, '日程')
+  await eventDialog
+    .getByRole('button', { name: '自己写', exact: true })
+    .click()
+  write = page.getByRole('dialog', { name: '自己写' })
+  await write.locator('textarea').fill('日程又改 {名字}{备注}')
+  await write.getByRole('button', { name: '写好了', exact: true }).click()
+  await eventDialog
+    .getByRole('button', { name: '确定', exact: true })
+    .click()
+  await expect(page.locator('.hd-toast')).toContainText('没存上，已经改回来了')
+  await page
+    .locator('.hd-toast')
+    .getByRole('button', { name: '知道了' })
+    .click()
+  await page.unroute('**/api/prefs')
+
+  // 再打开两条都还是最后存好的，谁也没盖掉谁。
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: '消息提醒', level: 1 }),
+  ).toBeVisible()
+  eventDialog = await openNotificationRow(page, '日程')
+  expect(
+    (
+      await eventDialog.locator('.hd-card p.hd-text-body').innerText()
+    ).split('\n'),
+  ).toEqual(['日程新字 交材料', '带身份证和两张照片'])
+  await eventDialog.getByRole('button', { name: '取消', exact: true }).click()
+  courseDialog = await openNotificationRow(page, '课程')
+  await expect(courseDialog.locator('.hd-card p.hd-text-body')).toHaveText(
+    '课程新字 大学英语 @B205',
+  )
+  await courseDialog.getByRole('button', { name: '取消', exact: true }).click()
 })

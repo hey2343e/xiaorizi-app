@@ -23,6 +23,7 @@ import {
   scopeHintsForForm,
   type EventFormState,
 } from './eventForm.ts'
+import { dailyValueOrLast } from './deadlineDaily.ts'
 import { repeatSame } from './eventRepeat.ts'
 import { EventSheetFields } from './EventSheetFields.tsx'
 import {
@@ -47,7 +48,7 @@ function hasMoreContent(
 ): boolean {
   return (
     form.repeat.type !== 'none' ||
-    form.remindMinutes !== null ||
+    (form.kind !== 'deadline' && form.remindMinutes !== null) ||
     form.note.trim() !== '' ||
     form.categoryId !== resolveActiveCategoryId(null, categories)
   )
@@ -146,6 +147,10 @@ export function EventSheet({
   const [initial, setInitial] = useState<EventFormState>(localInfo.form)
   const [form, setForm] = useState<EventFormState>(localInfo.form)
   const formRef = useRef<EventFormState>(localInfo.form)
+  /** 弹窗没关之前，关了再开「每天提醒」还把刚才选的恢复出来。 */
+  const lastDailyRef = useRef<number | null>(
+    localInfo.form.deadlineRemindMinutes,
+  )
   const [eventFirstDate, setEventFirstDate] = useState(localInfo.eventFirstDate)
   const [recurring, setRecurring] = useState(localInfo.recurring)
   const [baseSaveId, setBaseSaveId] = useState('')
@@ -254,6 +259,7 @@ export function EventSheet({
         }
         if (decision.outcome === 'replace') {
           applyForm(decision.form)
+          lastDailyRef.current = decision.form.deadlineRemindMinutes
           setRepeatTouched(false)
         }
         setMore(
@@ -424,6 +430,66 @@ export function EventSheet({
     )
   }
 
+  const saveRepeatChoice = (choice: EventFormState['repeat']): void => {
+    repeatEditSeqRef.current += 1
+    const expected = changeFormDate(initial, form.date, {
+      repeatTouched: false,
+      initialRepeat: initial.repeat,
+      initialDate: initial.date,
+    }).repeat
+    setRepeatTouched(!repeatSame(choice, expected))
+    changeForm((previous) => ({ ...previous, repeat: choice }))
+    setSub('')
+  }
+
+  const convertDeadlineToDaily = (): void => {
+    repeatEditSeqRef.current += 1
+    const choice: EventFormState['repeat'] = { type: 'none' }
+    const expected = changeFormDate(initial, form.date, {
+      repeatTouched: false,
+      initialRepeat: initial.repeat,
+      initialDate: initial.date,
+    }).repeat
+    setRepeatTouched(!repeatSame(choice, expected))
+    const dailyValue = dailyValueOrLast(
+      lastDailyRef.current ?? formRef.current.deadlineRemindMinutes,
+    )
+    lastDailyRef.current = dailyValue
+    changeForm((previous) => ({
+      ...previous,
+      repeat: choice,
+      deadlineRemindMinutes: dailyValue,
+    }))
+    setSub('')
+  }
+
+  const toggleDailyReminder = (on: boolean): void => {
+    if (on) {
+      const dailyValue = dailyValueOrLast(
+        lastDailyRef.current ?? formRef.current.deadlineRemindMinutes,
+      )
+      lastDailyRef.current = dailyValue
+      changeForm((previous) => ({
+        ...previous,
+        deadlineRemindMinutes: dailyValue,
+      }))
+      return
+    }
+    if (formRef.current.deadlineRemindMinutes !== null) {
+      lastDailyRef.current = formRef.current.deadlineRemindMinutes
+    }
+    changeForm((previous) => ({ ...previous, deadlineRemindMinutes: null }))
+  }
+
+  const saveDailyReminder = (value: number): void => {
+    lastDailyRef.current = value
+    changeForm((previous) => ({
+      ...previous,
+      deadlineRemindMinutes: value,
+    }))
+    setSub('')
+  }
+
   const deleteTargetFor = (): CalendarItem | null => {
     if (!item) return null
     return {
@@ -533,6 +599,10 @@ export function EventSheet({
             monthTurn={prefs.effects.monthTurn}
             onCustomDatesChange={(dates) => prefs.updateCustomDates(dates)}
             onCustomTimesChange={(times) => prefs.updateCustomTimes(times)}
+            notify={prefs.notify}
+            now={Date.now()}
+            timeZone={currentTimeZone()}
+            onToggleDaily={toggleDailyReminder}
             onFormChange={changeForm}
             onOpenSub={(name) => setSub(name)}
             onDelete={handleDelete}
@@ -553,17 +623,9 @@ export function EventSheet({
         repeatTouched={repeatTouched}
         onSub={setSub}
         onForceClose={forceClose}
-        onSaveRepeat={(choice) => {
-          repeatEditSeqRef.current += 1
-          const expected = changeFormDate(initial, form.date, {
-            repeatTouched: false,
-            initialRepeat: initial.repeat,
-            initialDate: initial.date,
-          }).repeat
-          setRepeatTouched(!repeatSame(choice, expected))
-          changeForm((previous) => ({ ...previous, repeat: choice }))
-          setSub('')
-        }}
+        onSaveRepeat={saveRepeatChoice}
+        onConvertToDaily={convertDeadlineToDaily}
+        onSaveDaily={saveDailyReminder}
         onSaveRemind={(value) => {
           changeForm((previous) => ({ ...previous, remindMinutes: value }))
           setSub('')

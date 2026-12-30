@@ -10,8 +10,30 @@ import {
   parseDateParts,
   weekdayIndexMonday,
 } from '../../../shared/logic/dateTime'
-import { getHoliday } from '../../../shared/logic/holidays'
+import { getHoliday, isMakeupWorkday } from '../../../shared/logic/holidays'
+import type { HolidayInfo } from '../../../shared/logic/holidays'
 import type { CalendarItem } from './types'
+import { calendarPerf } from './calendarPerf'
+
+/** 放假信息只跟日期有关，算过的存下来，不重复解析日期和查找范围。 */
+const holidayCache = new Map<string, HolidayInfo | null>()
+const makeupCache = new Map<string, boolean>()
+
+export function holidayAt(date: string): HolidayInfo | null {
+  if (holidayCache.has(date)) return holidayCache.get(date) ?? null
+  calendarPerf.holiday()
+  const value = getHoliday(date)
+  holidayCache.set(date, value)
+  return value
+}
+
+export function makeupWorkdayAt(date: string): boolean {
+  const cached = makeupCache.get(date)
+  if (cached !== undefined) return cached
+  const value = isMakeupWorkday(date)
+  makeupCache.set(date, value)
+  return value
+}
 
 /** 日历能翻到的月份范围：1900 年 1 月到 2100 年 12 月。 */
 export const MIN_MONTH_SERIAL = 1900 * 12
@@ -270,7 +292,7 @@ export function holidaySegments(
   let index = 0
   while (index < weekDates.length) {
     const date = weekDates[index]
-    if (!date || !getHoliday(date)) {
+    if (!date || !holidayAt(date)) {
       index += 1
       continue
     }
@@ -278,7 +300,7 @@ export function holidaySegments(
     let end = index
     while (end + 1 < weekDates.length) {
       const next = weekDates[end + 1]
-      if (!next || !getHoliday(next)) break
+      if (!next || !holidayAt(next)) break
       end += 1
     }
     const firstDate = weekDates[start] ?? ''
@@ -287,8 +309,8 @@ export function holidaySegments(
       startIndex: start,
       days: end - start + 1,
       seed: Number(firstDate.replaceAll('-', '')),
-      fromPrevious: getHoliday(addDays(firstDate, -1)) !== null,
-      toNext: getHoliday(addDays(lastDate, 1)) !== null,
+      fromPrevious: holidayAt(addDays(firstDate, -1)) !== null,
+      toNext: holidayAt(addDays(lastDate, 1)) !== null,
     })
     index = end + 1
   }

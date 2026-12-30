@@ -21,7 +21,7 @@ type RowKey = EditableKey | SwitchKey
 
 const GROUPS: readonly { title: string; rows: readonly RowKey[] }[] = [
   { title: '每天', rows: ['summary', 'habit'] },
-  { title: '日程', rows: ['deadline', 'itemReminder'] },
+  { title: '日程', rows: ['deadline', 'itemReminder', 'course'] },
   { title: '其他', rows: ['period', 'wish', 'backup', 'holiday', 'system'] },
 ]
 
@@ -54,6 +54,8 @@ function rowEndText(key: EditableKey, notify: Notify): string {
         : '关'
     case 'itemReminder':
       return notify.itemReminder.enabled ? '开' : '关'
+    case 'course':
+      return notify.course.enabled ? '开' : '关'
     case 'period':
       return notify.period.enabled
         ? `提前 ${notify.period.daysBefore} 天`
@@ -73,6 +75,8 @@ function rowIcon(key: EditableKey): ReactNode {
       return 'clock'
     case 'itemReminder':
       return 'calendar'
+    case 'course':
+      return 'study'
     case 'period':
       return (
         <span
@@ -86,7 +90,10 @@ function rowIcon(key: EditableKey): ReactNode {
 }
 
 function rowSubtitle(key: EditableKey): string | undefined {
-  return key === 'itemReminder' ? '提前多久，添加时再选' : undefined
+  if (key === 'itemReminder') return '提前多久，添加时再选'
+  // 1e-04 真的发课前提醒后，这里改成「提前多久，加课时再选」。
+  if (key === 'course') return '课表做好以后才会发'
+  return undefined
 }
 
 /** 消息提醒设置页（docs/02 第 8.3 节）。每个人看到的都一样，不分管理员。 */
@@ -161,6 +168,9 @@ export function NotifySettingsPage() {
         break
       case 'itemReminder':
         updateNotify('itemReminder', value as Notify['itemReminder'])
+        break
+      case 'course':
+        updateNotify('course', value as Notify['course'])
         break
       case 'period':
         updateNotify('period', value as Notify['period'])

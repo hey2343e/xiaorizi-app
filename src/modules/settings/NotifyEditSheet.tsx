@@ -49,11 +49,13 @@ export type EditableValue =
 function textFromDraft(def: EditDef, draft: NotifyDraft): {
   text?: string
   noNote?: true
+  full?: true
 } {
   const key = def.textKey
   if (!key || draft.text === undefined) return {}
   return resolveNotifyTextEntry(key, draft.text, {
     writeNoNote: supportsNotifyNote(key),
+    writeFull: true,
   })
 }
 
@@ -80,6 +82,8 @@ function valueFromDraft(def: EditDef, draft: NotifyDraft): EditableValue {
         ...text,
       }
     case 'itemReminder':
+      return { enabled: draft.enabled, ...text }
+    case 'course':
       return { enabled: draft.enabled, ...text }
     case 'period':
       return { enabled: draft.enabled, daysBefore: draft.daysBefore, ...text }
@@ -162,10 +166,11 @@ export function NotifyEditSheet({
   }
 
   const insertField = (name: string): void => {
-    if (write === null) return
+    if (write === null || !textKey) return
     const textarea = textareaRef.current
     const start = textarea?.selectionStart ?? write.length
     const end = textarea?.selectionEnd ?? start
+    const tokens = NOTIFY_TEXT_META[textKey].fields.map((field) => `{${field}}`)
     const token = `{${name}}`
     const result = insertWriteToken(
       write,
@@ -174,6 +179,7 @@ export function NotifyEditSheet({
       token,
       NOTIFY_TEXT_MAX_LENGTH,
       notifyTextLength,
+      tokens,
     )
     if (!result) return
     pendingCaretRef.current = result.caret
@@ -238,6 +244,7 @@ export function NotifyEditSheet({
             lengthOf={notifyTextLength}
             maxLines={NOTIFY_TEXT_MAX_LINES}
             allowNewline
+            tokens={NOTIFY_TEXT_META[textKey].fields.map((field) => `{${field}}`)}
             error={error ?? undefined}
             note="大括号里的会自动换成真的内容"
             onChange={handleWriteChange}
@@ -249,7 +256,7 @@ export function NotifyEditSheet({
             onInsert={insertField}
             onReset={resetToDefault}
           />
-          <WechatPreviewCard>{previewText}</WechatPreviewCard>
+          <WechatPreviewCard withPrefix={false}>{previewText}</WechatPreviewCard>
         </div>
       </BottomSheet>
     )
@@ -367,6 +374,7 @@ export function NotifyEditSheet({
               </div>
             ) : null}
             <WechatPreviewCard
+              withPrefix={def.key === 'wish'}
               action={
                 def.key === 'wish' ? (
                   <Button

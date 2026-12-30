@@ -129,6 +129,52 @@ describe('连续打卡：补打跨月、跨年、闰年', () => {
   })
 })
 
+describe('连续打卡：开了补打卡后的范围（07 第 4 节 C4、C5、C6）', () => {
+  it('C4 reach 7：往前 7 天以内可以，更早提示只能补最近 7 天', () => {
+    const options = { makeupReach: 7, firstCheckinDate: '2026-12-01' }
+    expect(canCheckIn('2026-12-08', TODAY, options)).toEqual({ ok: true })
+    expect(canCheckIn('2026-12-07', TODAY, options)).toEqual({
+      ok: false,
+      message: '只能补最近 7 天',
+    })
+  })
+
+  it('reach 30 时提示写 30；第一次打卡以前不能补（昨天除外）', () => {
+    const options = { makeupReach: 30, firstCheckinDate: '2026-12-10' }
+    expect(canCheckIn('2026-12-09', TODAY, options)).toEqual({
+      ok: false,
+      message: '第一次打卡以前的不能补',
+    })
+    expect(canCheckIn('2026-12-14', TODAY, options)).toEqual({ ok: true })
+    expect(canCheckIn('2026-11-01', TODAY, options)).toEqual({
+      ok: false,
+      message: '只能补最近 30 天',
+    })
+  })
+
+  it('一次都没打过只能打今天和昨天；今天永远可以', () => {
+    const options = { makeupReach: 7, firstCheckinDate: null }
+    expect(canCheckIn(TODAY, TODAY, options)).toEqual({ ok: true })
+    expect(canCheckIn('2026-12-14', TODAY, options)).toEqual({ ok: true })
+    expect(canCheckIn('2026-12-13', TODAY, options)).toEqual({
+      ok: false,
+      message: '第一次打卡以前的不能补',
+    })
+  })
+
+  it('不传补打范围时和原来一字不差', () => {
+    expect(canCheckIn('2026-12-14', TODAY)).toEqual({ ok: true })
+    expect(canCheckIn('2026-12-13', TODAY)).toEqual({
+      ok: false,
+      message: '只能补打前一天',
+    })
+    expect(canCheckIn('2026-12-16', TODAY)).toEqual({
+      ok: false,
+      message: '还没到这一天',
+    })
+  })
+})
+
 describe('连续打卡：边界与容错', () => {
   it('休息日当天也打了，照样算 1 天', () => {
     expect(

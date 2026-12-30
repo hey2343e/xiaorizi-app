@@ -10,7 +10,11 @@ import {
   isNextDayItem,
   isOverdueDeadline,
 } from './calendarPlainText'
-import { agendaEntryKey, agendaSideTimeText } from './agenda'
+import {
+  agendaEntryKey,
+  agendaSideTimeText,
+  upcomingDailyTimeLabel,
+} from './agenda'
 import type { AgendaEntry } from './agenda'
 import type { CalendarItem } from './types'
 
@@ -27,6 +31,8 @@ export interface ItemRowProps {
   agenda?: boolean
   /** 昨天开始、过了半夜还没结束的那一条 */
   tail?: boolean
+  /** 今天页排在今天后面的「每天提醒」截止：左边写「N 天后」，标题下面写日期和钟点 */
+  upcoming?: boolean
   /** 以前没做完的：左侧不写时间，标题下面写哪天的几点 */
   late?: boolean
   /** 「日期在左」：时间写在标题下面，左边不再单独一列时间 */
@@ -53,6 +59,7 @@ export const ItemRow = memo(function ItemRow({
   agenda = false,
   tail = false,
   late = false,
+  upcoming = false,
   side = false,
   onToggle,
   onEdit,
@@ -69,7 +76,12 @@ export const ItemRow = memo(function ItemRow({
     ? '23:59'
     : (item.startTime ?? '23:59')
 
-  const tag = overdue ? (
+  const upcomingTime = upcoming
+    ? upcomingDailyTimeLabel(item.date, today)
+    : null
+  const tag = upcoming ? (
+    '截止'
+  ) : overdue ? (
     <span className="inline-flex items-center gap-1">
       <Icon name="alert" className="size-4" />
       过期了
@@ -84,9 +96,11 @@ export const ItemRow = memo(function ItemRow({
     '日程'
   )
 
-  const subtitle = side
-    ? agendaSideTimeText(item, { late, tail })
-    : late
+  const subtitle = upcoming
+    ? `${shortDate(item.date)} ${item.startTime ?? '23:59'}`
+    : side
+      ? agendaSideTimeText(item, { late, tail })
+      : late
       ? `${shortDate(item.date)} ${lateTime}`
       : tail && item.endTime !== null
         ? `到今天 ${item.endTime}`
@@ -94,7 +108,9 @@ export const ItemRow = memo(function ItemRow({
           ? `到第二天 ${item.endTime}`
           : undefined
 
-  const timeNode = side || late ? undefined : tail ? (
+  const timeNode = side || late ? undefined : upcoming ? (
+    upcomingTime
+  ) : tail ? (
     <>
       昨天
       <br />
@@ -178,6 +194,7 @@ export function AgendaRows({
             agenda
             tail={entry.tail}
             late={late}
+            upcoming={entry.upcoming}
             side={side}
             today={actions.today}
             clockDate={actions.clockDate}

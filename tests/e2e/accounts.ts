@@ -38,10 +38,39 @@ export type AccountPool =
 // 每个槽位按「角色 × 重复轮数」连续存放；普通账号池每个槽位 3 个账号，
 // 节日装扮有些用例一次要 2～3 个账号，每个槽位留 9 个；
 // 按住的日子拖动、周视图里点名的几条要用 --repeat-each=10，每个槽位留 10 个账号。
+// done-place 用的 todayUsers 槽位 16～23 也要支持 --repeat-each=10：
+// 预置 todayUsers 每个槽位只有 3 个，第 4～10 轮从 backKeyBrowserUsers 没用到的
+// 前 56 个预置账号借（那个池只用到下标 120 起，前面 0～119 一直空着）。
 // 每个槽位预留几轮 repeat-each；不写的按 3 轮算。
 const POOL_REPEATS: Partial<Record<AccountPool, number>> = {
   dayDragUsers: 10,
   weekViewUsers: 10,
+}
+
+const DONE_PLACE_SLOTS = { first: 16, last: 23 } as const
+const DONE_PLACE_EXTRA_REPEATS = 10
+
+/** done-place 第 4～10 轮改用的预置账号下标；不借的话返回 null。 */
+function spareIndexForRepeat(
+  pool: AccountPool,
+  slot: number,
+  repeatEachIndex: number,
+  roleIndex: number,
+): number | null {
+  if (
+    pool !== 'todayUsers' ||
+    roleIndex !== 0 ||
+    slot < DONE_PLACE_SLOTS.first ||
+    slot > DONE_PLACE_SLOTS.last ||
+    repeatEachIndex < 3 ||
+    repeatEachIndex >= DONE_PLACE_EXTRA_REPEATS
+  ) {
+    return null
+  }
+  return (
+    (slot - DONE_PLACE_SLOTS.first) * (DONE_PLACE_EXTRA_REPEATS - 3) +
+    (repeatEachIndex - 3)
+  )
 }
 
 const POOL_STRIDE: Record<AccountPool, number> = {
@@ -154,7 +183,7 @@ export const ACCOUNT_ALLOCATIONS = {
   'calendarEditUsers:25': { spec: 'calendar-edit.spec.ts', title: '26. E55：每年 12 月 28 日、一次挪到次年 1 月 2 日，点开只改标题能存上' },
   'calendarEditUsers:26': { spec: 'calendar-edit.spec.ts', title: '27. E31、E32：挪过日子的每周重复改自定义到某天，星期几按原来那天算' },
   'calendarEditUsers:27': { spec: 'calendar-edit.spec.ts', title: '28. E56：每年一次挪到次年 1 月 2 日，加结束日期仍按 12 月 28 日' },
-  'calendarEditUsers:28': { spec: 'calendar-edit.spec.ts', title: '29. 全天开关和日程截止互切时提醒对不上的清成不提醒，时间不丢' },
+  'calendarEditUsers:28': { spec: 'calendar-edit.spec.ts', title: '29. 全天开关清成不提醒；日程和截止互切时两边的提醒各留各的，时间不丢' },
   'calendarEditUsers:29': { spec: 'calendar-edit.spec.ts', title: '30. 上次存好了没发到也能接着存（换日期换标题）；放弃后悄悄重取把服务器上有的显示出来' },
   'calendarEditUsers:30': { spec: 'calendar-edit.spec.ts', title: '31. 第 6 节 1：每周二全部回应丢了或没发到，另一台手机改了一次，再存全部要锁住' },
   'calendarEditUsers:31': { spec: 'calendar-edit.spec.ts', title: '32. 第 6 节 2：新建回应丢了，另一台手机挪走写备注要锁住；删掉了就说已经删掉了' },
@@ -171,6 +200,12 @@ export const ACCOUNT_ALLOCATIONS = {
   'calendarEditUsers:42': { spec: 'calendar-edit.spec.ts', title: '43. 第 6 节 7：存全部把日期往前挪一周，没看过月份的备注挪进眼前，重取没回来就点开改标题备注还在' },
   'calendarEditUsers:43': { spec: 'calendar-edit.spec.ts', title: '44. 第 6 节 8：取得慢时先动手，一样能存、不一样锁住、取不到能重试；关了弹窗回来的不再动弹窗' },
   'calendarEditUsers:44': { spec: 'page-flip.spec.ts', title: '翻到一半松手弹回不改日期也不多历史；连滑 4 次停在对的月份' },
+  'calendarEditUsers:45': { spec: 'deadline-daily.spec.ts', title: '1. 加一条截止：开关和每天提醒弹窗、取消和下滑不改、关了再开还在、改日期和重复跟着变、切换不串、保存再打开不用展开更多选项' },
+  'calendarEditUsers:46': { spec: 'deadline-daily.spec.ts', title: '2. 重复截止：小字跟着变，「改成每天提醒」要再点保存才存' },
+  'calendarEditUsers:47': { spec: 'deadline-daily.spec.ts', title: '3. 重复截止只改这一次：每天提醒留在原处，没动它的别清掉' },
+  'calendarEditUsers:48': { spec: 'deadline-daily.spec.ts', title: '4. 每天提醒的截止：断网重发和删除撤销后都留得住' },
+  'calendarEditUsers:49': { spec: 'deadline-daily.spec.ts', title: '5. 新弹窗 320 宽、125% 字号、夜间、键盘高度下按钮够得到，读屏和返回键照旧' },
+  'calendarEditUsers:50': { spec: 'deadline-daily.spec.ts', title: '每天提醒里「微信里会看到」照用户写的文字显示，不再多加开头' },
   'dayDragUsers:0': { spec: 'day-drag.spec.ts', title: '1. 不重复的日程、截止、全天、跨半夜：界面、接口、刷新以后' },
   'dayDragUsers:1': { spec: 'day-drag.spec.ts', title: '2a. 重复的每天和每周多选：挪到本来就有同一条的那天' },
   'dayDragUsers:2': { spec: 'day-drag.spec.ts', title: '3. 挪到以前的日子、没展开就松手、展开时幽灵按时间插进去' },
@@ -245,6 +280,17 @@ export const ACCOUNT_ALLOCATIONS = {
   'backKeyBrowserUsers:49': { spec: 'back-key-browser.spec.ts', title: '完整 Chromium 用「取消」关掉弹窗后按 1 次返回，回到「我的」' },
   'backKeyBrowserUsers:51': { spec: 'back-key-browser.spec.ts', title: '完整 Chromium 按过返回后碰一下屏幕，记录又补满 6 条' },
   'backKeyBrowserUsers:50': { spec: 'back-key-browser.spec.ts', title: '完整 Chromium 点开一天再进年历：返回回月历，再返回才离开日历' },
+  'todayUsers:16': { spec: 'done-place.spec.ts', title: '1. 收成一行：勾了等 1.3 秒再挪；展开时再做完按时间顺序；取消最后一个那一行消失；全做完只剩一行' },
+  'todayUsers:17': { spec: 'done-place.spec.ts', title: '2. 1.3 秒里又勾一个：重新等，最后一起挪；又取消：不挪；没存上：弹回没做完，留在上面' },
+  'todayUsers:18': { spec: 'done-place.spec.ts', title: '3. 勾了以后重新拿一次列表不会提前跳；别的设备改的、手动刷新直接按新的放' },
+  'todayUsers:19': { spec: 'done-place.spec.ts', title: '4. 时间到了，手指正按着列表、正在左滑、弹窗开着：先不挪，松手、收回、关掉以后再挪' },
+  'todayUsers:20': { spec: 'done-place.spec.ts', title: '5. 焦点在被收起来的那一行上：移到「做完的 N 个」，有 aria-expanded，键盘能展开' },
+  'todayUsers:21': { spec: 'done-place.spec.ts', title: '6. 重复日程同一天出现、跨夜、同名、同一时间：key 不撞，顺序和原来一样' },
+  'todayUsers:22': { spec: 'done-place.spec.ts', title: '7. 留在原处和现在一样不等不动没动画；减少动态效果时直接换' },
+  'todayUsers:23': { spec: 'done-place.spec.ts', title: '8. 离开页面、切后台、换天：没到点的计时器要清掉，换天直接按新的放' },
+  'todayUsers:24': { spec: 'appearance-levels.spec.ts', title: '1. 外观第二级七行，三个第三级能进、能改、刷新还在、返回对，系统返回一级一级退' },
+  'todayUsers:25': { spec: 'appearance-levels.spec.ts', title: '2. 外观三级：320 宽、125% 字号、夜间不出格；无障碍检查' },
+  'todayUsers:26': { spec: 'appearance-levels.spec.ts', title: '3. 设置在第三级里改了，回今天页马上按新的放' },
   'todayUsers:30': { spec: 'today.spec.ts', title: '1. 没有安排：日期带小字、太阳空状态、只有 +，没有刷新按钮' },
   'todayUsers:31': { spec: 'today.spec.ts', title: '2. 今天的顺序：昨天跨半夜最前、全天、按钟点；勾的是昨天那一次，到点消失；截止写今天截止或过期了' },
   'todayUsers:32': { spec: 'today.spec.ts', title: '3. 以前没做完的：只找 30 天、近的在前、超过 3 条先露 2 条；勾了留着，刷新和离开页面才收走' },
@@ -270,6 +316,11 @@ export const ACCOUNT_ALLOCATIONS = {
   'todayUsers:53': { spec: 'today.spec.ts', title: '19. 过了月底零点，新月份没取过还是骨架屏；取回来才显示' },
   'todayUsers:54': { spec: 'today.spec.ts', title: '20. 农历代码没下载到，安排的行照常显示；小字失败不弹提示条，联网和切回前台各再试一次' },
   'todayUsers:55': { spec: 'today.spec.ts', title: '21. 核对先发后回、换段取数后发先回：没合并的 1 月不记取过，跨到 1 月 1 日先骨架屏再显示安排' },
+  'todayUsers:56': { spec: 'deadline-daily.spec.ts', title: '6. 今天页：每天提醒的截止排在今天后面、去重、首页只多一个请求、勾了留着刷新收走、取消勾选改日期删除撤销马上对' },
+  'todayUsers:57': { spec: 'deadline-daily.spec.ts', title: '7. 今天页：daily=1 拿不到今天照常显示；断网看上次看过的' },
+  'todayUsers:58': { spec: 'deadline-daily.spec.ts', title: '8. 今天页：过零点换天，到了截止那天和平常的截止一样；换时区重算' },
+  'categoryUsers:30': { spec: 'page-flip.spec.ts', title: '按下就备好纸但不露出来：点日期照常打开不翻页不多历史' },
+  'categoryUsers:31': { spec: 'page-flip.spec.ts', title: '按住不动一会儿再拖：第一帧纸就跟着手指走' },
   'festivalUsers:0': { spec: 'festival.spec.ts', title: '平常日子不请求节日代码；12月19日、20日、26日、27日的边界' },
   'festivalUsers:1': { spec: 'festival.spec.ts', title: '三个位置都在对的地方；今天、日历、我的之间切换不重挂顶上一串，帽子跟着标题；登录页、别的设置页没有' },
   'festivalUsers:2': { spec: 'festival.spec.ts', title: '开着页面过零点：12月31日到1月1日旗子翻过去、放一阵、不拆掉重挂，今天页日期跟着变，并记下年份' },
@@ -326,6 +377,8 @@ export const ACCOUNT_ALLOCATIONS = {
   'prefsUsers:14': { spec: 'prefs.spec.ts', title: '旧浏览器没有 Intl.Segmenter：首页照常打开，「自己写」能写能存' },
   'prefsUsers:15': { spec: 'prefs.spec.ts', title: '自己写输入：组字不吞字、粘贴不切表情、{备注} 不被吃掉' },
   'prefsUsers:16': { spec: 'prefs.spec.ts', title: '自己写换行：回车换行、示例跟着换、5 行上限、粘贴 6 行、输入法回车、保存刷新、320 宽键盘' },
+  'migrateUsers:8': { spec: 'prefs.spec.ts', title: '开头写在框里：日程课程各改各的、删掉改成别的清空、旧文字自动补、插入按钮各自对' },
+  'migrateUsers:9': { spec: 'prefs.spec.ts', title: '日程和课程分开存：改一个不动另一个；存到一半断网再打开都不丢' },
   'dayViewUsers:0': { spec: 'day-view.spec.ts', title: '1. 日视图：标题小字、日期条、跨半夜、并排、全天截止' },
   'dayViewUsers:1': { spec: 'day-view.spec.ts', title: '2. 日视图换天：按钮模式箭头换天，左右滑只拖画布绝不换天' },
   'dayViewUsers:2': { spec: 'day-view.spec.ts', title: '3. 日视图换天：翻页模式没到头不换天，到头才换' },
@@ -559,6 +612,27 @@ export function accountAt(
   const users = infoForTest(testInfo)[pool]
   if (!Array.isArray(users)) {
     throw new Error(`test-info.json 里缺少预置账号池 ${pool}`)
+  }
+  const spareIndex = spareIndexForRepeat(
+    pool,
+    slot,
+    testInfo.repeatEachIndex,
+    roleIndex,
+  )
+  if (spareIndex !== null) {
+    const spare = infoForTest(testInfo).backKeyBrowserUsers
+    if (!Array.isArray(spare)) {
+      throw new Error('test-info.json 里缺少预置账号池 backKeyBrowserUsers')
+    }
+    const user = (spare as E2eUser[])[spareIndex]
+    if (!user) {
+      throw new Error(
+        `预置账号不够：todayUsers 槽位 ${slot} 第 ${
+          testInfo.repeatEachIndex + 1
+        } 轮借不到 spare 账号（下标 ${spareIndex}）`,
+      )
+    }
+    return user
   }
   const index = accountIndex(pool, slot, testInfo.repeatEachIndex, roleIndex)
   const user = (users as E2eUser[])[index]

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import {
@@ -54,11 +54,15 @@ export function RegisterPage() {
   const { locked, lockLeft, lockRef, registerLock } =
     useAccountLock('register')
 
-  const [linkCode] = useState(() =>
+  const [linkCode, setLinkCode] = useState(() =>
     typeof window === 'undefined' ? '' : inviteFromHash(window.location.hash),
   )
   const cameFromLink = linkCode.length > 0
   const [code, setCode] = useState(linkCode)
+  const codeEditedRef = useRef(false)
+  const lastHashRef = useRef(
+    typeof window === 'undefined' ? '' : window.location.hash,
+  )
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [password2, setPassword2] = useState('')
@@ -79,6 +83,28 @@ export function RegisterPage() {
   const usernameRef = useRef<HTMLInputElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
   const password2Ref = useRef<HTMLInputElement>(null)
+
+  // 页面开着时网址 # 后面的邀请码换了：自己没手动改过就跟过去，改过的不覆盖。
+  useEffect(() => {
+    const syncFromHash = (): void => {
+      const hash = typeof window === 'undefined' ? '' : window.location.hash
+      if (hash === lastHashRef.current) return
+      lastHashRef.current = hash
+      const next = inviteFromHash(hash)
+      setLinkCode(next)
+      if (codeEditedRef.current) return
+      setCode(next)
+      setCodeServerError(null)
+      setShake(false)
+      setLost(false)
+    }
+    window.addEventListener('hashchange', syncFromHash)
+    window.addEventListener('popstate', syncFromHash)
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash)
+      window.removeEventListener('popstate', syncFromHash)
+    }
+  }, [])
 
   const codeBlank = isInviteBlank(code)
   const usernameError = usernameClientError(username)
@@ -233,9 +259,11 @@ export function RegisterPage() {
             maxLength={INVITE_INPUT_MAX_LENGTH}
             value={code}
             onChange={(event) => {
+              codeEditedRef.current = true
               setCode(event.target.value)
               setCodeServerError(null)
               setShake(false)
+              setLost(false)
             }}
             note={showPrefilled ? '已经帮你填好了' : '8 位，大小写都行'}
             error={codeError}

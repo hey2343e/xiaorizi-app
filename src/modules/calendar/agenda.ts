@@ -12,6 +12,11 @@ import {
   DEFAULT_TIME_ZONE,
   zonedDateTimeToInstant,
 } from '../../../shared/logic/timezone'
+import {
+  dailyReminderSchedule,
+  isValidDailyReminderValue,
+  pickDailyReminderOccurrence,
+} from '../../../shared/logic/dailyReminder'
 import type { CalendarItem } from './types'
 import { dateMonthSerial, sortCalendarItems } from './calendarMath'
 import type { CalendarDateRange } from './calendarMath'
@@ -32,6 +37,8 @@ export interface AgendaEntry {
   date: string
   /** 昨天开始、过了半夜还没结束的 */
   tail?: boolean
+  /** 今天页排在今天后面的「每天提醒」截止 */
+  upcoming?: boolean
 }
 
 /** 同一条原始安排里的同一次（重复的每一次分开算）。 */
@@ -273,4 +280,90 @@ export function nextTailEnd(
     if (next === null || endMs < next) next = endMs
   }
   return next
+}
+
+function dayNumberUtc(date: string): number {
+  const parts = parseDateParts(date)
+  if (!parts) return Number.NaN
+  return Math.round(
+    Date.UTC(parts.year, parts.month - 1, parts.day) / 86_400_000,
+  )
+}
+
+/** 今天页那个还没到期的截止左边写什么：明天、或者 N 天后。 */
+export function upcomingDailyTimeLabel(date: string, today: string): string {
+  const days = dayNumberUtc(date) - dayNumberUtc(today)
+  if (!Number.isFinite(days)) return ''
+  if (days === 1) return '明天'
+  if (days > 1) return `${days} 天后`
+  return '今天'
+}
+
+/**
+ * 今天页排在今天后面的、开了「每天提醒，直到截止」的截止：
+ * - 从开始提醒那天起（schedule.startDate <= today）才出现；
+ * - 截止当天不在这里（和平常的截止一样放在今天）；
+ * - 重复的只取今天起最近的那一次，勾了就停、不跳到下一次；
+ * - 今天到期的不会和今天那一块重复；
+ * - 勾过的先留在原处（keptKeys），离开或点刷新就不再传 keptKeys，自然收走。
+ */
+export function upcomingDailyDeadlines(params: {
+  items: readonly CalendarItem[]
+  today: string
+  now: number
+  timeZone: string
+  keptKeys?: ReadonlySet<string>
+}): CalendarItem[] {
+  const { items, today, now, timeZone, keptKeys } = params
+  const groups = new Map<string, CalendarItem[]>()
+  for (const item of items) {
+    if (item.kind !== 'deadline') continue
+    if (!isValidDailyReminderValue(item.remindMinutes)) continue
+    if (item.date < today) continue
+    const bucket = groups.get(item.eventId)
+    if (bucket) bucket.push(item)
+    else groups.set(item.eventId, [item])
+  }
+  const result: CalendarItem[] = []
+  for (const list of groups.values()) {
+    // 先不用「勾过就返回 null」的过滤，拿到最近那一次；勾了但还没离开页面时还要留在原处划掉，
+    // 而勾了之后也不跳到下一次（等到它的日子过了，下一次才会成为最近那一次）。
+    const picked = pickDailyReminderOccurrence(
+      list.map((item) => ({
+        item,
+        kind: item.kind,
+        eventId: item.eventId,
+        originalDate: item.originalDate,
+        date: item.date,
+        startTime: item.startTime,
+        remindMinutes: item.remindMinutes ?? null,
+        completed: false,
+      })),
+      today,
+    )
+    if (!picked) continue
+    const item = picked.item
+    if (item.date <= today) continue
+    const schedule = dailyReminderSchedule({
+      deadlineDate: item.date,
+      deadlineTime: item.startTime,
+      value: item.remindMinutes,
+      now,
+      timeZone,
+    })
+    if (!schedule.startDate || schedule.startDate > today) continue
+    if (item.completed && !(keptKeys?.has(agendaOccurrenceKey(item)) ?? false)) {
+      continue
+    }
+    result.push(item)
+  }
+  return result.sort((a, b) => {
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1
+    const aTime = a.startTime ?? ''
+    const bTime = b.startTime ?? ''
+    if (aTime !== bTime) return aTime < bTime ? -1 : 1
+    if (a.title !== b.title) return a.title < b.title ? -1 : 1
+    if (a.eventId !== b.eventId) return a.eventId < b.eventId ? -1 : 1
+    return 0
+  })
 }
