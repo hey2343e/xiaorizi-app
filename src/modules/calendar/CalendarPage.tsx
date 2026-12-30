@@ -96,7 +96,6 @@ export function CalendarPage() {
     const onVisibility = (): void => {
       if (document.visibilityState !== 'hidden') return
       cancelFlowerTransition()
-      setFlowerModeState(false)
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)

@@ -232,6 +232,43 @@ describe('自定义症状：加了并选上是一起的两步，症状没存上�
     expect(store.getSnapshot().toast?.message).toBe('没存上，已经改回来了')
   })
 
+  it('症状没回来时又勾了别的症状：只退失败的那个，剩下的勾照样送出去', async () => {
+    const { api, store } = await createLoaded()
+    api.manual = true
+    const created = store.addSymptom('腰疼', '2026-12-16')!
+    const key = `custom:${created.id}`
+    // 自定义症状还在等服务器回应时，又勾了内置的「痛经」
+    store.updateLog('2026-12-16', { symptoms: [key, 'cramps'] })
+    expect(store.getSnapshot().logs['2026-12-16']?.symptoms).toEqual([
+      key,
+      'cramps',
+    ])
+    await flush()
+    expect(api.pending.map((item) => item.method)).toEqual(['createSymptom'])
+    // 自定义症状没存上：只退它，痛经留在页面上
+    api.rejectNext(new NetworkError())
+    await flush()
+    expect(
+      store.getSnapshot().symptoms.some((item) => item.id === created.id),
+    ).toBe(false)
+    expect(store.getSnapshot().logs['2026-12-16']?.symptoms).toEqual([
+      'cramps',
+    ])
+    // 剩下的痛经接着送，服务器最后收到的就是扣掉失败那个以后的勾
+    expect(api.pending.map((item) => item.method)).toEqual(['updateLog'])
+    const call = api.calls.at(-1)!
+    expect(call.method).toBe('updateLog')
+    expect(call.args[0]).toBe('2026-12-16')
+    expect(call.args[1]).toEqual({ symptoms: ['cramps'], today: TODAY })
+    expect(api.logs.get('2026-12-16')?.symptoms).toEqual(['cramps'])
+    api.resolveNext()
+    await store.whenIdle()
+    expect(store.getSnapshot().logs['2026-12-16']?.symptoms).toEqual([
+      'cramps',
+    ])
+    expect(store.getSnapshot().toast?.message).toBe('没存上，已经改回来了')
+  })
+
   it('症状存好了再勾上那天；记录没存上只退回勾，症状还在', async () => {
     const { api, store } = await createLoaded()
     api.manual = true

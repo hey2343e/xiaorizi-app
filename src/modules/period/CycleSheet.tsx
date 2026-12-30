@@ -123,9 +123,6 @@ export function CycleSheet({
       ) ?? null
     : null
   const nearGap = nearCycle ? Math.abs(daysBetween(a, nearCycle.startDate)) : 0
-  const last =
-    editingIndex === null ||
-    editingIndex === cycles.length - 1
   const dirty = a !== initialRef.current.start || b !== initialRef.current.end
 
   const finishClose = (): void => {
@@ -228,10 +225,10 @@ export function CycleSheet({
           )}
           <ListRow
             className="-my-2"
-            title={last && !editing?.endDate && editing ? '还没走' : '不记得哪天走的'}
+            title="不记得哪天走的"
             control={
               <Switch
-                aria-label="不记哪天走的"
+                aria-label="不记得哪天走的"
                 checked={b === null}
                 disabled={disabled}
                 onCheckedChange={(value) => toggleUnended(value === true)}
