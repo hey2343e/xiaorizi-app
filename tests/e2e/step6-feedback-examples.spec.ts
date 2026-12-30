@@ -556,8 +556,12 @@ test.describe('反馈组件', () => {
     expect(todayListeners.offline).toBeGreaterThanOrEqual(1)
 
     await gotoDesign(page)
-    // 今日记录的两份输入框各自听联网重试，所以展示页上比今天页多两个 online 监听。
-    expect(await read()).toEqual({ online: 3, offline: 1 })
+    // 不写死数字，跟前面量过的今天页比：今天页有外框、首页和习惯同步的监听，
+    // 展示页没有外框，但今日记录里两份备注各多一个 online 重试监听；
+    // 一直在的 PeriodSessionSync 两边都有。清理没做干净时这里会多出来。
+    const designListeners = await read()
+    expect(designListeners.online).toBe(todayListeners.online - 2)
+    expect(designListeners.offline).toBe(todayListeners.offline - 1)
     await page.evaluate(() => {
       window.history.pushState({}, '', '/left-design')
       window.dispatchEvent(new PopStateEvent('popstate'))
