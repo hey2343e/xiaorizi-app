@@ -798,6 +798,10 @@ interface KnownRoute {
 const KNOWN_ROUTES: readonly KnownRoute[] = [
   { path: '/', howToOpen: '直接打开；登录后看今天页，没登录跳到登录页' },
   { path: '/calendar', howToOpen: '登录后打开；需要日历权限和模拟数据' },
+  {
+    path: '/calendar/flower-stats',
+    howToOpen: '登录后打开；周期统计页（空记录）',
+  },
   { path: '/study', howToOpen: '登录后打开；底部导航的学习页（打卡）' },
   { path: '/study/habits', howToOpen: '登录后打开；学习页的「管理」' },
   { path: '/study/life', howToOpen: '登录后打开；学习页的「生活记录」小格子（即将推出）' },
@@ -848,6 +852,10 @@ const KNOWN_ROUTES: readonly KnownRoute[] = [
   {
     path: '/settings/schedule',
     howToOpen: '登录后打开；日历和课表分类页',
+  },
+  {
+    path: '/settings/flower',
+    howToOpen: '登录后打开；花期设置页',
   },
   {
     path: '/settings/account-data',
@@ -976,6 +984,13 @@ async function mockSignedIn(
   await mockPrefsApi(page, fakePrefs)
   await mockCalendarApi(page)
   await mockPushApi(page)
+  await page.route('**/api/period**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{"cycles":[],"symptoms":[],"logs":[]}',
+    }),
+  )
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
       status: 200,
