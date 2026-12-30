@@ -7,10 +7,15 @@ import { apiFetch } from '../../lib/api'
 
 const EMPTY: readonly PeriodCycleDto[] = []
 const TIMEOUT_MS = 20000
+const MAX_AGE_MS = 5 * 60 * 1000
 
 interface CacheEntry {
   cycles: readonly PeriodCycleDto[] | null
+  /** 最近一次真正取到的时间；失败不更新，留着旧的等下次再取。 */
+  fetchedAt: number
   pending: Promise<readonly PeriodCycleDto[]> | null
+  /** 本机改过周期就加一，之前发出去的回答不能再盖掉它。 */
+  version: number
   listeners: Set<() => void>
 }
 
@@ -19,7 +24,13 @@ const cache = new Map<string, CacheEntry>()
 function entryFor(username: string): CacheEntry {
   let entry = cache.get(username)
   if (!entry) {
-    entry = { cycles: null, pending: null, listeners: new Set() }
+    entry = {
+      cycles: null,
+      fetchedAt: 0,
+      pending: null,
+      version: 0,
+      listeners: new Set(),
+    }
     cache.set(username, entry)
   }
   return entry
@@ -29,23 +40,64 @@ function notify(entry: CacheEntry): void {
   for (const listener of [...entry.listeners]) listener()
 }
 
-function load(username: string): void {
-  const entry = entryFor(username)
-  if (entry.pending) return
-  entry.pending = apiFetch<{ cycles: PeriodCycleDto[] }>(
+function load(
+  username: string,
+  entry: CacheEntry,
+): Promise<readonly PeriodCycleDto[]> {
+  const version = entry.version
+  const pending = apiFetch<{ cycles: PeriodCycleDto[] }>(
     '/api/period',
     undefined,
     { timeoutMs: TIMEOUT_MS, handleUnauthorized: false },
   )
     .then((result) => {
+      if (entry.version !== version) return entry.cycles ?? []
       entry.cycles = result.cycles
+      entry.fetchedAt = Date.now()
       notify(entry)
       return result.cycles
     })
-    .catch(() => [] as readonly PeriodCycleDto[])
-    .finally(() => {
-      entry.pending = null
-    })
+    // 取失败留着旧的，也不改时间；下次回到前台或再进日历还会再试。
+    .catch(() => entry.cycles ?? ([] as readonly PeriodCycleDto[]))
+  entry.pending = pending
+  void pending.finally(() => {
+    if (entry.pending === pending) entry.pending = null
+  })
+  return pending
+}
+
+/**
+ * 离上次取到超过 5 分钟才悄悄再取一次；没取过就马上取。
+ * 已经取过且还新鲜、或正在取时什么都不做。
+ */
+export function refreshPlainFlowerCycles(
+  username: string,
+  now: number = Date.now(),
+): Promise<readonly PeriodCycleDto[]> | null {
+  if (username === '') return null
+  const entry = entryFor(username)
+  if (entry.pending) return entry.pending
+  if (entry.cycles !== null && now - entry.fetchedAt <= MAX_AGE_MS) return null
+  return load(username, entry)
+}
+
+/** 当前缓存着的周期；还没取到过时返回 null。 */
+export function currentPlainFlowerCycles(
+  username: string,
+): readonly PeriodCycleDto[] | null {
+  return cache.get(username)?.cycles ?? null
+}
+
+/** 订阅某个账号的小花数据变化；换账号互不影响。 */
+export function subscribePlainFlowerCycles(
+  username: string,
+  listener: () => void,
+): () => void {
+  const entry = entryFor(username)
+  entry.listeners.add(listener)
+  return () => {
+    entry.listeners.delete(listener)
+  }
 }
 
 /** 花期页面里改过周期后回到普通月历：直接拿那份已经取到的周期，不重新请求。 */
@@ -54,11 +106,13 @@ export function setPlainFlowerCycles(
   cycles: readonly PeriodCycleDto[],
 ): void {
   const entry = entryFor(username)
+  entry.version += 1
   entry.cycles = cycles.map((cycle) => ({
     id: cycle.id,
     startDate: cycle.startDate,
     endDate: cycle.endDate,
   }))
+  entry.fetchedAt = Date.now()
   notify(entry)
 }
 
@@ -112,13 +166,25 @@ export function usePlainFlowerDates(
       setCycles(EMPTY)
       return
     }
-    const entry = entryFor(username)
-    const update = (): void => setCycles(entry.cycles ?? EMPTY)
-    entry.listeners.add(update)
+    const update = (): void =>
+      setCycles(currentPlainFlowerCycles(username) ?? EMPTY)
+    const unsubscribe = subscribePlainFlowerCycles(username, update)
     update()
-    if (entry.cycles === null) load(username)
+    void refreshPlainFlowerCycles(username)
+    const onVisible = (): void => {
+      if (document.visibilityState === 'visible') {
+        void refreshPlainFlowerCycles(username)
+      }
+    }
+    const onPageShow = (): void => {
+      void refreshPlainFlowerCycles(username)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('pageshow', onPageShow)
     return () => {
-      entry.listeners.delete(update)
+      unsubscribe()
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('pageshow', onPageShow)
     }
   }, [enabled, username])
 
