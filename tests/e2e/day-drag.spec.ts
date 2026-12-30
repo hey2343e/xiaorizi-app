@@ -1397,7 +1397,9 @@ test('11. 旧手势照旧：左滑、下拉、滚动、翻月、点开改、勾�
   const check = row(page, '勾选').getByRole('checkbox', {
     name: '完成：勾选',
   })
-  await check.click()
+  // 点开的卡片里，隐藏的 .hd-days 被翻月周行撑大了可滚动高度；不让 Playwright
+  // 为了点它而滚动这个容器，否则卡片会被滚到上面，后面的下拉会落到视图切换按钮上。
+  await check.click({ scroll: 'none' })
   await expect(listRow(page, '勾选')).toHaveAttribute('data-done', '')
   await expect(page.getByRole('dialog', { name: '改日程' })).toHaveCount(0)
 
@@ -1417,7 +1419,7 @@ test('11. 旧手势照旧：左滑、下拉、滚动、翻月、点开改、勾�
   await page.mouse.up()
   await row(page, '左滑')
     .getByRole('button', { name: '左滑，点开修改' })
-    .click()
+    .click({ scroll: 'none' })
   const sheet = page.getByRole('dialog', { name: '改日程' })
   await waitSheetIn(sheet)
   await sheet.getByRole('button', { name: '取消', exact: true }).click()
