@@ -1826,6 +1826,96 @@
   .hd-cycle__bar svg { position: absolute; top: 0; left: 0; width: max(10px, calc(var(--d) * 100%)); height: 12px; overflow: visible; --hd-hl: var(--period-band); }
 
   /* ========== 减少动态效果 ========== */
+  /* ---------- 课表（docs/02 §9.11、9.12）。接法见 README「课表」。一节多高 --tt-row 由 tableZoom.ts 写 ---------- */
+  /* 标题能点：去第几周 */
+  .hd-weekpick{display:inline-flex;align-items:center;gap:4px;padding:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+  .hd-weekpick>svg{flex:none;width:22px;height:22px}
+  .hd-weekpick:focus-visible{outline:2px solid var(--ink);outline-offset:3px;border-radius:4px}
+  /* 一页课表：--tt-n 几天，写在 .hd-tt__head 和 .hd-tt__grid 上。左边一列节次，上面一行日期，下面按节次排 */
+  :is(.hd-tt__head,.hd-tt__grid){--tt-gutter:40px;--tt-edge:12px;--tt-gap:1.875rem;--tt-row:2.75rem} /* 写在里面这两块上，不写在外层：翻页时拍的图只带这一页，外层的变量传不进去 */
+  .hd-tt__head{position:relative;flex:none;display:grid;grid-template-columns:repeat(var(--tt-n),minmax(0,1fr));margin:0 var(--tt-edge) 8px var(--tt-gutter)}
+  .hd-tt__head .hd-hl{top:1.375rem;left:calc(var(--hd-from)/var(--tt-n)*100%);width:calc(var(--hd-days)/var(--tt-n)*100%);height:1.75rem}
+  .hd-tt__day{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:8px;min-width:0;color:var(--ink-2)}
+  .hd-tt__day>b{position:relative;color:var(--ink);font-size:var(--text-date);font-weight:500;line-height:17px;font-variant-numeric:tabular-nums}
+  .hd-tt__day[data-today]>b{font-weight:800}
+  .hd-tt__grid{position:relative;display:grid;grid-template-columns:var(--tt-gutter) repeat(var(--tt-n),minmax(0,1fr));box-sizing:border-box;padding:8px var(--tt-edge) 10px 0}
+  .hd-tt__no{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;color:var(--ink-2);font-size:var(--text-micro);font-weight:500;line-height:1.2;font-variant-numeric:tabular-nums}
+  .hd-tt__no>b{color:var(--ink);font-size:var(--text-small);font-weight:700;line-height:1.25}
+  /* 正在上的那一节：现在几点的小标签盖在这里，数字让到另一头，几点开始先不写 */
+  .hd-tt__no{min-height:0;overflow:hidden}
+  .hd-tt__no[data-now]>span{display:none}
+  .hd-tt__no[data-now=none]>b{visibility:hidden}
+  .hd-tt__no[data-now=low]{justify-content:flex-end;padding-bottom:2px}
+  .hd-tt__no[data-now=high]{justify-content:flex-start;padding-top:2px}
+  .hd-tt__line{grid-column:2/-1;align-self:start;height:2px;margin-top:-1px;background:radial-gradient(circle,color-mix(in srgb,var(--ink-2) 55%,transparent) .8px,transparent 1.1px) 0 0/6px 2px;pointer-events:none}
+  /* 上午和下午中间那条线：铺满左右，左边线上写 am、线下写 pm。压在课的下面 */
+  .hd-tt__cut{position:relative;grid-column:1/-1;margin-right:calc(var(--tt-edge)*-1);color:var(--ink-2);pointer-events:none}
+  .hd-tt__cut>.hd-divider{position:absolute;top:50%;left:0;display:block;width:100%;height:10px;margin-top:-5px}
+  .hd-tt__ap{position:absolute;left:9px;width:1.375rem;height:.6875rem;fill:none;stroke:var(--ink-2);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  /* 现在正好是中午：小标签占了这里，am、pm 让到右边 */
+  .hd-tt__cut[data-noon]>.hd-tt__ap{left:calc(var(--tt-gutter) + 6px)}
+  .hd-tt__ap[data-w=am]{bottom:calc(50% + 3px)}
+  .hd-tt__ap[data-w=pm]{top:calc(50% + 4px)}
+  /* 现在几点：今天那一列是实线，别的日子是虚线。--tt-now 第几节带小数，--tt-past 过了中午那条线多少 */
+  .hd-tt__now{position:absolute;top:calc(8px + var(--tt-now)*var(--tt-row) + var(--tt-past)*var(--tt-gap));right:var(--tt-edge);left:0;height:0;pointer-events:none}
+  .hd-tt__now>b{position:absolute;z-index:3;left:3px;min-width:calc(var(--tt-gutter) - 7px);padding:2px 0;border-radius:9px 7px 10px 6px/7px 10px 6px 9px;background:var(--ink);color:var(--on-ink);font-size:var(--text-micro);font-weight:700;font-variant-numeric:tabular-nums;line-height:1.3;text-align:center;transform:translateY(-50%)}
+  .hd-tt__now[data-away]>b{background:var(--paper);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink-2) 55%,transparent);color:var(--ink-2);font-weight:600}
+  .hd-tt__now>span{position:absolute;top:-1px;right:0;left:var(--tt-gutter);height:2px;background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--ink-2) 75%,transparent) 0 4px,transparent 4px 7px)}
+  .hd-tt__now i{position:absolute;top:0;left:calc(var(--tt-i)/var(--tt-n)*100%);width:calc(100%/var(--tt-n));height:2px;border-radius:2px;background:var(--ink);box-shadow:0 0 0 1px var(--paper)}
+  .hd-tt__now i::before{content:"";position:absolute;z-index:2;top:-3px;left:-4px;width:8px;height:8px;border-radius:55% 45% 50% 50%;background:var(--ink)}
+  /* 一节课 */
+  .hd-lesson{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;min-height:0;width:calc(100%/var(--tt-lanes,1) - 3px);margin:1.5px 1.5px 1.5px calc(var(--tt-lane,0)/var(--tt-lanes,1)*100% + 1.5px);padding:3px 2px;overflow:hidden;border-radius:2px 4px 3px 2px;background:var(--hd-cat-bg);color:var(--hd-cat-text);text-align:center;cursor:pointer}
+  .hd-lesson>b{display:-webkit-box;min-height:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:var(--tt-lines,3);font-size:var(--text-small);font-weight:700;line-height:1.25;overflow-wrap:anywhere}
+  .hd-lesson>small{display:-webkit-box;flex:none;max-width:100%;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:var(--tt-sub,2);font-size:var(--text-micro);font-weight:600;line-height:1.25;overflow-wrap:anywhere}
+  .hd-tt__grid[data-tight] .hd-lesson>b,.hd-lesson[data-thin]>b{font-size:var(--text-micro);font-weight:700}
+  .hd-lesson:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
+  .hd-lesson>:is(b,small,em){position:relative;z-index:1;background:inherit}
+  .hd-lesson>em{flex:none;font-size:var(--text-micro);font-style:normal;font-weight:700;line-height:1.25;font-variant-numeric:tabular-nums;white-space:nowrap;text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1.5px}
+  /* 现在的线经过课：在字的后面 */
+  .hd-lesson__now{position:absolute;right:0;left:0;height:2px;margin-top:-1px;background:repeating-linear-gradient(90deg,currentColor 0 4px,transparent 4px 7px);opacity:.6}
+  .hd-lesson__now[data-today]{background:var(--ink);opacity:1}
+  /* 导入时换着上的两门：上下分一格 */
+  .hd-lesson[data-stack]{align-self:start;top:calc(var(--tt-at)/var(--tt-of)*100%);height:calc(100%/var(--tt-of) - 3px);gap:0;padding-block:1px}
+  .hd-lesson[data-stack]>em{text-decoration:none}
+  /* 这周不上的、放假的：只剩虚线框 */
+  .hd-lesson[data-ghost]{border:1.5px dashed var(--ink-2);background:var(--paper);color:var(--ink-2)}
+  .hd-lesson[data-ghost]>b{font-weight:600}
+  /* 点空格冒出来的框 */
+  .hd-tt__add{z-index:2;display:grid;place-items:center;margin:1.5px;border:2px solid var(--ink);border-radius:12px 8px 11px 7px/8px 11px 7px 12px;background:var(--card);color:var(--ink);cursor:pointer}
+  .hd-tt__add>svg{width:20px;height:20px}
+  .hd-tt__none{position:absolute;z-index:1;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;padding-left:var(--tt-gutter);text-align:center;pointer-events:none}
+  .hd-tt__none>*{pointer-events:auto}
+  .hd-tt__none>p{padding:2px 8px;background:var(--paper)}
+  /* 导入页里的小课表：不撑满，每节一样高 */
+  .hd-tt--mini :is(.hd-tt__head,.hd-tt__grid){--tt-gutter:26px;--tt-edge:0px;--tt-row:2.25rem}
+  .hd-tt--mini .hd-tt__ap{left:2px}
+  .hd-tt--mini .hd-tt__grid{min-height:0;padding-bottom:0}
+  /* 补课的那天，星期后面写补星期几 */
+  .hd-tt__day em{margin-left:3px;color:var(--ink);font-size:var(--text-micro);font-style:normal;font-weight:700}
+  .hd-hint{display:flex;align-items:center;justify-content:space-between;gap:12px}.hd-hint>p{min-width:0}.hd-hint>.hd-btn{flex:none}
+  /* 选第几周 */
+  .hd-weeks{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+  .hd-weeks>button{position:relative;min-width:0;min-height:44px;padding:0;background:none;color:var(--ink);font-size:var(--text-label);font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer}
+  .hd-weeks>button>.hd-cell__circle{width:42px;height:33px;margin:-17px 0 0 -21px}
+  .hd-weeks>button[aria-pressed=true]{background:var(--ink);color:var(--on-ink);font-weight:700}
+  .hd-weeks>button[aria-pressed=true]>.hd-cell__circle{display:none}
+  .hd-weeks>button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+  .hd-weeks--go>button:not([aria-pressed=true]){border:0}
+  /* 几节到几节 */
+  .hd-wheels--slots{max-width:300px;grid-template-columns:1fr 32px 1fr}
+  .hd-wheels--slots>b{font-size:var(--text-label)}
+  /* 导入 */
+  .hd-impstep{display:flex;flex-direction:column;gap:12px}
+  .hd-prompt{max-height:8.5rem;overflow-y:auto;margin:0;padding:12px;border:1.5px dashed var(--ink-2);border-radius:4px;color:var(--ink-2);font:inherit;font-size:var(--text-sub);line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+  .hd-raw{display:block;color:var(--ink);font-size:var(--text-sub);font-weight:600;line-height:1.4;overflow-wrap:anywhere}
+  .hd-why{display:flex;gap:6px;margin-top:4px;color:var(--danger);font-size:var(--text-sub);font-weight:600;line-height:1.35}
+  .hd-why>svg{flex:none;width:16px;height:16px;margin-top:1px}
+  .hd-bad{display:flex;align-items:center;gap:12px;padding-block:10px}
+  .hd-bad>div{flex:1;min-width:0}
+  .hd-bad>.hd-btn{flex:none}
+  /* 月历左边的「15周」不折行 */
+  .hd-weekno{white-space:nowrap}
+
   @media (prefers-reduced-motion: reduce) {
     .hd-hl[data-draw] { animation: none; }
     .hd-note__under, .hd-note .hd-note__tape,

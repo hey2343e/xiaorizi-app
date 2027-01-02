@@ -600,6 +600,52 @@ useLayoutEffect(() => attachRowSort(card.current!, { onSort: (from, to) => flush
 - 开关和设置（做什么、多久、几天送、能补几天）放进 `effects`，关掉再开都还在。
 - 开了以后「只能补前一天」要放宽到设的天数；没开还是只能补前一天，不用卡。能不能补由服务器再查一遍。
 
+## 课表
+
+课表视图、加课改课、课表导入、学期与作息、设置。样子、文字和规则见 02 第 9.11、9.12、8.2、8.3 节，可以照 `docs/原型/课表/class.tsx.txt` 搬。原型里 `.ctl`、`.phone`、`.stat`、`.home`、`.scroll`、`.main`、`.top` 是预览外壳，`Today`、`Month`、`DonePage` 里别的内容只是示意，不要搬。
+
+```
+div.hd-cal（attachTableZoom 接在这里）> div.hd-pages（attachMonthPager 照用）> div.hd-page[data-at] ×3
+.hd-page > div.hd-tt__head[--tt-n] > svg.hd-hl（放假）+ div.hd-tt__day[data-today] > span「三」（补课加 em「补三」）+ b 日期
+         + div.hd-frame > div.hd-scroll.hd-tt__scroll > div.hd-tt__grid[--tt-n --tt-now --tt-past][data-n][data-cut][data-tight]
+.hd-tt__grid > .hd-tt__no[data-now] + i.hd-tt__line 或 span.hd-tt__cut（am、线、pm）
+             + div.hd-tt__now[data-away] > b 几点 + span > i[--tt-i]
+             + button.hd-lesson[data-cat][data-ghost][data-thin] > i.hd-lesson__now[data-today] + em + b + small
+             + button.hd-tt__add
+```
+
+- `--tt-n`（几天）必须写在 `.hd-tt__head`、`.hd-tt__grid` 上，不能写在 `.hd-page` 外面：翻页时拍的图只带 `.hd-page` 里的东西，写外面会错位。
+- 每节一行，行的名字是 `s1…e1`，算法照原型的 `rowsCss`。`data-n` 是几节，`data-cut` 是上午几节（没有分开是 0）。`data-tight` 在 7 列时写。
+- 现在的线：`--tt-now` 是第几节带小数，`--tt-past` 是过了中午那条线多少，照原型的 `spot`。课里面那一段单独画，位置照 `Lesson`。
+- 一格放几行字照 `room` 算，一节多高由 `onRow` 报回来。
+
+**放大缩小**：`tableZoom.ts`。
+
+```tsx
+const t = attachTableZoom(box, { zoom, onZoom: 存在这台设备, onRow: setRow, before: () => pager.settle() })
+useLayoutEffect(() => t.sync())   // 每次渲染后都要调
+t.toNow(true)                     // 点「今天」
+t.destroy()
+```
+
+- `--tt-row` 由它写，React 里不要写。要比 `.hd-pages` 高一层，才能先接到两指。
+
+**算法照搬这些函数**（正式的请写进 `shared/logic/` 并加测试）：`matesOf`（换着上）、`clashOf`（撞课）、`turnTag`（单周、9周起）、`joinHalves`（一人半格的并成整格）、`halves`（要不要问）、`offOf`、`srcOf`（放假、补课）、`calendarOf`（校历两种行）、`refStart`（参考开学日）、`dayCount`、`lay`。
+
+| 类名 | 写法 |
+|---|---|
+| `.hd-weekpick` | 页头能点的标题 |
+| `.hd-weeks`、`.hd-weeks--go` | 一格一周：选哪几周、去第几周 |
+| `.hd-wheels--slots` | 从第几节到第几节 |
+| `.hd-tt--mini`、`.hd-lesson[data-stack]` | 导入时的小课表；上下分一格的写 `--tt-at`、`--tt-of` |
+| `.hd-impstep`、`.hd-prompt` | 导入的两张卡片、要发给 AI 的话 |
+| `.hd-bad`、`.hd-raw`、`.hd-why` | 没认出来的行、原文、哪里不对 |
+| `.hd-hint` | 参考开学日那一行 |
+
+今天页的课程用现成的 `SettleList`，`word` 是「上完的」。课程绿点的颜色要改 `tokens.css` 的 `--type-class`（三处：浅色 `#12A150`，夜间两处 `#3DDB85`），文字色不动。
+
+**要存的**：三张新表 `semesters`、`class_slots`、`courses`（用户 2027-01-02 同意加）。放假和补课放在 `semesters` 里多一列 JSON。显示方式放进已有的偏好，不加列。
+
 ## 月经记录
 
 花期的月历、今日记录、来了和走了、统计、「花期」设置。样子、文字和规则见 02 第 10 节，可以照 `docs/原型/月经记录/period.tsx.txt` 搬（`Bloom`、`Lever`、`Symptoms`、`Form`、`Status`、`Num`、`Setup`、`CameSheet`、`GoneSheet`、`CycleSheet`、`Stats`、`Setting`、`Calendar`）。原型里 `.ctl`、`.phone`、`.stat`、`.home`、`.scroll`、`.main`、`.top` 是预览外壳，`Me` 只是示意，都不要搬。选项里的「放月历下面」（`at` 是 `low`）没有选用。原型里的 `calc` 只是示意，正式的用 `shared/logic/period.ts`。

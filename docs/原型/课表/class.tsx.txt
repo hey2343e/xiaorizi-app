@@ -1,0 +1,598 @@
+/* 1e：课表。课表视图、加课和改课、课表导入、学期与作息，再加今天页的「课程」和月历里放不放课。
+   解析用的是正式的 shared/logic/timetable-parse.ts。「今天」固定在 2026-12-16，课程、老师、地点全是编的。 */
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, MouseEvent, ReactNode } from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import * as RG from '@radix-ui/react-radio-group'
+import { MemoryRouter } from 'react-router'
+import promptText from './课表识别-新.md?raw'
+import { addDays, parseDateParts, weekdayIndexMonday } from '../../xiaorizi/shared/logic/dateTime'
+import type { CustomDate } from '../../xiaorizi/shared/logic/dateTime'
+import { getHoliday, isMakeupWorkday } from '../../xiaorizi/shared/logic/holidays'
+import { getIsoWeek } from '../../xiaorizi/shared/logic/lunar'
+import { parseTimetable } from '../../xiaorizi/shared/logic/timetable-parse'
+import type { ParsedCourse, ParsedTimetable } from '../../xiaorizi/shared/logic/timetable-parse'
+import { teachingWeek } from '../../xiaorizi/shared/logic/weeks'
+import { AlertBar } from '../../xiaorizi/src/components/ui/AlertBar'
+import { BottomNav } from '../../xiaorizi/src/components/ui/BottomNav'
+import { BottomSheet } from '../../xiaorizi/src/components/ui/BottomSheet'
+import { Button } from '../../xiaorizi/src/components/ui/Button'
+import { DateField } from '../../xiaorizi/src/components/ui/DateField'
+import { Icon } from '../../xiaorizi/src/components/ui/Icon'
+import type { IconName } from '../../xiaorizi/src/components/ui/Icon'
+import { IconButton } from '../../xiaorizi/src/components/ui/IconButton'
+import { Input } from '../../xiaorizi/src/components/ui/Input'
+import { List, ListRow } from '../../xiaorizi/src/components/ui/List'
+import { OfflineBar } from '../../xiaorizi/src/components/ui/OfflineBar'
+import { PageHeader } from '../../xiaorizi/src/components/ui/PageHeader'
+import { RadioOptions } from '../../xiaorizi/src/components/ui/RadioOptions'
+import { SettleList } from '../../xiaorizi/src/components/ui/SettleList'
+import type { SettleMode } from '../../xiaorizi/src/components/ui/settleList'
+import { Skeleton } from '../../xiaorizi/src/components/ui/Skeleton'
+import { Switch } from '../../xiaorizi/src/components/ui/Switch'
+import { TimeField } from '../../xiaorizi/src/components/ui/TimeField'
+import { UndoToast } from '../../xiaorizi/src/components/ui/UndoToast'
+import { Wheel } from '../../xiaorizi/src/components/ui/Wheel'
+import type { WheelHandle } from '../../xiaorizi/src/components/ui/Wheel'
+import { highlight } from '../../xiaorizi/src/design/assets/highlighter'
+import { attachMonthPager } from '../../xiaorizi/src/design/assets/monthPager'
+import type { MonthPager } from '../../xiaorizi/src/design/assets/monthPager'
+import { CIRCLE_VIEW_BOX, todayCircle } from '../../xiaorizi/src/design/assets/todayCircle'
+import { MonthPage } from '../../xiaorizi/src/modules/calendar/MonthPage'
+import type { CalendarItem } from '../../xiaorizi/src/modules/calendar/types'
+import { attachTableZoom } from '../../xiaorizi/src/design/assets/tableZoom'
+import type { TableZoom } from '../../xiaorizi/src/design/assets/tableZoom'
+import './class.css'
+
+const q = new URLSearchParams(location.search)
+const INIT = { page: 'tt', state: 'normal', month: 'off', imp: 'empty', paper: 'light', now: '10:20', over: 'stay' }
+type Opt = typeof INIT; type SetO = (k: keyof Opt, v: string) => void
+for (const k of Object.keys(INIT) as (keyof Opt)[]) INIT[k] = q.get(k) ?? INIT[k]
+const TODAY = '2026-12-16', WD = '一二三四五六日'
+const parts = (d: string) => parseDateParts(d)!
+const md = (d: string) => `${parts(d).month}月${parts(d).day}日`, ymd = (d: string) => `${parts(d).year === 2026 ? '' : `${parts(d).year}年`}${md(d)}`
+const monday = (d: string) => addDays(d, -weekdayIndexMonday(d))
+const span = (a: string, b: string) => parts(a).month === parts(b).month ? `${md(a)} – ${parts(b).day}日` : `${md(a)} – ${md(b)}`
+
+/* ===== 数据：一行 = 一门课的一个上课时间，名字一样的算同一门 ===== */
+type Slot = { from: string; to: string }
+/** 学校自己放的假、停的课；补课：这一天上哪一天的课 */
+type Off = { id: string; name: string; from: string; to: string }
+type Makeup = { id: string; date: string; as: string }
+type Term = { id: string; name: string; start: string; weeks: number; off?: Off[]; makeup?: Makeup[] }
+type Row = { id: string; name: string; wd: number | null; a: number | null; b: number | null; weeks: number[] | null; loc: string; teacher: string; color: string; remind: number | null; why?: string; mates?: Row[] }
+const COLORS: [string, string][] = [['blue', '蓝'], ['sky', '天蓝'], ['teal', '青'], ['green', '绿'], ['lime', '黄绿'], ['amber', '琥珀'], ['orange', '橙'], ['red', '红'], ['pink', '粉'], ['purple', '紫'], ['indigo', '靛'], ['gray', '灰']]
+/** 自动配色的顺序：挨着的两门差得远一点 */
+const AUTO = ['blue', 'orange', 'green', 'purple', 'red', 'teal', 'amber', 'pink', 'indigo', 'lime', 'sky', 'gray']
+const nextColor = (used: string[]) => AUTO.find((c) => !used.includes(c)) ?? AUTO[new Set(used).size % 12]!
+let seq = 0; const uid = () => `r${++seq}`
+const range = (a: number, b: number) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i)
+/** 周次写成人话：1-16 周、单周、3、5、8 周 */
+function weeksText(w: number[], total: number) {
+  if (!w.length) return '还没选哪几周'
+  const all = range(1, total), same = (x: number[]) => x.length === w.length && x.every((n, i) => n === w[i])
+  if (same(all)) return '每周'
+  const step = w.length > 2 && w.every((n, i) => !i || n - w[i - 1]! === 2)
+  if (step) return same(all.filter((n) => n % 2 === w[0]! % 2)) ? (w[0]! % 2 ? '单周' : '双周') : `${w[0]}-${w.at(-1)} ${w[0]! % 2 ? '单' : '双'}周`
+  const out: string[] = []; let s = w[0]!, e = s
+  for (const n of [...w.slice(1), 0]) { if (n === e + 1) { e = n; continue } out.push(s === e ? `${s}` : `${s}-${e}`); s = e = n }
+  return `${out.join('、')} 周`
+}
+const slotText = (a: number, b: number) => a === b ? `第 ${a} 节` : `第 ${a}-${b} 节`
+const COMMON: Slot[] = ([['08:00', '08:45'], ['08:55', '09:40'], ['10:00', '10:45'], ['10:55', '11:40'], ['14:00', '14:45'], ['14:55', '15:40'], ['16:00', '16:45'], ['16:55', '17:40'], ['19:00', '19:45'], ['19:55', '20:40'], ['20:50', '21:35']] as const).map(([from, to]) => ({ from, to }))
+const mins = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3)), hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+/** 作息不够长时往后补：每节 45 分钟，中间休息 10 分钟 */
+const fill = (s: Slot[], n: number) => { const o = [...s]; while (o.length < n) { const f = Math.min(mins(o.at(-1)?.to ?? '07:50') + 10, 1380); o.push({ from: hm(f), to: hm(f + 45) }) } return o }
+const TERM: Term = { id: 't1', name: '2026秋', start: '2026-09-07', weeks: 18, off: [{ id: 'o1', name: '运动会', from: '2026-11-12', to: '2026-11-13' }], makeup: [{ id: 'm1', date: '2026-10-10', as: '2026-10-07' }] }, OLD: Term = { id: 't0', name: '2026春', start: '2026-03-02', weeks: 18 }
+
+const TEXT = `#课表格式 v1
+学期|2026秋|2026-09-07|18
+作息|1|08:00|08:45
+作息|2|08:55|09:40
+作息|3|10:00|10:45
+作息|4|10:55|11:40
+作息|5|14:00|14:45
+作息|6|14:55|15:40
+作息|7|16:00|16:45
+作息|8|16:55|17:40
+作息|9|19:00|19:45
+作息|10|19:55|20:40
+作息|11|20:50|21:35
+课程|高等数学|周一|1-2|教一301|陈老师|1-16
+课程|大学英语|周二|1-2|文科楼205|林老师|1-18
+课程|数据结构|周二|3-4|信息楼410|周老师|1-16
+课程|高等数学|周三|1-2|教一301|陈老师|1-16
+课程|大学物理|周三|3-4|教二108|吴老师|1-16
+课程|体育|周三|5-6|操场||1-17单
+课程|形势与政策|周三|5-6|大礼堂||8-14双
+课程|大学英语|周四|3-4|文科楼205|林老师|1-18
+课程|物理实验|周四|5-8|实验楼302|吴老师|2-16双
+课程|高等数学|周五|1-2|教一301|陈老师|1-16
+课程|数据结构|周五|3-4|信息楼机房2|周老师|1-15单
+课程|线性代数|周一|3-4|教一204|郑老师|1-8
+课程|概率论|周一|3-4|教一204|郑老师|9-16
+课程|音乐鉴赏|周一|9-11|艺术楼101||3-12
+放假|运动会|2026-11-12|2026-11-13
+补课|2026-10-10|2026-10-07`
+const BAD = `
+课程|离散数学|周八|3-4|教一206|郑老师|1-16
+课程|思想道德|周一|5-6|?|何老师|1-16
+课程|程序设计|周四|1-2|信息楼410|周老师|16-1
+备注|音乐鉴赏第 5 周停课`
+/** 校历那几行：放假|名字|开始|结束，补课|哪天上|补哪天的课。正式的由 timetable-parse.ts 认，这里先自己认 */
+const isDay = (d: string | undefined): d is string => !!d && /^\d{4}-\d\d-\d\d$/.test(d) && !!parseDateParts(d)
+function calendarOf(text: string) { const off: Off[] = [], makeup: Makeup[] = [], left: string[] = []
+  for (const line of text.split('\n')) { const c = line.trim().split(/[|｜]/).map((x) => x.trim()); if (c[0] === '放假') { const to = isDay(c[3]) ? c[3] : c[2]; if (isDay(c[2]) && isDay(to) && to >= c[2]) off.push({ id: uid(), name: !c[1] || c[1] === '?' ? '放假' : c[1], from: c[2], to }); else left.push(line) } else if (c[0] === '补课') { if (isDay(c[1]) && isDay(c[2])) makeup.push({ id: uid(), date: c[1], as: c[2] }); else left.push(line) } else left.push(line) }
+  return { off, makeup, left } }
+/** 这天放什么假：国家的自动认，学校的看校历。说好补课的那天不算放假 */
+const offOf = (t: Term | null, d: string) => t?.makeup?.some((m) => m.date === d) ? null : t?.off?.find((x) => x.from <= d && d <= x.to)?.name ?? getHoliday(d)?.name ?? null
+/** 这天上哪天的课：平常就是自己 */
+const srcOf = (t: Term | null, d: string) => t?.makeup?.find((m) => m.date === d)?.as ?? d
+const weekOf = (t: Term | null, d: string) => t ? teachingWeek(d, { startDate: t.start, weeks: t.weeks }) : null
+const wdOf = (d: string) => weekdayIndexMonday(d) + 1
+/** 参考的开学日：秋天 9 月第一个周一，春天 3 月第一个周一。只给人看，不替人填 */
+const refStart = (name: string) => { const m = /^(\d{4})\D*([春秋])/.exec(name), p = parts(TODAY), y = m ? Number(m[1]) : p.year, fall = m ? m[2] === '秋' : p.month >= 7, d = `${y}-0${fall ? 9 : 3}-01`; return wdOf(d) === 1 ? d : addDays(monday(d), 7) }
+const fatal = (c: ParsedCourse) => c.problems.filter((p) => p.field !== 'location' && p.field !== 'teacher')
+/** 认出来的行变成课。地点、老师没看清的照样放进来，空着 */
+function toRows(p: ParsedTimetable, had: Row[]): { good: Row[]; bad: (Row & { raw: string })[]; soft: number } {
+  const color = new Map(had.map((r) => [r.name, r.color])), good: Row[] = [], bad: (Row & { raw: string })[] = []; let soft = 0
+  for (const c of p.courses) { const why = fatal(c), name = c.name; if (name && !color.has(name)) color.set(name, nextColor([...color.values()]))
+    const r: Row = { id: uid(), name, wd: c.weekday, a: c.slotStart, b: c.slotEnd, weeks: c.weeks, loc: c.location, teacher: c.teacher, color: color.get(name) ?? 'gray', remind: null }
+    if (why.length) bad.push({ ...r, raw: c.raw, why: why.map((x) => x.message).join('；') }); else { good.push(r); if (c.problems.length) soft++ } }
+  return { good, bad, soft }
+}
+const SEED = toRows(parseTimetable(TEXT), []).good
+const WEEKEND: Row[] = [{ id: uid(), name: '驾校练车', wd: 6, a: 1, b: 4, weeks: range(1, 18), loc: '南门', teacher: '', color: 'gray', remind: null }]
+const BOTH: Row[] = [...WEEKEND, { id: uid(), name: '社团排练', wd: 7, a: 5, b: 7, weeks: range(1, 18), loc: '活动中心', teacher: '', color: 'pink', remind: null }]
+/** 周末有课才显示；只有周六有课就只加周六。整个学期只要有一周有课就一直显示，翻来翻去列数不变 */
+const dayCount = (rows: Row[]) => rows.some((r) => r.wd === 7) ? 7 : rows.some((r) => r.wd === 6) ? 6 : 5
+
+/* ===== 同一个时间换着上的两门课 ===== */
+const hit = (x: Row, y: Row) => x.a! <= y.b! && y.a! <= x.b!
+const share = (x: number[], y: number[]) => x.some((n) => y.includes(n))
+const ready = (r: Row) => !!(r.wd && r.a && r.b && r.weeks?.length)
+/** 同一天同一节、周次错开的别的课：单双周轮着，或者到某一周换 */
+const matesOf = (r: Row, all: Row[]) => !ready(r) ? [] : all.filter((o) => ready(o) && o.id !== r.id && o.wd === r.wd && hit(o, r) && !share(o.weeks!, r.weeks!))
+const clashOf = (r: Row, all: Row[]) => !ready(r) ? [] : all.filter((o) => ready(o) && o.id !== r.id && o.wd === r.wd && hit(o, r) && share(o.weeks!, r.weeks!))
+const oddly = (x: number[], y: number[]) => [0, 1].some((k) => x.every((n) => n % 2 === k) && y.every((n) => n % 2 !== k))
+/** 格子上的小字：单周、双周、到 8 周、9 周起 */
+function turnTag(r: Row, m: Row[], total: number) { if (!m.length) return ''; const w = r.weeks!, all = m.flatMap((x) => x.weeks!)
+  return oddly(w, all) && w.length > 1 ? (w[0]! % 2 ? '单周' : '双周') : w.at(-1)! < Math.min(...all) ? `到${w.at(-1)}周` : w[0]! > Math.max(...all) ? `${w[0]}周起` : weeksText(w, total) }
+/** 一个大格子里写两门课，AI 常常写成一人一节：上半第 1 节、下半第 2 节。周次错开的，两门其实都上满第 1-2 节 */
+const halves = (rows: Row[]) => rows.flatMap((x) => x.a !== x.b || !x.a || x.a % 2 === 0 ? [] : rows.filter((y) => y.wd === x.wd && y.a === x.a! + 1 && y.b === y.a && !rows.some((o) => o !== x && o !== y && o.wd === x.wd && o.a! <= x.a! + 1 && o.b! >= x.a!)).map((y): [Row, Row] => [x, y]))
+function joinHalves(rows: Row[]) { const wide = new Map<string, Row>(); for (const [x, y] of halves(rows)) if (!share(x.weeks!, y.weeks!)) for (const r of [x, y]) wide.set(r.id, { ...r, a: x.a, b: y.b }); return { rows: rows.map((r) => wide.get(r.id) ?? r), ids: new Set(wide.keys()) } }
+/** 换着上的另一门：原来就有的只改周次，新的加进来 */
+const mix = (rest: Row[], list: Row[], mates: Row[]) => { const m = new Map(mates.map((x) => [x.id, x])), out = [...rest.map((r) => m.get(r.id) ?? r), ...list]; for (const x of mates) if (!out.some((r) => r.id === x.id)) { const same = out.find((r) => r.name === x.name); out.push({ ...x, color: same?.color ?? nextColor(out.map((r) => r.color)), remind: same ? same.remind : list[0]!.remind }) } return out }
+const pairs = (rows: Row[], f: (r: Row, all: Row[]) => Row[]) => rows.flatMap((r, i) => f(r, rows).filter((o) => rows.indexOf(o) > i).map((o): [Row, Row] => r.weeks![0]! <= o.weeks![0]! ? [r, o] : [o, r])).sort((x, y) => x[0].wd! - y[0].wd! || x[0].a! - y[0].a!)
+
+/* ===== 画课表 ===== */
+type Laid = { r: Row; ghost: '' | 'week' | 'rest'; lane: number; lanes: number; stack?: [number, number]; tag?: string }
+/** 同一天里排左右：撞在一起的并排。这周不上的，只放在空着的地方 */
+function lay(list: Row[], ghosts: Row[]): Laid[] {
+  const out: Laid[] = [], byTime = (x: Row, y: Row) => x.a! - y.a! || y.b! - x.b!
+  let group: Laid[] = [], end = 0
+  const close = () => { const n = Math.max(0, ...group.map((g) => g.lane)) + 1; group.forEach((g) => (g.lanes = n)); out.push(...group); group = [] }
+  for (const r of [...list].sort(byTime)) { if (r.a! > end && group.length) close(); let lane = 0; while (group.some((g) => g.lane === lane && hit(g.r, r))) lane++; group.push({ r, ghost: '', lane, lanes: 1 }); end = Math.max(group.length === 1 ? 0 : end, r.b!) }
+  close()
+  for (const r of [...ghosts].sort(byTime)) if (!out.some((g) => hit(g.r, r))) out.push({ r, ghost: 'week', lane: 0, lanes: 1 })
+  return out
+}
+/** 上午、下午、晚上：按几点开始上课分。课表里只在上午和下午中间画线 */
+const part = (s: Slot) => s.from < '12:00' ? 0 : s.from < '18:00' ? 1 : 2
+const cutAt = (s: Slot[]) => Math.max(0, s.findIndex((x, i) => i > 0 && x.from >= '12:00' && s[i - 1]!.from < '12:00'))
+const rowsCss = (s: Slot[]) => { const c = cutAt(s); return s.map((_, i) => `${i && i === c ? `[e${i}] var(--tt-gap) [s${i + 1}]` : i ? `[e${i} s${i + 1}]` : '[s1]'} var(--tt-row)`).join(' ') + ` [e${s.length}]` }
+/** 现在在第几节的哪里：n 是第几节带小数，g 是过了中午那条线多少 */
+function spot(s: Slot[], now: string) { const c = cutAt(s), t = mins(now); if (now <= s[0]!.from) return { n: 0, g: 0 }
+  for (let i = 0; i < s.length; i++) { const f = mins(s[i]!.from), e = mins(s[i]!.to); if (t < f) return { n: i, g: !c || i < c ? 0 : i > c ? 1 : (t - mins(s[i - 1]!.to)) / (f - mins(s[i - 1]!.to)) }; if (t < e) return { n: i + (t - f) / (e - f), g: c && i >= c ? 1 : 0 } }
+  return { n: s.length, g: c ? 1 : 0 } }
+/** 手写的 am、pm */
+const Hand = ({ w }: { w: 'am' | 'pm' }) => <svg className="hd-tt__ap" data-w={w} viewBox="0 0 30 15" aria-hidden="true"><path d={w === 'am' ? 'M9 5.2C7.2 3.4 3 4 2.6 7.9c-.3 3.4 4 3.8 5.6.4.7-1.3.9-2.4.8-3.3-.4 2.3-.4 4.7 1.7 5.5' : 'M3.6 4.4c.4 3 .3 6.200 0 9.400M3.700 7.300c.7-2 2.300-3.200 4-2.900 2 .4 2.400 2.900 1.200 4.600-1.200 1.600-3.700 1.900-5 .4'} /><path d="M14 4.800c.500 1.800.500 3.800.300 5.800.300-2.800 1.700-5.700 3.500-5.700 1.700 0 1.400 3 1.200 5.400.400-2.800 1.800-5.500 3.600-5.500 2.100 0 1 3.700 1.800 5 .400.600 1.100.500 1.700 0" /></svg>
+const Marks = ({ slots, times, cur, side, noon }: { slots: Slot[]; times?: boolean; cur?: number; side?: string; noon?: boolean }) => { const c = cutAt(slots); return <>{slots.map((s, i) => <Fragment key={i}><div className="hd-tt__no" data-now={cur === i + 1 ? side : undefined} style={{ gridColumn: 1, gridRow: `s${i + 1}/e${i + 1}` }}><b>{i + 1}</b>{times ? <span>{s.from}</span> : null}</div>
+  {i && i === c ? <span className="hd-tt__cut" data-noon={noon || undefined} style={{ gridRow: `e${i}/s${i + 1}` }}><Hand w="am" /><Icon name="divider" className="hd-divider" preserveAspectRatio="none" /><Hand w="pm" /></span> : <i className="hd-tt__line" style={{ gridRow: `s${i + 1}` }} />}</Fragment>)}</> }
+/** 一格里放得下几行字：先保课名，再放地点，还有地方放老师 */
+function room(len: number, row: number, small: boolean, tag: boolean, scale: number, edge = 10) {
+  const lh = (small ? 12.5 : 15) * scale, sm = 12.5 * scale, all = len * row - edge; const t = tag && all >= lh + sm + 3, left = all - (t ? sm + 3 : 0)
+  if (left < lh + sm + 3) return { t, name: Math.max(1, Math.floor(left / lh)), sub: 0, more: false }
+  const sub = left >= 2 * lh + 2 * sm + 3 ? 2 : 1, more = left >= 3 * lh + 3 * sm + 6
+  return { t, name: Math.max(1, Math.min(5, Math.floor((left - 3 - sub * sm - (more ? sm + 3 : 0)) / lh))), sub, more }
+}
+type Now = { n: number; g: number; c: number }
+function Lesson({ x, n, total, onClick, mini, row = 32, scale = 1, now, today, away, col }: { x: Laid; n: number; total: number; onClick?: () => void; mini?: boolean; row?: number; scale?: number; now?: Now; today?: boolean; away?: boolean; col?: number }) {
+  const { r } = x, thin = x.lanes > 1, small = thin || !!mini || n > 6, tag = x.ghost ? '' : x.tag ?? '', s = room((r.b! - r.a! + 1) / (x.stack?.[1] ?? 1), row, small, !!tag, scale, x.stack ? 5 : 10)
+  const sub = x.ghost === 'rest' ? '放假' : x.ghost === 'week' ? weeksText(r.weeks!, total) : r.loc, past = now && now.c && r.a! > now.c ? 1 : 0, in0 = now && now.n > r.a! - 1 && now.n < r.b!
+  return <button type="button" className="hd-lesson" data-cat={r.color} data-ghost={x.ghost ? '' : undefined} data-thin={small || undefined} data-stack={x.stack ? '' : undefined} disabled={!onClick}
+    style={{ gridColumn: (col ?? r.wd!) + 1, gridRow: `s${r.a}/e${r.b}`, '--tt-lane': x.lane, '--tt-lanes': x.lanes, '--tt-lines': s.name, '--tt-sub': s.sub, ...(x.stack ? { '--tt-at': x.stack[0], '--tt-of': x.stack[1] } : {}) } as CSSProperties}
+    aria-label={[`周${WD[(col ?? r.wd!) - 1]} ${slotText(r.a!, r.b!)}`, r.name, tag, r.loc, x.ghost === 'rest' ? '这天放假' : x.ghost ? '这周不上' : '', x.lanes > 1 ? `和别的课撞了` : '', onClick ? '点开修改' : ''].filter(Boolean).join('，')} onClick={(e) => { e.stopPropagation(); onClick?.() }}>
+    {in0 ? <i className="hd-lesson__now" data-today={today || undefined} data-away={away || undefined} style={{ top: `calc(${now.n - r.a! + 1}*var(--tt-row) + ${now.g - past}*var(--tt-gap) - 1.5px)` }} /> : null}
+    {tag && s.t ? <em>{tag}</em> : null}<b>{r.name}</b>{sub && s.sub && !(thin && n > 5) ? <small>{sub}</small> : null}{s.more && r.teacher && !x.ghost ? <small>{r.teacher}</small> : null}</button>
+}
+type GridProps = { rows: Row[]; term: Term; slots: Slot[]; week: number | null; mon: string; grey: boolean; row: number; now: string; off: boolean; edit: (r: Row) => void; add: (wd: number, a: number) => void; slot: { wd: number; a: number } | null; setSlot: (s: { wd: number; a: number } | null) => void; none?: ReactNode; load: boolean }
+function TablePage({ rows, term, slots, week, mon, at, grey, row, now, off, edit, add, slot, setSlot, none, load }: GridProps & { at: string }) {
+  // 这一周里有补课的周末，也要露出来
+  const more = range(0, 6).filter((i) => term.makeup?.some((m) => m.date === addDays(mon, i))).at(-1) ?? 0
+  const n = Math.max(dayCount(rows), more + 1), days = range(0, n - 1).map((i) => addDays(mon, i)), here = days.indexOf(TODAY), away = monday(TODAY) !== mon, scale = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16
+  const runs: { a: number; n: number; name: string }[] = []; days.forEach((d, i) => { const name = offOf(term, d); if (!name) return; const p = runs.at(-1); if (p && p.a + p.n === i && p.name === name) p.n++; else runs.push({ a: i, n: 1, name }) })
+  const p = spot(slots, now), cur = p.n > 0 && p.n < slots.length && p.n % 1 ? Math.floor(p.n) + 1 : 0, line: Now = { ...p, c: cutAt(slots) }
+  const tap = (e: MouseEvent<HTMLDivElement>) => { if (off || slot) return setSlot(null); const g = e.currentTarget, nos = [...g.querySelectorAll<HTMLElement>('.hd-tt__no')], w = nos[0]!.offsetWidth, r = g.getBoundingClientRect(), x = e.clientX - r.left - w, y = e.clientY - r.top; const wd = Math.floor(x / ((r.width - w - 12) / n)) + 1, a = nos.findIndex((o) => y >= o.offsetTop && y < o.offsetTop + o.offsetHeight) + 1; if (x > 0 && wd <= n && a) setSlot({ wd, a }) }
+  return <div className="hd-page" data-at={at} inert={at !== 'now'} aria-hidden={at !== 'now' || undefined}>
+    <div className="hd-tt__head" style={{ '--tt-n': n } as CSSProperties}>
+      {runs.map((s) => { const from = days[s.a]!, h = highlight({ days: s.n, seed: Number(from.replaceAll('-', '')), fromPrevious: s.a === 0 && !!offOf(term, addDays(from, -1)), toNext: s.a + s.n === 7 && !!offOf(term, addDays(from, s.n)) }, 'wide'); return <svg key={s.a} className="hd-hl" data-ink="green" viewBox={h.viewBox} preserveAspectRatio="none" aria-hidden="true" style={{ '--hd-from': s.a, '--hd-days': s.n } as CSSProperties}><path className="hd-hl__ink" d={h.ink} /><path className="hd-hl__again" d={h.again} /></svg> })}
+      {days.map((d, i) => { const src = srcOf(term, d), name = offOf(term, d); return <div key={d} className="hd-tt__day hd-text-small" data-today={d === TODAY || undefined} aria-label={`${md(d)} 周${WD[i]}${d === TODAY ? '，今天' : ''}${name ? `，${name}` : ''}${src !== d ? `，补${md(src)}周${WD[wdOf(src) - 1]}的课` : ''}`}><span>{WD[i]}{src !== d ? <em>补{WD[wdOf(src) - 1]}</em> : null}</span><b>{parts(d).day}{d === TODAY ? <svg className="hd-cell__circle" data-drawn="" viewBox={CIRCLE_VIEW_BOX} aria-hidden="true"><path d={todayCircle(20261216, 0)} /></svg> : null}</b></div> })}
+    </div>
+    <div className="hd-frame"><div className="hd-scroll hd-tt__scroll" tabIndex={0} aria-label="这一周的课">
+      {load ? <div className="px-5"><Skeleton delay={0} rows={5} /></div> : <div className="hd-tt__grid" data-n={slots.length} data-cut={cutAt(slots)} data-tight={n > 6 || undefined} style={{ '--tt-n': n, '--tt-now': p.n, '--tt-past': p.g, gridTemplateRows: rowsCss(slots) } as CSSProperties} onClick={tap}>
+        <Marks slots={slots} times cur={cur} side={row < 46 * scale && Math.abs(p.n % 1 - .5) < .3 ? 'none' : p.n % 1 < .5 ? 'low' : 'high'} noon={p.g > 0 && p.g < 1} />
+        {week === null ? null : <><div className="hd-tt__now" data-away={away || undefined} aria-hidden="true"><b>{now}</b><span>{here >= 0 ? <i style={{ '--tt-i': here } as CSSProperties} /> : null}</span></div>
+          {days.map((d, i) => { const src = srcOf(term, d), w = weekOf(term, src); if (w === null) return null; const day = rows.filter((r) => r.wd === wdOf(src) && r.b! <= slots.length), on = day.filter((r) => r.weeks!.includes(w)), rest = offOf(term, d); return lay(on, grey ? day.filter((r) => !r.weeks!.includes(w)) : []).map((x) => <Lesson key={`${i}${x.r.id}`} col={i + 1} x={{ ...x, ghost: rest ? 'rest' : x.ghost, tag: turnTag(x.r, matesOf(x.r, day), term.weeks) }} n={n} row={row} scale={scale} total={term.weeks} now={line} today={d === TODAY} away={away} onClick={off ? undefined : () => edit(x.r)} />) })}</>}
+        {slot && at === 'now' ? <button type="button" className="hd-tt__add" style={{ gridColumn: slot.wd + 1, gridRow: `s${slot.a}/e${Math.min(slots.length, slot.a + 1)}` }} aria-label={`在周${WD[slot.wd - 1]}第 ${slot.a} 节加课`} onClick={(e) => { e.stopPropagation(); setSlot(null); add(wdOf(srcOf(term, days[slot.wd - 1]!)), slot.a) }}><Icon name="plus" /></button> : null}
+        {none ? <div className="hd-tt__none">{none}</div> : null}
+      </div>}
+    </div></div>
+  </div>
+}
+/** 导入时对着图看的小课表：所有周的课都放上去。换着上的上下分一格，真撞的左右并排 */
+const Mini = ({ rows, slots, total, edit }: { rows: Row[]; slots: Slot[]; total: number; edit: (r: Row) => void }) => { const n = dayCount(rows), scale = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16
+  const place = (day: Row[]): Laid[] => { const used = new Set<string>(), out: Laid[] = []
+    for (const r of day) { if (used.has(r.id)) continue; const same = [r, ...day.filter((o) => o.id !== r.id && o.a === r.a && o.b === r.b)].sort((x, y) => x.weeks![0]! - y.weeks![0]!); if (same.length > 1 && same.length < 4 && same.every((x, i) => same.every((y, k) => i === k || !share(x.weeks!, y.weeks!))) && !day.some((o) => !same.includes(o) && hit(o, r))) same.forEach((x, i) => { used.add(x.id); out.push({ r: x, ghost: '', lane: 0, lanes: 1, stack: [i, same.length], tag: turnTag(x, same.filter((y) => y !== x), total) }) }) }
+    return [...out, ...lay(day.filter((r) => !used.has(r.id)), []).map((x) => ({ ...x, tag: turnTag(x.r, matesOf(x.r, day), total) }))] }
+  return <div className="hd-tt--mini" role="group" aria-label="认出来的课表，点一格能改"><div className="hd-tt__head" style={{ '--tt-n': n } as CSSProperties}>{range(1, n).map((i) => <span key={i} className="hd-text-small text-center text-ink-2">{WD[i - 1]}</span>)}</div>
+    <div className="hd-tt__grid" data-tight="" style={{ '--tt-n': n, gridTemplateRows: rowsCss(slots) } as CSSProperties}><Marks slots={slots} />
+      {range(1, n).map((d) => place(rows.filter((r) => r.wd === d)).map((x) => <Lesson key={x.r.id} x={x} n={5} row={36 * scale} scale={scale} total={total} onClick={() => edit(x.r)} mini />))}</div></div> }
+
+/* ===== 弹窗的小零件 ===== */
+const Foot = ({ cancel, ok, yes = '保存' }: { cancel: () => void; ok: () => void; yes?: string }) => <><Button variant="secondary" block onClick={cancel}>取消</Button><Button variant="primary" block onClick={ok}>{yes}</Button></>
+const Err = ({ children }: { children?: ReactNode }) => children ? <p className="hd-field__error" role="alert"><Icon name="alert" />{children}</p> : null
+const Sheet = ({ title, close, footer, children }: { title: ReactNode; close: () => void; footer: ReactNode; children: ReactNode }) => <BottomSheet open onOpenChange={(o) => !o && close()} title={title} footer={footer}><div className="flex min-w-0 flex-col gap-5">{children}</div></BottomSheet>
+function Num({ label, value, set, min, max, unit }: { label: string; value: number; set: (n: number) => void; min: number; max: number; unit: string }) {
+  const side = (by: number, icon: IconName, t: string) => <IconButton icon={icon} variant="sketch" aria-label={`${label}，${t}`} disabled={by < 0 ? value <= min : value >= max} onClick={() => set(value + by)} />
+  return <div className="hd-stepper" role="group" aria-label={label}>{side(-1, 'minus', '少一个')}<output className="hd-num" aria-live="polite"><b>{value}</b> {unit}</output>{side(1, 'plus', '多一个')}</div>
+}
+const REMIND: [string, string][] = [['none', '不提醒'], ['5', '5 分钟前'], ['10', '10 分钟前'], ['15', '15 分钟前'], ['30', '30 分钟前'], ['60', '1 小时前']]
+const remindText = (n: number | null) => REMIND.find(([v]) => v === String(n ?? 'none'))![1]
+function RemindSheet({ value, close, save }: { value: number | null; close: () => void; save: (n: number | null) => void }) {
+  const [v, setV] = useState(String(value ?? 'none'))
+  return <Sheet title="上课提醒" close={close} footer={<Foot yes="确定" cancel={close} ok={() => save(v === 'none' ? null : Number(v))} />}><RadioOptions label="提前多久" value={v} onValueChange={setV} options={REMIND.map(([value, label]) => ({ value, label }))} /><p className="hd-text-sub">发到微信。连着上的几节只提醒一次{v === 'none' ? '' : '，放假那天不发'}。</p></Sheet>
+}
+
+/* ===== 换着上：两门课占同一个时间，单双周轮着，或者到某一周换 ===== */
+function SwapSheet({ x, y, total, lock, close, save }: { x: Row; y: Row | null; total: number; lock?: boolean; close: () => void; save: (x: number[], y: Row) => void }) {
+  const xw = x.weeks!, yw = y?.weeks ?? [], all = [...xw, ...yw].sort((a, b) => a - b), lo = all[0]!, end = all.at(-1)!, clashing = !!y && share(xw, yw)
+  const was = y && !clashing ? (oddly(xw, yw) ? 'odd' : xw.at(-1)! < yw[0]! || yw.at(-1)! < xw[0]! ? 'from' : 'own') : ''
+  // 这门课自己先上完的（比如 1-8 周），另一门就从后面接着；不然在原来的周里分
+  const [kind, setKind] = useState(was), hi = !y && kind === 'from' && end < total - 2 ? total : end, [swap, setSwap] = useState(was === 'odd' ? xw[0]! % 2 === 0 : was === 'from' && yw[0]! < xw[0]!), [at, setAt] = useState(was === 'from' ? Math.max(xw[0]!, yw[0]!) : !y && end < total - 2 ? end + 1 : Math.max(lo + 1, Math.floor((lo + end) / 2) + 1)), [touched, setTouched] = useState(false)
+  const [name, setName] = useState(y?.name ?? ''), [loc, setLoc] = useState(y?.loc ?? ''), [teacher, setTeacher] = useState(y?.teacher ?? ''), [tried, setTried] = useState(false), t = name.trim()
+  const span0 = range(lo, hi), sets: [number[], number[]] = kind === 'odd' ? [span0.filter((n) => n % 2), span0.filter((n) => !(n % 2))] : kind === 'from' ? [span0.filter((n) => n < at), span0.filter((n) => n >= at)] : [xw, yw], keep = !touched && !!y && was === kind, mine = keep ? xw : kind === 'odd' || kind === 'from' ? sets[swap ? 1 : 0] : xw, his = keep ? yw : kind === 'odd' || kind === 'from' ? sets[swap ? 0 : 1] : yw
+  const label = (w: number[], first: boolean) => kind === 'from' ? (first ? `到第 ${w.at(-1)} 周` : `第 ${w[0]} 周起`) : kind === 'odd' ? (w[0]! % 2 ? '单周' : '双周') : weeksText(w, total)
+  const lines: [string, number[]][] = [[x.name || '这门课', mine], [t || '另一门课', his]]; if (kind !== 'own') lines.sort((a, b) => (a[1][0] ?? 0) - (b[1][0] ?? 0))
+  const bad = !y && (!t || t === x.name.trim()), set = (k: string) => { setKind(k); setTouched(true) }
+  return <Sheet title="换着上" close={close} footer={<Foot yes="确定" cancel={close} ok={() => { if (!kind || bad || !his.length || !mine.length) return setTried(true); save(mine, { ...(y ?? { ...x, id: uid(), color: '', why: undefined, mates: undefined }), name: t, loc: loc.trim(), teacher: teacher.trim(), weeks: his }) }} />}>
+    <p className="hd-text-sub hd-num">周{WD[x.wd! - 1]} {slotText(Math.min(x.a!, y?.a ?? 99), Math.max(x.b!, y?.b ?? 0))}，两门课占同一个时间，都上满</p>
+    {y ? null : <><Input label="另一门叫什么" maxLength={30} value={name} onChange={(e) => setName(e.target.value)} error={tried && bad ? (t ? '两门名字一样了' : '写个课程名吧') : undefined} /></>}
+    <div className="hd-field"><span className="hd-field__label">怎么换</span><RadioOptions label="怎么换" value={kind} onValueChange={set} options={[['odd', '单双周轮着'], ['from', '到某一周换'], ...(was === 'own' ? [['own', '照现在的']] : [])].map(([value, label]) => ({ value: value!, label }))} /><Err>{tried && !kind ? '选一下怎么换' : ''}</Err></div>
+    {kind === 'from' ? <div className="hd-steprow"><span className="hd-text-body-strong">从第几周起换</span><Num label="从第几周起换" value={at} set={(n) => { setAt(n); setTouched(true) }} min={lo + 1} max={hi} unit="周" /></div> : null}
+    {kind ? <div className="flex flex-col gap-2"><div className="hd-card hd-card--list" aria-live="polite">{lines.map(([n, w], i) => <ListRow key={i} title={n} end={<span className="hd-num whitespace-nowrap">{w.length ? label(w, i === 0) : '没有周了'}</span>} />)}</div>{kind === 'own' ? null : <Button variant="secondary" onClick={() => { setSwap(!swap); setTouched(true) }}>两门对调</Button>}</div> : null}
+    {y || lock ? null : <><Input label="另一门的地点（可以不填）" maxLength={30} value={loc} onChange={(e) => setLoc(e.target.value)} /><Input label="另一门的老师（可以不填）" maxLength={20} value={teacher} onChange={(e) => setTeacher(e.target.value)} /></>}
+  </Sheet>
+}
+/** 两门课怎么换着上，写成一句 */
+const swapText = (x: Row, y: Row, total: number) => { const m = turnTag(x, [y], total), k = turnTag(y, [x], total), say = (t: string, r: Row) => t.startsWith('到') ? `到第 ${r.weeks!.at(-1)} 周` : t.endsWith('起') ? `第 ${r.weeks![0]} 周起` : t; const who = (r: Row) => x.name === y.name ? [r.name, r.loc, r.teacher].filter(Boolean).join(' ') : r.name; return [`${say(m, x)} ${who(x)}`, `${say(k, y)} ${who(y)}`] as const }
+
+/* ===== 上课时间：星期几、第几节、哪几周、地点、老师 ===== */
+function TimeSheet({ row, name, term, slots, others: base, first, close, save, del }: { row: Row; name: string; term: Term; slots: Slot[]; others: Row[]; first: boolean; close: () => void; save: (r: Row) => void; del?: () => void }) {
+  const [r, setR] = useState(row), [tried, setTried] = useState(!!row.why), [swap, setSwap] = useState<{ y: Row | null } | null>(null), pend = r.mates ?? [], others = [...base.map((o) => pend.find((x) => x.id === o.id) ?? o), ...pend.filter((x) => !base.some((o) => o.id === x.id))], wa = useRef<WheelHandle>(null), wb = useRef<WheelHandle>(null), a = r.a ?? 1, b = r.b ?? Math.min(2, slots.length), w = r.weeks ?? []
+  const all = range(1, term.weeks), odd = all.filter((n) => n % 2), even = all.filter((n) => !(n % 2)), same = (x: number[]) => w.length === x.length && w.every((n, i) => n === x[i]), kind = !w.length ? '' : same(all) ? 'all' : same(odd) ? 'odd' : same(even) ? 'even' : 'own'
+  const me: Row = { ...r, name: name || '这门课', a, b, weeks: w }, clash = clashOf(me, others), mates = matesOf(me, others).filter((o) => o.name !== me.name), rival = clash.find((c) => c.name !== me.name)
+  const ok = () => { const na = (wa.current?.flush() ?? a - 1) + 1, nb = Math.max(na, (wb.current?.flush() ?? b - 1) + 1); if (!r.wd || !w.length) { setTried(true); return } save({ ...r, a: na, b: nb, weeks: w, loc: r.loc.trim(), teacher: r.teacher.trim(), why: undefined }) }
+  return <Sheet title="上课时间" close={close} footer={<Foot yes="确定" cancel={close} ok={ok} />}>
+    <div className="hd-field"><span className="hd-field__label">星期几</span><RadioOptions label="星期几" className="hd-options--week" value={r.wd ? String(r.wd) : ''} onValueChange={(v) => setR({ ...r, wd: Number(v) })} options={[...WD].map((label, i) => ({ value: String(i + 1), label }))} /><Err>{tried && !r.wd ? '选一下星期几' : ''}</Err></div>
+    <div className="hd-field"><span className="hd-field__label">第几节</span><div className="hd-wheels hd-wheels--slots w-full"><Wheel ref={wa} count={slots.length} value={a - 1} formatValue={(v) => String(v + 1)} label="从第几节" onValueChange={(v) => { setR((x) => ({ ...x, a: v + 1, b: Math.max(v + 1, x.b ?? b) })); if (v + 1 > b) wb.current?.rollTo(v) }} /><b>到</b><Wheel ref={wb} count={slots.length} value={b - 1} formatValue={(v) => String(v + 1)} label="到第几节" onValueChange={(v) => { setR((x) => ({ ...x, b: v + 1, a: Math.min(v + 1, x.a ?? a) })); if (v + 1 < a) wa.current?.rollTo(v) }} /></div><p className="hd-field__note hd-num text-center" aria-live="polite">{slotText(a, b)} · {slots[a - 1]?.from}–{slots[b - 1]?.to}</p></div>
+    <div className="hd-field"><span className="hd-field__label">哪几周</span><RadioOptions label="哪几周" value={kind} onValueChange={(v) => v !== 'own' && setR({ ...r, weeks: v === 'all' ? all : v === 'odd' ? odd : even })} options={[['all', '每周'], ['odd', '单周'], ['even', '双周'], ...(kind === 'own' ? [['own', '自己选的']] : [])].map(([value, label]) => ({ value: value!, label }))} />
+      <div className="hd-weeks mt-1" role="group" aria-label="点一下选上、再点取消">{all.map((n) => <button key={n} type="button" className="hd-sketch hd-press" aria-pressed={w.includes(n)} aria-label={`第 ${n} 周`} onClick={() => setR({ ...r, weeks: w.includes(n) ? w.filter((x) => x !== n) : [...w, n].sort((x, y) => x - y) })}>{n}</button>)}</div>
+      <p className="hd-field__note hd-num">{weeksText(w, term.weeks)}</p><Err>{tried && !w.length ? '选一下哪几周上' : ''}</Err></div>
+    {clash.length ? <div className="flex flex-col gap-2"><AlertBar tone="warning">和「{[...new Set(clash.map((c) => c.name))].join('」「')}」撞了，能存，会并排放</AlertBar>{rival ? <Button variant="secondary" onClick={() => setSwap({ y: rival })}>不是撞课，是换着上</Button> : null}</div> : null}
+    {mates.length ? <List title="这个时间换着上">{mates.map((o) => <ListRow key={o.id} title={o.name} subtitle={<span className="hd-num">{swapText(...(me.weeks![0]! < o.weeks![0]! ? [me, o] : [o, me]) as [Row, Row], term.weeks).join('，')}</span>} arrow onClick={() => setSwap({ y: o })} />)}</List>
+      : clash.length ? null : <List><ListRow icon="refresh" title="这个时间还换着上另一门" subtitle="单双周轮着，或者到某一周换" arrow onClick={() => { if (!r.wd || !w.length) return setTried(true); setSwap({ y: null }) }} /></List>}
+    <Input label="地点（可以不填）" maxLength={30} value={r.loc} onChange={(e) => setR({ ...r, loc: e.target.value })} />
+    <Input label="老师（可以不填）" maxLength={20} value={r.teacher} onChange={(e) => setR({ ...r, teacher: e.target.value })} />
+    {del && !first ? <Button variant="danger" block onClick={del}>删掉这个时间</Button> : null}
+    {swap ? <SwapSheet x={me} y={swap.y} total={term.weeks} close={() => setSwap(null)} save={(weeks, y) => { setR({ ...r, a, b, weeks, mates: [...pend.filter((o) => o.id !== y.id), y] }); setSwap(null) }} /> : null}
+  </Sheet>
+}
+
+/* ===== 加课、改课：一门课，下面几个上课时间 ===== */
+type Edit = { rows: Row[]; old: string | null; open?: boolean }
+function CourseSheet({ e, all, term, slots, close, save, del }: { e: Edit; all: Row[]; term: Term; slots: Slot[]; close: () => void; save: (rows: Row[], old: string | null, mates: Row[]) => void; del: () => void }) {
+  const [name, setName] = useState(e.old ?? e.rows[0]!.name), [rows, setRows] = useState(e.rows), [color, setColor] = useState(e.rows[0]!.color), [remind, setRemind] = useState(e.rows[0]!.remind), [sub, setSub] = useState<{ row: Row; isNew: boolean } | 'remind' | 'leave' | null>(null), [pal, setPal] = useState(false), [tried, setTried] = useState(false), dirty = useRef(false)
+  const others = all.filter((r) => r.name !== e.old), t = name.trim(), twin = others.some((r) => r.name === t), bad = rows.some((r) => !r.wd || !r.a || !r.weeks)
+  const shut = () => dirty.current ? setSub('leave') : close(), touch = () => (dirty.current = true)
+  const ok = () => { if (!t || bad) return setTried(true); const same = others.find((r) => r.name === t); save(rows.map((r) => ({ ...r, name: t, color: same?.color ?? color, remind: same ? same.remind : remind, mates: undefined })), e.old, rows.flatMap((r) => r.mates ?? [])) }
+  return <><Sheet title={e.old ? '改课程' : '添加课程'} close={shut} footer={<Foot cancel={shut} ok={ok} />}>
+    <Input label="课程名" maxLength={30} value={name} onChange={(x) => { setName(x.target.value); touch() }} error={tried && !t ? '写个课程名吧' : undefined} note={twin ? `已经有「${t}」了，存了会合成一门` : undefined} />
+    <div className="flex flex-col gap-2"><List title="上课时间">{rows.map((r) => { const ready = r.wd && r.a && r.weeks, pend = r.mates ?? [], m = matesOf({ ...r, name: name || '这门课' }, [...others.map((o) => pend.find((x) => x.id === o.id) ?? o), ...pend.filter((x) => !others.some((o) => o.id === x.id))]); return <ListRow key={r.id} arrow title={<span className="hd-num">{ready ? `周${WD[r.wd! - 1]} ${slotText(r.a!, r.b!)}` : [r.wd ? `周${WD[r.wd - 1]}` : '', r.a ? slotText(r.a, r.b!) : ''].filter(Boolean).join(' ') || '还没填'}</span>} subtitle={ready ? <span className="hd-num">{[weeksText(r.weeks!, term.weeks), r.loc, r.teacher, m.length ? `别的周是${[...new Set(m.map((x) => x.name))].join('、')}` : ''].filter(Boolean).join(' · ')}</span> : <span className="text-danger">{r.why ?? '没填完'}，点开填</span>} onClick={() => setSub({ row: r, isNew: false })} /> })}
+      <ListRow icon="plus" title="再加一个时间" onClick={() => setSub({ row: { ...rows.at(-1)!, id: uid(), why: undefined, mates: undefined, wd: null }, isNew: true })} /></List><Err>{tried && bad ? '有一个上课时间没填完' : ''}</Err></div>
+    <List><ListRow icon={<span className="hd-swatch" data-cat={color} />} title="颜色" end={COLORS.find(([c]) => c === color)![1]} arrow onClick={() => setPal(!pal)} />
+      <ListRow icon="bell" title="上课提醒" end={remindText(remind)} arrow onClick={() => setSub('remind')} /></List>
+    <div className="hd-unfold -mt-2" data-open={pal || undefined} inert={!pal}><div><RG.Root className="hd-colors" aria-label="颜色" value={color} onValueChange={(c) => { setColor(c); touch() }}>{COLORS.map(([c, label]) => <RG.Item key={c} value={c} className="hd-color" data-cat={c}><i aria-hidden="true"><Icon name="check-small" /></i>{label}</RG.Item>)}</RG.Root></div></div>
+    {e.old ? <Button variant="danger" block onClick={del}>删掉这门课</Button> : null}
+  </Sheet>
+    {sub === 'remind' ? <RemindSheet value={remind} close={() => setSub(null)} save={(n) => { setRemind(n); touch(); setSub(null) }} />
+      : sub === 'leave' ? <BottomSheet open onOpenChange={() => setSub(null)} title={e.old ? '改的不要了？' : '写的不要了？'} footer={<><Button variant="secondary" block onClick={close}>不要了</Button><Button variant="primary" block onClick={() => setSub(null)}>接着写</Button></>}><p className="hd-text-body">还没保存，关掉就没了。</p></BottomSheet>
+      : sub ? <TimeSheet row={sub.row} name={t} term={term} slots={slots} first={rows.length < 2 || sub.isNew} others={[...others, ...rows].filter((r) => r.wd && r.a && r.weeks)} close={() => setSub(null)} save={(r) => { touch(); setRows(sub.isNew ? [...rows, r] : rows.map((x) => x.id === r.id ? r : x)); setSub(null) }} del={() => { touch(); setRows(rows.filter((x) => x.id !== sub.row.id)); setSub(null) }} /> : null}
+  </>
+}
+
+/* ===== 学期、一节课的时间 ===== */
+const guess = (d: string) => { const { year, month } = parts(d); return month >= 7 ? `${year}秋` : month < 2 ? `${year - 1}秋` : `${year}春` }
+type Dates = { dates: CustomDate[]; setDates: (d: CustomDate[]) => void; times: string[]; setTimes: (t: string[]) => void }
+/** 第 1 周从哪天开始：选日期，或者说这周是第几周，倒着算。没填过就空着，只给参考 */
+function StartField({ start, set, hint, s, error }: { start: string; set: (d: string) => void; hint: string; s: Dates; error?: string }) {
+  const [way, setWay] = useState('date'), n = start ? Math.round((Date.parse(monday(TODAY)) - Date.parse(start)) / 6048e5) + 1 : 0
+  return <div className="flex flex-col gap-3"><div className="hd-field"><span className="hd-field__label">第 1 周从哪天开始</span><RadioOptions label="怎么填" value={way} onValueChange={setWay} options={[{ value: 'date', label: '我知道哪天' }, { value: 'week', label: '我知道这周是第几周' }]} /></div>
+    {way === 'date' ? <DateField label="开学那一周的任意一天" value={start} onValueChange={(d) => d && set(monday(d))} customDates={s.dates} onCustomDatesChange={s.setDates} note="会自动算到周一" error={error} />
+      : <div className="hd-field"><div className="hd-steprow"><span className="hd-text-body-strong">这周是</span>{n >= 1 && n <= 30 ? <Num label="这周是第几周" value={n} set={(k) => set(addDays(monday(TODAY), -7 * (k - 1)))} min={1} max={30} unit="周" /> : <Button variant="secondary" onClick={() => set(monday(TODAY))}>从第 1 周点起</Button>}</div><Err>{error}</Err></div>}
+    {start ? <p className="hd-text-sub hd-num" aria-live="polite">第 1 周从 {ymd(start)} 周一开始{n >= 1 && n <= 30 ? `，这周是第 ${n} 周` : n < 1 ? '，还没到' : ''}</p>
+      : <div className="hd-hint"><p className="hd-text-sub hd-num">很多学校是 {ymd(hint)} 周一，每个学校不一样，对一下校历。</p><Button variant="text" onClick={() => set(hint)}>就是这天</Button></div>}</div>
+}
+function TermSheet({ term, seed, last, rows, own, s, close, save, del }: { term: Term | null; seed?: { name: string; weeks: number }; last?: Term | null; rows: Row[]; own: string[]; s: Dates; close: () => void; save: (t: Term) => void; del?: () => void }) {
+  // 接在现在的学期后面开新的：春天接秋天、秋天接春天
+  const next = last ? (wdOf(last.start), parts(last.start).month >= 7 ? `${parts(last.start).year + 1}春` : `${parts(last.start).year}秋`) : '', hint = refStart(seed?.name || next)
+  const [start, setStart] = useState(term?.start ?? ''), [name, setName] = useState(term?.name ?? (seed?.name || guess(hint))), [weeks, setWeeks] = useState(term?.weeks ?? seed?.weeks ?? 18), [tried, setTried] = useState(false), typed = useRef(!!term || !!seed?.name), most = Math.max(0, ...rows.flatMap((r) => r.weeks ?? [])), t = name.trim(), twin = own.includes(t) && t !== term?.name
+  return <Sheet title={term ? '改学期' : seed ? '哪天开学' : '新学期'} close={close} footer={<Foot cancel={close} ok={() => !t || twin || !start ? setTried(true) : save({ ...term, id: term?.id ?? uid(), name: t, start, weeks })} />}>
+    <StartField start={start} hint={hint} s={s} error={tried && !start ? '选好开学那天才能存' : undefined} set={(d) => { setStart(d); if (!typed.current) setName(guess(d)) }} />
+    <div className="hd-steprow"><span className="hd-text-body-strong">一共几周</span><Num label="一共几周" value={weeks} set={setWeeks} min={1} max={30} unit="周" /></div>
+    {start ? <p className="hd-field__note hd-num -mt-3">到 {ymd(addDays(start, weeks * 7 - 1))} 结束{term && most > weeks ? `。有课排到第 ${most} 周，后面的会看不到` : ''}</p> : null}
+    <Input label="名字" maxLength={20} value={name} onChange={(e) => { typed.current = true; setName(e.target.value) }} error={tried && !t ? '写个名字吧' : tried && twin ? `已经有「${t}」了，换一个` : undefined} />
+    {del ? <Button variant="danger" block onClick={del}>删掉这个学期</Button> : term || seed ? null : <p className="hd-text-sub">存好就换到新学期。以前的课都留着，能换回去看。</p>}
+  </Sheet>
+}
+/** 学校放假、停课 */
+function OffSheet({ v, s, close, save, del }: { v: Off | null; s: Dates; close: () => void; save: (o: Off) => void; del?: () => void }) {
+  const [name, setName] = useState(v?.name ?? ''), [from, setFrom] = useState(v?.from ?? ''), [to, setTo] = useState(v?.to ?? ''), [tried, setTried] = useState(false), err = !from ? '选一下从哪天' : to && to < from ? '结束比开始还早' : ''
+  return <Sheet title={v ? '改放假' : '学校放假'} close={close} footer={<Foot cancel={close} ok={() => err ? setTried(true) : save({ id: v?.id ?? uid(), name: name.trim() || '放假', from, to: to || from })} />}>
+    <Input label="叫什么（可以不填）" maxLength={12} placeholder="比如 运动会" value={name} onChange={(e) => setName(e.target.value)} />
+    <DateField label="从哪天" value={from} onValueChange={(d) => { if (from && to) setTo(addDays(d, Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 864e5)))); setFrom(d) }} customDates={s.dates} onCustomDatesChange={s.setDates} error={tried ? err : undefined} />
+    <DateField label="到哪天" value={to || from} onValueChange={setTo} customDates={s.dates} onCustomDatesChange={s.setDates} note="只放一天就不用选" />
+    <p className="hd-text-sub">这几天的课变虚线，不提醒。</p>{del ? <Button variant="danger" block onClick={del}>删掉</Button> : null}
+  </Sheet>
+}
+/** 补课：这一天上哪一天的课 */
+function MakeupSheet({ v, term, s, close, save, del }: { v: Partial<Makeup> | null; term: Term; s: Dates; close: () => void; save: (o: Makeup) => void; del?: () => void }) {
+  const [date, setDate] = useState(v?.date ?? ''), [as, setAs] = useState(v?.as ?? ''), [tried, setTried] = useState(false), w = as ? weekOf(term, as) : null, in0 = date ? weekOf(term, date) : 1
+  return <Sheet title={v?.id ? '改补课' : '补课'} close={close} footer={<Foot cancel={close} ok={() => !date || !as || date === as || !in0 || !w ? setTried(true) : save({ id: v?.id ?? uid(), date, as })} />}>
+    <DateField label="哪天去上课" value={date} onValueChange={setDate} customDates={s.dates} onCustomDatesChange={s.setDates} error={tried && !date ? '选一下哪天' : tried && !in0 ? '这天不在这个学期里' : undefined} />
+    <DateField label="补哪天的课" value={as} onValueChange={setAs} customDates={s.dates} onCustomDatesChange={s.setDates} error={tried && !as ? '选一下补哪天的' : tried && date === as ? '两个选成同一天了' : tried && !w ? '这天不在这个学期里' : undefined} note={as && w ? `上第 ${w} 周周${WD[wdOf(as) - 1]}的课，单双周也按那一周算` : undefined} />
+    {del ? <Button variant="danger" block onClick={del}>删掉</Button> : null}
+  </Sheet>
+}
+function SlotSheet({ i, slots, s, close, save }: { i: number; slots: Slot[]; s: Dates; close: () => void; save: (l: Slot[]) => void }) {
+  const [v, setV] = useState(slots[i]!), [move, setMove] = useState(true), [tried, setTried] = useState(false), by = mins(v.to) - mins(slots[i]!.to), prev = slots[i - 1]
+  // 连着的几节一起挪：碰到午休、晚饭这种 45 分钟以上的空就停
+  let last = i; while (slots[last + 1] && mins(slots[last + 1]!.from) - mins(slots[last]!.to) < 45) last++
+  const next = slots.map((x, k) => k === i ? v : move && k > i && k <= last ? { from: hm(mins(x.from) + by), to: hm(mins(x.to) + by) } : x), after = slots[last + 1]
+  const err = v.to <= v.from ? '下课要比上课晚' : prev && v.from < prev.to ? `上一节 ${prev.to} 才下课` : i < last && !move && v.to > slots[i + 1]!.from ? `下一节 ${slots[i + 1]!.from} 就上课了` : (move ? after && next[last]!.to > after.from : after && last === i && v.to > after.from) ? '和后面的撞上了' : ''
+  const tf = (label: string, k: keyof Slot) => <TimeField label={label} value={v[k]} onValueChange={(t) => setV(k === 'from' ? { from: t, to: hm(Math.min(1439, mins(t) + Math.max(5, mins(v.to) - mins(v.from)))) } : { ...v, to: t })} customTimes={s.times} onCustomTimesChange={s.setTimes} />
+  return <Sheet title={`第 ${i + 1} 节`} close={close} footer={<Foot cancel={close} ok={() => err ? setTried(true) : save(next)} />}>
+    <div className="grid grid-cols-2 gap-3">{tf('上课', 'from')}{tf('下课', 'to')}</div><Err>{tried ? err : ''}</Err>
+    {last > i ? <ListRow className="-my-2" title={`第 ${i + 2}${last > i + 1 ? `-${last + 1}` : ''} 节跟着挪`} subtitle={by && move ? <span className="hd-num">往{by > 0 ? '后' : '前'} {Math.abs(by)} 分钟</span> : '中间休息多久不变'} control={<Switch aria-label="后面的跟着挪" checked={move} onCheckedChange={setMove} />} /> : null}
+  </Sheet>
+}
+type Do = { term: (t: Term | null) => void; slot: (i: number) => void; setSlots: (s: Slot[], msg: string) => void; use: (t: Term) => void; off: (o: Off | null) => void; makeup: (m: Partial<Makeup> | null) => void }
+function SetPage({ term, terms, slots, rows, off, act, back, go }: { term: Term | null; terms: Term[]; slots: Slot[]; rows: Row[]; off: boolean; act: Do; back: () => void; go: (p: string) => void }) {
+  const w = term ? teachingWeek(TODAY, { startDate: term.start, weeks: term.weeks }) : null, used = Math.max(0, ...rows.map((r) => r.b ?? 0)), n = slots.length
+  const groups: [string, number[]][] = [['上午', []], ['下午', []], ['晚上', []]]; slots.forEach((s, i) => groups[part(s)]![1].push(i))
+  return <main className="main"><PageHeader title="学期与作息" actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回" onClick={back} />]} />
+    <List><ListRow setting icon="image" title="让 AI 看图帮我填" subtitle="课表、校历、作息表的图都行，下面的不用自己填" arrow onClick={() => go('import')} /></List>
+    <List title="学期">{term ? <ListRow setting title={<span className="hd-num">{term.name}</span>} subtitle={<span className="hd-num">{span(term.start, addDays(term.start, term.weeks * 7 - 1))} · {w ? `现在第 ${w} 周` : `${term.weeks} 周`}</span>} tag="现在用的" arrow onClick={off ? undefined : () => act.term(term)} /> : null}
+      <ListRow setting icon="plus" title={term ? '新学期' : '新建一个学期'} onClick={off ? undefined : () => act.term(null)} /></List>
+    {terms.length ? <List title="以前的学期">{terms.map((t) => <ListRow key={t.id} setting title={t.name} subtitle="课都还在" control={<Button variant="text" disabled={off} onClick={() => act.use(t)}>换回这个</Button>} />)}</List> : null}
+    {term ? <List title="放假和补课">{[...(term.off ?? []).map((o) => ({ at: o.from, el: <ListRow key={o.id} setting title={o.name} subtitle={<span className="hd-num">{o.from === o.to ? md(o.from) : span(o.from, o.to)} · 不上课</span>} arrow onClick={off ? undefined : () => act.off(o)} /> })), ...(term.makeup ?? []).map((m) => ({ at: m.date, el: <ListRow key={m.id} setting title={<span className="hd-num">{md(m.date)} 周{WD[wdOf(m.date) - 1]} 补课</span>} subtitle={<span className="hd-num">上 {md(m.as)} 周{WD[wdOf(m.as) - 1]}的课</span>} arrow onClick={off ? undefined : () => act.makeup(m)} /> })),
+      ...range(0, term.weeks * 7 - 1).map((i) => addDays(term.start, i)).filter((d) => isMakeupWorkday(d) && !term.makeup?.some((m) => m.date === d)).map((d) => ({ at: d, el: <ListRow key={d} setting title={<span className="hd-num">{md(d)} 周{WD[wdOf(d) - 1]} 要上班</span>} subtitle="学校补哪天的课？点一下选" arrow onClick={off ? undefined : () => act.makeup({ date: d })} /> }))].sort((x, y) => x.at.localeCompare(y.at)).map((x) => x.el)}
+      <ListRow setting icon="plus" title="学校放假、停课" subtitle="国庆这些会自动认，不用填" onClick={off ? undefined : () => act.off(null)} /><ListRow setting icon="plus" title="补课" onClick={off ? undefined : () => act.makeup(null)} /></List> : null}
+    <section className="flex flex-col gap-3"><h3 className="hd-text-headline">每节课几点上</h3>
+      {groups.map(([t, l]) => l.length ? <div key={t} className="flex flex-col gap-1"><span className="hd-text-sub">{t}</span><div className="hd-card hd-card--list">{l.map((i) => <ListRow key={i} title={`第 ${i + 1} 节`} end={<span className="hd-num whitespace-nowrap">{slots[i]!.from}–{slots[i]!.to}</span>} arrow onClick={off ? undefined : () => act.slot(i)} />)}</div></div> : null)}
+      <div className="flex gap-3"><Button variant="secondary" disabled={off || n >= 20} onClick={() => act.setSlots(fill(slots, n + 1), `加了第 ${n + 1} 节`)}>加一节</Button><Button variant="secondary" disabled={off || n < 2 || used >= n} onClick={() => act.setSlots(slots.slice(0, -1), `去掉了第 ${n} 节`)}>去掉第 {n} 节</Button></div>{used >= n ? <p className="hd-text-sub">第 {n} 节有课，去不掉。</p> : null}</section>
+  </main>
+}
+
+/* ===== 设置：日历和课表、全部课程、做完以后 ===== */
+const Back = ({ back }: { back: () => void }) => <IconButton icon="back" variant="sketch" aria-label="返回" onClick={back} />
+function CfgPage({ term, rows, left, off, grey, setGrey, month, setMonth, back, go }: { term: Term | null; rows: Row[]; left: number; off: boolean; grey: boolean; setGrey: (v: boolean) => void; month: boolean; setMonth: (v: boolean) => void; back: () => void; go: (p: string) => void }) {
+  const w = weekOf(term, TODAY), names = new Set(rows.map((r) => r.name)).size
+  return <main className="main"><PageHeader title="日历和课表" actions={[<Back key="b" back={back} />]} />
+    <List title="课表"><ListRow setting icon="image" title="课表导入" subtitle={left ? <span className="text-danger hd-num">还有 {left} 行没补上</span> : '发图给 AI，自动填好。随时能再导一次'} arrow onClick={() => go('import')} />
+      <ListRow setting icon="calendar" title="学期与作息" subtitle={<span className="hd-num">{term ? `${term.name} · ${md(term.start)}开学${w ? ` · 现在第 ${w} 周` : ''}` : '还没有学期'}</span>} arrow onClick={() => go('set')} />
+      <ListRow setting icon="note" title="全部课程" subtitle={<span className="hd-num">{names ? `${names} 门，名字、时间、地点都能改` : '还没有课'}</span>} arrow onClick={() => go('courses')} /></List>
+    <List title="怎么显示"><ListRow setting title="月历里放课程" subtitle="课多的时候格子会挤" control={<Switch aria-label="月历里放课程" disabled={off} checked={month} onCheckedChange={setMonth} />} />
+      <ListRow setting title="这周不上的课也显示" subtitle="在课表里画成虚线框" control={<Switch aria-label="这周不上的课也显示" disabled={off} checked={grey} onCheckedChange={setGrey} />} />
+      <ListRow setting title="上完的课" subtitle="划掉以后放哪" arrow onClick={() => go('done')} /></List>
+    <List title="日历"><ListRow setting icon="star" title="放假标记" arrow /></List>
+  </main>
+}
+function CoursesPage({ term, rows, off, edit, add, back }: { term: Term | null; rows: Row[]; off: boolean; edit: (r: Row) => void; add: () => void; back: () => void }) {
+  const names = [...new Set(rows.map((r) => r.name))], total = term?.weeks ?? 18
+  return <main className="main"><PageHeader title="全部课程" subtitle={<span className="hd-num">{term ? `${term.name} · ${names.length} 门` : '还没有学期'}</span>} actions={[<Back key="b" back={back} />]} />
+    <List>{names.map((n) => { const l = rows.filter((r) => r.name === n).sort((a, b) => a.wd! - b.wd! || a.a! - b.a!); return <ListRow key={n} icon={<span className="hd-swatch" data-cat={l[0]!.color} />} title={n} subtitle={<span className="hd-num">{l.map((r) => { const ms = matesOf(r, rows).filter((x) => x.name !== r.name), t = turnTag(r, ms, total); return <span key={r.id} className="block">周{WD[r.wd! - 1]} {slotText(r.a!, r.b!)} · {weeksText(r.weeks!, total)}{r.loc ? ` · ${r.loc}` : ''}{t ? `（和${[...new Set(ms.map((x) => x.name))].join('、')}换着上）` : ''}</span> })}</span>} arrow onClick={off ? undefined : () => edit(l[0]!)} /> })}
+      <ListRow icon="plus" title="添加课程" onClick={off ? undefined : add} /></List>
+  </main>
+}
+const OVER: Record<string, string> = { stay: '划掉，留在原处，一直按时间排', sink: '划掉，排到没上的下面', fold: '全收成一行，点开能看' }
+function DonePage({ over, setOver, back }: { over: string; setOver: (v: string) => void; back: () => void }) {
+  const [v, setV] = useState({ strike: 'pen', habit: 'fold', plan: 'fold' }), P = ({ t, k, say, opt }: { t: string; k?: keyof typeof v; say?: string; opt: [string, string][] }) => <div className="hd-row hd-row--pick"><span className="hd-text-strong">{t}</span><RadioOptions label={t} value={k ? v[k] : over} onValueChange={(x) => k ? setV({ ...v, [k]: x }) : setOver(x)} options={opt.map(([value, label]) => ({ value, label }))} />{say ? <p className="hd-text-sub">{say}</p> : null}</div>
+  const F: [string, string] = ['fold', '收成一行'], S: [string, string] = ['sink', '排到下面'], K: [string, string] = ['stay', '留在原处']
+  return <main className="main"><PageHeader title="做完以后" actions={[<Back key="b" back={back} />]} /><List>
+    {P({ t: '横线', k: 'strike', opt: [['pen', '手绘线'], ['marker', '马克笔']] })}{P({ t: '打完的卡', k: 'habit', say: v.habit === 'fold' ? '全收成一行，点开能看' : '划掉，排到没打的下面', opt: [F, S] })}
+    {P({ t: '今天页做完的日程', k: 'plan', say: v.plan === 'fold' ? '全收成一行，点开能看' : v.plan === 'sink' ? '划掉，排到没做的下面' : '不排序，一直按时间排', opt: [F, S, K] })}{P({ t: '今天页上完的课', say: OVER[over], opt: [F, S, K] })}</List></main>
+}
+
+/* ===== 课表导入 ===== */
+type Bad = Row & { raw: string }
+type Done = { rows: Row[]; term: Term; slots: Slot[] | null; replace: boolean; bad: Bad[]; count: number }
+function ImportPage({ term, rows, slots, terms, off, demo, s, back, done, bads: kept, fix, finish }: { term: Term | null; rows: Row[]; slots: Slot[] | null; terms: Term[]; off: boolean; demo: string; s: Dates; back: () => void; done: (d: Done) => void; bads: Bad[] | null; fix: (b: Bad) => void; finish: () => void }) {
+  const [text, setText] = useState(demo === 'bad' || demo === 'done' ? TEXT + BAD : demo === 'good' ? TEXT : demo === 'nodate' ? TEXT.replace('2026秋|2026-09-07|18', '2026秋|?|?') : demo === 'only' ? TEXT.split('\n').filter((l) => !l.startsWith('课程')).join('\n') : ''), [step, setStep] = useState(demo === 'empty' ? 1 : 2), [again, setAgain] = useState(false), [copied, setCopied] = useState(false), [mine, setMine] = useState<Partial<Term>>({}), [list, setList] = useState<Row[] | null>(null), [course, setCourse] = useState<Edit | null>(null), [calList, setCalList] = useState<{ off: Off[]; makeup: Makeup[] } | null>(null), [day, setDay] = useState<{ off?: Off | null; makeup?: Makeup | null } | null>(null), [pair, setPair] = useState<[Row, Row] | null>(null), [err, setErr] = useState(''), [view, setView] = useState('grid'), [mode, setMode] = useState('swap'), [useSlots, setUse] = useState(true), [remind, setRemind] = useState<number | null>(null), [sheet, setSheet] = useState(''), box = useRef<HTMLTextAreaElement>(null)
+  const bads = again ? null : kept, cal = useMemo(() => calendarOf(text), [text]), p = useMemo(() => parseTimetable(cal.left.join('\n')), [cal]), raw = useMemo(() => { const r = toRows(p, []), h = joinHalves(r.good); return { ...r, good: h.rows, ids: h.ids } }, [p])
+  const got = { ...raw, good: list ?? raw.good }, turns = pairs(got.good, matesOf), hits = pairs(got.good, clashOf), single = got.good.filter((r) => r.a === r.b).length, days = cal.off.length + cal.makeup.length
+  // 一人一节、周次又一样的：要是别的课都是两节连着上，多半也是一个格子里写了两门，问一句
+  const maybe = halves(got.good).filter(([x, y]) => share(x.weeks!, y.weeks!) && single * 3 <= got.good.length)
+  const edit = (r: Row) => setCourse({ rows: got.good.filter((x) => x.name === r.name), old: r.name }), retype = (t: string) => { setText(t); setErr(''); setList(null); setCalList(null) }
+  const most = Math.max(0, ...got.good.flatMap((r) => r.weeks!)), sem = p.semester, first = sem?.startDate ? monday(sem.startDate) : null
+  // 认出几样填几样：有开学那天就够了，名字按日期起，周数按课排到第几周；日期没有才让人填
+  const part1 = { name: sem?.name || '', weeks: sem?.weeks ?? Math.max(18, most) }, read: Term | null = first ? { id: 'new', name: part1.name || guess(first), start: first, weeks: part1.weeks, off: cal.off, makeup: cal.makeup } : null, only = !p.courses.length
+  const [fresh, setFresh] = useState<Term | null>(null), [pickTo, setTo] = useState(''), to = pickTo || (!term || (!only && read && read.start !== term.start) ? 'new' : 'now'), draft = fresh ?? read, had = to === 'now' ? term : null, dates = calList ?? { off: cal.off.length ? cal.off : had?.off ?? [], makeup: cal.makeup.length ? cal.makeup : had?.makeup ?? [] }, both = (t: Term): Term => ({ ...t, ...dates }), target = to === 'now' ? term && both(only && read ? { ...term, start: read.start, weeks: read.weeks, ...mine } : { ...term, ...mine }) : draft && both(draft)
+  const good = p.slots.filter((x) => !x.problems.length && x.slotNo && x.start && x.end).sort((x, y) => x.slotNo! - y.slotNo!), whole = good.length > 0 && good.every((x, i) => x.slotNo === i + 1), theirs: Slot[] | null = whole ? good.map((x) => ({ from: x.start!, to: x.end! })) : null
+  const need = Math.max(0, ...got.good.map((r) => r.b!)), base = (useSlots && theirs) || slots || COMMON, used = to === 'now' ? Math.max(need, ...rows.map((x) => x.b ?? 0)) : need, longer = (slots ?? []).slice(base.length).filter((x) => x.from >= base.at(-1)!.to), table = fill(used > base.length ? [...base, ...longer].slice(0, used) : base, used), total = target?.weeks ?? 18, beyond = got.good.filter((r) => r.weeks!.some((n) => n > total)).length, names = new Set(got.good.map((r) => r.name)).size
+  const paste = async () => { try { const t = await navigator.clipboard.readText(); if (t.trim()) { retype(t) } else setErr('剪贴板是空的') } catch { box.current?.focus(); setErr('手机不让自动贴，长按下面的框，点「粘贴」') } }
+  const copy = async () => { try { await navigator.clipboard.writeText(promptText) } catch { /* 复制不了时，下面的字能长按选 */ } setCopied(true); setTimeout(() => setCopied(false), 2500) }
+  const next = () => { if (!text.trim()) return setErr('先把 AI 回的字贴进来'); if (!p.courses.length && !p.slots.length && !first && !days) return setErr('什么都没认出来。看看是不是从头到尾都贴了，或者让 AI 再写一遍'); setErr(''); setStep(2); document.querySelector('.scroll')!.scrollTo(0, 0) }
+  const go = () => { if (!target) return setSheet('term'); setAgain(false); done({ rows: got.good.map((r) => ({ ...r, id: uid(), remind: r.remind ?? remind })), term: target, slots: (theirs && useSlots) || !slots || need > slots.length ? table : null, replace: !only && (to === 'new' || mode === 'swap'), bad: got.bad, count: got.good.length }) }
+  const head = (title: string, sub: ReactNode, b: () => void) => <PageHeader title={title} subtitle={sub} actions={[<IconButton key="b" icon="back" variant="sketch" aria-label="返回" onClick={b} />]} />
+  if (bads) return <main className="main">{head('导入好了', <span className="hd-num">还有 {bads.length} 行没放进去</span>, finish)}
+    <p className="hd-text-body">对的都在课表里了。这几行有地方没认出来，对着图补一下。</p>
+    <div className="hd-card hd-card--list">{bads.map((b) => <div key={b.id} className="hd-row hd-bad"><div><span className="hd-raw">{b.raw}</span><span className="hd-why"><Icon name="alert" />{b.why}</span></div><Button variant="secondary" disabled={off} onClick={() => fix(b)}>补上</Button></div>)}</div>
+    <Button block onClick={finish}>去看课表</Button><Button variant="text" block onClick={() => { retype(''); setStep(1); setAgain(true) }}>重新导一份</Button><p className="hd-text-sub">没补的会留着，以后从「我的 → 日历和课表 → 课表导入」接着补。</p></main>
+  if (step === 1) return <main className="main">{head('课表导入', '课、学期、上课时间，AI 看图帮你填', back)}
+    <section className="hd-card hd-impstep"><h2 className="hd-text-headline">1. 发给 AI</h2><p className="hd-text-body">复制下面的话加图片给 ai。有校历、作息表的图也一起发，开学那天、几点上课就都不用填了。</p>
+      <pre className="hd-prompt" tabIndex={0} aria-label="要发给 AI 的话">{promptText.trim()}</pre><div><Button variant="secondary" onClick={copy}>{copied ? '复制好了' : '复制这段话'}</Button></div></section>
+    <section className="hd-card hd-impstep"><h2 className="hd-text-headline">2. 把它回的贴进来</h2><div className="hd-field"><textarea ref={box} className="hd-sketch hd-input" rows={6} aria-label="AI 回的整段文字" aria-invalid={!!err || undefined} placeholder="整段贴，不用删改" value={text} onChange={(e) => retype(e.target.value)} /><Err>{err}</Err></div>
+      <div className="flex gap-3"><Button variant="secondary" onClick={paste}>粘贴</Button>{text ? <Button variant="text" onClick={() => retype('')}>清空</Button> : null}</div></section>
+    <Button block onClick={next}>下一步</Button></main>
+  return <main className="main">{head('对一下', <span className="hd-num">认出 {[names ? `${names} 门课` : '', first ? '开学那天' : '', theirs ? `${theirs.length} 节的上课时间` : '', days ? '校历' : ''].filter(Boolean).join('、')}</span>, () => setStep(1))}
+    {got.bad.length ? <section className="flex flex-col gap-2"><AlertBar tone="warning">有 {got.bad.length} 行没认出来。先导入对的，导完再补</AlertBar><div className="hd-card hd-card--list">{got.bad.map((b) => <div key={b.id} className="hd-row hd-bad"><div><span className="hd-raw">{b.raw}</span><span className="hd-why"><Icon name="alert" />{b.why}</span></div></div>)}</div></section> : null}
+    {got.good.length ? <section className="flex flex-col gap-3"><RadioOptions label="怎么看" value={view} onValueChange={setView} options={[{ value: 'grid', label: '看表格' }, { value: 'list', label: '看列表' }]} />
+      {view === 'grid' ? <Mini rows={got.good} slots={table} total={total} edit={edit} /> : range(1, 7).map((d) => { const l = got.good.filter((r) => r.wd === d).sort((x, y) => x.a! - y.a!); return l.length ? <List key={d} title={`周${WD[d - 1]}`}>{l.map((r) => <ListRow key={r.id} icon={<span className="hd-swatch" data-cat={r.color} />} title={r.name} subtitle={<span className="hd-num">{[slotText(r.a!, r.b!), weeksText(r.weeks!, total), r.loc || '没写地点', r.teacher].filter(Boolean).join(' · ')}</span>} arrow onClick={() => edit(r)} />)}</List> : null })}
+      <p className="hd-text-sub">认错了就点那门课，直接改。</p>
+      {hits.length ? <List title="这几处撞了">{hits.map(([x, y]) => <ListRow key={x.id + y.id} icon="alert" title={`${x.name}、${y.name}`} subtitle={<span className="hd-num">周{WD[x.wd! - 1]} {slotText(Math.max(x.a!, y.a!), Math.min(x.b!, y.b!))}，{weeksText(x.weeks!.filter((n) => y.weeks!.includes(n)), total)}一起上。其实是换着上？点一下改</span>} arrow onClick={() => setPair([x, y])} />)}</List> : null}
+      {maybe.length ? <List title="这几处是换着上吗">{maybe.map(([x, y]) => <ListRow key={x.id + y.id} icon="info" title={`${x.name}、${y.name}`} subtitle={<span className="hd-num">周{WD[x.wd! - 1]}，图里认成第 {x.a} 节和第 {y.a} 节各一门。其实是两门换着上第 {x.a}-{y.a} 节？点一下改</span>} arrow onClick={() => setPair([x, y])} />)}</List> : null}
+      {turns.length ? <List title="这几处换着上">{turns.map(([x, y]) => { const [a, b] = swapText(x, y, total); return <ListRow key={x.id + y.id} title={<span className="hd-num">周{WD[x.wd! - 1]} {slotText(Math.max(x.a!, y.a!), Math.min(x.b!, y.b!))}</span>} subtitle={<span className="hd-num"><span className="block">{a}</span><span className="block">{b}</span>{raw.ids.has(x.id) && raw.ids.has(y.id) ? <span className="block">导入后两门都占满整格</span> : null}</span>} arrow onClick={() => setPair([x, y])} /> })}</List> : null}
+      {got.soft ? <p className="hd-text-sub">有 {got.soft} 处地点或老师没看清，先空着，以后点开课能补。</p> : null}{beyond ? <p className="hd-text-sub hd-num">有 {beyond} 个排到了第 {total} 周以后，学期只有 {total} 周。</p> : null}</section> : null}
+    {p.unknown.length ? <p className="hd-text-sub hd-num">另外有 {p.unknown.length} 行看不懂，跳过了。</p> : null}{p.notes.length ? <List title="图上还写着（只在这里看，不会存）">{p.notes.map((x) => <ListRow key={x.lineNo} title={<span className="font-normal">{x.text}</span>} />)}</List> : null}
+    <section className="flex flex-col gap-3"><h3 className="hd-text-headline">{only ? '学期' : '放到哪个学期'}</h3>
+      {term ? <RadioOptions label="放到哪个学期" value={to} onValueChange={(v) => { setTo(v); if (v === 'new' && !draft) setSheet('term') }} options={[{ value: 'now', label: only ? `改 ${term.name}` : `现在的 ${term.name}` }, { value: 'new', label: draft && draft.name !== term.name ? `新的 ${draft.name}` : '开一个新学期' }]} /> : null}
+      {to === 'new' ? <div className="hd-card hd-card--list"><ListRow icon="calendar" title={draft ? draft.name : '第 1 周从哪天开始？'} subtitle={draft ? <span className="hd-num">第 1 周从 {ymd(draft.start)} 周一开始，一共 {draft.weeks} 周{weekOf(draft, TODAY) ? `，这周是第 ${weekOf(draft, TODAY)} 周` : ''}。不对就点开改</span> : <span className="text-danger hd-num">图里没有，点一下填。很多学校是 {ymd(refStart(part1.name))}</span>} arrow onClick={() => setSheet('term')} /></div>
+        : <><div className="hd-card hd-card--list"><ListRow icon="calendar" title={<span className="hd-num">第 1 周从 {ymd(target!.start)} 周一开始</span>} subtitle={<span className="hd-num">{mine.start ? '你填的' : first === target!.start ? '和图里的一样' : first ? `图里写的是 ${ymd(first)}，现在用原来的` : '图里没写，用的是原来的'}{weekOf(target, TODAY) ? `，这周是第 ${weekOf(target, TODAY)} 周` : ''}。不对就点开改</span>} arrow onClick={() => setSheet('mine')} /></div>{only ? null : rows.length ? <><RadioOptions label="现在的课怎么办" value={mode} onValueChange={setMode} options={[{ value: 'swap', label: '换掉现在的课' }, { value: 'add', label: '加到一起' }]} /><p className="hd-text-sub hd-num" aria-live="polite">{mode === 'swap' ? `现在的 ${new Set(rows.map((r) => r.name)).size} 门会删掉，换成新的。导完能撤销。` : '一模一样的不会重复加。'}</p></> : null}</>}</section>
+    <List title="放假和补课">{dates.off.map((o) => <ListRow key={o.id} title={o.name} subtitle={<span className="hd-num">{o.from === o.to ? md(o.from) : span(o.from, o.to)} · 不上课</span>} arrow onClick={() => setDay({ off: o })} />)}{dates.makeup.map((m) => <ListRow key={m.id} title={<span className="hd-num">{md(m.date)} 周{WD[wdOf(m.date) - 1]} 补课</span>} subtitle={<span className="hd-num">上 {md(m.as)} 周{WD[wdOf(m.as) - 1]}的课</span>} arrow onClick={() => setDay({ makeup: m })} />)}
+      <ListRow icon="plus" title="学校放假、停课" subtitle={days ? '校历写错了、改期了，点上面那行改' : '国庆这些会自动认，不用填'} onClick={() => setDay({ off: null })} /><ListRow icon="plus" title="补课" onClick={() => target ? setDay({ makeup: null }) : setSheet('term')} /></List>
+    <List>{theirs ? <ListRow title="用图里的上课时间" subtitle={<span className="hd-num">{theirs.length} 节，{theirs[0]!.from} 到 {theirs.at(-1)!.to}</span>} control={<Switch aria-label="用图里的上课时间" checked={useSlots} onCheckedChange={setUse} />} /> : <ListRow title="上课时间" subtitle={`${p.slots.length ? '图里的没认全' : '图里没写'}，${slots ? '照现在的' : '先按常见的填，去「学期与作息」改'}`} />}
+      {only ? null : <ListRow title="上课提醒" subtitle="这次导入的课都用这个" end={remindText(remind)} arrow onClick={() => setSheet('remind')} />}</List>
+    <Button block disabled={off || (!only && !got.good.length)} onClick={go}>{got.bad.length ? `先导入对的 ${got.good.length} 个` : only ? '填进去' : '导入'}</Button><p className="hd-text-sub">这一页导完就关了。学期、上课时间、放假、课程以后都在「我的 → 日历和课表」里改。</p>
+    {pair ? <SwapSheet x={pair[0]} y={pair[1]} total={total} close={() => setPair(null)} save={(w, y) => { const a = Math.min(pair[0].a!, y.a!), b = Math.max(pair[0].b!, y.b!); setList(got.good.map((r) => r.id === pair[0].id ? { ...r, a, b, weeks: w } : r.id === y.id ? { ...r, a, b, weeks: y.weeks } : r)); setPair(null) }} /> : null}
+    {course ? <CourseSheet e={course} all={got.good} term={target ?? { id: '', name: '', start: '', weeks: total }} slots={table} close={() => setCourse(null)} save={(l, old, mates) => { setList(mix(got.good.filter((r) => r.name !== old), l, mates)); setCourse(null) }} del={() => { setList(got.good.filter((r) => r.name !== course.old)); setCourse(null) }} /> : null}
+    {day && 'off' in day ? <OffSheet v={day.off ?? null} s={s} close={() => setDay(null)} save={(x) => { setCalList({ ...dates, off: [...dates.off.filter((o) => o.id !== x.id), x].sort((m, n) => m.from.localeCompare(n.from)) }); setDay(null) }} del={day.off ? () => { setCalList({ ...dates, off: dates.off.filter((o) => o.id !== day.off!.id) }); setDay(null) } : undefined} />
+      : day && target ? <MakeupSheet v={day.makeup ?? null} term={target} s={s} close={() => setDay(null)} save={(x) => { setCalList({ ...dates, makeup: [...dates.makeup.filter((o) => o.id !== x.id && o.date !== x.date), x] }); setDay(null) }} del={day.makeup ? () => { setCalList({ ...dates, makeup: dates.makeup.filter((o) => o.id !== day.makeup!.id) }); setDay(null) } : undefined} /> : null}
+    {sheet === 'mine' ? <TermSheet term={target} rows={got.good} own={terms.map((t) => t.name)} s={s} close={() => setSheet('')} save={(t) => { setMine({ start: t.start, weeks: t.weeks, name: t.name }); setSheet('') }} /> : sheet === 'term' ? <TermSheet term={draft} seed={{ name: part1.name, weeks: part1.weeks }} rows={[]} own={terms.map((t) => t.name)} s={s} close={() => { setSheet(''); if (!draft && term) setTo('now') }} save={(t) => { setFresh({ ...t, id: uid() }); setSheet('') }} /> : sheet === 'remind' ? <RemindSheet value={remind} close={() => setSheet('')} save={(n) => { setRemind(n); setSheet('') }} /> : null}
+  </main>
+}
+
+/* ===== 课表视图 ===== */
+const SEG = [['month', '月'], ['week', '周'], ['day', '日'], ['list', '列表'], ['class', '课表']].map(([value, label]) => ({ value: value!, label }))
+type View = { zoom: { current: number | null }; o: Opt; term: Term | null; rows: Row[]; slots: Slot[]; grey: boolean; mon: string; setMon: (d: string) => void; off: boolean; edit: (r: Row) => void; add: (wd: number, a: number) => void; pick: () => void; go: (p: string) => void; seg: (v: string) => void; newTerm: () => void }
+function Timetable({ zoom, o, term, rows, slots, grey, mon, setMon, off, edit, add, pick, go, seg, newTerm }: View) {
+  const [side, setSide] = useState<Record<string, string>>({}), [slot, setSlot] = useState<{ wd: number; a: number } | null>(null), [failed, setFailed] = useState(o.state === 'error'), [row, setRow] = useState(0), box = useRef<HTMLDivElement>(null), table = useRef<TableZoom | null>(null), pages = useRef<HTMLDivElement>(null), pager = useRef<MonthPager | null>(null), live = useRef({ mon, side, setMon }); live.current = { mon, side, setMon }
+  useLayoutEffect(() => { if (!pages.current) return; const p = attachMonthPager(pages.current, (dir) => flushSync(() => { const l = live.current; l.setMon(l.side[dir > 0 ? 'next' : 'prev'] ?? addDays(l.mon, 7 * dir)); setSide({}); setSlot(null) })); pager.current = p; const el = pages.current, r = el.getBoundingClientRect(), b = el.closest('.hd-paper')!.getBoundingClientRect(); el.style.setProperty('--hd-dot-x', `${b.left - r.left}px`); el.style.setProperty('--hd-dot-y', `${b.top - r.top - 14}px`); return () => p.destroy() }, [!term, failed])
+  useLayoutEffect(() => { if (!box.current) return; const t = attachTableZoom(box.current, { zoom: zoom.current, onZoom: (z) => (zoom.current = z), onRow: setRow, before: () => pager.current?.settle() }); table.current = t; t.sync(); t.toNow(); return () => t.destroy() }, [!term, failed])
+  useLayoutEffect(() => table.current?.sync())
+  const jump = (to: string) => { pager.current?.settle(); if (to === live.current.mon) return table.current?.toNow(true); const dir = to > live.current.mon ? 1 : -1; flushSync(() => setSide({ [dir > 0 ? 'next' : 'prev']: to })); pager.current?.go(dir) }
+  const wk = (m: string) => weekOf(term, m), w = wk(mon), before = term && mon < term.start
+  const title = !term ? '课表' : <button type="button" className="hd-weekpick" aria-label={`${w ? `第 ${w} 周` : before ? '还没开学' : '学期结束了'}，去别的周`} onClick={pick}>{w ? `第 ${w} 周` : before ? '还没开学' : '学期完了'}<Icon name="chevron-down" /></button>
+  const grid = (m: string, at: string) => { const n = wk(m), empty = n !== null && !rows.some((r) => r.weeks!.includes(n)) && !grey && !term!.makeup?.some((x) => x.date >= m && x.date <= addDays(m, 6))
+    return <TablePage key={m} at={at} rows={rows} term={term!} slots={slots} week={n} mon={m} grey={grey} row={row || 44} now={o.now} off={off} edit={edit} add={add} slot={slot} setSlot={setSlot} load={o.state === 'load'}
+      none={n === null ? <><p className="hd-text-body">{m < term!.start ? <span className="hd-num">{term!.name}从 {md(term!.start)} 开始</span> : `${term!.name}上完了`}</p>{m < term!.start ? null : <Button variant="secondary" disabled={off} onClick={newTerm}>开一个新学期</Button>}</> : !rows.length ? <><p className="hd-text-body">这学期还没有课</p><Button disabled={off} onClick={() => go('import')}>从课表图片导入</Button></> : empty ? <p className="hd-text-body">这周没有课</p> : undefined} /> }
+  return <main className="main" data-nav="" data-fixed="">
+    <PageHeader title={title} subtitle={<span className="hd-num">{term ? <>{span(mon, addDays(mon, 6))} <span className="whitespace-nowrap">· {term.name}</span></> : '每周上什么课，一眼看完'}</span>} actions={term ? [<Button key="t" variant="text" onClick={() => jump(monday(TODAY))}>今天</Button>, <IconButton key="a" icon="plus" variant="ink" aria-label="添加课程" disabled={off || failed} onClick={() => add(0, 0)} />] : []} />
+    <RadioOptions label="看哪种" value="class" onValueChange={seg} options={SEG} />
+    {failed ? <AlertBar tone="warning" dismissLabel="重试" onDismiss={() => setFailed(false)}>课表没加载出来</AlertBar> : null}
+    {!term ? <div className="hd-empty flex-1 justify-center pb-10"><Icon name="sun-doodle" className="hd-empty__art" /><p className="hd-text-body">还没有课</p><Button disabled={off} onClick={() => go('import')}>从课表图片导入</Button><Button variant="text" disabled={off} onClick={() => add(0, 0)}>自己一门门加</Button></div>
+      : failed ? null : <div className="hd-cal" ref={box}><div className="hd-pages" ref={pages}>{grid(side.prev ?? addDays(mon, -7), 'prev')}{grid(mon, 'now')}{grid(side.next ?? addDays(mon, 7), 'next')}<span className="sr-only" aria-live="polite">{w ? `第 ${w} 周` : ''}</span></div></div>}
+  </main>
+}
+function WeekSheet({ term, mon, grey, setGrey, close, go, page }: { term: Term; mon: string; grey: boolean; setGrey: (v: boolean) => void; close: () => void; go: (m: string) => void; page: (p: string) => void }) {
+  const now = teachingWeek(TODAY, { startDate: term.start, weeks: term.weeks })
+  return <Sheet title="去第几周" close={close} footer={<Button variant="secondary" block onClick={close}>关闭</Button>}>
+    <div className="hd-weeks hd-weeks--go">{range(1, term.weeks).map((n) => { const m = addDays(term.start, (n - 1) * 7); return <button key={n} type="button" className="hd-sketch hd-press" aria-pressed={m === mon} aria-label={`第 ${n} 周，${span(m, addDays(m, 6))}${n === now ? '，这一周' : ''}`} onClick={() => go(m)}>{n}{n === now ? <svg className="hd-cell__circle" data-drawn="" viewBox={CIRCLE_VIEW_BOX} aria-hidden="true"><path d={todayCircle(20261216, 0)} /></svg> : null}</button> })}</div>
+    <List><ListRow title="这周不上的课也显示" subtitle="虚线框，只放在空着的地方" control={<Switch aria-label="这周不上的课也显示" checked={grey} onCheckedChange={setGrey} />} />
+      <ListRow title="课表设置" subtitle="课表导入、学期与作息、放假和补课、全部课程" arrow onClick={() => page('cfg')} /></List>
+  </Sheet>
+}
+
+/* ===== 今天页的「课程」、月历里放不放课：只是示意 ===== */
+const on = (rows: Row[], term: Term | null, d: string) => { const src = srcOf(term, d), w = weekOf(term, src); return w === null || offOf(term, d) ? [] : rows.filter((r) => r.wd === wdOf(src) && r.weeks!.includes(w)).sort((a, b) => a.a! - b.a!) }
+function Today({ rows, term, slots, edit, now, over }: { rows: Row[]; term: Term | null; slots: Slot[]; edit: (r: Row) => void; now: string; over: string }) {
+  const l = on(rows, term, TODAY), end = (r: Row) => slots[r.b! - 1]!.to
+  return <main className="main" data-nav=""><PageHeader title="今天" subtitle={<span className="hd-num">12月16日 周三{term ? ` · 第 ${weekOf(term, TODAY)} 周` : ''}</span>} actions={[<IconButton key="r" icon="refresh" aria-label="刷新" />, <IconButton key="a" icon="plus" variant="ink" aria-label="添加日程" />]} />
+    {l.length ? <SettleList title="课程" items={l} itemKey={(r) => r.id} done={(r) => now >= end(r)} mode={over as SettleMode} word="上完的" immediateKey={now} renderRow={(r) => { const s = slots[r.a! - 1]!; return <ListRow time={s.from} dot type="class" done={now >= end(r)} title={r.name} subtitle={<span className="hd-num">{r.loc ? `${r.loc} · ` : ''}<span className="whitespace-nowrap">到 {end(r)}</span></span>} tag={now >= s.from && now < end(r) ? '正在上' : undefined} onClick={() => edit(r)} /> }} /> : null}
+    <List title="日程"><ListRow time="18:30" dot type="event" title="和室友吃饭" /><ListRow time="23:59" dot type="deadline" title="交读书笔记" tag="今天截止" /></List></main>
+}
+const EV: [string, string, CalendarItem['color'], string][] = [['2026-12-03', '社团例会', 'purple', '19:00'], ['2026-12-09', '看牙', 'amber', '15:00'], ['2026-12-11', '看电影', 'pink', '20:00'], ['2026-12-16', '和室友吃饭', 'amber', '18:30'], ['2026-12-16', '交读书笔记', 'orange', '23:59'], ['2026-12-19', '回家', 'amber', '10:00'], ['2026-12-24', '平安夜聚餐', 'pink', '18:00'], ['2026-12-28', '期末复习', 'blue', '09:00']]
+function Month({ rows, term, slots, show, seg }: { rows: Row[]; term: Term | null; slots: Slot[]; show: boolean; seg: (v: string) => void }) {
+  const box = useRef<HTMLDivElement>(null), [h, setH] = useState(420), rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+  useLayoutEffect(() => { const f = () => setH(box.current!.querySelector('.hd-days')!.clientHeight); f(); const ro = new ResizeObserver(f); ro.observe(box.current!); return () => ro.disconnect() }, [])
+  const items = useMemo(() => { const it = (id: string, date: string, title: string, color: CalendarItem['color'], t: string): CalendarItem => ({ eventId: id, originalDate: date, date, kind: title.startsWith('交') ? 'deadline' : 'event', title, color, allDay: false, startTime: t, endTime: null, completed: false, recurring: false })
+    const ev = EV.map(([d, t, c, s], i) => it(`e${i}`, d, t, c, s)); if (!show) return ev
+    return [...ev, ...range(0, 30).flatMap((i) => { const d = addDays('2026-12-01', i); return on(rows, term, d).map((r) => it(r.id, d, r.name, r.color as CalendarItem['color'], slots[r.a! - 1]!.from)) })].sort((a, b) => a.startTime!.localeCompare(b.startTime!)) }, [rows, term, show])
+  // 左边的周数换成教学周：正式的由月历自己写，这里直接改字
+  useLayoutEffect(() => { box.current!.querySelectorAll('.hd-weekrow').forEach((r) => { const d = r.querySelector<HTMLElement>('[data-date]')?.dataset.date, n = r.querySelector('.hd-weekno'); if (!d || !n) return; const w = term ? teachingWeek(monday(d), { startDate: term.start, weeks: term.weeks }) : null; n.textContent = w ? `${w}周` : String(getIsoWeek(d).week) }) })
+  return <main className="main" data-nav="" data-fixed=""><PageHeader title="12月" subtitle="2026年" actions={[<Button key="t" variant="text">今天</Button>, <IconButton key="a" icon="plus" variant="ink" aria-label="添加日程" />]} /><RadioOptions label="看哪种" value="month" onValueChange={seg} options={SEG} />
+    <div className="hd-cal"><div className="hd-pages" ref={box}><MonthPage month={2026 * 12 + 11} at="now" height={h} rem={rem} selected="" open={false} today={TODAY} items={items} onPick={() => {}} /></div></div></main>
+}
+
+/* ===== 各个页面 + 弹窗 ===== */
+type Snap = { rows: Record<string, Row[]>; terms: Term[]; cur: string; slots: Slot[] | null }
+const seedOf = (s: string): Snap => s === 'empty' ? { rows: {}, terms: [], cur: '', slots: null } : { rows: { t1: s === 'sat' ? [...SEED, ...WEEKEND] : s === 'sun' ? [...SEED, ...BOTH] : s === 'clash' ? [...SEED, { ...SEED[0]!, id: uid(), name: '创业基础', wd: 3, a: 2, b: 3, loc: '教三501', color: 'lime', weeks: range(1, 18) }] : SEED, t0: SEED.slice(0, 4) }, terms: [TERM, OLD], cur: 't1', slots: COMMON }
+function Pages({ o, setO }: { o: Opt; setO: SetO }) {
+  const [d, setD] = useState(() => seedOf(o.state)), [mon, setMon] = useState(() => q.has('w') ? addDays(TERM.start, (Number(q.get('w')) - 1) * 7) : monday(TODAY)), [grey, setGrey] = useState(q.has('grey')), [sheet, setSheet] = useState<{ k: 'week' | 'term' | 'slot' | 'course' | 'off' | 'makeup'; off?: Off | null; makeup?: Partial<Makeup> | null; term?: Term | null; i?: number; e?: Edit; fix?: string } | null>(null), [undo, setUndo] = useState<{ d: Snap; msg: string; key: number } | null>(null), [bads, setBads] = useState<Bad[] | null>(null), [dates, setDates] = useState<CustomDate[]>([]), [times, setTimes] = useState<string[]>([]), [jump, setJump] = useState(0), zoom = useRef<number | null>(q.has('z') ? Number(q.get('z')) : null), trail = useRef<string[]>([])
+  const s: Dates = { dates, setDates, times, setTimes }, off = o.state === 'off', term = d.terms.find((t) => t.id === d.cur) ?? null, rows = d.rows[d.cur] ?? [], slots = d.slots ?? COMMON, close = () => setSheet(null), go = (p: string) => { setSheet(null); trail.current.push(o.page); setO('page', p) }, home = (p: string) => { setSheet(null); trail.current = []; setO('page', p) }, back = () => { setSheet(null); setO('page', trail.current.pop() ?? (o.page === 'set' || o.page === 'courses' || (o.page === 'import' && term) ? 'cfg' : 'tt')) }
+  const change = (next: Partial<Snap>, msg: string) => { setUndo({ d, msg, key: Date.now() }); setD({ ...d, ...next }); setSheet(null) }
+  const edit = (r: Row) => setSheet({ k: 'course', e: { rows: rows.filter((x) => x.name === r.name), old: r.name } })
+  const add = (wd: number, a: number) => { if (!term) return setSheet({ k: 'term', term: null }); const taken = wd && a ? rows.filter((r) => r.wd === wd && r.a! <= Math.min(slots.length, a + 1) && r.b! >= a).flatMap((r) => r.weeks!) : [], free = range(1, term.weeks).filter((n) => !taken.includes(n)); setSheet({ k: 'course', e: { old: null, rows: [{ id: uid(), name: '', wd: wd || null, a: a || null, b: a ? Math.min(slots.length, a + 1) : null, weeks: free.length ? free : range(1, term.weeks), loc: '', teacher: '', color: nextColor(rows.map((r) => r.color)), remind: null }] } }) }
+  const saveCourse = (list: Row[], old: string | null, mates: Row[]) => { const fixing = sheet?.fix, need = Math.max(...list.map((r) => r.b!)); change({ rows: { ...d.rows, [d.cur]: mix(rows.filter((r) => old === null || r.name !== old), list, mates) }, slots: fill(slots, need) }, old ? '改好了' : '加好了'); if (fixing && bads) { const left = bads.filter((b) => b.id !== fixing); if (left.length) setBads(left); else { setBads(null); home('tt') } } }
+  const saveTerm = (t: Term) => { const isNew = !d.terms.some((x) => x.id === t.id), first = isNew && !d.terms.length; change({ terms: isNew ? [t, ...d.terms] : d.terms.map((x) => x.id === t.id ? t : x), cur: isNew ? t.id : d.cur, slots }, isNew ? `换到「${t.name}」了` : '改好了'); if (isNew) { setMon(TODAY >= t.start && TODAY < addDays(t.start, t.weeks * 7) ? monday(TODAY) : t.start); setJump(jump + 1) } if (first) setSheet(null) }
+  const imported = (x: Done) => { const isNew = !d.terms.some((t) => t.id === x.term.id), key = (r: Row) => [r.name, r.wd, r.a, r.b, r.weeks, r.loc].join(), had = isNew || x.replace ? [] : d.rows[x.term.id] ?? [], seen = new Set(had.map(key)), tint = new Map(had.map((r) => [r.name, r.color])), plus = x.rows.filter((r) => !seen.has(key(r))).map((r) => { const c = tint.get(r.name) ?? nextColor([...tint.values()]); tint.set(r.name, c); return { ...r, color: c } })
+    change({ terms: isNew ? [x.term, ...d.terms] : d.terms.map((t) => t.id === x.term.id ? x.term : t), cur: x.term.id, rows: { ...d.rows, [x.term.id]: [...had, ...plus] }, slots: x.slots ?? d.slots }, plus.length ? `导入了 ${new Set(plus.map((r) => r.name)).size} 门课` : '填好了'); setMon(TODAY >= x.term.start && TODAY < addDays(x.term.start, x.term.weeks * 7) ? monday(TODAY) : x.term.start); setJump(jump + 1); document.querySelector('.scroll')!.scrollTo(0, 0); setBads(x.bad.length ? x.bad : null); trail.current = []; if (!x.bad.length) home(x.rows.length ? 'tt' : 'set') }
+  useEffect(() => { if (o.imp === 'done' && o.page === 'import') document.querySelector<HTMLButtonElement>('.main > .hd-btn')?.click() }, [])
+  useEffect(() => { const x = q.get('sheet'); if (x === 'week') setSheet({ k: 'week' }); if (x === 'course') edit(rows.find((r) => r.name === (q.get('c') ?? '高等数学'))!); if (x === 'add') add(1, 5); if (x === 'term') setSheet({ k: 'term', term }); if (x === 'slot') setSheet({ k: 'slot', i: 0 }); if (x === 'new') setSheet({ k: 'term', term: null }); if (x === 'off') setSheet({ k: 'off', off: null }); if (x === 'makeup') setSheet({ k: 'makeup', makeup: term?.makeup?.[0] ?? null }) }, [])
+  const seg = (v: string) => v === 'month' ? home('month') : v === 'class' ? home('tt') : undefined, act: Do = { term: (t) => setSheet({ k: 'term', term: t }), slot: (i) => setSheet({ k: 'slot', i }), setSlots: (x, m) => change({ slots: x }, m), use: (t) => { change({ cur: t.id }, `换到「${t.name}」了`); setMon(t.start); setJump(jump + 1) }, off: (x) => setSheet({ k: 'off', off: x }), makeup: (x) => setSheet({ k: 'makeup', makeup: x }) }
+  const patch = (t: Partial<Term>, msg: string) => change({ terms: d.terms.map((x) => x.id === d.cur ? { ...x, ...t } : x) }, msg), byDay = <T extends { id: string }>(l: T[] | undefined, x: T) => [...(l ?? []).filter((y) => y.id !== x.id), x]
+  return <>
+    {o.page === 'set' ? <SetPage term={term} terms={d.terms.filter((t) => t.id !== d.cur)} slots={slots} rows={rows} off={off} act={act} back={back} go={go} />
+      : o.page === 'cfg' ? <CfgPage term={term} rows={rows} left={bads?.length ?? 0} off={off} grey={grey} setGrey={setGrey} month={o.month === 'on'} setMonth={(v) => setO('month', v ? 'on' : 'off')} back={back} go={go} /> : o.page === 'courses' ? <CoursesPage term={term} rows={rows} off={off} edit={edit} add={() => add(0, 0)} back={back} /> : o.page === 'done' ? <DonePage over={o.over} setOver={(v) => setO('over', v)} back={back} />
+      : o.page === 'import' ? <ImportPage key={o.imp} term={term} rows={rows} slots={d.slots} terms={d.terms} off={off} demo={o.imp} s={s} back={back} done={imported} bads={bads} fix={(b) => setSheet({ k: 'course', fix: b.id, e: { old: null, rows: [{ ...b, color: rows.find((r) => r.name === b.name)?.color ?? nextColor(rows.map((r) => r.color)) }] } })} finish={() => home('tt')} />
+      : o.page === 'today' ? <Today rows={rows} term={term} slots={slots} edit={edit} now={o.now} over={o.over} /> : o.page === 'month' ? <Month rows={rows} term={term} slots={slots} show={o.month === 'on'} seg={seg} />
+      : <Timetable key={jump} zoom={zoom} o={o} term={term} rows={rows} slots={slots} grey={grey} mon={mon} setMon={setMon} off={off} edit={edit} add={add} pick={() => setSheet({ k: 'week' })} go={go} seg={seg} newTerm={() => setSheet({ k: 'term', term: null })} />}
+    {sheet?.k === 'week' && term ? <WeekSheet term={term} mon={mon} grey={grey} setGrey={setGrey} close={close} page={go} go={(m) => { close(); setMon(m); setJump(jump + 1) }} />
+      : sheet?.k === 'term' ? <TermSheet term={sheet.term ?? null} last={sheet.term ? null : term} rows={rows} own={d.terms.map((t) => t.name)} s={s} close={close} save={saveTerm} del={sheet.term && d.terms.length > 1 ? () => { const left = d.terms.filter((t) => t.id !== sheet.term!.id); change({ terms: left, cur: left[0]!.id }, '已删除'); setMon(left[0]!.start); setJump(jump + 1) } : undefined} />
+      : sheet?.k === 'off' && term ? <OffSheet v={sheet.off ?? null} s={s} close={close} save={(x) => patch({ off: byDay(term.off, x) }, sheet.off ? '改好了' : '加好了')} del={sheet.off ? () => patch({ off: term.off!.filter((x) => x.id !== sheet.off!.id) }, '已删除') : undefined} />
+      : sheet?.k === 'makeup' && term ? <MakeupSheet v={sheet.makeup ?? null} term={term} s={s} close={close} save={(x) => patch({ makeup: byDay(term.makeup?.filter((y) => y.date !== x.date), x) }, sheet.makeup?.id ? '改好了' : '加好了')} del={sheet.makeup?.id ? () => patch({ makeup: term.makeup!.filter((x) => x.id !== sheet.makeup!.id) }, '已删除') : undefined} />
+      : sheet?.k === 'slot' ? <SlotSheet i={sheet.i!} slots={slots} s={s} close={close} save={(x) => change({ slots: x }, '改好了')} />
+      : sheet?.k === 'course' && term ? <CourseSheet e={sheet.e!} all={rows} term={term} slots={slots} close={close} save={saveCourse} del={() => change({ rows: { ...d.rows, [d.cur]: rows.filter((r) => r.name !== sheet.e!.old) } }, '已删除')} /> : null}
+    <UndoToast className={/set|import|cfg|courses|done/.test(o.page) ? 'hd-toast--low' : undefined} open={!!undo} toastKey={undo?.key} message={undo?.msg} onUndo={() => { if (undo) setD(undo.d); setUndo(null); if (/导入了/.test(undo?.msg ?? '')) setBads(null) }} onDismiss={() => setUndo(null)} />
+  </>
+}
+
+/* ===== 预览外壳 ===== */
+function App() {
+  const [o, setAll] = useState(INIT), [fold, setFold] = useState(q.has('fold') || innerWidth < 800), phone = useRef<HTMLDivElement>(null), scroll = useRef<HTMLDivElement>(null)
+  const set: SetO = (k, v) => setAll((x) => ({ ...x, [k]: v }))
+  useLayoutEffect(() => { scroll.current?.scrollTo(0, Number(q.get('y') ?? 0)) }, [o.page])
+  useLayoutEffect(() => { document.documentElement.dataset.paper = o.paper; document.documentElement.dataset.marker = 'yellow' }, [o.paper])
+  useLayoutEffect(() => { const f = () => { const r = phone.current!.getBoundingClientRect(), s = document.documentElement.style, b = phone.current!.clientLeft; s.setProperty('--px', r.left + b + 'px'); s.setProperty('--py', r.top + b + 'px'); s.setProperty('--pw', r.width - 2 * b + 'px'); s.setProperty('--ph', r.height - 2 * b + 'px'); s.setProperty('--pb', innerHeight - r.bottom + b + 'px') }; f(); const ro = new ResizeObserver(f); ro.observe(document.body); ro.observe(phone.current!); return () => ro.disconnect() }, [])
+  const G = ({ k, label, page, items }: { k: keyof Opt; label: string; page?: string; items: [string, ReactNode][] }) => <div className="g" role="group" aria-label={label}><b>{label}</b><div className="o">{items.map(([v, t]) => <button key={v} aria-pressed={o[k] === v} onClick={() => { set(k, v); if (page) set('page', page); if (v === 'nodate') set('state', 'empty'); else if (k === 'imp') set('state', 'normal') }}>{t}</button>)}</div></div>
+  return <>
+    <aside className="ctl" data-fold={fold ? '' : undefined} aria-label="预览选项">
+      <div className="top"><strong>小日子 · 课表</strong><button onClick={() => setFold(!fold)}>{fold ? '展开选项' : '收起选项'}</button></div>
+      <G k="page" label="看哪页" items={[['tt', '课表'], ['import', '课表导入'], ['cfg', '设置：日历和课表'], ['set', '学期与作息'], ['today', '今天页'], ['done', '设置：做完以后'], ['month', '月历']]} />
+      <G k="state" label="课表" page="tt" items={[['normal', '平常'], ['empty', '第一次用'], ['sat', '周六有课'], ['sun', '周六周日都有'], ['clash', '两门课撞了'], ['off', '断网'], ['error', '没加载出来']]} />
+      <G k="imp" label="导入" page="import" items={[['empty', '从头开始'], ['good', '都认出来了'], ['bad', '有几行没认出来'], ['nodate', '图里没有开学那天'], ['only', '只发校历和作息表'], ['done', '导完了，补没认出来的']]} />
+      <G k="now" label="现在几点" items={[['07:20', '早上 7:20'], ['10:20', '上午 10:20'], ['12:50', '中午 12:50'], ['17:10', '下午 5:10'], ['22:00', '晚上 10:00']]} />
+      <G k="paper" label="底色" items={[['light', '浅色'], ['dark', '夜间']]} />
+      <p>放大缩小：手机上两指捏，电脑上按住 Ctrl 滚滚轮。看单双周、换课、放假、补课：点课表标题「第 15 周」，去第 5、8、10 周。课程、老师、地点全是编的，「今天」固定在 12月16日，刷新就恢复。</p>
+    </aside>
+    <div className="phone" ref={phone}>
+      <div className="stat" aria-hidden="true"><span>{o.now.replace(/^0/, '')}</span><span>5G</span></div>
+      {o.state === 'off' ? <OfflineBar online={false} /> : null}
+      <div className="scroll" ref={scroll}><div className="hd-paper"><Pages key={o.state + o.imp} o={o} setO={set} /></div></div>
+      {/tt|today|month/.test(o.page) ? <BottomNav active={o.page === 'today' ? '/' : '/calendar'} onNavigate={({ to }, e) => { e.preventDefault(); if (to === '/calendar') set('page', 'tt'); if (to === '/') set('page', 'today') }} items={[{ to: '/', label: '今天', icon: 'nav-today' }, { to: '/calendar', label: '日历', icon: 'calendar' }, { to: '/study', label: '学习', icon: 'study' }, { to: '/social', label: '社交', icon: 'friends' }, { to: '/me', label: '我的', icon: 'me' }]} /> : null}
+      <div className="home" aria-hidden="true" />
+    </div>
+  </>
+}
+createRoot(document.getElementById('root')!).render(<MemoryRouter><App /></MemoryRouter>)
